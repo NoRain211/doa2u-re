@@ -235,10 +235,12 @@ fight's desync check hashes. 16x anisotropic filtering is shelved. In in-game
 frame dumps, stage floors were bit-identical with and without it in both
 presenters. A possible cause, not confirmed: the stages request point mip
 filtering, and that turns anisotropy off. Scaling the depthless effect targets
-(shadow map, bloom, heat haze) with the main scale on SDL_GPU remains open but
-has low priority. At 2160 lines only the fighters' shadows look soft; bloom
-looks the same as at 480. Above-60 fps rendering and SDL_GPU parity (MSAA
-above 8x) are separate work.
+(bloom, heat haze) with the main scale stays open because their taps sit one
+guest texel apart. The fighters' shadows have no such target: each is a small
+hull blended onto the main target with a per-character 128x128 A8R8G8B8
+texture, so the render scale already reaches it and the game's own soft edge is
+all there is. Bloom looks the same as at 480. Above-60 fps
+rendering and SDL_GPU parity (MSAA above 8x) are separate work.
 
 Textures aliasing either embedded frame-buffer surface use host-rendered
 storage. The front-buffer selector chooses the previous presented frame;
@@ -623,7 +625,10 @@ sample count, preserving shared depth and stencil. Multisampled colors resolve
 to single-sample textures before effects sample them. Smaller offscreen targets
 keep one sample. Those with their own depth, such as water reflections, scale
 by the render scale; depthless filter chains such as bloom and heat haze keep
-their guest size, because their taps sit one guest texel apart. Custom depth
+their guest size, because their taps sit one guest texel apart. The fighters'
+shadows are not among them: a fight frame draws no offscreen pass for them, and
+each is a small hull, alpha-blended onto the main target through a
+per-character 128x128 A8R8G8B8 texture, with depth write off. Custom depth
 follows the matching color size. The 64 MiB offscreen budget counts guest storage, preserving scene
 capacity across resolution and AA settings. Host color storage and resolve
 textures grow with those settings; D3D11 allocation failures remain explicit.
