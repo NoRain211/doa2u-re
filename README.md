@@ -69,9 +69,10 @@ keeps running.
   anywhere, freeze the scene, hide the HUD and save screenshots. Turn it on in
   the launcher; see [free camera](docs/free-camera.md).
 - **Launcher.** `Launcher.exe` picks resolution, anti-aliasing, sharpening,
-  ambient occlusion, widescreen, the renderer, VRR, an optional intro-movie
-  skip, 5.1 surround, the unlock setting, random CPU costumes, the free camera
-  and the staff-roll dedication card, and remembers them. `DOA2U.exe` plays with the same choices. On release
+  ambient occlusion, per-pixel lighting, widescreen, the renderer, VRR, an
+  optional intro-movie skip, 5.1 surround, the unlock setting, random CPU
+  costumes, the free camera and the staff-roll dedication card, and remembers
+  them. `DOA2U.exe` plays with the same choices. On release
   ZIPs after 0.1.10, the settings launcher on each platform can check GitHub
   for a newer release and install it from its **UPDATE** page; **Check At
   Start** turns the start-up check off.
@@ -83,8 +84,9 @@ keeps running.
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
   **KO Replay** change at once, and so do **Resolution**, **MSAA**,
-  **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
-  others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
+  **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
+  renderer; the others say they apply the next time the game starts. Leaving
+  the page saves them for the launcher too.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
@@ -220,6 +222,7 @@ keeps running.
 | Direct3D 12 renderer on Windows | New, chosen in the launcher; SDL_GPU's presenter tests pass on one NVIDIA GPU; not yet played through; MSAA stops at 8x |
 | CAS sharpening | New, chosen in the launcher or PC SETTINGS; seen on the title screen on Direct3D 11 and Vulkan, and the presenter tests pass on Direct3D 12 too; not yet played through or tried on Metal |
 | Ambient occlusion | New and off by default, chosen in the launcher or PC SETTINGS; darkens creases and contact areas of the 3D scene only, never the HUD, menus or effects drawn after it. Seen in the attract demo on Direct3D 11, and the presenter tests pass on Vulkan and Direct3D 12 too; not yet played through or tried on Metal |
+| Per-pixel lighting | New and off by default (**Lighting: Per-pixel** in the launcher's **EFFECTS** page or PC SETTINGS); changes the authentic look; presenter tests pass on Direct3D 11 and Vulkan; not yet played through or tried on Metal |
 | Audio, including 3D voices and reverb | Working |
 | Intro and story movies | Play; the launcher can skip the intro ones |
 | Xbox and other SDL3 controllers, keyboard | Working; keyboard drives player 1 |
@@ -258,7 +261,8 @@ SHA-256 check.
    (about 10 minutes). The build stops unless it reproduces the exact program
    the developers tested.
 3. Pick resolution, MSAA, SMAA, sharpening, widescreen, the renderer, VRR
-   and the intro skip on **VIDEO**, stereo or 5.1 on **AUDIO** and
+   and the intro skip on **VIDEO**, optional per-pixel lighting on
+   **EFFECTS**, stereo or 5.1 on **AUDIO** and
    **Earn** on **GAMEPLAY** to leave unlocks to play, then choose **Start Game** on the
    **GAME** page. A controller, the keyboard or the mouse all work. Your
    choices are remembered, and `DOA2U.exe` plays with them later.
@@ -404,7 +408,11 @@ anti-aliasing, from **Off** through **Low**, **Medium** and **High**
 (`--sharpen off|low|medium|high`, or `RECOMP_D3D_SHARPEN=0`, `0.3`, `0.6` or
 `1`). **Ambient occlusion** (`--ao`, or `RECOMP_D3D_AO=1`) darkens creases and
 contact areas of the 3D scene; it runs before the HUD and screen effects, so
-they stay as the game drew them, and it is off by default. Unsupported MSAA counts fall back to the
+they stay as the game drew them, and it is off by default. **Lighting:
+Per-pixel** (`--lighting per-pixel`, `RECOMP_D3D_LIGHTING=per-pixel`) evaluates
+the game's fixed-function lights for each pixel instead of each vertex, so
+point lights and highlights fall between vertices; it changes the authentic
+look and is off by default. Unsupported MSAA counts fall back to the
 highest count the GPU supports. **Display Mode** in the game's **PC SETTINGS**
 page chooses a window, borderless fullscreen over its monitor, or exclusive
 fullscreen at the monitor's mode, and applies at once. Options passed to

@@ -98,6 +98,8 @@ def saved_settings():
         options["msaa"] = saved["msaa"]
     if saved.get("sharpen") in ("off", "low", "medium", "high"):
         options["sharpen"] = saved["sharpen"]
+    if saved.get("lighting") in ("original", "per-pixel"):
+        options["lighting"] = saved["lighting"]
     if saved.get("textureDump") in ("png", "dds"):
         options["dump_textures"] = saved["textureDump"]
     for key, option in (("ambientOcclusion", "ao"), ("smaa", "smaa"), ("widescreen", "widescreen"),
@@ -131,13 +133,15 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None):
+        dump_textures=None, lighting=None):
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
     if msaa is not None and msaa not in (1, 2, 4, 8, 16, 32):
         raise ValueError("MSAA must be 1, 2, 4, 8, 16 or 32")
     if sharpen is not None and sharpen not in ("off", "low", "medium", "high"):
         raise ValueError("Sharpen must be off, low, medium or high")
+    if lighting is not None and lighting not in ("original", "per-pixel"):
+        raise ValueError("Lighting must be original or per-pixel")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
     env = os.environ.copy()
@@ -154,6 +158,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         env["RECOMP_TEXTURE_DUMP"] = dump_textures
     if sharpen is not None:
         env["RECOMP_D3D_SHARPEN"] = {"off": "0", "low": "0.3", "medium": "0.6", "high": "1.0"}[sharpen]
+    if lighting is not None:
+        env["RECOMP_D3D_LIGHTING"] = lighting
     if resolution is not None:
         env["RECOMP_D3D_SCALE"] = str(resolution / 480)
     # The game's Rebind screen (Options, Controller) saves both files here.
@@ -282,6 +288,8 @@ if __name__ == "__main__":
                         help="Sharpens after anti-aliasing with AMD FidelityFX CAS")
     parser.add_argument("--ao", action=argparse.BooleanOptionalAction, default=None,
                         help="Darkens creases and contact areas with screen-space ambient occlusion")
+    parser.add_argument("--lighting", choices=("original", "per-pixel"),
+                        help="Lights characters and stages per pixel instead of per vertex")
     parser.add_argument("--surround", action=argparse.BooleanOptionalAction, default=None,
                         help="Output 5.1 through the game's own surround mix")
     parser.add_argument("--vrr", action=argparse.BooleanOptionalAction, default=None,
@@ -340,7 +348,8 @@ if __name__ == "__main__":
                              pick("free_camera", args.free_camera),
                              pick("random_cpu_costumes", args.random_cpu_costumes),
                              args.no_dedication_card,
-                             pick("dump_textures", args.dump_textures)))
+                             pick("dump_textures", args.dump_textures),
+                             lighting=pick("lighting", args.lighting)))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         raise SystemExit(1)

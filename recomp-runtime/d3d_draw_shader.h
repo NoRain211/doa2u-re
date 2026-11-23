@@ -17,7 +17,8 @@
    then post-filter flags, texel size and four constants (24 floats), the
    stage-1 texture matrix (16), bump matrices, bump fog and fog color (16),
    the extra reflection world-view/normal transforms (96), and the stage-2
-   texture matrix and flags (20), then scaled receiver depth bias (4), then the
+   texture matrix and flags (20), then scaled receiver depth bias (3) and the
+   per-pixel lighting flag (1), then the
    projected stage 1-3 matrices, count and slots (56), then table fog (8),
    then the 2D texcoord clamp (4, last: recomp_d3d_draw_uv_clamp). */
 constexpr uint32_t kRecompD3dDrawConstantFloats = 140u + 192u * 4u + 512u + 4u + 56u + 8u + 4u;

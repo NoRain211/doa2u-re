@@ -440,6 +440,11 @@ bool recomp_d3d_presenter_quality_live(void);
    kind, which changes nothing here: only the player's saved choice does. */
 void recomp_d3d_presenter_set_display_mode(unsigned mode);
 
+/* PC Settings Lighting: evaluates fixed-function lights per pixel instead of
+   per vertex, from the next recorded draw. Starts from RECOMP_D3D_LIGHTING
+   (per-pixel); any thread. */
+void recomp_d3d_presenter_set_per_pixel_lighting(bool enabled);
+
 /* Observation only: reports which guest texture formats draws actually
    sampled, and which ones a draw asked for but the presenter could not
    upload. Bind counts alone cannot answer that. */

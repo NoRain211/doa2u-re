@@ -15,6 +15,11 @@ A host-side change that makes the image cleaner or sharper while it keeps the
 authentic look.
 _Avoid_: Improvement, mod, upgrade
 
+**Look option**:
+An opt-in host change that departs from the authentic look on purpose, such
+as per-pixel lighting. It is off by default and named so in its setting.
+_Avoid_: Enhancement, remaster
+
 **Accuracy fix**:
 A host change that makes the image match what the game asks the hardware for,
 such as filtering or mip levels it requested and the host ignored.

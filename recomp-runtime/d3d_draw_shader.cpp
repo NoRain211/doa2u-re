@@ -3,8 +3,10 @@
 #include "d3d_vertex_program.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -466,7 +468,18 @@ bool recomp_d3d_draw_shader_source(
                 std::to_string(layout.blend_weight_count)+"]).xyz; }\n";
         }
         lighting += "        if (directional_flags.y > 0.5f && dot(n,n)>0) n *= rsqrt(dot(n,n));\n"
-            "        float3 rgb=directional_base.rgb, spec=0;\n"
+            "        output.pixel_normal = float4(n, length(n));\n"
+            "        output.pixel_world = world_pos;\n"
+            "        float3 rgb, spec;\n"
+            "        fixed_lights(n, world_pos, rgb, spec);\n"
+            "        output.color.rgb=saturate(rgb);\n"
+            "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n"
+            "        output.lit_specular=saturate(spec);\n"
+            "    }\n";
+        /* Per-pixel lighting (raster_bias.w) reruns these lights on the
+           interpolated normal, rescaled to the interpolated vertex length. */
+        const std::string lights = "void fixed_lights(float3 n, float3 world_pos, out float3 rgb, out float3 spec) {\n"
+            "        rgb=directional_base.rgb; spec=0;\n"
             "        for (uint i=0; i<(uint)directional_flags.z; ++i) {\n"
             "            float3 l = directional_directions[i].xyz; float atten = 1;\n"
             "            if (light_positions[i].w > 0.5f) {\n"
@@ -480,13 +493,28 @@ bool recomp_d3d_draw_shader_source(
             "            if (light_view.w > 0 && dot(n,l) > 0)\n"
             "                spec += atten*light_specular[i].rgb*pow(max(dot(n,normalize(l+light_view.xyz)),1e-6f),light_view.w);\n"
             "        }\n"
-            "        output.color.rgb=saturate(rgb);\n"
-            "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n"
-            "        output.lit_specular=saturate(spec);\n"
-            "    }\n";
+            "}\n";
         const auto uv = compiled_source.find("    output.texcoord =");
         if (uv == std::string::npos) return false;
         compiled_source.insert(uv, lighting);
+        const auto vs = compiled_source.find("VSOut vs_main(");
+        if (vs == std::string::npos) return false;
+        compiled_source.insert(vs, lights);
+        const std::string declaration = "struct VSOut {";
+        const auto fields = compiled_source.find(declaration);
+        if (fields == std::string::npos) return false;
+        compiled_source.insert(fields + declaration.size(),
+            "\n    float4 pixel_normal : TEXCOORD14;\n    float3 pixel_world : TEXCOORD15;\n");
+        const std::string pixel = "float4 ps_main(VSOut input) : SV_TARGET {";
+        const auto ps = compiled_source.find(pixel);
+        if (ps == std::string::npos) return false;
+        compiled_source.insert(ps + pixel.size(),
+            "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
+            "        float3 rgb, spec;\n"
+            "        fixed_lights(normalize(input.pixel_normal.xyz) * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
+            "        input.color.rgb = saturate(rgb);\n"
+            "        input.lit_specular = saturate(spec);\n"
+            "    }\n");
     }
     if (pipeline.program_count) {
         if (fvf != 0x112u && fvf != 0x012u && fvf != 0x142u && fvf != 0x442u) return false;
@@ -601,6 +629,28 @@ bool recomp_d3d_draw_shader_source(
     return true;
 }
 
+namespace {
+// -1 until the first draw or setter: RECOMP_D3D_LIGHTING is read then, after the host set it.
+std::atomic<int> per_pixel_lighting{-1};
+
+bool perPixelLighting()
+{
+    int on = per_pixel_lighting.load(std::memory_order_relaxed);
+    if (on < 0) {
+        const char *value = std::getenv("RECOMP_D3D_LIGHTING");
+        on = value != nullptr && std::strcmp(value, "per-pixel") == 0;
+        int unset = -1;
+        if (!per_pixel_lighting.compare_exchange_strong(unset, on, std::memory_order_relaxed)) on = unset;
+    }
+    return on == 1;
+}
+}
+
+void recomp_d3d_presenter_set_per_pixel_lighting(bool enabled)
+{
+    per_pixel_lighting.store(enabled ? 1 : 0, std::memory_order_relaxed);
+}
+
 bool recomp_d3d_draw_constants(
     const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     const RecompD3dDrawTargetState &target, bool texture_bound, bool scaled_depth_bias,
@@ -698,6 +748,7 @@ bool recomp_d3d_draw_constants(
         constants[137]=light.normalize ? 1.0f:0.0f;
         constants[138]=static_cast<float>(light.count);
         constants[139]=light.stage_mode ? 1.0f:0.0f;
+        constants_out[1423] = perPixelLighting() ? 1.0f : 0.0f;
         std::memcpy(constants+140, light.world_transforms, sizeof light.world_transforms);
         std::memcpy(constants+204, light.positions, sizeof light.positions);
         std::memcpy(constants+236, light.attenuation, sizeof light.attenuation);

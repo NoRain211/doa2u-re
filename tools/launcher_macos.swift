@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// macOS launcher: pick resolution, anti-aliasing, sharpening, ambient occlusion, widescreen, 5.1 surround, the free camera,
-// the intro skip, the staff-roll dedication card and texture dumping, remember them in private/launcher.json, then exit 0 so
+// macOS launcher: pick resolution, anti-aliasing, sharpening, ambient occlusion, lighting, widescreen, 5.1 surround,
+// the free camera, the intro skip, the staff-roll dedication card and texture dumping, remember them in
+// private/launcher.json, then exit 0 so
 // launcher.sh starts the game. Mirrors tools/launcher.cs, its GAME page's build included,
 // with MSAA up to SDL_GPU's 8x: the backdrop under a top letterbox bar, and a panel
 // at the left with the page tabs, the chosen page's settings and their information.
@@ -121,6 +122,8 @@ final class LauncherView: NSView {
                       ["Off", "Low", "Medium", "High"], sharpens.firstIndex(of: stringSetting("sharpen", "off")) ?? 0)
     let ao = Row("Ambient Occlusion", "Darkens creases and contact areas; off leaves the picture as the game drew it",
                  ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0)
+    let lighting = Row("Lighting", "Lights characters and stages per pixel; changes the original look",
+                       ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0)
     let screen = Row("Screen", "Widescreen widens the game's own camera; its 16:9 menus keep their shape", screens,
                      screens.firstIndex(of: screenSetting()) ?? 3)
     let surround = Row("Output", "5.1 plays the game's own surround mix", ["Stereo", "5.1"], boolSetting("surround", false) ? 1 : 0)
@@ -145,8 +148,8 @@ final class LauncherView: NSView {
     // No JUKEBOX page: this launcher has no jukebox rows.
     lazy var pages = [
         Page(name: "GAME", info: "Starts the game, or builds it from your own Disc 2 ISO", rows: [playRow, chooseGame, buildRow]),
-        Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, sharpening, occlusion, screen shape and the intro movies",
-             rows: [resolution, msaa, smaa, sharpen, ao, screen, intro]),
+        Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape and the intro movies",
+             rows: [resolution, msaa, smaa, sharpen, ao, lighting, screen, intro]),
         Page(name: "AUDIO", info: "Chooses stereo or the game's own 5.1 surround mix", rows: [surround]),
         Page(name: "GAMEPLAY", info: "Chooses the unlocks, CPU costumes, free camera, dedication card and texture dumping",
              rows: [unlock, cpuCostumes, freeCamera, dedication, textureDump]),
@@ -203,6 +206,7 @@ final class LauncherView: NSView {
             "smaa": smaa.index == 1,
             "sharpen": sharpens[sharpen.index],
             "ambientOcclusion": ao.index == 1,
+            "lighting": lighting.index == 1 ? "per-pixel" : "original",
             "widescreen": screen.index != 0,
             "screen": screen.index == 3 ? ultrawideShape() : screens[screen.index],
             "skipIntro": intro.index == 1,

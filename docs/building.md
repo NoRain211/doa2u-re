@@ -90,8 +90,8 @@ into `private/imported-disc`, about 4.1 GB, and moved to `private/play-disc`
 once the build succeeds.
 
 `./launcher.sh` opens the same menu as the Windows launcher: resolution, MSAA,
-SMAA, sharpening, ambient occlusion, widescreen and the intro skip on **VIDEO**
-and stereo or 5.1 on **AUDIO**. **Start Game** on the **GAME** page saves them to
+SMAA, sharpening, ambient occlusion, lighting, widescreen and the intro skip on
+**VIDEO** and stereo or 5.1 on **AUDIO**. **Start Game** on the **GAME** page saves them to
 `private/launcher.json` and starts the game. A
 `private/launcher-background.png` (or `.jpg` on macOS) replaces its backdrop.
 `./run_game.sh` starts the game with the saved choices, and
