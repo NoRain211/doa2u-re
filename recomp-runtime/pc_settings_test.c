@@ -305,10 +305,11 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_FRAME_RATE) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u && recomp_pc_settings_choices(RECOMP_PC_AO) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
-        recomp_pc_settings_choices(99u) == 0u);
+        recomp_pc_settings_choices(RECOMP_PC_JUKEBOX_TOAST) == 2u && recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DEDICATION) && recomp_pc_settings_applies_now(RECOMP_PC_FIGHT_HUD) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_JUKEBOX_TOAST) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));

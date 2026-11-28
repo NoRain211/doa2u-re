@@ -4,10 +4,26 @@
 #endif
 /* Exercise the player, the names and assignments' files, and assignment
    failure paths without a game or audio device. */
+#include "adx_encoder.h"
 #include "jukebox.c"
 
 static unsigned failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "jukebox: %s\n", #c); ++failures; } } while (0)
+
+/* The toast is the runner's overlay: record what the Jukebox asks it to show. */
+static unsigned toasts;
+static char toast_album[32], toast_track[96];
+void recomp_jukebox_toast_show(const char *album, const char *track)
+{
+    ++toasts;
+    snprintf(toast_album, sizeof toast_album, "%s", album);
+    snprintf(toast_track, sizeof toast_track, "%s", track);
+}
+void recomp_jukebox_toast_reset(void)
+{
+    toasts = 0u;
+    toast_album[0] = toast_track[0] = '\0';
+}
 
 static unsigned resets;
 void recomp_audio_output_reset_voice(uint32_t slot) { (void)slot; ++resets; }
@@ -443,12 +459,19 @@ static void test_assignments(const char *base)
         recomp_jukebox_confirm(ROW_TARGET);
         CHECK(targets[0].album == doa3 && targets[0].track == track);
         CHECK(entry_byte(overlay, at) == 'Q');
+        /* The assigned track's first read is a track start: the toast names it. */
+        CHECK(toasts == 1u && strcmp(toast_album, "DOA3") == 0 && strcmp(toast_track, "Track") == 0);
+        /* An entry with no assignment starts no toast. */
+        (void)entry_byte(overlay, second_at);
+        CHECK(toasts == 1u);
         /* Going online mid-run, the open archive plays the entry's own track,
            and going offline again brings the assignment back. */
         recomp_jukebox_set_online(true);
         CHECK(!assigning && entry_byte(overlay, at) == 0x80u);
+        CHECK(toasts == 1u); /* slots off: the game's own track, no toast */
         recomp_jukebox_set_online(false);
         CHECK(assigning && entry_byte(overlay, at) == 'Q');
+        CHECK(toasts == 2u);
         /* Online, the page plays nothing over the game. */
         recomp_jukebox_set_online(true);
         recomp_jukebox_confirm(ROW_TRACK);
@@ -552,6 +575,38 @@ static void test_assignments(const char *base)
     recomp_mod_loader_reserve(NULL, 0u);
 }
 
+/* A preview's own start names its album and track too. */
+static void test_preview_toast(void)
+{
+    const char *path = "jukebox-test-preview.adx";
+    int16_t pcm[2u * 64u] = {0};
+    size_t size = 0u;
+    uint8_t *adx = recomp_adx_encode(pcm, 64u, 2u, 8000u, -1, -1, &size);
+    CHECK(adx != NULL);
+    if (adx == NULL) return;
+    write_file(path, adx, size);
+    free(adx);
+    static Track track;
+    static Album album;
+    memset(&track, 0, sizeof track);
+    memset(&album, 0, sizeof album);
+    snprintf(track.path, sizeof track.path, "%s", path);
+    snprintf(track.name, sizeof track.name, "Preview Song");
+    album.tracks = &track;
+    album.count = 1u;
+    snprintf(album.tab, sizeof album.tab, "DOA3");
+    albums[0] = album;
+    album_count = 1u;
+    toasts = 0u;
+    play(0u, 0u);
+    CHECK(player.playing && toasts == 1u);
+    CHECK(strcmp(toast_album, "DOA3") == 0 && strcmp(toast_track, "Preview Song") == 0);
+    stop();
+    memset(&albums[0], 0, sizeof albums[0]);
+    album_count = 0u;
+    remove(path);
+}
+
 int main(void)
 {
     const char *root = "jukebox-test";
@@ -594,6 +649,7 @@ int main(void)
     test_target_names();
     test_music_table("jukebox-test-table");
     test_doa1u_table("jukebox-test-doa1");
+    test_preview_toast();
     test_assignments(root);
     return failures != 0u;
 }

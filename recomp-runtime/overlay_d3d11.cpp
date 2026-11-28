@@ -43,8 +43,12 @@ bool start(ID3D11Device *device, ID3D11DeviceContext *context, UINT height)
 void recomp_overlay_d3d11_draw(ID3D11Device *device, ID3D11DeviceContext *context,
     ID3D11RenderTargetView *target, UINT width, UINT height, const RecompOverlayText *text)
 {
+    char toast[128];
+    unsigned toast_alpha = 0u;
+    const bool toast_shown = recomp_overlay_toast_hook != nullptr &&
+        recomp_overlay_toast_hook(toast, sizeof toast, &toast_alpha);
     if (device == nullptr || context == nullptr || target == nullptr ||
-        width == 0u || height == 0u || recomp_overlay_empty(text)) {
+        width == 0u || height == 0u || (recomp_overlay_empty(text) && !toast_shown)) {
         return;
     }
     if (!start(device, context, height)) return;
@@ -57,7 +61,9 @@ void recomp_overlay_d3d11_draw(ID3D11Device *device, ID3D11DeviceContext *contex
 
     ImGui_ImplDX11_NewFrame();
     ImGui::NewFrame();
-    recomp_overlay_imgui_build(*text, io.DisplaySize.x, io.DisplaySize.y);
+    if (!recomp_overlay_empty(text))
+        recomp_overlay_imgui_build(*text, io.DisplaySize.x, io.DisplaySize.y);
+    if (toast_shown) recomp_overlay_imgui_toast(toast, toast_alpha, io.DisplaySize.x, io.DisplaySize.y);
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
     if (draw_data == nullptr || draw_data->CmdListsCount == 0) return;

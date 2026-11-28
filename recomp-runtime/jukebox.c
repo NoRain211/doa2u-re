@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "jukebox.h"
+#include "jukebox_toast.h"
 #include "adx_decoder.h"
 #include "audio_output.h"
 #include "dsound_buffer_adapter.h"
@@ -764,6 +765,7 @@ static void play(unsigned album, unsigned track)
     /* The game's own sound waits while a track plays. */
     recomp_dsound_buffer_set_output_muted(true);
     fprintf(stderr, "recomp jukebox: playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
+    recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
 }
 
 /* The next sample frame (stereo) into out; false at the end. */
@@ -937,6 +939,24 @@ static bool find_saved(const char *album, const char *track, int *a, int *t)
     return *t >= 0;
 }
 
+/* The mod loader calls this as a reserved entry's track starts (mod_loader.h):
+   for an assigned entry, name the track the player gave that music. The
+   assigned track plays as usual, so a preview request is never made here. */
+static const RecompModSource *entry_start(const char *key, unsigned index, const RecompModSource *wanted)
+{
+    (void)wanted;
+    if (strcmp(key, BGM) != 0) return NULL;
+    for (unsigned i = 0u; i < target_count; ++i) {
+        const Target *target = &targets[i];
+        if (target->entry < 0 || (unsigned)target->entry != index || target->album < 0) continue;
+        fprintf(stderr, "recomp jukebox: %s starts %s / %s\n", target->name, albums[target->album].tab,
+            albums[target->album].tracks[target->track].name);
+        recomp_jukebox_toast_show(albums[target->album].tab, albums[target->album].tracks[target->track].name);
+        break;
+    }
+    return NULL;
+}
+
 /* The one line a save writes itself; the player's own comments stay. */
 static const char ASSIGNMENT_HEADER[] =
     "# The Jukebox's assignments: the game's music<TAB>album<TAB>track file. Set in game.\n";
@@ -1053,6 +1073,7 @@ uint64_t recomp_jukebox_prepare(const char *disc, const char *private_dir)
 void recomp_jukebox_install(bool online)
 {
     stop();
+    recomp_jukebox_toast_reset();
     installed_online = online_now = online;
     const unsigned album = page.album, track = page.track, target = page.target;
     memset(&page, 0, sizeof page);
@@ -1074,7 +1095,8 @@ void recomp_jukebox_install(bool online)
             MAX_MUSIC_ENTRIES, music->count);
     recomp_mod_loader_enable_slots(!online);
     assigning = target_count > 0u && targets[0].entry >= 0;
-    recomp_mod_entry_start = NULL;
+    /* A toast names the assigned track as the game starts its entry. */
+    recomp_mod_entry_start = assigning ? entry_start : NULL;
     if (!assigning) {
         fprintf(stderr, "recomp jukebox: bgm.afs has no slots; tracks cannot be assigned\n");
         return;

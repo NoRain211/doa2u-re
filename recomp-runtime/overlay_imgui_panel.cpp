@@ -59,3 +59,26 @@ void recomp_overlay_imgui_build(const RecompOverlayText &text, float width, floa
     ImGui::PopTextWrapPos();
     ImGui::End();
 }
+
+/* The Jukebox's now-playing line: a small box in the bottom right corner,
+   as wide as its text and never past the screen. */
+void recomp_overlay_imgui_toast(const char *text, unsigned alpha, float width, float height)
+{
+    if (text == nullptr || text[0] == '\0' || alpha == 0u) return;
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    const float margin = 16.0f * panel_scale;
+    const float fade = static_cast<float>(alpha) / 255.0f;
+    ImGui::SetNextWindowPos(ImVec2(width - margin, height - margin), 0, ImVec2(1.0f, 1.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(width * 0.9f, height));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+        ImVec2(10.0f * panel_scale, 6.0f * panel_scale));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.04f, 0.06f, 0.72f * fade));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, fade));
+    ImGui::Begin("recomp-overlay-toast", nullptr, flags);
+    ImGui::TextUnformatted(text);
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+}

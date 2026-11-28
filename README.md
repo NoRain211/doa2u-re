@@ -85,10 +85,11 @@ keeps running.
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
-  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
-  **KO Replay** change at once, and so do **Resolution**, **MSAA**,
-  **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
-  others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
+  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices**,
+  **KO Replay** and **Jukebox Toast** change at once, and so do
+  **Resolution**, **MSAA**, **SMAA**, **Sharpening** and **Ambient
+  Occlusion**, on any renderer; the others say they apply the next time the
+  game starts. Leaving the page saves them for the launcher too.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
@@ -147,7 +148,10 @@ keeps running.
   track, from the next time that music starts; **Assigned** shows what it
   plays, and A there puts its own track back. Assignments are kept in
   `jukebox\assignments.txt`. The game's own sound is muted while a
-  track plays; leaving the page returns to the main menu. Online the game
+  track plays; leaving the page returns to the main menu. Each track that
+  starts, played on the page or assigned to the game's music, shows its
+  album and name in the screen's corner for a few seconds; **Jukebox Toast**
+  on PC SETTINGS' **Audio** page turns that off. Online the game
   plays its own music. To add an album, choose **Import Disc** on the
   launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3 or DOA4
   disc is imported; any other disc is used as the game's disc and built), or
