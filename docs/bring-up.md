@@ -963,9 +963,14 @@ shows English), in message numbers from `0x7000`.
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in
 `RECOMP_LAUNCHER_SETTINGS`), keeping every key they do not own; Unlocks,
-Dedication, the life bar, the fight HUD, hit voices, the KO replay and the
-display mode apply at once, as do CPU Costumes and the Free Camera offline
-(both are off while logged on to DOA ONLINE), and the others at the next launch.
+Dedication, the life bar, the fight HUD, hit voices, the KO replay, the four
+volume rows and the display mode apply at once, as do CPU Costumes and the
+Free Camera offline (both are off while logged on to DOA ONLINE), and the
+others at the next launch. The Audio category's **Master**, **Music**,
+**Voice** and **Effects** volumes are ten 10% steps applied to the host mix
+over the game's own Options, Audio settings (Music Volume, S.E. Volume and
+Voice Volume), which stay in force; full is the game's loudness without the
+rows, and 0 mutes that row's sources.
 
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and
@@ -1022,6 +1027,25 @@ internal hardware voices while preserving visible reference results. The
 shared XAudio2 backend owns copied PCM storage. Explicit mute keeps timing
 available; host/device failures cannot report native readiness. Shutdown
 requires the COM initialization owner thread.
+
+PC SETTINGS' Audio rows meet the host mix in `audio_mix.c`: both backends add
+Master and the output slot's category to each submission's hundredths-of-a-dB
+volume, clamped to the backends' [-10000, 0]. A 5849 buffer's category is the
+one the game already gave its SFX channel (`game_sfx_start_voice`): the record
+at `0x00bacd04`, 40 records of `0x78` bytes, holds the public buffer handle at
+`+0`, the game's `0x00df3350` gain table at `+0x60` and the category
+`game_sfx_id_category` returned at `+0x59`. That category names Music (`0x15`, `0x24`),
+Voice (`0x16`-`0x19`) or S.E. (the rest). A buffer outside the table is CRI's
+ADX output (every port is 44.1 kHz 16-bit, so the format cannot tell music
+from voice): it belongs to the game's voice player (two objects at
+`0x008bb740`, AFS partition 4) or music player (two at `0x009a7bc0`,
+partition 3) whose ADXT reaches it through `+0xC`, `+0xC`, `+0x50`, `+8`
+(`FUN_002fc940`), and a buffer no player owns falls back to its format.
+The movie slot, the two hit voice slots and the Jukebox slot are
+tagged Voice, Voice and Music. The game's own Options, Audio volumes still
+scale its sounds; these rows scale on top and default to full. The runner logs
+`recomp audio: gain category=... offset_db=...` whenever a category's Master-plus-row
+offset changes, and each `buffer slot=` line names the source that tagged it.
 
 The buffer adapter binds the 5849 descriptor and public handle layout to
 the independent cursor model, PCM/Xbox ADPCM decoding and native output.

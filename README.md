@@ -85,10 +85,14 @@ keeps running.
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
-  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
-  **KO Replay** change at once, and so do **Resolution**, **MSAA**,
+  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices**,
+  **KO Replay**, **Master Volume**, **Music Volume**, **Voice Volume** and
+  **Effects Volume** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
-  others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
+  others say they apply the next time the game starts. The volume rows scale
+  the host mix over the game's own Audio settings: Master scales everything,
+  Music the game's music and the Jukebox, Voice the game's voices, hit voices
+  and movie soundtracks, and Effects its sound effects. Leaving the page saves them for the launcher too.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun

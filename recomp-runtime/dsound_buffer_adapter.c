@@ -5,6 +5,7 @@
 #include "dsound_mix_model.h"
 #include "dsound_effects_adapter.h"
 #include "dsound_hrtf.h"
+#include "audio_mix.h"
 #include "audio_output.h"
 #include "xbox_adpcm.h"
 #include "xapi_time_adapter.h"
@@ -24,6 +25,21 @@
 #endif
 
 enum { BUFFER_COUNT = 256, ROOT_SIZE = 0x24, SETTINGS_SIZE = 0xe0, PUBLIC_OFFSET = 0x1c };
+/* The game's SFX channel table (game_sfx_alloc_buffer, 0x00bacd04, 40 records
+   of 0x78 bytes): the public buffer handle at +0, the gain table pointer at
+   +0x60 (always &DAT_00df3350) and the category game_sfx_id_category returned at +0x59.
+   The category picks the game's Music, Voice or S.E. multiplier, so it tags a
+   DirectSound buffer with the category PC SETTINGS' volume rows scale. */
+enum { SFX_CHANNELS = 0x00bacd04u, SFX_CHANNEL_STRIDE = 0x78u, SFX_CHANNEL_COUNT = 40u,
+    SFX_CHANNEL_GAIN_TABLE = 0x60u, SFX_CHANNEL_CATEGORY = 0x59u, SFX_GAIN_TABLE = 0x00df3350u };
+/* The game's ADX player objects, two per class (static constructors at 0x341050
+   and 0x341080): the voice class starts AFS partition 4 (FUN_000f86c0, FUN_000f8780),
+   the music class partition 3 (FUN_000f8f30). An object holds its ADXT at +0xC; the
+   ADXT's +0xC holds the MWRNA whose +0x50 is the port, and the port's +8 the public
+   DirectSound buffer (FUN_002fc940, which FUN_000f8780 calls for 3D voices). */
+enum { VOICE_PLAYERS = 0x008bb740u, VOICE_PLAYER_STRIDE = 0x1d890u,
+    MUSIC_PLAYERS = 0x009a7bc0u, MUSIC_PLAYER_STRIDE = 0x76260u, PLAYER_COUNT = 2u,
+    PLAYER_ADXT = 0x0cu, ADXT_STREAM = 0x0cu, STREAM_PORT = 0x50u, PORT_BUFFER = 0x08u };
 /* DSOUND 5849 full-HRTF tables: response bank, [61][31] map, 45-step center gains. */
 enum { HRTF_BANK = 0x36de70u, HRTF_BANK_SIZE = 0x115c0u, HRTF_MAP = 0x37f430u, HRTF_MAP_SIZE = 0xec6u,
     CENTER_FRONT = 0x36dd00u, CENTER = 0x36ddb8u, CENTER_STEPS = 45 };
@@ -194,6 +210,70 @@ static Buffer *buffer_at(uint32_t handle)
     }
     recomp_stop(2, "dsound:buffer-handle-invalid:%08x", handle);
     return NULL;
+}
+
+static uint32_t guest_pointer(uint32_t address)
+{
+    const uint32_t value = address && address < RECOMP_XBOX_RAM_SIZE - 4u ? read32(address) : 0u;
+    return value < RECOMP_XBOX_RAM_SIZE - 0x60u ? value : 0u;
+}
+
+/* The ADX player class whose stream uses this buffer, or -1. */
+static int player_category(uint32_t handle)
+{
+    static const struct { uint32_t base, stride; unsigned category; } classes[] = {
+        {VOICE_PLAYERS, VOICE_PLAYER_STRIDE, RECOMP_AUDIO_VOICE},
+        {MUSIC_PLAYERS, MUSIC_PLAYER_STRIDE, RECOMP_AUDIO_MUSIC},
+    };
+    for (unsigned c = 0u; c < 2u; ++c) {
+        for (uint32_t i = 0u; i < PLAYER_COUNT; ++i) {
+            const uint32_t object = classes[c].base + i * classes[c].stride;
+            const uint32_t stream = guest_pointer(guest_pointer(object + PLAYER_ADXT) + ADXT_STREAM);
+            const uint32_t port = guest_pointer(stream + STREAM_PORT);
+            if (port && read32(port + PORT_BUFFER) == handle) return (int)classes[c].category;
+        }
+    }
+    return -1;
+}
+
+/* A buffer the game's SFX code created carries its category in the channel
+   record; an ADX stream's buffer belongs to the voice or music player using it. */
+static unsigned buffer_category(const Buffer *buffer, const char **source)
+{
+    const uint32_t handle = buffer->root + PUBLIC_OFFSET;
+    for (uint32_t i = 0u; i < SFX_CHANNEL_COUNT; ++i) {
+        const uint32_t record = SFX_CHANNELS + i * SFX_CHANNEL_STRIDE;
+        if (read32(record) == handle && read32(record + SFX_CHANNEL_GAIN_TABLE) == SFX_GAIN_TABLE) {
+            *source = "sfx";
+            return recomp_audio_mix_sound_category(*recomp_memory(record + SFX_CHANNEL_CATEGORY, 1u));
+        }
+    }
+    const int player = player_category(handle);
+    if (player >= 0) {
+        *source = player == RECOMP_AUDIO_VOICE ? "voice-player" : "music-player";
+        return (unsigned)player;
+    }
+    *source = "format";
+    return recomp_audio_mix_format_category(buffer->rate, buffer->bits, buffer->channels);
+}
+
+/* A new buffer is not yet in the game's tables, so creation only resets the slot's tag; later calls log. */
+static void note_category(Buffer *buffer, bool log)
+{
+    static uint8_t logged[BUFFER_COUNT];
+    static const char *logged_source[BUFFER_COUNT];
+    const uint32_t slot = (uint32_t)(buffer - buffers);
+    const char *source = "format";
+    const unsigned category = buffer_category(buffer, &source);
+    recomp_audio_mix_set_slot(slot, category);
+    if (!log) return;
+    if (logged[slot] == category + 1u && logged_source[slot] == source) return;
+    logged[slot] = (uint8_t)(category + 1u);
+    logged_source[slot] = source;
+    fprintf(stderr, "recomp audio: buffer slot=%u handle=%08x caller=%08x category=%u source=%s row_db=%d rate=%u bits=%u channels=%u 3d=%u volume=%d\n",
+        slot, buffer->root + PUBLIC_OFFSET, *recomp_memory_u32(recomp_runtime.registers.esp),
+        category, source, (int)recomp_audio_mix_category_db(category), buffer->rate, buffer->bits,
+        buffer->channels, buffer->is3d ? 1u : 0u, (int)buffer->volume);
 }
 
 static uint32_t decoded_bytes(const Buffer *buffer, uint32_t bytes)
@@ -779,6 +859,7 @@ static void create_buffer_locked(void)
     if (!buffer->root || !buffer->settings) { dispose(buffer); kernel_return(4u, RECOMP_DSOUND_OUT_OF_MEMORY); return; }
     buffer->volume = -(int32_t)buffer->headroom;
     buffer->mix = mix;
+    note_category(buffer, false);
     memset(recomp_memory(buffer->root, ROOT_SIZE), 0, ROOT_SIZE);
     memset(recomp_memory(buffer->settings, SETTINGS_SIZE), 0, SETTINGS_SIZE);
     write32(buffer->root, 0x46c1d8u);
@@ -883,6 +964,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
     case PLAY: {
         uint32_t flags = kernel_arg(4u);
         if (flags & ~3u) recomp_stop(2, "dsound:buffer-play-flags-unbound:%08x", flags);
+        note_category(buffer, true);
         pump(buffer, now, false);
         uint32_t continuing = buffer->model.playing && !(flags & RECOMP_DSOUND_PLAY_FROMSTART);
         result = recomp_dsound_buffer_play(&buffer->model, flags, now);
@@ -939,7 +1021,9 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
         }
         pump(buffer, now, false); buffer->volume = (int32_t)volume;
         if (operation == HEADROOM) { buffer->headroom = value; write32(buffer->settings + 0x20u, value); }
-        write32(buffer->settings + 0x1cu, (uint32_t)buffer->volume); break;
+        write32(buffer->settings + 0x1cu, (uint32_t)buffer->volume);
+        note_category(buffer, true);
+        break;
     }
     }
     kernel_return(arguments, result);
