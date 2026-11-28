@@ -85,8 +85,8 @@ keeps running.
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
-  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
-  **KO Replay** change at once, and so do **Resolution**, **MSAA**,
+  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices**, **KO Replay**
+  and **Netplay Stats** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
   others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
@@ -98,6 +98,12 @@ keeps running.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
+- **Netplay stats.** PC SETTINGS' **Netplay Stats** row (off by default) puts
+  a small corner readout over a rollback fight: the round-trip ping, the
+  session's input delay, the frames the newest rollback ran again and the most
+  any restored in the last second, and whether the fight is waiting on the
+  other player. It reads the session's own numbers and draws over the picture,
+  changing no game state, input or traffic; online it applies at once.
 - **Hit voices.** DOA2U's fighters are silent when hit; with your own copy
   of Dead or Alive 4, drop its ISO on the launcher (or choose it with
   **Import DOA4 Voices** on its **AUDIO** page): it imports the disc's music for

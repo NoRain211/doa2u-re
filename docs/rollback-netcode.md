@@ -199,6 +199,20 @@ runs on the game's own Live messages, unsynced. A desync, a timeout or a
 failed rewind hands the fight back to the game's Live code without stopping
 the runner. See [Xbox Live](xbox-live.md).
 
+## Netplay stats
+
+PC SETTINGS' **Netplay Stats** row, off by default, draws a corner readout
+over every presented frame of a session (`recomp-runtime/netplay_stats.c`):
+the round trip the transport measured (`rtt_ms`, `--` until a sample exists and
+in a Loopback run, which has no peer), the session's input delay, the frames
+the newest rewind ran again and the most any rewind ran again in the last
+second, and one of `NET OK`, `NET STALL` (a frame waited for the other player's
+pads in the last second), `NET DROP` (the other player went quiet or left) or
+`NET TEST` (Loopback). The runner samples it at a Swap and draws the runtime's
+overlay text: it reads the session's own counters and writes no guest memory,
+input record or desync hash, so it is safe in a Live fight and applies at once
+online. A synctest with it on still matches.
+
 ## Transport and pacing
 
 `netplay.c` sends one UDP packet per frame. It carries the sender's frame,

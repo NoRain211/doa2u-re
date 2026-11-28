@@ -661,6 +661,9 @@ if(WIN32 OR SDL3_FOUND)
     add_executable(recomp_perf_overlay_test perf_overlay.c perf_overlay_test.c)
     recomp_use_sdl3(recomp_perf_overlay_test)
     add_test(NAME recomp-runtime-perf-overlay COMMAND recomp_perf_overlay_test)
+    add_executable(recomp_netplay_stats_test netplay_stats.c netplay_stats_test.c)
+    recomp_use_sdl3(recomp_netplay_stats_test)
+    add_test(NAME recomp-runtime-netplay-stats COMMAND recomp_netplay_stats_test)
 endif()
 add_executable(recomp_free_camera_test free_camera.c free_camera_test.c)
 add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
@@ -880,7 +883,7 @@ if(RECOMP_PROGRAM_DIR)
         game_render_draw.c game_library_hot.c
         d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
         d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
-        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c
+        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c

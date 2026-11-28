@@ -8,6 +8,7 @@
 #include "game_state.h"
 #include "input_host_win32.h"
 #include "netplay.h"
+#include "netplay_stats.h"
 #include "overlay.h"
 #include "rollback.h"
 #include "synctest.h"
@@ -57,6 +58,7 @@ struct RollbackRun {
     std::uint32_t start = 0u, stop = UINT32_MAX, lag = 4u, player = 0u;
     std::uint32_t frontier = 0u; // first session frame never run
     std::uint32_t rollbacks = 0u, replayed = 0u, waited = 0u, saves = 0u;
+    std::uint32_t lastRewind = 0u; // frames the newest rewind ran again, for the stats readout
     std::uint32_t wait = 0u, paced = UINT32_MAX; // frame sync's next wait; last frame paced
     std::chrono::steady_clock::time_point next_frame{};
     // Measured once per new frame and repeated while stalled, so a stall's
@@ -507,6 +509,7 @@ static void startLiveSession(std::uint32_t swap)
     rollback.compared = rollback.matched = 0u;
     rollback.paced = UINT32_MAX;
     rollback.rollbacks = rollback.replayed = rollback.waited = rollback.saves = 0u;
+    rollback.lastRewind = 0u;
     rollback.advantage = 0;
     rollback.interrupted = false;
     rollback.contact = std::chrono::steady_clock::time_point{};
@@ -729,6 +732,7 @@ static void onRollbackFrame(std::uint32_t swap)
             recomp_rollback_init(&s, 0u);
             if (!recomp_rollback_ring_init(RECOMP_ROLLBACK_WINDOW)) recomp_stop(4, "rollback:ring");
             rollback.active = true;
+            rollback.lastRewind = 0u;
             rollback.started = std::chrono::steady_clock::now();
             if (const char *flip = std::getenv("RECOMP_ROLLBACK_FLIP"); flip != nullptr)
                 rollback.flip = static_cast<std::uint32_t>(std::strtoul(flip, nullptr, 10));
@@ -769,6 +773,7 @@ static void onRollbackFrame(std::uint32_t swap)
         if (target != RECOMP_ROLLBACK_NONE) {
             rollback.rerunFrom = std::chrono::steady_clock::now();
             rollback.rerunDepth = rollback.frontier - target;
+            rollback.lastRewind = rollback.rerunDepth;
             // The output pump must not play the buffers mid-rewind; the frames run again are muted anyway.
             recomp_dsound_buffer_set_output_suppressed(true);
             // shortcut: a save that cannot be rewound ends the run; netplay must drop to lockstep before the game saves.
@@ -921,6 +926,24 @@ std::uint32_t recomp_live_rollback_frame(void)
 unsigned recomp_live_rollback_player(void)
 {
     return rollback.player;
+}
+
+/* netplay_stats.h: the numbers the corner readout shows. Everything here is a
+   read of the session; the readout itself runs on the presenting thread at a
+   Swap, the same thread that drives these values. */
+bool recomp_netplay_session_stats(RecompNetplayStatsSample *sample)
+{
+    *sample = RecompNetplayStatsSample{};
+    sample->active = rollback.active;
+    sample->loopback = rollback.mode == RollbackMode::Loopback;
+    sample->ping_known = rollback.net.rtt_known;
+    sample->ping_ms = rollback.net.rtt_ms;
+    sample->input_delay = rollback.session.input_delay;
+    sample->rewinds = rollback.rollbacks;
+    sample->rewound = rollback.lastRewind;
+    sample->stalled = rollback.blockedMs > 0.0;
+    sample->dropped = rollback.interrupted || rollback.net.peer_left;
+    return sample->active;
 }
 
 /* live_fight.c: the round-start handshake returned, so the session starts at the
