@@ -33,8 +33,8 @@ enum RecompAudioCategory {
 void recomp_audio_mix_set_row(unsigned row, unsigned step);
 unsigned recomp_audio_mix_row(unsigned row);
 
-/* The hundredths-of-a-dB offset a step contributes; step 0 is the backend's
-   mute, so adjust() also clamps a muted category to -10000. */
+/* The hundredths-of-a-dB offset a step contributes; step 0 is -100 dB, the
+   backends' mute, so a muted category stays muted whatever the submit volume. */
 int32_t recomp_audio_mix_step_db(unsigned step);
 
 /* Tags a host output slot. Slots start as effects except the movie, hit voice
@@ -52,12 +52,9 @@ int32_t recomp_audio_mix_adjust(uint32_t slot, int32_t volume_hundredth_db);
 
 /* The game's own SFX category (game_sfx_id_category / game_sfx_start_voice's byte):
    0x15 and 0x24 carry the Music multiplier, 0x16..0x19 the Voice one, and the
-   rest the S.E. one. */
+   rest the S.E. one. A DirectSound buffer neither the SFX table nor an ADX
+   player owns is Effects. */
 unsigned recomp_audio_mix_sound_category(unsigned sound_category);
-
-/* The fallback for a DirectSound buffer neither the game's SFX table nor an
-   ADX player owns: 44.1 kHz 16-bit stereo is music, mono voice, anything else effects. */
-unsigned recomp_audio_mix_format_category(uint32_t rate, uint32_t bits, uint32_t channels);
 
 #ifdef __cplusplus
 }

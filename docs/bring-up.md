@@ -1030,22 +1030,33 @@ requires the COM initialization owner thread.
 
 PC SETTINGS' Audio rows meet the host mix in `audio_mix.c`: both backends add
 Master and the output slot's category to each submission's hundredths-of-a-dB
-volume, clamped to the backends' [-10000, 0]. A 5849 buffer's category is the
-one the game already gave its SFX channel (`game_sfx_start_voice`): the record
-at `0x00bacd04`, 40 records of `0x78` bytes, holds the public buffer handle at
-`+0`, the game's `0x00df3350` gain table at `+0x60` and the category
-`game_sfx_id_category` returned at `+0x59`. That category names Music (`0x15`, `0x24`),
-Voice (`0x16`-`0x19`) or S.E. (the rest). A buffer outside the table is CRI's
-ADX output (every port is 44.1 kHz 16-bit, so the format cannot tell music
-from voice): it belongs to the game's voice player (two objects at
-`0x008bb740`, AFS partition 4) or music player (two at `0x009a7bc0`,
-partition 3) whose ADXT reaches it through `+0xC`, `+0xC`, `+0x50`, `+8`
-(`FUN_002fc940`), and a buffer no player owns falls back to its format.
-The movie slot, the two hit voice slots and the Jukebox slot are
-tagged Voice, Voice and Music. The game's own Options, Audio volumes still
-scale its sounds; these rows scale on top and default to full. The runner logs
-`recomp audio: gain category=... offset_db=...` whenever a category's Master-plus-row
-offset changes, and each `buffer slot=` line names the source that tagged it.
+volume, clamped to the backends' [-10000, 0]. `dsound_buffer_adapter.c` tags a
+5849 buffer's slot with its owner's category before every submission, so a
+table the game fills in after Play or a reused channel record cannot leave a
+stale tag. The owners, in order:
+
+- The game's SFX channel (`game_sfx_start_voice`): the record at `0x00bacd04`,
+  40 records of `0x78` bytes, holds the public buffer handle at `+0`, the
+  `0x00df3350` gain table at `+0x60` and the category `game_sfx_id_category`
+  returned at `+0x59`. `0x15` and `0x24` are Music, `0x16`-`0x19` Voice and the
+  rest S.E., which is Effects.
+- An ADX player's port: CRI's output buffers are all 44.1 kHz 16-bit, so
+  format cannot tell music from voice, and the owner decides. The voice class
+  is two objects at `0x008bb740` (AFS partition 4, `0x76240` bytes each) and
+  the music class two at `0x009a7bc0` (partition 3, `0x76260` each), the
+  element sizes the static constructors `0x341050` and `0x341080` pass. An
+  object's ADXT reaches the buffer through `+0xC`, `+0xC`, `+0x50`, `+8`
+  (`FUN_002fc940`).
+- Anything else, such as an ADX port no player points at yet, is Effects.
+  It is not guessed from its format, and the buffer logs `source=unowned`.
+
+The movie slot, the two hit voice slots and the Jukebox slot are tagged
+Voice, Voice and Music, so a movie's music and effects follow Voice too. The
+game's own Options, Audio volumes still scale its sounds; these rows scale on
+top and default to full. The runner logs `recomp audio: gain category=...
+offset_db=...` for each slot's first submission after a row changes, and
+each `buffer slot=` line names the source that tagged it. `dsound_buffer_adapter_test.c`
+drives each path against fake guest memory.
 
 The buffer adapter binds the 5849 descriptor and public handle layout to
 the independent cursor model, PCM/Xbox ADPCM decoding and native output.

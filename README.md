@@ -89,10 +89,14 @@ keeps running.
   **KO Replay**, **Master Volume**, **Music Volume**, **Voice Volume** and
   **Effects Volume** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
-  others say they apply the next time the game starts. The volume rows scale
-  the host mix over the game's own Audio settings: Master scales everything,
-  Music the game's music and the Jukebox, Voice the game's voices, hit voices
-  and movie soundtracks, and Effects its sound effects. Leaving the page saves them for the launcher too.
+  others say they apply the next time the game starts. The volume rows are ten 10% steps on top of
+  the game's own Audio settings, which stay in force. Master scales everything.
+  Music scales the game's music and the Jukebox; Voice its character and
+  announcer voices, the hit voices and every movie, music and sound effects
+  in movies included; Effects the rest, and any sound the game does not file
+  as music or voice. The Windows launcher's **AUDIO** page has the same four
+  rows; the macOS and Linux launchers have none but keep the saved values.
+  Leaving the page saves them for the launcher too.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun

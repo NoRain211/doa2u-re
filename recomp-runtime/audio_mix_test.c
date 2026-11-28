@@ -75,11 +75,6 @@ static void game_categories(void)
     CHECK(recomp_audio_mix_sound_category(0x1au) == RECOMP_AUDIO_EFFECTS);
     CHECK(recomp_audio_mix_sound_category(0x25u) == RECOMP_AUDIO_EFFECTS);
     CHECK(recomp_audio_mix_sound_category(0u) == RECOMP_AUDIO_EFFECTS);
-
-    CHECK(recomp_audio_mix_format_category(44100u, 16u, 2u) == RECOMP_AUDIO_MUSIC);
-    CHECK(recomp_audio_mix_format_category(44100u, 16u, 1u) == RECOMP_AUDIO_VOICE);
-    CHECK(recomp_audio_mix_format_category(22050u, 16u, 1u) == RECOMP_AUDIO_EFFECTS);
-    CHECK(recomp_audio_mix_format_category(44100u, 8u, 2u) == RECOMP_AUDIO_EFFECTS);
 }
 
 int main(void)

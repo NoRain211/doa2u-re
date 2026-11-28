@@ -2,6 +2,7 @@
 #include "dsound_buffer_adapter.h"
 #include "dsound_buffer_model.h"
 #include "dsound_api_adapter.h"
+#include "audio_mix.h"
 #include "audio_output.h"
 #include "kernel_abi.h"
 #include "stop_report.h"
@@ -26,7 +27,7 @@ static uint32_t output_calls, resets;
 static float listener[6], route_dry[18], route_wet[6];
 static uint32_t speakers = 2u;
 static uint32_t route_channels;
-static struct Output { uint32_t bytes, rate, channels, bits; int32_t volume; uint8_t pcm[160000]; } output;
+static struct Output { uint32_t slot, bytes, rate, channels, bits; int32_t volume; uint8_t pcm[160000]; } output;
 static jmp_buf stop_environment;
 static int stop_armed;
 static char stop_reason[128];
@@ -82,6 +83,7 @@ void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm, uint32_t byte
     CHECK(slot < 256 && bytes <= sizeof output.pcm && pcm && ready);
     if (muted) return;
     ++output_calls;
+    output.slot = slot;
     output.bytes = bytes; output.rate = rate; output.channels = channels;
     output.bits = bits; output.volume = volume;
     memcpy(output.pcm, pcm, bytes);
@@ -570,11 +572,119 @@ static void test_real_clock_output(void)
     recomp_dsound_buffer_set_frame_clock(false);
 }
 
+/* The game's SFX channel table and ADX player objects, as dsound_buffer_adapter.c reads them. */
+enum { SFX_RECORDS = 0x00bacd04, SFX_STRIDE = 0x78, SFX_GAIN = 0x00df3350,
+    VOICE_PLAYERS = 0x008bb740, VOICE_STRIDE = 0x76240, MUSIC_PLAYERS = 0x009a7bc0, MUSIC_STRIDE = 0x76260,
+    CHAIN = 0x00300000 };
+
+static void sfx_record(unsigned index, uint32_t handle, uint32_t gain_table, uint8_t category)
+{
+    uint32_t record = SFX_RECORDS + index * SFX_STRIDE;
+    write32(record, handle);
+    write32(record + 0x60, gain_table);
+    *recomp_memory(record + 0x59, 1) = category;
+}
+
+/* object -> ADXT (+0xC) -> stream (+0xC) -> port (+0x50) -> buffer handle (+8). */
+static void player_chain(uint32_t object, uint32_t handle)
+{
+    uint32_t adxt = CHAIN + (object & 0xfffu) * 0x10u, stream = adxt + 0x100, port = adxt + 0x200;
+    write32(object + 0xc, adxt); write32(adxt + 0xc, stream);
+    write32(stream + 0x50, port); write32(port + 8, handle);
+}
+
+static void clear_owners(void)
+{
+    memset(recomp_memory(SFX_RECORDS, 40u * SFX_STRIDE), 0, 40u * SFX_STRIDE);
+    for (uint32_t i = 0; i < 2; ++i) {
+        write32(VOICE_PLAYERS + i * VOICE_STRIDE + 0xc, 0);
+        write32(MUSIC_PLAYERS + i * MUSIC_STRIDE + 0xc, 0);
+    }
+}
+
+/* The category the mix gave the buffer's slot when its next output went out. */
+static unsigned output_category(void)
+{
+    uint32_t calls = output_calls;
+    now += 20; output.slot = UINT32_MAX;
+    recomp_dsound_buffers_pump();
+    CHECK(output_calls == calls + 1u && output.slot < 256u);
+    return recomp_audio_mix_slot_category(output.slot);
+}
+
+static uint32_t playing_buffer(void)
+{
+    clear_owners();
+    fixture(1, 1, 0);
+    uint32_t handle = create();
+    CHECK(CALL(0x365793, handle, DATA, 80) == 0);
+    CHECK(CALL(0x364802, handle, 0, 0, 1) == 0);
+    return handle;
+}
+
+static void test_mix_categories(void)
+{
+    static const struct { uint8_t game; unsigned mix; } sfx[] = {
+        {0x15, RECOMP_AUDIO_MUSIC}, {0x24, RECOMP_AUDIO_MUSIC}, {0x16, RECOMP_AUDIO_VOICE},
+        {0x18, RECOMP_AUDIO_VOICE}, {0x19, RECOMP_AUDIO_VOICE}, {0x1a, RECOMP_AUDIO_EFFECTS},
+        {0x25, RECOMP_AUDIO_EFFECTS}, {0x00, RECOMP_AUDIO_EFFECTS},
+    };
+    uint32_t handle;
+    /* A buffer nobody owns, and a record with another gain table, are Effects. */
+    handle = playing_buffer();
+    CHECK(output_category() == RECOMP_AUDIO_EFFECTS);
+    sfx_record(3, handle, SFX_GAIN + 4u, 0x15);
+    CHECK(output_category() == RECOMP_AUDIO_EFFECTS);
+    CHECK(CALL(0x363641, handle) == 0);
+
+    /* The SFX record's category picks the multiplier, in any of the 40 records. */
+    for (unsigned i = 0; i < sizeof sfx / sizeof sfx[0]; ++i) {
+        handle = playing_buffer();
+        sfx_record(i % 2u ? 39u : 0u, handle, SFX_GAIN, sfx[i].game);
+        CHECK(output_category() == sfx[i].mix);
+        CHECK(CALL(0x363641, handle) == 0);
+    }
+
+    /* An ADX player's buffer follows its class, both objects of it. */
+    for (uint32_t i = 0; i < 2; ++i) {
+        handle = playing_buffer();
+        player_chain(VOICE_PLAYERS + i * VOICE_STRIDE, handle);
+        CHECK(output_category() == RECOMP_AUDIO_VOICE);
+        CHECK(CALL(0x363641, handle) == 0);
+        handle = playing_buffer();
+        player_chain(MUSIC_PLAYERS + i * MUSIC_STRIDE, handle);
+        CHECK(output_category() == RECOMP_AUDIO_MUSIC);
+        CHECK(CALL(0x363641, handle) == 0);
+    }
+
+    /* The SFX record outranks a player. */
+    handle = playing_buffer();
+    player_chain(MUSIC_PLAYERS, handle);
+    sfx_record(5, handle, SFX_GAIN, 0x16);
+    CHECK(output_category() == RECOMP_AUDIO_VOICE);
+
+    /* Tables the game fills in after Play, and a reused channel, retag the next output. */
+    CHECK(CALL(0x363641, handle) == 0);
+    handle = playing_buffer();
+    CHECK(output_category() == RECOMP_AUDIO_EFFECTS);
+    player_chain(MUSIC_PLAYERS + MUSIC_STRIDE, handle);
+    CHECK(output_category() == RECOMP_AUDIO_MUSIC);
+    sfx_record(1, handle, SFX_GAIN, 0x17);
+    CHECK(output_category() == RECOMP_AUDIO_VOICE);
+    sfx_record(1, handle, SFX_GAIN, 0x15);
+    CHECK(output_category() == RECOMP_AUDIO_MUSIC);
+    sfx_record(1, 0, 0, 0);
+    write32(MUSIC_PLAYERS + MUSIC_STRIDE + 0xc, 0);
+    CHECK(output_category() == RECOMP_AUDIO_EFFECTS);
+    CHECK(CALL(0x363641, handle) == 0);
+    clear_owners();
+}
+
 int main(void)
 {
     test_pcm_and_headroom(); test_ownership_and_lock(); test_clock_and_loop();
     test_adpcm(); test_validation_and_guards(); test_capacity_and_owner(); test_3d();
-    test_hidden_frames(); test_real_clock_output();
+    test_hidden_frames(); test_real_clock_output(); test_mix_categories();
     recomp_dsound_buffers_reset(); CHECK(allocated == freed);
     puts("PASS 5849 buffer RAM layout, PCM/ADPCM output, headroom, clocks, locks, aliases, ownership, 3D voices and guards");
     return 0;

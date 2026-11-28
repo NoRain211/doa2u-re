@@ -541,9 +541,7 @@ extern "C" void recomp_audio_output_submit(
         voice.level_ms = kPrerollMs;
     }
 
-    volume_hundredth_db = recomp_audio_mix_adjust(slot, volume_hundredth_db);
-    if (volume_hundredth_db < -10000) volume_hundredth_db = -10000;
-    if (volume_hundredth_db > 0) volume_hundredth_db = 0;
+    volume_hundredth_db = recomp_audio_mix_adjust(slot, volume_hundredth_db); /* clamps to [-10000, 0] */
     const float gain = volume_hundredth_db == -10000 ? 0.0f :
         std::pow(10.0f, volume_hundredth_db / 2000.0f);
 

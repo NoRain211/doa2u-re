@@ -4,6 +4,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -23,12 +24,14 @@ static const int32_t STEP_DB[RECOMP_AUDIO_VOLUME_STEPS + 1u] = {
     -10000, -2000, -1398, -1046, -796, -602, -444, -310, -194, -92, 0
 };
 
-static int32_t master_db;
-static int32_t logged_offset[RECOMP_AUDIO_CATEGORY_COUNT]; /* offset - 1, so zero (offsets are <= 0) means never logged */
-static int32_t category_db[RECOMP_AUDIO_CATEGORY_COUNT];
-static const uint8_t ROW_CATEGORY[RECOMP_AUDIO_VOLUME_COUNT] = {
-    RECOMP_AUDIO_EFFECTS, RECOMP_AUDIO_MUSIC, RECOMP_AUDIO_VOICE, RECOMP_AUDIO_EFFECTS
+static uint8_t row_step[RECOMP_AUDIO_VOLUME_COUNT] = {
+    RECOMP_AUDIO_VOLUME_STEPS, RECOMP_AUDIO_VOLUME_STEPS, RECOMP_AUDIO_VOLUME_STEPS, RECOMP_AUDIO_VOLUME_STEPS
 };
+static const uint8_t CATEGORY_ROW[RECOMP_AUDIO_CATEGORY_COUNT] = {
+    [RECOMP_AUDIO_EFFECTS] = RECOMP_AUDIO_VOLUME_EFFECTS, [RECOMP_AUDIO_MUSIC] = RECOMP_AUDIO_VOLUME_MUSIC,
+    [RECOMP_AUDIO_VOICE] = RECOMP_AUDIO_VOLUME_VOICE
+};
+static bool gain_logged[RECOMP_AUDIO_OUTPUT_SLOTS]; /* since the last row change */
 static uint8_t slot_category[RECOMP_AUDIO_OUTPUT_SLOTS] = {
     [RECOMP_AUDIO_OUTPUT_MOVIE_SLOT] = RECOMP_AUDIO_VOICE,
     [RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT] = RECOMP_AUDIO_VOICE,
@@ -45,21 +48,15 @@ void recomp_audio_mix_set_row(unsigned row, unsigned step)
 {
     if (row >= RECOMP_AUDIO_VOLUME_COUNT || step > RECOMP_AUDIO_VOLUME_STEPS) return;
     lock();
-    if (row == RECOMP_AUDIO_VOLUME_MASTER) master_db = STEP_DB[step];
-    else category_db[ROW_CATEGORY[row]] = STEP_DB[step];
+    row_step[row] = (uint8_t)step;
+    memset(gain_logged, 0, sizeof gain_logged);
     unlock();
     fprintf(stderr, "recomp audio: volume row=%u step=%u db=%d\n", row, step, STEP_DB[step]);
 }
 
 unsigned recomp_audio_mix_row(unsigned row)
 {
-    if (row >= RECOMP_AUDIO_VOLUME_COUNT) return RECOMP_AUDIO_VOLUME_STEPS;
-    lock();
-    const int32_t db = row == RECOMP_AUDIO_VOLUME_MASTER ? master_db : category_db[ROW_CATEGORY[row]];
-    unlock();
-    for (unsigned step = 0u; step <= RECOMP_AUDIO_VOLUME_STEPS; ++step)
-        if (STEP_DB[step] == db) return step;
-    return RECOMP_AUDIO_VOLUME_STEPS;
+    return row < RECOMP_AUDIO_VOLUME_COUNT ? row_step[row] : RECOMP_AUDIO_VOLUME_STEPS;
 }
 
 void recomp_audio_mix_set_slot(uint32_t slot, unsigned category)
@@ -81,27 +78,21 @@ unsigned recomp_audio_mix_slot_category(uint32_t slot)
 
 int32_t recomp_audio_mix_category_db(unsigned category)
 {
-    if (category >= RECOMP_AUDIO_CATEGORY_COUNT) return 0;
-    lock();
-    const int32_t db = category_db[category];
-    unlock();
-    return db;
+    return category < RECOMP_AUDIO_CATEGORY_COUNT ? STEP_DB[row_step[CATEGORY_ROW[category]]] : 0;
 }
 
 int32_t recomp_audio_mix_adjust(uint32_t slot, int32_t volume_hundredth_db)
 {
     unsigned category = RECOMP_AUDIO_EFFECTS;
-    int32_t offset;
-    bool changed = false;
+    bool first = false;
     lock();
-    offset = master_db;
     if (slot < RECOMP_AUDIO_OUTPUT_SLOTS) category = slot_category[slot];
-    offset += category_db[category];
-    if (logged_offset[category] != offset - 1) { logged_offset[category] = offset - 1; changed = true; }
+    const int32_t offset = STEP_DB[row_step[RECOMP_AUDIO_VOLUME_MASTER]] + recomp_audio_mix_category_db(category);
+    if (slot < RECOMP_AUDIO_OUTPUT_SLOTS && !gain_logged[slot]) gain_logged[slot] = first = true;
     unlock();
-    /* One line per category each time its Master-plus-row offset changes: the evidence a row scaled it. */
-    if (changed) fprintf(stderr, "recomp audio: gain category=%u slot=%u offset_db=%d\n", category, slot, offset);
-    int64_t db = (int64_t)volume_hundredth_db + offset;
+    /* One line per slot after each row change: the evidence a row scaled it. */
+    if (first) fprintf(stderr, "recomp audio: gain category=%u slot=%u offset_db=%d\n", category, slot, offset);
+    const int64_t db = (int64_t)volume_hundredth_db + offset;
     return db < -10000 ? -10000 : db > 0 ? 0 : (int32_t)db;
 }
 
@@ -109,13 +100,5 @@ unsigned recomp_audio_mix_sound_category(unsigned sound_category)
 {
     if (sound_category == 0x15u || sound_category == 0x24u) return RECOMP_AUDIO_MUSIC;
     if (sound_category >= 0x16u && sound_category <= 0x19u) return RECOMP_AUDIO_VOICE;
-    return RECOMP_AUDIO_EFFECTS;
-}
-
-unsigned recomp_audio_mix_format_category(uint32_t rate, uint32_t bits, uint32_t channels)
-{
-    if (rate != 44100u || bits != 16u) return RECOMP_AUDIO_EFFECTS;
-    if (channels == 2u) return RECOMP_AUDIO_MUSIC;
-    if (channels == 1u) return RECOMP_AUDIO_VOICE;
     return RECOMP_AUDIO_EFFECTS;
 }
