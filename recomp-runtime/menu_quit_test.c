@@ -262,7 +262,11 @@ int main(void)
     frame();
     dialog_confirm_this_frame = false;
     expect("dialog confirm does not quit", quits == 0u);
+    /* A stale mode under another entry's confirm does not quit either. */
     confirm_this_frame = true;
+    frame();
+    expect("other entry under quit mode does not quit", quits == 0u);
+    *recomp_memory(MENU + 0x120u, 1u) = 12u;
     const uint32_t esp = recomp_runtime.registers.esp;
     if (setjmp(stopped) == 0) frame();
     recomp_runtime.registers.esp = esp;

@@ -515,7 +515,8 @@ static void play_sound(void)
 {
     const bool chosen = confirming && kernel_arg(1u) == SOUND_CONFIRM;
     if (chosen) confirming = false;
-    if (chosen && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE) {
+    if (chosen && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE &&
+        clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u)) == quit_position) {
         fprintf(stderr, "recomp menu quit: quitting\n");
         recomp_stop(0, "player-quit");
     }
