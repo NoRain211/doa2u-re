@@ -4,10 +4,12 @@
 #include "d3d8_resource_adapter.h"
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
+#include "overlay.h"
 #include "runner_assets.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Battle modes 9 and 10 are Sparring and its Training: the fight HUD (0xba120)
@@ -439,6 +441,325 @@ static void sprite_draw(void)
     }
 }
 
+/* ---- Frame data (PC Settings' Frame Data row) ------------------------- */
+
+/* Sparring's move data, read from the game's own state:
+   - the move id, 0x87ae62 + 0x4a side (u16);
+   - the motion class, 0x87ae67 + 0x94 side (fighter_states_update, 0x115eb0,
+     runs a state per class: 0 idle, 1-2 walk and run, 3/4 the attacks seen
+     here, 8-13 hit reactions and knockdowns, 0x10 a menu motion);
+   - the motion script's event, 0x87ae95 + 0x94 side, for the stage's own
+     events (motion_script_step, 0xdd590, sets it); a move's active window is
+     not stored anywhere the runner can read, so it is not shown;
+   - the hit flag, 0x87ae86 + 0x94 side, set by fighter_hit_frame_process
+     (0x107170) on the frames a hitbox connects;
+   - the damage counter, 0x87ae56 + 0x94 side (life + 2), which rises only
+     when a hit lands, never on a guard.
+   fighter_move_start (0x10cce0) bounds a move's first frame; the hit pass
+   gives the rest. Nothing here writes guest memory. */
+enum {
+    FRAME_MOVE_ID = 0x0087ae62u,
+    FRAME_CLASS = 0x0087ae67u,
+    FRAME_CONNECTED = 0x0087ae86u,
+    FRAME_DAMAGE = 0x0087ae56u,
+    FRAME_FIGHTER_STRIDE = 0x94u,
+    FRAME_WATCH_LIMIT = 240u,
+    FRAME_MOVE_START = 0x0010cce0u,
+    FRAME_HIT_PASS = 0x00107170u,
+};
+
+extern void sub_0010CCE0(void);
+extern void sub_00107170(void);
+
+typedef struct FrameTracker {
+    bool tracking, startup_known;
+    uint16_t move, frames, startup, active, contact;
+} FrameTracker;
+
+typedef struct FrameWatch {
+    bool active, entered;
+    uint8_t attacker, defender, kind; /* 1 a hit, 2 a guard */
+    uint16_t move;
+    uint32_t frame0, attacker_free, defender_free;
+} FrameWatch;
+
+static bool frame_data_on, frame_data_online;
+static FrameTracker frame_track[2];
+static RecompFrameDataMove frame_move[2];
+static FrameWatch frame_watch;
+static uint32_t frame_clock;
+static uint16_t frame_damage[2];
+static bool frame_damage_known;
+static uint8_t frame_started;
+static int frame_trace = -1;
+
+/* The game's motion classes, read off live fights (fighter_states_update,
+   0x115eb0, runs a state per class): 0 idle, 1-2 walk and run, 3 and 4 the
+   attacks measured here, 8-13 hit reactions and knockdowns, 0x10 a menu
+   motion. A move is tracked from its start while its class is an attack. */
+static bool frame_attacking(unsigned state) { return state >= 3u && state <= 7u; }
+static bool frame_free(unsigned state) { return state <= 2u; }
+
+static void frame_publish(unsigned side)
+{
+    const FrameTracker *track = &frame_track[side];
+    RecompFrameDataMove *move = &frame_move[side];
+    move->valid = true;
+    move->move = track->move;
+    move->startup = track->startup;
+    move->active = track->active;
+    /* The recovery after the connecting frame; a move that never connects
+       has no frame advantage to show. */
+    move->recovery = track->contact != 0u && track->frames >= track->contact
+        ? (uint16_t)(track->frames - track->contact) : 0u;
+}
+
+static void frame_finish(unsigned side)
+{
+    FrameTracker *track = &frame_track[side];
+    if (!track->tracking) return;
+    if (track->startup_known) frame_publish(side);
+    track->tracking = false;
+    if (frame_watch.active && frame_watch.attacker == side && frame_watch.move == track->move &&
+        frame_watch.attacker_free == 0u)
+        frame_watch.attacker_free = frame_clock;
+    if (frame_trace == 1)
+        fprintf(stderr, "recomp frame data: side %u move %03x done: %u/%u/%u\n", side, track->move,
+            frame_move[side].startup, frame_move[side].active, frame_move[side].recovery);
+}
+
+static void frame_watch_start(unsigned attacker, unsigned defender, unsigned kind, uint16_t move)
+{
+    FrameWatch *watch = &frame_watch;
+    watch->active = true;
+    watch->entered = false;
+    watch->attacker = (uint8_t)attacker;
+    watch->defender = (uint8_t)defender;
+    watch->kind = (uint8_t)kind;
+    watch->move = move;
+    watch->frame0 = frame_clock;
+    watch->attacker_free = watch->defender_free = 0u;
+    if (frame_trace == 1)
+        fprintf(stderr, "recomp frame data: side %u %s with move %03x at frame %u\n", attacker,
+            kind == 1u ? "hits" : "is guarded by", move, frame_clock);
+}
+
+static void frame_watch_finish(void)
+{
+    FrameWatch *watch = &frame_watch;
+    const int advantage = (int)watch->defender_free - (int)watch->attacker_free;
+    RecompFrameDataMove *move = &frame_move[watch->attacker];
+    if (move->valid && move->move == watch->move) {
+        if (watch->kind == 1u) {
+            move->has_hit = true;
+            move->hit_advantage = advantage;
+        } else {
+            move->has_block = true;
+            move->block_advantage = advantage;
+        }
+    }
+    if (frame_trace == 1)
+        fprintf(stderr, "recomp frame data: side %u move %03x advantage on %s %+d\n", watch->attacker,
+            watch->move, watch->kind == 1u ? "hit" : "block", advantage);
+    watch->active = false;
+}
+
+static void frame_watch_tick(const RecompFrameDataSample *sample)
+{
+    FrameWatch *watch = &frame_watch;
+    if (!watch->active) return;
+    if (frame_clock - watch->frame0 > FRAME_WATCH_LIMIT) {
+        watch->active = false;
+        return;
+    }
+    if (watch->attacker_free == 0u && !frame_track[watch->attacker].tracking &&
+        frame_free(sample->state[watch->attacker]))
+        watch->attacker_free = frame_clock;
+    if (watch->defender_free == 0u) {
+        if (!frame_free(sample->state[watch->defender])) watch->entered = true;
+        else if (watch->entered) watch->defender_free = frame_clock;
+    }
+    if (watch->attacker_free != 0u && watch->defender_free != 0u) frame_watch_finish();
+}
+
+/* The side whose hitbox connected on a guarded hit: the side in an attack
+   class, else the side the game flagged. */
+static unsigned frame_connected_side(const RecompFrameDataSample *sample)
+{
+    const bool first = sample->connected[0] != 0u, second = sample->connected[1] != 0u;
+    if (frame_attacking(sample->state[0]) && !frame_attacking(sample->state[1])) return 0u;
+    if (frame_attacking(sample->state[1]) && !frame_attacking(sample->state[0])) return 1u;
+    if (first != second) return first ? 0u : 1u;
+    return 0xffu;
+}
+
+void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample)
+{
+    if (sample == NULL) return;
+    if (frame_trace < 0) {
+        const char *trace = getenv("RECOMP_FRAME_DATA_TRACE");
+        frame_trace = trace != NULL && *trace != '\0' && strcmp(trace, "0") != 0;
+    }
+    if (!frame_data_on || frame_data_online) {
+        frame_started = 0u;
+        frame_damage_known = false;
+        return;
+    }
+    ++frame_clock;
+    for (unsigned side = 0u; side < 2u; ++side) {
+        FrameTracker *track = &frame_track[side];
+        if (sample->started[side] != 0u) {
+            frame_finish(side);
+            if (frame_attacking(sample->state[side])) {
+                track->tracking = true;
+                track->startup_known = false;
+                track->move = sample->move[side];
+                track->frames = 1u;
+                track->startup = track->active = track->contact = 0u;
+            }
+            continue;
+        }
+        if (!track->tracking) continue;
+        if (sample->move[side] != track->move || !frame_attacking(sample->state[side])) {
+            frame_finish(side);
+            continue;
+        }
+        ++track->frames;
+        if (track->startup_known) frame_publish(side);
+    }
+    frame_started = 0u;
+
+    if (frame_damage_known) {
+        for (unsigned side = 0u; side < 2u; ++side) {
+            if (sample->damage[side] > frame_damage[side]) {
+                /* The side whose damage rose took the hit. */
+                const unsigned attacker = 1u - side;
+                FrameTracker *track = &frame_track[attacker];
+                if (track->tracking && !track->startup_known) {
+                    track->startup = (uint16_t)(track->frames - 1u);
+                    track->startup_known = true;
+                    track->contact = track->frames;
+                    if (frame_move[attacker].move != track->move)
+                        frame_move[attacker] = (RecompFrameDataMove){0};
+                    frame_publish(attacker);
+                }
+                frame_watch_start(attacker, side, 1u,
+                    frame_track[attacker].tracking ? frame_track[attacker].move : sample->move[attacker]);
+            }
+        }
+    }
+    if (sample->connected[0] != 0u || sample->connected[1] != 0u) {
+        unsigned attacker = frame_connected_side(sample);
+        if (attacker < 2u) {
+            const unsigned side = 1u - attacker;
+            const bool hit = sample->damage[side] > frame_damage[side];
+            FrameTracker *track = &frame_track[attacker];
+            if (track->tracking && !track->startup_known) {
+                track->startup = (uint16_t)(track->frames - 1u);
+                track->startup_known = true;
+                track->contact = track->frames;
+                if (frame_move[attacker].move != track->move)
+                    frame_move[attacker] = (RecompFrameDataMove){0};
+                frame_publish(attacker);
+            }
+            if (!hit)
+                frame_watch_start(attacker, side, 2u,
+                    frame_track[attacker].tracking ? frame_track[attacker].move : sample->move[attacker]);
+        }
+    }
+    for (unsigned side = 0u; side < 2u; ++side) frame_damage[side] = sample->damage[side];
+    frame_damage_known = true;
+    frame_watch_tick(sample);
+}
+
+/* The hooks: a move start sets its side's bit for the next hit pass; a hit
+   pass reads the guest state either side of the game's own processing. */
+static void frame_move_start(void)
+{
+    const uint32_t side = *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
+    sub_0010CCE0();
+    if (side < 2u) frame_started |= (uint8_t)(1u << side);
+}
+static void frame_hit_pass(void)
+{
+    RecompFrameDataSample sample;
+    memset(&sample, 0, sizeof sample);
+    for (unsigned side = 0u; side < 2u; ++side) {
+        sample.move[side] = *recomp_memory_u16(FRAME_MOVE_ID + FRAME_FIGHTER_STRIDE * side);
+        sample.state[side] = *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE * side, 1u);
+        sample.damage[side] = *recomp_memory_u16(FRAME_DAMAGE + FRAME_FIGHTER_STRIDE * side);
+        sample.started[side] = (frame_started & 1u << side) != 0u;
+    }
+    sub_00107170();
+    for (unsigned side = 0u; side < 2u; ++side) {
+        sample.connected[side] = *recomp_memory(FRAME_CONNECTED + FRAME_FIGHTER_STRIDE * side, 1u);
+        sample.damage[side] = *recomp_memory_u16(FRAME_DAMAGE + FRAME_FIGHTER_STRIDE * side);
+    }
+    recomp_combo_hud_frame_sample(&sample);
+}
+
+const RecompFrameDataMove *recomp_combo_hud_frame_data(unsigned side)
+{
+    return side < 2u ? &frame_move[side] : NULL;
+}
+
+void recomp_combo_hud_set_frame_data(bool on)
+{
+    if (!on) {
+        memset(frame_track, 0, sizeof frame_track);
+        memset(frame_move, 0, sizeof frame_move);
+        frame_watch = (FrameWatch){0};
+        frame_damage_known = false;
+        frame_started = 0u;
+    }
+    frame_data_on = on;
+}
+
+void recomp_combo_hud_set_frame_data_online(bool online) { frame_data_online = online; }
+
+void recomp_combo_hud_frame_data_overlay(const RecompD3dPresenterTarget *target)
+{
+    if (target == NULL || !frame_data_on || frame_data_online) return;
+    const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
+    if (mode != 9u && mode != 10u) return;
+    if (!frame_move[0].valid && !frame_move[1].valid) return;
+
+    char line[2][96];
+    float width = recomp_overlay_text_width("FRAME DATA", 2.0f);
+    for (unsigned side = 0u; side < 2u; ++side) {
+        const RecompFrameDataMove *move = &frame_move[side];
+        if (!move->valid) {
+            snprintf(line[side], sizeof line[side], "P%u  NO MOVE YET", side + 1u);
+        } else {
+            char startup[8] = "--", active[8] = "--", recovery[8] = "--";
+            snprintf(startup, sizeof startup, "%u", move->startup);
+            if (move->active != 0u) snprintf(active, sizeof active, "%u", move->active);
+            if (move->recovery != 0u) snprintf(recovery, sizeof recovery, "%u", move->recovery);
+            char hit[8] = "--", block[8] = "--";
+            if (move->has_hit) snprintf(hit, sizeof hit, "%+d", move->hit_advantage);
+            if (move->has_block) snprintf(block, sizeof block, "%+d", move->block_advantage);
+            snprintf(line[side], sizeof line[side], "P%u  M%03X  S%s A%s R%s  H%s B%s", side + 1u,
+                move->move, startup, active, recovery, hit, block);
+        }
+        const float line_width = recomp_overlay_text_width(line[side], 2.0f);
+        if (line_width > width) width = line_width;
+    }
+    const float scale = 2.0f, row = 18.0f, top = 392.0f;
+    const float legend = recomp_overlay_text_width("S STARTUP  A ACTIVE  R RECOVERY  H HIT  B BLOCK", 1.5f);
+    if (legend > width) width = legend;
+    const float box_left = 320.0f - width * 0.5f;
+    recomp_overlay_rect(box_left - 6.0f, top - 6.0f, width + 12.0f, row * 3.0f + 16.0f, 0xb0000000u);
+    recomp_overlay_text(box_left, top, scale, 0xffffcf3cu, "FRAME DATA");
+    for (unsigned side = 0u; side < 2u; ++side) {
+        const float y = top + row * (float)(side + 1u);
+        recomp_overlay_text(box_left, y, scale, 0xffffffffu, line[side]);
+    }
+    recomp_overlay_text(box_left, top + row * 3.0f + 2.0f, 1.5f, 0xffa0a0a0u,
+        "S STARTUP  A ACTIVE  R RECOVERY  H HIT  B BLOCK");
+    recomp_overlay_submit(target, recomp_overlay_display_aspect());
+}
+
+
 void recomp_combo_hud_install(void)
 {
     enabled = true;
@@ -449,6 +770,15 @@ void recomp_combo_hud_install(void)
     memset(attack_damage, 0, sizeof attack_damage);
     life_entry = game_palette = own_palette = own_colours = 0u;
     own_rgb = 0xffffffffu;
+    memset(frame_track, 0, sizeof frame_track);
+    memset(frame_move, 0, sizeof frame_move);
+    frame_watch = (FrameWatch){0};
+    frame_clock = 0u;
+    frame_damage[0] = frame_damage[1] = 0u;
+    frame_damage_known = false;
+    frame_started = 0u;
+    const char *trace = getenv("RECOMP_FRAME_DATA_TRACE");
+    frame_trace = trace != NULL && *trace != '\0' && strcmp(trace, "0") != 0;
     damage_label_install();   /* the runner calls this after its asset area is reset */
 }
 
@@ -465,6 +795,8 @@ RecompFunction recomp_combo_hud_lookup_manual(uint32_t guest_address)
     case POPUPS_FIRST: return popups_first;
     case POPUPS_LAST: return popups_last;
     case SPRITE_DRAW: return sprite_draw;
+    case FRAME_MOVE_START: return frame_move_start;
+    case FRAME_HIT_PASS: return frame_hit_pass;
     default: return NULL;
     }
 }

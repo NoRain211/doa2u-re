@@ -85,8 +85,8 @@ keeps running.
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
-  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
-  **KO Replay** change at once, and so do **Resolution**, **MSAA**,
+  **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**, **Hit Voices**
+  and **KO Replay** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
   others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
@@ -95,6 +95,11 @@ keeps running.
   breaks, as Sparring's bar does. **Fight HUD** picks **Both**, **Damage**,
   **Stun Meter** or **Original** (the base game's HUD), online too; neither
   addition changes the fight's state or timing.
+- **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) adds a
+  panel in Sparring with each side's last move: the frames from its start to
+  the hit, the frames from the hit to the move's end, and the frame advantage
+  on hit and on block, followed from the game's own move and hit state rather
+  than a table. It is off online.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.

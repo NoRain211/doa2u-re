@@ -84,6 +84,8 @@ void sub_001159F0(void)
 void sub_000B8AE0(void) {}
 void sub_000B8810(void) {}
 void sub_000B11E0(void) {}
+void sub_0010CCE0(void) {}
+void sub_00107170(void) {}
 void recomp_hit_voice_pump(void) {}
 
 /* The label needs the fight's loaded pages, which a synthetic test has not. */
@@ -130,6 +132,28 @@ bool recomp_d3d_texture_resolve_cpu_address(uint32_t locked_address, uint32_t *c
     (void)cpu_address;
     return false;
 }
+
+/* The frame data panel draws through the presenter's overlay, which a
+   synthetic test has no target for. */
+void recomp_overlay_rect(float x, float y, float width, float height, uint32_t argb)
+{
+    (void)x; (void)y; (void)width; (void)height; (void)argb;
+}
+float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
+{
+    (void)x; (void)y; (void)scale; (void)argb; (void)text;
+    return 0.0f;
+}
+float recomp_overlay_text_width(const char *text, float scale)
+{
+    (void)text; (void)scale;
+    return 0.0f;
+}
+void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display_aspect)
+{
+    (void)target; (void)display_aspect;
+}
+float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
 
 /* ---- What the HUD draws ----------------------------------------------- */
 
@@ -290,6 +314,66 @@ int main(void)
     hit(1u, 12u);
     frame();
     expect("online shows no lone hit", digit_draws() == 0u);
+
+    /* Frame data: a move's startup, active and recovery frames and its
+       advantage come from the move's own frames, not a table. */
+    begin(false);
+    recomp_combo_hud_set_frame_data(true);
+    recomp_combo_hud_set_frame_data_online(false);
+    RecompFrameDataSample s;
+#define SAMPLE() do { recomp_combo_hud_frame_sample(&s); \
+    memset(s.started, 0, sizeof s.started); memset(s.connected, 0, sizeof s.connected); } while (0)
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x2a5u; s.state[0] = 7u;
+    SAMPLE();                                    /* frame 1: the move starts */
+    SAMPLE();                                    /* frame 2 */
+    SAMPLE();                                    /* frame 3 */
+    SAMPLE();                                    /* frame 4 */
+    s.damage[1] = 12u; s.state[1] = 10u;          /* the hit lands: side 1 takes damage */
+    SAMPLE();                                    /* frame 5 */
+    s.state[0] = 0u;                              /* the move ends */
+    SAMPLE();                                    /* frame 6 */
+    s.state[1] = 0u;                              /* the defender recovers after the attacker */
+    SAMPLE();                                    /* frame 7 */
+    const RecompFrameDataMove *m = recomp_combo_hud_frame_data(0u);
+    expect("frame data startup", m != NULL && m->valid && m->move == 0x2a5u && m->startup == 4u);
+    expect("frame data active", m != NULL && m->active == 0u); /* the window is not in the motion flag */
+    expect("frame data recovery", m != NULL && m->recovery == 0u);
+    expect("frame data hit advantage", m != NULL && m->has_hit && m->hit_advantage == 1);
+
+    /* A guarded hit: no damage, and the guard recovers before the attacker. */
+    recomp_combo_hud_set_frame_data(false);
+    recomp_combo_hud_set_frame_data(true);
+    memset(&s, 0, sizeof s);
+    s.started[1] = 1u; s.move[1] = 0x2b0u; s.state[1] = 7u;
+    SAMPLE();                                    /* frame 1 */
+    SAMPLE();                                    /* frame 2 */
+    SAMPLE();                                    /* frame 3 */
+    s.connected[1] = 1u; s.state[0] = 4u;         /* blocked by side 0's guard */
+    SAMPLE();                                    /* frame 4 */
+    s.state[0] = 10u;                             /* reaction */
+    SAMPLE();                                    /* frame 5 */
+    s.state[0] = 0u;                              /* free before the attacker */
+    SAMPLE();                                    /* frame 6 */
+    s.state[1] = 0u;
+    SAMPLE();                                    /* frame 7 */
+    const RecompFrameDataMove *block = recomp_combo_hud_frame_data(1u);
+    expect("frame data block advantage", block != NULL && block->has_block && block->block_advantage < 0);
+    expect("frame data block not a hit", block != NULL && !block->has_hit);
+
+    /* Off, and online, the panel follows nothing. */
+    recomp_combo_hud_set_frame_data(false);
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x321u; s.state[0] = 7u;
+    SAMPLE();
+    expect("frame data off", recomp_combo_hud_frame_data(0u)->valid == false);
+    recomp_combo_hud_set_frame_data(true);
+    recomp_combo_hud_set_frame_data_online(true);
+    s.started[0] = 1u;
+    SAMPLE();
+    expect("frame data online", recomp_combo_hud_frame_data(0u)->valid == false);
+    recomp_combo_hud_set_frame_data_online(false);
+#undef SAMPLE
 
     if (failures == 0) puts("combo hud tests passed");
     return failures != 0;
