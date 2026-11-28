@@ -873,7 +873,7 @@ lockstepped per-player pad block, so both sides need this build, which
 netplay's build check already requires.
 
 Character Select starts each pad on that pad's last confirmed character and
-costume (issue #7, `select_memory.cpp`). `select_init_new_match` (`0x1203f0`)
+costume (`select_memory.cpp`). `select_init_new_match` (`0x1203f0`)
 calls `select_player_reset` (`0x11ee20`) with `0xff` for each pad's default;
 the replacement keeps the game's own preference for an unknown pad but moves
 the grid cursor and character to the remembered pick, and
