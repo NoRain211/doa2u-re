@@ -970,8 +970,7 @@ display mode apply at once, as do CPU Costumes and the Free Camera offline
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and
 `0x1343d0` read it), with mode `0x13`, which no entry uses and the mode
-switch ignores. Its confirm opens the runner's quit prompt; keeping on plays
-the cancel sound and runs the menu's own transition cancel (`0x135ae0`).
+switch ignores. Its confirm quits to the desktop at once, without asking.
 PC SETTINGS and the JUKEBOX are positions before it with Options' mode. A
 confirm counts only after the carousel's own leave (`0x127840` with state 2
 on the carousel at `0xdf5d28`): the first boot's region and profile screens

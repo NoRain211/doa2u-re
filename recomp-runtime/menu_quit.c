@@ -2,8 +2,8 @@
 #include "menu_quit.h"
 #include "kernel_abi.h"
 #include "quit_icon.h"
-#include "quit_prompt.h"
 #include "runner_assets.h"
+#include "stop_report.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -22,8 +22,7 @@
    Quit Game is one more position after the listed ones: the count grows by
    one, and the two readers answer for that position without touching the
    list, which may already be full. Its mode, 0x13, is one no entry uses and
-   the switch ignores, so the confirm sound opens the runner's quit prompt
-   (quit_prompt.c) instead, which takes the pads while it asks.
+   the switch ignores, so the confirm sound quits to the desktop at once.
 
    The Jukebox (jukebox.c), when the runner turns it on, is one more position
    before Quit Game with Options' mode (0xa): its confirm enters Options as
@@ -38,7 +37,6 @@ extern void sub_001343D0(void);
 extern void sub_001345C0(void);
 extern void sub_0013B850(void);
 extern void sub_000FED70(void);
-extern void sub_00135AE0(void);
 extern void sub_00127840(void);
 
 enum {
@@ -60,7 +58,7 @@ enum {
     QUIT_MODE = 0x13,
     OPTIONS_MODE = 0x0a,
     MENU_CONTEXT = 0x00df5698u,     /* +0x120: the carousel position */
-    SOUND_CONFIRM = 0x24, SOUND_CANCEL = 0x29,
+    SOUND_CONFIRM = 0x24,
     LABEL_LOG_W = 7, LABEL_LOG_H = 5, PICTURE_LOG = 7, /* 128x32 and 128x128 */
     LABEL_W = 1 << LABEL_LOG_W, LABEL_H = 1 << LABEL_LOG_H, WORD_H = 24,
 };
@@ -136,7 +134,6 @@ static uint32_t entry;           /* the 28-byte menu entry, in the runner's asse
 static int quit_position = -1;   /* the carousel position, once listed */
 static bool in_update, label_made;
 static bool confirming;          /* the carousel's own confirm is under way */
-static bool asking;              /* the quit prompt is open for Quit Game */
 
 static void (*jukebox_request)(void); /* NULL: no Jukebox entry */
 static uint32_t jukebox_entry;
@@ -346,7 +343,7 @@ static bool make_pc_label(void)
 void recomp_menu_quit_install(void)
 {
     quit_position = -1;
-    in_update = label_made = asking = false;
+    in_update = label_made = false;
     entry = recomp_runner_alloc(28u, 4u);
     const uint32_t ids[4] = {QUIT_MODE, recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_QUIT_LABEL),
         recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_QUIT_PICTURE),
@@ -513,15 +510,14 @@ static void carousel_leave(void)
     sub_00127840();
 }
 
-/* The confirm on Quit Game asks through the runner's quit prompt. */
+/* The confirm on Quit Game quits to the desktop. */
 static void play_sound(void)
 {
     const bool chosen = confirming && kernel_arg(1u) == SOUND_CONFIRM;
     if (chosen) confirming = false;
-    if (chosen && !asking && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE) {
-        asking = true;
-        recomp_quit_prompt_request();
-        fprintf(stderr, "recomp menu quit: asking\n");
+    if (chosen && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE) {
+        fprintf(stderr, "recomp menu quit: quitting\n");
+        recomp_stop(0, "player-quit");
     }
     if (chosen && jukebox_request != NULL && jukebox_position >= 0 &&
         clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u)) == jukebox_position) {
@@ -536,21 +532,12 @@ static void play_sound(void)
     sub_000FED70();
 }
 
-/* The confirm started the carousel's leave (0x127840 with 2), as before any
-   new scene. Kept playing, the game's own transition cancel brings it back on
-   the same entry, with its help line; quitting, the runner stops. */
 static void menu_update(void)
 {
     in_update = true;
     confirming = false;
     sub_0013B850();
     in_update = confirming = false;
-    if (!asking || recomp_quit_prompt_open()) return;
-    const uint32_t eax = recomp_runtime.registers.eax, sound = SOUND_CANCEL;
-    asking = false;
-    kernel_call_lifted(sub_000FED70, &sound, 1u);
-    kernel_call_lifted(sub_00135AE0, NULL, 0u);
-    recomp_runtime.registers.eax = eax;
 }
 
 RecompFunction recomp_menu_quit_lookup_manual(uint32_t guest_address)
