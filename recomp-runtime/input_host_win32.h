@@ -32,7 +32,9 @@ void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed_buttons);
 
 /* The pad buttons the keyboard and host pads press, in the Rebind screen's
    order. private/keyboard.json and private/controller.json replace the
-   defaults (rebind.h loads them). The stick clicks stay fixed. */
+   defaults (rebind.h loads them). The stick clicks stay fixed. Pad bindings
+   come as one shared set and, for each controller model that has one, its own;
+   a pad uses its model's set, or the shared one. */
 typedef enum RecompInputBinding {
     RECOMP_INPUT_BIND_UP, RECOMP_INPUT_BIND_DOWN, RECOMP_INPUT_BIND_LEFT, RECOMP_INPUT_BIND_RIGHT,
     RECOMP_INPUT_BIND_START, RECOMP_INPUT_BIND_BACK, RECOMP_INPUT_BIND_A, RECOMP_INPUT_BIND_B,
@@ -60,6 +62,32 @@ void recomp_input_host_load_bindings(bool pad, const int sources[RECOMP_INPUT_BI
 /* The first bindable key, or host pad button on any pad, pressed since the
    last call; -1 for none. Call where pads are sampled. */
 int recomp_input_host_take_press(bool pad);
+
+/* A controller model's identity: SDL's vendor and product ids as "vvvv:pppp"
+   (lower-case hex), or "guid:" and SDL's GUID for a pad that reports neither.
+   Not the GUID alone: that also carries the driver and bus, so the same pad
+   would lose its bindings when Windows hands it to another driver. Two pads of
+   one model share an identity, and so a set. */
+enum { RECOMP_INPUT_PAD_ID_MAX = 40 };
+/* The identity of the pad on a port as of the last sample; false for no pad. */
+bool recomp_input_host_pad_id(uint32_t port, char id[RECOMP_INPUT_PAD_ID_MAX]);
+/* What presses a binding on a controller model: its own set's source, else the
+   shared one's. */
+int recomp_input_host_pad_bound(unsigned binding, const char *pad_id);
+/* As recomp_input_host_bind for one controller model's set, made from the
+   shared set the first time. False when the id is empty or too long, or there
+   are too many sets. */
+bool recomp_input_host_pad_bind(unsigned binding, const char *pad_id, int source);
+/* Drops a model's own set; its pads use the shared one again. */
+void recomp_input_host_pad_reset(const char *pad_id);
+/* As recomp_input_host_load_bindings for one model's set, which starts as a
+   copy of the shared one. False as recomp_input_host_pad_bind. */
+bool recomp_input_host_pad_load(const char *pad_id, const int sources[RECOMP_INPUT_BIND_COUNT],
+    const bool given[RECOMP_INPUT_BIND_COUNT]);
+/* The models that have their own set, for saving; index from 0. */
+bool recomp_input_host_pad_set_id(unsigned index, char id[RECOMP_INPUT_PAD_ID_MAX]);
+/* The first host pad button pressed on one port since the last call; -1 for none. */
+int recomp_input_host_take_press_on(uint32_t port);
 
 /* Keys the runtime reads for itself. */
 typedef enum RecompInputHostKey {

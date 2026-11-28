@@ -280,7 +280,7 @@ static void installPcSettings(bool online)
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_listen, recomp_rebind_listening,
-        recomp_rebind_reset, recomp_rebind_save};
+        recomp_rebind_reset, recomp_rebind_save, recomp_input_host_pad_name};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();

@@ -1011,7 +1011,18 @@ Q/W are White/Black and E/R are the triggers. Keyboard input requires window
 focus. Options, Controller, Rebind opens the game's Button Config screen on
 the keys and host pad buttons (`button_config.c`, `rebind.cpp`), which
 `rebind.cpp` loads from and saves to the files `RECOMP_KEYBOARD_SETTINGS` and
-`RECOMP_CONTROLLER_SETTINGS` name (`settings_file.cpp`). `--input-start-pulse-at <poll>` sends a one-sample Start edge through
+`RECOMP_CONTROLLER_SETTINGS` name (`settings_file.cpp`). Pad bindings are one
+shared set and a set for each controller model, found by the identity the pad
+had when SDL opened it: its vendor and product ids (`045e:028e`), or its GUID
+when it reports neither. The GUID alone would also carry the driver and bus, so
+a pad that Windows moves from XInput to HID would lose its set. A pad
+looks its set up as each sample is read (`read_pad`), before the sample reaches
+the netplay session or the game, so rollback and SyncTest see the same pad
+state as before; the sets live in host memory only. The Rebind device list is
+the game's five-row list (a pad type other than 4): the keyboard and the
+controller on each port, whose names the draw buffer holds only while the
+list draws. The controller file keeps the shared set at the top and the
+models' under `"controllers"`; an older runner skips that key with a log line. `--input-start-pulse-at <poll>` sends a one-sample Start edge through
 ordinary controller sampling; it can be repeated up to four times. The bounded
 probe accepts the same option. Input scripts do not alter game-owned state.
 The runner and bounded probe also accept `--input-analog-pulse-at <poll>

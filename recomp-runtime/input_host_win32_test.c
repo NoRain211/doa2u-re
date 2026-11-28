@@ -36,6 +36,8 @@ static SDL_Joystick *attach(uintptr_t index, SDL_JoystickID *id)
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     desc.userdata = (void *)index;
     desc.name = index == 0u ? "First Pad" : "Second Pad";
+    desc.vendor_id = index == 0u ? 0x045e : 0x054c; /* an Xbox pad, then a DualSense */
+    desc.product_id = index == 0u ? 0x028e : 0x0ce6;
     desc.Rumble = record_rumble;
     *id = SDL_AttachVirtualJoystick(&desc);
     return *id != 0 ? SDL_OpenJoystick(*id) : NULL;
@@ -114,10 +116,83 @@ static int keymap(void)
     return 0;
 }
 
+static char *read_whole(const char *path)
+{
+    static char text[4096];
+    FILE *file = fopen(path, "rb");
+    size_t n = file != NULL ? fread(text, 1u, sizeof text - 1u, file) : 0u;
+    if (file != NULL) fclose(file);
+    text[n] = '\0';
+    return text;
+}
+
+/* Per-controller sets in private/controller.json: loading, falling back to the
+   shared set, and saving what loads. */
+static int pad_sets(void)
+{
+    char id[RECOMP_INPUT_PAD_ID_MAX];
+    const char *keyboard = "input-host-test-keyboard.json", *controller = "input-host-test-controller.json";
+    const int a = pad_source("A"), x = pad_source("X"), rt = pad_source("RT");
+    /* An old file, with nothing for models, is the shared set alone. */
+    load_settings_file("RECOMP_KEYBOARD_SETTINGS", keyboard, "{}");
+    load_settings_file("RECOMP_CONTROLLER_SETTINGS", controller, "{\"b\": \"RT\"}");
+    recomp_rebind_load();
+    CHECK(!recomp_input_host_pad_set_id(0u, id) && id[0] == '\0');
+    CHECK(recomp_input_host_bound(RECOMP_INPUT_BIND_B, true) == rt);
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_B, "054c:0ce6") == rt && recomp_input_host_pad_bound(RECOMP_INPUT_BIND_B, NULL) == rt);
+
+    /* A model's set starts from the shared one; a button it gives takes its source from the button that had it. */
+    load_settings_file("RECOMP_CONTROLLER_SETTINGS", controller,
+        "{\"b\": \"RT\", \"controllers\": {\"054c:0ce6\": {\"a\": \"X\", \"start\": \"Nope\"}, \"1234:5678\": \"x\", \"\": {\"a\": \"Y\"}}}");
+    recomp_rebind_load();
+    CHECK(recomp_input_host_pad_set_id(0u, id) && strcmp(id, "054c:0ce6") == 0 && !recomp_input_host_pad_set_id(1u, id));
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "054c:0ce6") == x);
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_X, "054c:0ce6") == -1);
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_B, "054c:0ce6") == rt);
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_START, "054c:0ce6") == pad_source("Start"));
+    /* Other models and the shared set keep theirs. */
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "045e:028e") == a && recomp_input_host_bound(RECOMP_INPUT_BIND_A, true) == a);
+
+    /* Binding on a model edits its own set, and swaps as the shared one does. */
+    CHECK(recomp_input_host_pad_bind(RECOMP_INPUT_BIND_Y, "045e:028e", pad_source("LB")));
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_Y, "045e:028e") == pad_source("LB") &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_WHITE, "045e:028e") == pad_source("Y") &&
+          recomp_input_host_bound(RECOMP_INPUT_BIND_Y, true) == pad_source("Y"));
+    CHECK(!recomp_input_host_pad_bind(RECOMP_INPUT_BIND_Y, "", pad_source("LB")));
+
+    /* Saving writes the shared set, then each model; loading that back after a reset gives the same sets. */
+    recomp_rebind_reset(0u);
+    RecompInputGamepad pad;
+    recomp_rebind_filter(0u, &pad);
+    recomp_rebind_save();
+    const char *saved = read_whole(controller);
+    CHECK(strstr(saved, "\"controllers\": {") != NULL && strstr(saved, "\"045e:028e\": {") != NULL &&
+          strstr(saved, "\"054c:0ce6\": {") != NULL);
+    recomp_input_host_pad_reset("054c:0ce6");
+    recomp_input_host_pad_reset("045e:028e");
+    CHECK(!recomp_input_host_pad_set_id(0u, id));
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "054c:0ce6") == a);
+    recomp_rebind_load();
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "054c:0ce6") == x &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_X, "054c:0ce6") == -1 &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_Y, "045e:028e") == pad_source("LB") &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_WHITE, "045e:028e") == pad_source("Y"));
+    /* A model with no set saves none: the file is the old shape again. */
+    recomp_input_host_pad_reset("054c:0ce6");
+    recomp_input_host_pad_reset("045e:028e");
+    recomp_rebind_reset(0u);
+    recomp_rebind_filter(0u, &pad);
+    recomp_rebind_save();
+    CHECK(strstr(read_whole(controller), "controllers") == NULL);
+    remove(keyboard);
+    remove(controller);
+    puts("input host pad sets: ok");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    (void)argv;
-    if (argc > 1) return keymap();
+    if (argc > 1) return strcmp(argv[1], "sets") == 0 ? pad_sets() : keymap();
     uint8_t keys[RECOMP_INPUT_KEY_COUNT];
     recomp_input_keyboard_reset();
     recomp_input_keyboard_event('Z', true);
@@ -161,6 +236,8 @@ int main(int argc, char **argv)
     CHECK(recomp_input_host_pad_connected(0u) && !recomp_input_host_pad_connected(1u));
     CHECK(strcmp(recomp_input_host_pad_name(0u), "First Pad") == 0 && recomp_input_host_pad_name(1u) == NULL);
     CHECK(recomp_input_host_pad_name(RECOMP_INPUT_PORT_COUNT) == NULL);
+    char id[RECOMP_INPUT_PAD_ID_MAX];
+    CHECK(recomp_input_host_pad_id(0u, id) && strcmp(id, "045e:028e") == 0 && !recomp_input_host_pad_id(1u, id));
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, true);
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_NORTH, true);
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true);
@@ -247,6 +324,38 @@ int main(int argc, char **argv)
     CHECK(rumbled[1] == 0x12345678u && rumbled[0] == 0u);
     recomp_input_host_stop_vibration();
     CHECK(rumbled[1] == 0u);
+
+    /* Each pad uses its model's set, or the shared one. West is X on both pads;
+       the second pad's model (a DualSense) gives it to A, and the first's model
+       has no set. The press is the same, so only the set differs. */
+    CHECK(recomp_input_host_pad_id(1u, id) && strcmp(id, "054c:0ce6") == 0);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_WEST, true);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu);
+    CHECK(recomp_input_host_pad_bind(RECOMP_INPUT_BIND_A, "054c:0ce6", pad_source("X")));
+    CHECK(recomp_input_host_sample(0u, &pad)); /* the first pad still has South down: A */
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u);
+    CHECK(recomp_input_host_bound(RECOMP_INPUT_BIND_A, true) == pad_source("A")); /* the shared set is untouched */
+    /* Unplugged and plugged in again, the pad finds its set at once. */
+    SDL_CloseJoystick(second);
+    CHECK(SDL_DetachVirtualJoystick(second_id));
+    CHECK(!recomp_input_host_sample(1u, &pad) && !recomp_input_host_pad_id(1u, id));
+    second = attach(1u, &second_id);
+    CHECK(second != NULL);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, true);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    /* Default drops the set: the shared one answers. */
+    recomp_input_host_pad_reset("054c:0ce6");
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_WEST, false);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, false);
+    /* The replugged pad starts with nothing pressed; give it what the rest of the test left on the second. */
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_BACK, true);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_RIGHT_STICK, true);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, true);
 
     /* Removing port 0's pad leaves port 1 in place. Port 0 still answers, neutral,
        so the keyboard keeps working and a netplay session keeps sending a pad. */

@@ -16,14 +16,17 @@ extern "C" {
    and calls these from the Options menu hooks both pages share. */
 
 /* What the screen changes (rebind.h): what presses a binding (NULL for
-   nothing), listening for a new key (pad false) or pad button, giving them
-   all their defaults, and the screen closing, when the host saves. */
+   nothing), listening for a new key or pad button, giving a device's bindings
+   their defaults, and the screen closing, when the host saves. A device is 0
+   for the keyboard or 1 to 4 for the controller on that port, whose name
+   pad_name gives (NULL for no pad). */
 typedef struct RecompButtonConfigHost {
-    const char *(*bound)(unsigned binding, bool pad);
-    void (*listen)(unsigned binding, bool pad);
+    const char *(*bound)(unsigned binding, unsigned device);
+    void (*listen)(unsigned binding, unsigned device);
     bool (*listening)(void);
-    void (*reset)(bool pad);
+    void (*reset)(unsigned device);
     void (*closed)(void);
+    const char *(*pad_name)(unsigned port);
 } RecompButtonConfigHost;
 
 /* Without it the Rebind row does nothing. */

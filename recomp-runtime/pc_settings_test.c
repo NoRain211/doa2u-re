@@ -192,7 +192,7 @@ void recomp_d3d8_invalidate_textures(uint32_t base, uint32_t size) { (void)base;
 
 /* Button Config, as far as its rebinding hooks see it. */
 static unsigned config_updates, config_leaves, config_sprites, config_lines, list_sprites, pad_type_seen;
-typedef struct { uint32_t text, x, y; } Text;
+typedef struct { uint32_t text, x, y; char s[40]; } Text;
 static Text texts[16];
 static unsigned text_count;
 void sub_0011D480(void) { ++config_updates; ret(1u); }
@@ -200,18 +200,28 @@ void sub_0011B260(void) { ++config_leaves; ret(1u); }
 void sub_0011AB90(void) { ret(0u); }
 void sub_000FAB80(void) { ret(1u); }
 void sub_00097C10(void) { ++list_sprites; ret(0u); }
-void sub_000978E0(void) { if (text_count < 16u) texts[text_count++] = (Text){arg(1u), arg(2u), arg(3u)}; ret(0u); }
+void sub_000978E0(void)
+{
+    if (text_count < 16u) {
+        texts[text_count] = (Text){arg(1u), arg(2u), arg(3u), ""};
+        snapshot(texts[text_count++].s, arg(1u));
+    }
+    ret(0u);
+}
 void sub_00097790(void) { ++config_sprites; ret(0u); }
 void sub_000B1700(void) { ++config_lines; ret(0u); }
-/* The left list: its rows follow the pad type; Type A's label, then Free Settings'. */
+/* The left list: the plates page has the one chosen label; the device page
+   has five rows when the pad type is not 4, Type A to D then Free Settings. */
 void sub_000955E0(void)
 {
     const uint32_t port = 0u;
     pad_type_seen = hook(0x000fab80u, &port, 1u);
-    const uint32_t type_a[9] = {0x19a0000u, 0x82u, 0x6du, 1u, 0u, 0x3f800000u, 0x3f800000u, 0u, 0u};
-    const uint32_t free_settings[9] = {0x19a0004u, 0x45u, 0x88u, 1u, 0u, 0x3f800000u, 0x3f800000u, 0u, 0u};
-    hook(0x00097c10u, type_a, 9u);
-    hook(0x00097c10u, free_settings, 9u);
+    const uint32_t rows = rd16(PAGE) == 0x11u ? 1u : pad_type_seen == 4u ? 2u : 5u;
+    for (uint32_t row = 0u; row < rows; ++row) {
+        const uint32_t label[9] = {rd16(PAGE) == 0x11u ? 0x19a0004u : 0x19a0000u + row, 0x82u, 0x6du + 30u * row, 1u, 0u,
+            0x3f800000u, 0x3f800000u, 0u, 0u};
+        hook(0x00097c10u, label, 9u);
+    }
     ret(0u);
 }
 /* The scene's draw: the list, then plates 0 and 6 (text, icon) and a line. */
@@ -254,15 +264,16 @@ static void host_changed(unsigned setting, unsigned choice, void *context) { (vo
 static void host_closed(void *context) { (void)context; ++closed; }
 static const char *pad_names[4];
 static const char *host_pad_name(unsigned port, void *context) { (void)context; return pad_names[port]; }
-static unsigned listened = 99u, listened_pad = 99u, reset_pad = 99u;
+static unsigned listened = 99u, listened_device = 99u, reset_device = 99u;
 static bool listening_now;
-static const char *host_bound(unsigned binding, bool pad)
+static const char *host_bound(unsigned binding, unsigned device)
 {
-    return binding == RECOMP_INPUT_BIND_A ? (pad ? "LB" : "Space") : "W";
+    return binding == RECOMP_INPUT_BIND_A ? (device > 0u ? "LB" : "Space") : "W";
 }
-static void host_listen(unsigned binding, bool pad) { ++rebinds; listened = binding; listened_pad = pad; }
+static void host_listen(unsigned binding, unsigned device) { ++rebinds; listened = binding; listened_device = device; }
 static bool host_listening(void) { return listening_now; }
-static void host_reset(bool pad) { reset_pad = pad; }
+static void host_reset(unsigned device) { reset_device = device; }
+static const char *host_button_pad_name(unsigned port) { return pad_names[port]; }
 static unsigned rebind_saves;
 static void host_rebind_closed(void) { ++rebind_saves; }
 
@@ -297,7 +308,7 @@ int main(void)
     make_layout();
     const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 4, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     const RecompPcSettingsHost host = {host_changed, host_closed, NULL, host_pad_name};
-    const RecompButtonConfigHost rebind = {host_bound, host_listen, host_listening, host_reset, host_rebind_closed};
+    const RecompButtonConfigHost rebind = {host_bound, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name};
     recomp_runner_assets_reset();
     recomp_pc_settings_install(&host, choices);
     recomp_button_config_install(&rebind);
@@ -560,34 +571,44 @@ int main(void)
     expect("device pick", config_updates == 0u && rd16(CURSORS + 6u) == 1u);
     nav_delta = 0; text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("device list", pad_type_seen == 4u && list_sprites == 0u && text_count == 4u &&
-        ascii(texts[0].text) == 'K' && ascii(texts[1].text) == 'C' && texts[1].y > texts[0].y);
-    expect("plate names", ascii(texts[2].text) == 'L' && rd16(texts[2].text + 2u) == 'B' && ascii(texts[3].text) == 'W' &&
+    /* The keyboard, then each port's controller by name; a pad whose name has no letter is Controller, no pad is -. */
+    expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count == 7u &&
+        strcmp(texts[0].s, "Keyboard") == 0 && strcmp(texts[1].s, "PS5 Controller") == 0 && strcmp(texts[2].s, "-") == 0 &&
+        strcmp(texts[3].s, "Controller") == 0 && strcmp(texts[4].s, "DualSense Wireless...") == 0 &&
+        texts[1].y > texts[0].y && texts[4].y > texts[3].y);
+    expect("device names are host-only", rd16(texts[1].text) == 0u && rd16(texts[4].text) == 0u);
+    expect("plate names", strcmp(texts[5].s, "LB") == 0 && strcmp(texts[6].s, "W") == 0 &&
         config_sprites == 2u && config_lines == 1u);
+    /* A port with no pad cannot be chosen. */
+    wr16(CURSORS + 6u, 2u); confirm_pressed = 1u;
+    hook(0x0011d480u, &config, 1u);
+    expect("no pad no plates", rd16(DEPTH) == 3u && rd16(PAGE) == 0x10u);
+    wr16(CURSORS + 6u, 1u);
     /* A opens the plates; A on a plate listens on the chosen device. */
     confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
     expect("plates", rd16(DEPTH) == 4u && rd16(PAGE) == 0x11u && rd16(CURSORS + 8u) == 0u);
     hook(0x0011d480u, &config, 1u);
-    expect("listen", rebinds == 1u && listened == RECOMP_INPUT_BIND_A && listened_pad == 1u);
+    expect("listen", rebinds == 1u && listened == RECOMP_INPUT_BIND_A && listened_device == 1u);
     listening_now = true; confirm_pressed = 0u; nav_delta = 1; text_count = 0u;
     hook(0x0011d480u, &config, 1u);
     hook(0x00096720u, &config, 1u);
-    expect("listening", rd16(CURSORS + 8u) == 0u && ascii(texts[2].text) == 'P'); /* "Press a button" */
+    expect("listening", rd16(CURSORS + 8u) == 0u && strcmp(texts[0].s, "PS5 Controller") == 0 &&
+        texts[1].s[0] == 'P'); /* the chosen device, then "Press a button" */
     listening_now = false; nav_delta = 0;
     /* Right turns to the d-pad set: labels for icons, no lines, plates 6 and 7 hidden and skipped. */
     step_delta = 1;
     hook(0x0011d480u, &config, 1u);
     step_delta = 0; text_count = 0u; config_sprites = config_lines = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("second set", config_sprites == 0u && config_lines == 0u && text_count == 4u &&
-        ascii(texts[2].text) == 'W' && ascii(texts[3].text) == 'U' && texts[3].x == 500u);
+    expect("second set", config_sprites == 0u && config_lines == 0u && text_count == 3u &&
+        strcmp(texts[1].s, "W") == 0 && strcmp(texts[2].s, "Up") == 0 && texts[2].x == 500u);
     wr16(CURSORS + 8u, 5u); nav_delta = 1;
     hook(0x0011d480u, &config, 1u);
     expect("skip missing plates", rd16(CURSORS + 8u) == 8u);
     nav_delta = 0; confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
-    expect("default", reset_pad == 1u && rebinds == 1u);
+    expect("default", reset_device == 1u && rebinds == 1u);
     /* B steps back to the devices, then out of the scene; leaving saves once. */
     confirm_pressed = 0u; back_pressed = 1u;
     const unsigned leaves = scene_leaves;

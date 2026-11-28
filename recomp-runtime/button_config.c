@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "button_config.h"
+#include "controller_names.h"
 #include "input_host_win32.h"
 #include "kernel_abi.h"
 #include "runner_assets.h"
@@ -21,7 +22,12 @@
    X, Y, White, Black, L and R; Left/Right turns them to Up, Down, Left,
    Right, Start and Back, labelled in place of the button icons, with no
    lines to the pad. Its draw (0x96720) keeps the game's art; its texts and
-   sprites are swapped as they are drawn. */
+   sprites are swapped as they are drawn.
+
+   The device list is the game's five-row one (Type A to D and Free Settings,
+   which a pad type other than 4 asks for): the keyboard, then the controller
+   on each port by name, which the host's draw buffer clears after. A
+   controller's rows rebind its model's own set. */
 enum {
     CONTROLLER_PAGE = 4,
     REBIND_ROW = 3,
@@ -40,6 +46,7 @@ enum {
     PLATE_X = 0x252, PLATE_Y = 0x58, PLATE_STEP = 0x22, PLATE_TOP = 0x4d, ICON_X = 500,
     LIST_X = 0xa1, LIST_Y = 0x6b, LIST_STEP = 0x1e,
     NAME_CHARS = 16,
+    PORTS = RECOMP_INPUT_PORT_COUNT, DEVICES = PORTS + 1, DEVICE_TEXT = 32, /* UTF-16 units of a controller's row */
     SPRITE_PLATE = 0x019a0006u, SPRITE_ICONS = 0x019a0009u, SPRITE_ICONS_END = 0x019a0019u,
     SPRITE_ARROW_LEFT = 0x019a0020u, SPRITE_ARROW_RIGHT = 0x019a0021u,
     SPRITE_TYPE_A = 0x019a0000u, SPRITE_FREE = 0x019a0004u, SPRITE_LIST_ARROW = 0x019a0005u,
@@ -136,6 +143,7 @@ static bool drawing_list;          /* ... and its left list's */
 static bool drawing_labels;        /* the Controller page's labels are being drawn */
 static uint32_t plate_set;         /* guest u16: 0 the eight buttons, 1 the d-pad, Start and Back */
 static uint32_t plate_names;       /* guest UTF-16, NAME_CHARS per plate */
+static uint32_t device_names;      /* guest UTF-16, DEVICE_TEXT per controller row, clear but while the list draws */
 
 /* ---- Guest helpers --------------------------------------------------- */
 
@@ -164,6 +172,7 @@ void recomp_button_config_install(const RecompButtonConfigHost *with)
     controller_layout = recomp_runner_alloc(28u * CONTROLLER_RECORDS + 4u, 4u);
     plate_set = recomp_runner_alloc(2u, 4u);
     plate_names = recomp_runner_alloc(2u * NAME_CHARS * PLATES, 4u);
+    device_names = recomp_runner_alloc(2u * DEVICE_TEXT * PORTS, 4u);
 
     /* Page 4's rows, Default's again 26 lower as row 4, then its two values. */
     for (unsigned record = 0u; record < CONTROLLER_RECORDS; ++record) {
@@ -269,7 +278,29 @@ static const uint8_t PLATE_BINDINGS[2][PLATES] = {
      RECOMP_INPUT_BIND_START, RECOMP_INPUT_BIND_BACK, RECOMP_INPUT_BIND_COUNT, RECOMP_INPUT_BIND_COUNT},
 };
 
-static bool pad_device(void) { return u16(CURSORS + 2u * DEVICE_DEPTH) == 1u; }
+/* The device the list's cursor chose: 0 the keyboard, else a port + 1. */
+static unsigned device(void) { return u16(CURSORS + 2u * DEVICE_DEPTH); }
+/* A device that can be rebound: the keyboard, or a port with a pad. */
+static bool device_present(unsigned which)
+{
+    return which == 0u || (which < DEVICES && host.pad_name != NULL && host.pad_name(which - 1u) != NULL);
+}
+
+/* A device's label in the list, as guest text: the keyboard, a controller's name
+   as the game's font can draw it, or - for a port with no pad. */
+static uint32_t device_label(unsigned which)
+{
+    if (which == 0u) return text_for(MSG_DEVICES);
+    char name[RECOMP_CONTROLLER_NAME_MAX + 1];
+    const char *pad = host.pad_name != NULL ? host.pad_name(which - 1u) : NULL;
+    if (pad != NULL && !recomp_controller_name(pad, name)) return text_for(MSG_DEVICES + 1u);
+    const uint32_t text = device_names + 2u * DEVICE_TEXT * (which - 1u);
+    const char *shown = pad != NULL ? name : "-";
+    unsigned i = 0u;
+    for (; shown[i] != '\0'; ++i) set_u16(text + 2u * i, (uint8_t)shown[i]);
+    set_u16(text + 2u * i, 0u);
+    return text;
+}
 /* The device list previews the first plates. */
 static unsigned shown_set(void) { return u16(PAGE) == PLATE_PAGE ? u16(plate_set) & 1u : 0u; }
 /* RECOMP_INPUT_BIND_COUNT for a plate the second set leaves out. */
@@ -287,7 +318,7 @@ static void draw_text(uint32_t text, uint32_t x, uint32_t y, uint32_t fade, uint
 static uint32_t plate_name(unsigned row, unsigned binding)
 {
     const uint32_t text = plate_names + 2u * NAME_CHARS * row;
-    const char *name = host.bound(binding, pad_device());
+    const char *name = host.bound(binding, device());
     if (name == NULL) name = "-";
     unsigned i = 0u;
     for (; name[i] != '\0' && i + 1u < NAME_CHARS; ++i) set_u16(text + 2u * i, (uint8_t)name[i]);
@@ -304,11 +335,11 @@ static void config_update(void)
     if (*recomp_memory_u32(kernel_arg(1u) + 0x20u) == 1u) kernel_call_lifted(sub_0011AB90, NULL, 0u);
     const uint32_t back[2] = {0u, 0u};
     if (u16(DEPTH) == DEVICE_DEPTH) {
-        const uint32_t navigate[2] = {CURSORS + 2u * DEVICE_DEPTH, 2u};
+        const uint32_t navigate[2] = {CURSORS + 2u * DEVICE_DEPTH, DEVICES};
         kernel_call_lifted(sub_0011B8D0, navigate, 2u);
         if ((kernel_call_lifted(sub_0011BCA0, back, 2u) & 0xffu) != 0u) {
             call1(sub_00134950, 1u);
-        } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) {
+        } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u && device_present(device())) {
             set_u16(DEPTH, PLATE_DEPTH);
             set_u16(PAGE, PLATE_PAGE);
             set_u16(CURSORS + 2u * PLATE_DEPTH, 0u);
@@ -328,8 +359,8 @@ static void config_update(void)
             set_u16(PAGE, DEVICE_PAGE);
         } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) {
             const unsigned row = u16(cursor);
-            if (row == DEFAULT_ROW) host.reset(pad_device());
-            else host.listen(plate_binding(row), pad_device());
+            if (row == DEFAULT_ROW) host.reset(device());
+            else host.listen(plate_binding(row), device());
         }
     }
     kernel_return_caller_cleanup(1u);
@@ -370,28 +401,30 @@ static void config_list(void)
     drawing_list = drawing_config;
     sub_000955E0();
     drawing_list = false;
+    memset(recomp_memory(device_names, 2u * DEVICE_TEXT * PORTS), 0, 2u * DEVICE_TEXT * PORTS);
 }
 
 static void pad_type(void)
 {
-    if (drawing_list) kernel_return_caller_cleanup(4u);
+    if (drawing_list) kernel_return_caller_cleanup(0u); /* not 4: the five-row list */
     else sub_000FAB80();
 }
 
 /* 0x97c10 (sprite, x, y, layer, fade, brightness, ...): the list's labels
-   become the devices' names; its arrow goes. */
+   (one per row, then Free Settings) become the devices' names; its arrow goes.
+   On the plates page the one label left names the chosen device. */
 static void list_sprite(void)
 {
     const uint32_t id = kernel_arg(1u);
-    if (!drawing_list || (id != SPRITE_TYPE_A && id != SPRITE_FREE && id != SPRITE_LIST_ARROW)) {
+    const bool label = id >= SPRITE_TYPE_A && id <= SPRITE_FREE;
+    if (!drawing_list || (!label && id != SPRITE_LIST_ARROW)) {
         sub_00097C10();
         return;
     }
-    if (id != SPRITE_LIST_ARROW) {
-        const bool plates = u16(PAGE) == PLATE_PAGE;
-        const unsigned row = !plates && id == SPRITE_FREE ? 1u : 0u;
-        const unsigned device = plates ? pad_device() : row;
-        draw_text(text_for(MSG_DEVICES + device), LIST_X, LIST_Y + LIST_STEP * row, kernel_arg(5u), kernel_arg(6u), 1u);
+    if (label) {
+        const unsigned row = u16(PAGE) == PLATE_PAGE ? 0u : id - SPRITE_TYPE_A;
+        draw_text(device_label(row == 0u && u16(PAGE) == PLATE_PAGE ? device() : row), LIST_X, LIST_Y + LIST_STEP * row,
+            kernel_arg(5u), kernel_arg(6u), 1u);
     }
     kernel_return_caller_cleanup(0u);
 }
@@ -406,7 +439,7 @@ static void config_text(void)
             return;
         }
         const bool asking = u16(PAGE) == PLATE_PAGE && row == u16(CURSORS + 2u * PLATE_DEPTH) && host.listening();
-        set_arg(1u, asking ? text_for(MSG_PRESS + pad_device()) : plate_name(row, binding));
+        set_arg(1u, asking ? text_for(MSG_PRESS + (device() > 0u)) : plate_name(row, binding));
     }
     sub_000978E0();
 }
