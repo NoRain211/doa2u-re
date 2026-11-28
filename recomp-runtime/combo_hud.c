@@ -786,7 +786,9 @@ void recomp_combo_hud_frame_data_overlay(const RecompD3dPresenterTarget *target)
        scale (at most 2), so a three-digit value still fits the 640 width. */
     const float row = 17.0f, top = 396.0f, gap_chars = 2.0f;
     RecompFrameDataText text[2];
-    float chars = 10.0f; /* "FRAME DATA" */
+    /* A fixed width, for the longest two-digit row, so the panel does not
+       resize as a result comes and goes. */
+    float chars = 52.0f;
     for (unsigned side = 0u; side < 2u; ++side) {
         recomp_combo_hud_frame_data_text(side, &text[side]);
         const float n = (float)strlen(text[side].frames) +
