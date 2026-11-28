@@ -13,6 +13,9 @@ extern "C" {
 /* Stage Select's row builders and lookups with Tengu's stage added (issue
    #117), or NULL for other addresses. */
 RecompFunction recomp_stage_select_lookup_manual(uint32_t guest_address);
+/* The row the current list gives a stage id, or 0xff when it is not listed.
+   Mirrors stage_select_build_rows before it writes the rows. */
+uint8_t recomp_stage_select_row_for_stage(uint8_t stage);
 
 #ifdef __cplusplus
 }

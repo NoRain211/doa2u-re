@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "stage_select.h"
 #include "kernel_abi.h"
+#include "select_memory.h"
 #include "xbox_memory_layout.h"
 
 #include <string.h>
@@ -30,6 +31,7 @@ enum {
     STAGE_ROWS = 0x00df5f10u,
     STAGE_CURSOR = 0x00df57c4u, /* the row Left and Right move */
     STAGE_CONFIRMING = 0x00df57ceu, /* u16, set once a row is confirmed */
+    GAME_MODE = 0x00878392u,
     STAGE_PAD_PRESSED = 0x0087d268u, /* per pad: pressed edges, 0x30 apart */
     STAGE_TAG_MATCH = 0x0087d49du,
     FRONTEND_SELECTED_MODE = 0x00df57b4u, /* u32, 0x12 for the online scenes */
@@ -80,6 +82,30 @@ static uint32_t stage_entry(uint8_t entry)
     return entry == MIYAMA_ENTRY ? MIYAMA_ENTRY_ADDRESS : STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE;
 }
 
+/* frontend_online_select_enabled (0xcfa20); offline modes also set game mode 5 */
+static bool online_select(void)
+{
+    return *recomp_memory_u32(FRONTEND_SELECTED_MODE) == FRONTEND_ONLINE_MODE &&
+        guest_byte(ONLINE_SELECT_FLAG) != 0u;
+}
+
+uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
+{
+    const uint32_t list = guest_byte(STAGE_TAG_MATCH) != 0u || guest_byte(GAME_MODE) == 8u
+        ? STAGE_TAG_LIST : STAGE_REGULAR_LIST;
+    const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
+    const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
+    for (uint8_t row = 0u; row < count; ++row) {
+        const uint32_t entry = stage_entry((uint8_t)(first + row));
+        for (uint32_t variant = 1u; variant <= 3u; ++variant)
+            if (guest_byte(entry + variant) == stage) return row;
+    }
+    if (miyama_stage(stage) &&
+        (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && online_select())))
+        return count; /* build_rows puts Miyama after the regular entries */
+    return 0xffu;
+}
+
 static uint8_t stage_row_entry(uint32_t row)
 {
     const uint32_t count = guest_byte(STAGE_ROW_COUNT);
@@ -95,10 +121,7 @@ static void stage_select_build_rows(void)
     uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
     uint8_t row = 0u;
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
-    /* frontend_online_select_enabled (0xcfa20); offline modes also set game mode 5 */
-    const bool online = *recomp_memory_u32(FRONTEND_SELECTED_MODE) == FRONTEND_ONLINE_MODE &&
-        guest_byte(ONLINE_SELECT_FLAG) != 0u;
-    if (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && online)) {
+    if (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && online_select())) {
         uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
         const uint8_t selected = miyama[1];
         memcpy(miyama, recomp_memory(STAGE_ENTRIES, STAGE_ENTRY_SIZE), STAGE_ENTRY_SIZE);
@@ -184,6 +207,8 @@ static void stage_select_confirm_input(void)
         return;
     }
     const uint32_t confirmed = kernel_call_lifted(sub_001357F0, &pad_slot, 1u);
+    if (confirmed != 0u)
+        recomp_select_memory_note_stage(guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u));
     kernel_return(0u, confirmed);
 }
 

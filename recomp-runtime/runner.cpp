@@ -16,6 +16,7 @@
 #include "cpu_costume.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
+#include "select_memory.h"
 #include "button_config.h"
 #include "runner_assets.h"
 #include "menu_quit.h"
@@ -478,6 +479,7 @@ static void setOnlineMode(bool online)
     // A Live fight needs both players' guest state to agree.
     recomp_free_camera_set_online(online);
     recomp_cpu_costume_set_online(online);
+    recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
     recomp_jukebox_set_online(online);
@@ -794,6 +796,7 @@ static void bootGuest()
        Random CPU costumes are off online too, where both games must agree. */
     recomp_free_camera_install(online);
     recomp_cpu_costume_install(online);
+    recomp_select_memory_install((privateFolder() + "/last-picks.json").c_str(), online);
     installHitVoices();
     recomp_ko_replay_install(online);
     recomp_unlock_profile_reset();

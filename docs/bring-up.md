@@ -872,6 +872,25 @@ sits in the kernel page that rollback restores, and Up is read from the
 lockstepped per-player pad block, so both sides need this build, which
 netplay's build check already requires.
 
+Character Select starts each pad on that pad's last confirmed character and
+costume (issue #7, `select_memory.cpp`). `select_init_new_match` (`0x1203f0`)
+calls `select_player_reset` (`0x11ee20`) with `0xff` for each pad's default;
+the replacement keeps the game's own preference for an unknown pad but moves
+the grid cursor and character to the remembered pick, and
+`select_confirm_character` (`0x122fa0`) records each confirmed pick. Match
+setup clears the record's per-character costume group array afterwards, so the
+remembered group is written again when the character is confirmed and the
+costume list opens (`select_state_choose_character`, `0x123760`); the unlocked
+group count is checked first, so an earned-only profile never preselects a
+locked costume. Stage Select's grid open (`0x1357a0`) takes the remembered
+stage's row instead of the caller's default, and `stage_select_confirm_input`
+records the confirmed stage. The picks live in `private/last-picks.json`, not
+`launcher.json`, because the launchers rewrite that file with only their own
+keys. Every hook stands down while `frontend_online_select_enabled`
+(`0x134550`) is true, and the runner turns the feature off for rollback and
+SyncTest sessions, so Live selection and fight state keep the game's own
+values.
+
 Modes that pick stages without Stage Select read fixed lists, so Miyama is
 added to those too. Time Attack (game mode 4) fills one stage per opponent
 from the 20 stages at `0x692ba4` (`battle_fill_random_stages`, `0xc7fd0`,
