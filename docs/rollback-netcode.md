@@ -303,9 +303,23 @@ reported frame, measured once per new frame and repeated unchanged while it
 stalls. The receiver keeps one sample per new peer frame. Both advantages
 include the same round trip, so half the difference of the two 32-frame
 averages is how far ahead one side really is. The side a frame or more
-ahead moves its grid back that many frames, then waits 32 frames before it
+ahead moves its grid back that many frames, a quarter frame per frame so
+the wait never shows as one held frame, then waits 32 frames more before it
 checks again. On an asymmetric link the advantages settle equal, so both
 sides predict the same number of frames.
+
+Each side picks its own input delay once, when a session's window first
+opens: its pads then run that many frames after they are read, and the other
+side predicts that many fewer. The lockstep frames before the window time the
+round trip, from a pad's first send until the other side says it holds it;
+pads first sent before the other side was heard are not counted, so a slow
+start-up does not inflate it. The delay is half the round trip in frames,
+rounded up, plus one, less the two frames a rerun hides within a 60 Hz frame
+on the development machine, at most 4: 0 up to 33 ms, 1 up to 66 ms, 2 up
+to 100 ms. The pads added at that frame repeat the one just read. Since
+every pad is sent by its frame, the two sides need not agree.
+`RECOMP_ROLLBACK_DELAY` fixes the delay instead, up to 8. The log names the
+delay and the round trip it came from.
 
 Two runners on one machine, each in its own hardlinked play folder, started
 at swap 3000 and stopped at frame 900 with every pad confirmed. The lossy

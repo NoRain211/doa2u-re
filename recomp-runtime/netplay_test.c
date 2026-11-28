@@ -94,13 +94,23 @@ int main(void)
     uint32_t waited = 0u;
     for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_a, 2);
     check("ahead side waits", waited == 2u);
-    check("cooldown", recomp_netplay_wait_frames(&net_a, 2) == 0u);
+    // The wait is spread over SLEW frames each, then the peer needs a round trip.
+    waited = 0u;
+    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES + 2u * RECOMP_NETPLAY_SLEW_FRAMES; ++i)
+        waited += recomp_netplay_wait_frames(&net_a, 2);
+    check("cooldown", waited == 0u && recomp_netplay_wait_frames(&net_a, 2) == 2u);
     memset(&net_b, 0, sizeof net_b);
     for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_b.peer_samples[i] = 2;
     net_b.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
     waited = 0u;
     for (unsigned i = 0u; i < 2u * RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_b, -2);
     check("behind side never waits", waited == 0u);
+
+    // Input delay: the other side predicts at most two frames.
+    check("near peer no delay", recomp_netplay_input_delay(0u) == 0u && recomp_netplay_input_delay(33u) == 0u);
+    check("delay by round trip", recomp_netplay_input_delay(34u) == 1u && recomp_netplay_input_delay(100u) == 2u &&
+        recomp_netplay_input_delay(101u) == 3u);
+    check("delay capped", recomp_netplay_input_delay(500u) == 4u && recomp_netplay_input_delay(UINT32_MAX) == 4u);
 
     // A peer frame is sampled once, however many packets repeat it.
     recomp_rollback_init(&a, 0u);
@@ -132,7 +142,10 @@ int main(void)
     }
     check("socket pads", a.remote_count == 1u && a.remote[0].buttons == 9u &&
         b.remote_count == 1u && b.remote[0].buttons == 7u);
-    // Each side has now heard the other hold its pad, which times the round trip.
+    // Pads first sent before contact time the other side's start, not the round trip.
+    check("no round trip before contact", !net_a.rtt_known && !net_b.rtt_known);
+    recomp_rollback_add_local(&a, &seven);
+    recomp_rollback_add_local(&b, &nine);
     for (int i = 0; i < 50 && !(net_a.rtt_known && net_b.rtt_known); ++i) {
         recomp_netplay_send(&net_a, &a, 0);
         recomp_netplay_send(&net_b, &b, 0);
@@ -147,7 +160,7 @@ int main(void)
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);
     }
-    check("goodbye arrives", net_a.peer_left && a.remote_count == 1u);
+    check("goodbye arrives", net_a.peer_left && a.remote_count == 2u);
     recomp_netplay_close(&net_a);
     recomp_netplay_close(&net_b);
 

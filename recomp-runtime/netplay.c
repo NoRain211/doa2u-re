@@ -77,6 +77,7 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     const uint32_t first = get32(packet + 16);
     const uint32_t frame = get32(packet + 4);
     const int32_t advantage = (int32_t)get32(packet + 12);
+    if (!net->peer_seen) net->contact_ms = netplay_now_ms();
     if (!net->peer_seen || frame > net->peer_frame)
         net->peer_samples[net->peer_count++ % RECOMP_NETPLAY_SYNC_FRAMES] = advantage;
     /* Packets can arrive out of order; only newer state moves forward. */
@@ -86,8 +87,10 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     }
     if (ack > net->peer_ack) {
         /* The newest pad the peer holds was sent once, when it was stamped. */
-        if (ack <= net->pads_stamped && ack + RECOMP_NETPLAY_MAX_PADS > net->pads_stamped) {
-            const uint64_t sample = netplay_now_ms() - net->pad_sent_ms[(ack - 1u) % RECOMP_NETPLAY_MAX_PADS];
+        const uint64_t sent = net->pad_sent_ms[(ack - 1u) % RECOMP_NETPLAY_MAX_PADS];
+        if (ack <= net->pads_stamped && ack + RECOMP_NETPLAY_MAX_PADS > net->pads_stamped &&
+            sent >= net->contact_ms) {
+            const uint64_t sample = netplay_now_ms() - sent;
             net->rtt_ms = net->rtt_known ? (uint32_t)((net->rtt_ms * 7u + sample) / 8u) : (uint32_t)sample;
             net->rtt_known = true;
         }
@@ -337,9 +340,26 @@ uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage)
     /* Half the averaged difference, rounded to the nearest frame. */
     const int32_t wait = (difference + (int32_t)N) / (int32_t)(2u * N);
     if (wait <= 0) return 0u;
-    /* The peer needs a round trip to report the new advantage. */
-    net->cooldown = RECOMP_NETPLAY_SYNC_FRAMES;
-    return wait > (int32_t)RECOMP_ROLLBACK_WINDOW ? RECOMP_ROLLBACK_WINDOW : (uint32_t)wait;
+    const uint32_t frames = wait > (int32_t)RECOMP_ROLLBACK_WINDOW ? RECOMP_ROLLBACK_WINDOW : (uint32_t)wait;
+    /* The wait is spread over the frames that follow, and the peer then needs
+       a round trip to report the new advantage. */
+    net->cooldown = RECOMP_NETPLAY_SYNC_FRAMES + frames * RECOMP_NETPLAY_SLEW_FRAMES;
+    return frames;
+}
+
+uint32_t recomp_netplay_input_delay(uint32_t rtt_ms)
+{
+    /* At input delay 2 on a 100 ms round trip both sides kept 60 Hz, and at 0
+       they fell behind (docs/rollback-netcode.md), so the other side should
+       predict at most HIDDEN frames: half the round trip in frames, rounded
+       up, plus the frame a pad waits to be sent.
+       shortcut: HIDDEN is the development machine's; derive it from measured
+       rerun cost if slower PCs still drop below 60 Hz. */
+    enum { HIDDEN = 2u, MOST = 4u };
+    if (rtt_ms >= 1000u) return MOST;
+    const uint32_t predicted = (rtt_ms * 60u + 1999u) / 2000u + 1u;
+    if (predicted <= HIDDEN) return 0u;
+    return predicted - HIDDEN > MOST ? MOST : predicted - HIDDEN;
 }
 
 void recomp_netplay_add_check(RecompNetplay *net, uint32_t frame, uint64_t hash)
