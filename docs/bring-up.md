@@ -979,6 +979,28 @@ play the same confirm sound inside the menu's update. PC SETTINGS' label is
 the P of SPARRING (`0x70015`), the C of CG GALLERY (`0x7000e`) and the whole
 of SETTINGS (`0x70009`, the Options entry's own label).
 
+HUD text (`game_hud_text.c`) is one shared way for the runner's overlays to
+print in the game's own lettering, with no host rectangle or font. Sparring's
+info bar (`0x28e610`, called from `sparring_hud_update`) shows both of the
+game's ways to print. Labels and units go through the text engine
+(`ui_draw_text`, `0xb20b0`) from a `0x20`-byte descriptor of 1/16 px
+coordinates in the 720x480 layer: charset 0, style 0, scale `0.9`,
+`0xffd3c8ff`, layer 3. Numbers go through the score digits (`draw_score_digits`,
+`0xbb370`): white sprites, left to right from `g_ui_draw_origin` (`0x8a0980`)
+with `int(14 x scale)` px per digit (12 for `/`, 10 for `.` and `"`, 8 for `'`),
+right-aligned by padding with spaces (`"%3d"`). The module draws a plain value
+the second way and everything else the first, in 640x480 coordinates, so the
+text matches the bar at every size and, in the same 2D list the game flushes,
+follows the HUD's 16:9 centering on 21:9 and 32:9. Blue and red are the
+Sparring menu's player colours (`0x28fc50`); the digits cannot be tinted, so
+coloured numbers use the lettering. A run resets the 2D draw state, as the
+game's own text does, and puts the origin, scale and mode back afterwards;
+the sprite queue is not restored. It keeps no host state and writes only
+guest memory in the runner's asset area, so a SyncTest or rollback rewind
+needs nothing from it. `RECOMP_GAME_HUD_TEXT_DEMO=1` shows a label with a
+plus and a minus value in Sparring's bottom right corner; `=2` shows it in
+every scene.
+
 Both features' guest data lives in the runner's asset area (256 KiB at
 `0x03f00000`, below the startup stack), which `runner_assets.c` hands out at
 each boot. It also owns their sprites, a group past the game's `0x1a5`
