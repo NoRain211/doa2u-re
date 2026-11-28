@@ -85,10 +85,18 @@ keeps running.
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
-  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
-  **KO Replay** change at once, and so do **Resolution**, **MSAA**,
-  **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
-  others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
+  **Dedication**, **Life Bar**, **Fight HUD**, **Hold Feedback**,
+  **Hit Voices** and **KO Replay** change at once, and so do **Resolution**,
+  **MSAA**, **SMAA**, **Sharpening** and **Ambient Occlusion**, on any
+  renderer; the others say they apply the next time the game starts. Leaving
+  the page saves them for the launcher too.
+- **Hold feedback in Sparring.** When P1 tries a hold, a brief line says
+  whether it caught the attack and, on a miss, which hold the attack needed:
+  **High**, **Middle Punch**, **Middle Kick** or **Low**, read from the
+  attack's own height and type in the game's data. A catch adds the game's
+  timing grade: **Late - Hi Counter**, **Late - Counter** or **Early Hold**.
+  PC SETTINGS' **Hold Feedback** row turns it on; it is off by default and off
+  while logged on to DOA ONLINE.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun

@@ -10,6 +10,7 @@
 #include "free_camera_adapter.h"
 #include "combo_hud.h"
 #include "game_hud_text.h"
+#include "hold_feedback.h"
 #include "hit_voice.h"
 #include "jukebox.h"
 #include "mod_loader.h"
@@ -163,6 +164,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
         break;
     case RECOMP_PC_HIT_VOICES: if (!pcHudLocked) recomp_hit_voice_set_choice(choice); break;
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
+    case RECOMP_PC_HOLD_FEEDBACK: if (!pcHudLocked) recomp_hold_feedback_set_enabled(choice == 1u); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
@@ -272,6 +274,7 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_life_bar_colour(choices[RECOMP_PC_LIFE_BAR], recomp_pc_settings_custom_life_bar(launcherSettings));
     recomp_hit_voice_set_choice(choices[RECOMP_PC_HIT_VOICES]);
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);
+    recomp_hold_feedback_set_enabled(!online && choices[RECOMP_PC_HOLD_FEEDBACK] == 1u);
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr};
     recomp_pc_settings_install(&host, choices);
@@ -292,8 +295,10 @@ static void installPcSettings(bool online)
         recomp_combo_hud_set_enabled(false);
         recomp_combo_hud_set_life_bar_colour(0u, 0u);
         recomp_hit_voice_set_choice(0u);
+        recomp_hold_feedback_set_enabled(false);
         // A change to these rows waits for the next start, and pcSettingChanged leaves them alone.
-        for (unsigned setting : {RECOMP_PC_FIGHT_HUD, RECOMP_PC_LIFE_BAR, RECOMP_PC_HIT_VOICES})
+        for (unsigned setting : {RECOMP_PC_FIGHT_HUD, RECOMP_PC_LIFE_BAR, RECOMP_PC_HIT_VOICES,
+                 RECOMP_PC_HOLD_FEEDBACK})
             recomp_pc_settings_set_live(setting, false);
     }
 }
@@ -480,6 +485,7 @@ static void setOnlineMode(bool online)
     recomp_free_camera_set_online(online);
     recomp_cpu_costume_set_online(online);
     recomp_ko_replay_set_online(online);
+    recomp_hold_feedback_set_online(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
     recomp_jukebox_set_online(online);
     recomp_menu_quit_set_jukebox(online ? nullptr : recomp_jukebox_request_page);
@@ -782,6 +788,7 @@ static void bootGuest()
     recomp_input_adapter_set_source(sampleInput);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = recomp_perf_overlay;
+    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_HOLD_FEEDBACK] = recomp_hold_feedback_overlay;
     recomp_netplay_session_install(recomp_synctest_enabled());
     /* Live switches at the player's logon: the run starts offline, with the
        mods the player chose, until the game logs on. A Loopback or synctest
@@ -801,6 +808,7 @@ static void bootGuest()
     recomp_runner_assets_reset();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
+    recomp_hold_feedback_install();
     installPcSettings(online);
     setOnlineMode(online); /* before the Jukebox install, which applies the saved assignments */
     recomp_jukebox_install(online);

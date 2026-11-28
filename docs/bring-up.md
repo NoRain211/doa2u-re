@@ -963,9 +963,26 @@ shows English), in message numbers from `0x7000`.
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in
 `RECOMP_LAUNCHER_SETTINGS`), keeping every key they do not own; Unlocks,
-Dedication, the life bar, the fight HUD, hit voices, the KO replay and the
-display mode apply at once, as do CPU Costumes and the Free Camera offline
-(both are off while logged on to DOA ONLINE), and the others at the next launch.
+Dedication, the life bar, the fight HUD, hold feedback, hit voices, the KO
+replay and the display mode apply at once, as do CPU Costumes and the Free
+Camera offline (both are off while logged on to DOA ONLINE), and the others at
+the next launch.
+
+Sparring's hold feedback (`hold_feedback.c`) wraps
+`fighter_hold_reversal_try` (`0x10fe30`), which the interaction resolver
+(`0x116030`) runs once a frame for each side. P1's hold is judged only while
+the opponent is attacking (motion class 2 or 3) with its hit slot active
+(`0x87ae7d`). The attack's category is the attacker's section 2 at
+`0x18 + slot * 0x24`, slot from `fighter_motion_hit_slot` (`0x108c00`):
+0 and 1 high punch and kick, 2 middle punch, 3 middle kick, 4 and 5 low punch
+and kick. `fighter_hold_reversal_row_entry` (`0x109d80`) reads the holder's
+section 3 at `cat + slot * 6`, 0xffff meaning no catch; on this disc Kasumi's
+high and low rows catch either punch or kick while Tina's split both, so the
+expected hold comes from the attack's category, not a per-move table. A catch
+is graded by `fighter_hold_timing_grade` (`0x109b10`) from the hold's age:
+under 4 frames 1 (late, 1.5x damage), over 10 frames 3 (early, 1x), else 2
+(1.25x). The 120-frame overlay is off by default, off online, and is PC
+SETTINGS' Hold Feedback row.
 
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and
