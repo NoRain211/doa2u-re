@@ -97,9 +97,9 @@ keeps running.
   addition changes the fight's state or timing.
 - **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) adds a
   panel in Sparring with each side's last move: its startup, active and
-  recovery frames, taken from the game's own per-move frame record, and the
-  frame advantage on hit and on block, followed from the live fighter state
-  rather than a table. It is off online.
+  recovery frames, taken from the game's own per-move frame record, and the frame
+  advantage on hit or on guard, followed from the live fighter state rather
+  than a table. It is off online.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.

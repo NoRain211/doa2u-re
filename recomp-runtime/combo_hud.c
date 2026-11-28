@@ -590,17 +590,12 @@ static void frame_watch_finish(void)
     const int advantage = (int)watch->defender_free - (int)watch->attacker_free;
     RecompFrameDataMove *move = &frame_move[watch->attacker];
     if (move->valid && move->move == watch->move) {
-        if (watch->kind == 1u) {
-            move->has_hit = true;
-            move->hit_advantage = advantage;
-        } else {
-            move->has_block = true;
-            move->block_advantage = advantage;
-        }
+        move->outcome = watch->kind == 1u ? RECOMP_FRAME_DATA_HIT : RECOMP_FRAME_DATA_GUARD;
+        move->advantage = advantage;
     }
     if (frame_trace == 1)
         fprintf(stderr, "recomp frame data: side %u move %03x advantage on %s %+d\n", watch->attacker,
-            watch->move, watch->kind == 1u ? "hit" : "block", advantage);
+            watch->move, watch->kind == 1u ? "hit" : "guard", advantage);
     watch->active = false;
 }
 
@@ -665,6 +660,10 @@ void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample)
                 track->startup = sample->record[side][0];
                 track->active = sample->record[side][1];
                 track->recovery = sample->record[side][2];
+                /* The last move's result is shown until the next move starts;
+                   this move has none until it connects. */
+                frame_move[side].outcome = RECOMP_FRAME_DATA_NONE;
+                frame_publish(side);
                 if (frame_trace == 1)
                     fprintf(stderr, "recomp frame data: START s=%u move=%03x c=%u record=%u/%u/%u\n",
                         side, track->move, frame_clock, track->startup, track->active, track->recovery);
@@ -752,6 +751,29 @@ void recomp_combo_hud_set_frame_data(bool on)
 
 void recomp_combo_hud_set_frame_data_online(bool online) { frame_data_online = online; }
 
+void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
+{
+    if (text == NULL) return;
+    text->frames[0] = '\0';
+    text->outcome[0] = '\0';
+    text->value[0] = '\0';
+    text->outcome_argb = RECOMP_FRAME_DATA_ZERO_ARGB;
+    const RecompFrameDataMove *move = side < 2u ? &frame_move[side] : NULL;
+    if (move == NULL || !move->valid) {
+        snprintf(text->frames, sizeof text->frames, "P%u  No Move Yet", side + 1u);
+        return;
+    }
+    snprintf(text->frames, sizeof text->frames, "P%u  Startup %u  Active %u  Recovery %u",
+        side + 1u, move->startup, move->active, move->recovery);
+    if (move->outcome == RECOMP_FRAME_DATA_NONE) return;
+    if (move->advantage > 0) snprintf(text->value, sizeof text->value, "+%d", move->advantage);
+    else snprintf(text->value, sizeof text->value, "%d", move->advantage);
+    snprintf(text->outcome, sizeof text->outcome, "%s %s",
+        move->outcome == RECOMP_FRAME_DATA_HIT ? "On Hit" : "On Guard", text->value);
+    text->outcome_argb = move->advantage > 0 ? RECOMP_FRAME_DATA_PLUS_ARGB
+        : move->advantage < 0 ? RECOMP_FRAME_DATA_MINUS_ARGB : RECOMP_FRAME_DATA_ZERO_ARGB;
+}
+
 void recomp_combo_hud_frame_data_overlay(const RecompD3dPresenterTarget *target)
 {
     if (target == NULL || !frame_data_on || frame_data_online) return;
@@ -759,38 +781,38 @@ void recomp_combo_hud_frame_data_overlay(const RecompD3dPresenterTarget *target)
     if (mode != 9u && mode != 10u) return;
     if (!frame_move[0].valid && !frame_move[1].valid) return;
 
-    char line[2][96];
-    float width = recomp_overlay_text_width("FRAME DATA", 2.0f);
+    /* At y 344 and 368 a sibling branch draws the hold feedback with two
+       14-high rows; the panel starts below that band. The widest row sets the
+       scale (at most 2), so a three-digit value still fits the 640 width. */
+    const float row = 17.0f, top = 396.0f, gap_chars = 2.0f;
+    RecompFrameDataText text[2];
+    float chars = 10.0f; /* "FRAME DATA" */
     for (unsigned side = 0u; side < 2u; ++side) {
-        const RecompFrameDataMove *move = &frame_move[side];
-        if (!move->valid) {
-            snprintf(line[side], sizeof line[side], "P%u  NO MOVE YET", side + 1u);
-        } else {
-            char startup[8] = "--", active[8] = "--", recovery[8] = "--";
-            snprintf(startup, sizeof startup, "%u", move->startup);
-            snprintf(active, sizeof active, "%u", move->active);
-            snprintf(recovery, sizeof recovery, "%u", move->recovery);
-            char hit[8] = "--", block[8] = "--";
-            if (move->has_hit) snprintf(hit, sizeof hit, "%+d", move->hit_advantage);
-            if (move->has_block) snprintf(block, sizeof block, "%+d", move->block_advantage);
-            snprintf(line[side], sizeof line[side], "P%u  S%s A%s R%s  H%s B%s", side + 1u,
-                startup, active, recovery, hit, block);
-        }
-        const float line_width = recomp_overlay_text_width(line[side], 2.0f);
-        if (line_width > width) width = line_width;
+        recomp_combo_hud_frame_data_text(side, &text[side]);
+        const float n = (float)strlen(text[side].frames) +
+            (text[side].outcome[0] != '\0' ? gap_chars + (float)strlen(text[side].outcome) : 0.0f);
+        if (n > chars) chars = n;
     }
-    const float scale = 2.0f, row = 18.0f, top = 392.0f;
-    const float legend = recomp_overlay_text_width("S STARTUP  A ACTIVE  R RECOVERY  H HIT  B BLOCK", 1.5f);
-    if (legend > width) width = legend;
+    float scale = 600.0f / (chars * 6.0f);
+    if (scale > 2.0f) scale = 2.0f;
+    const float width = chars * 6.0f * scale;
     const float box_left = 320.0f - width * 0.5f;
-    recomp_overlay_rect(box_left - 6.0f, top - 6.0f, width + 12.0f, row * 3.0f + 16.0f, 0xb0000000u);
+    recomp_overlay_rect(box_left - 6.0f, top - 6.0f, width + 12.0f, row * 3.0f + 14.0f, 0xb0000000u);
     recomp_overlay_text(box_left, top, scale, 0xffffcf3cu, "FRAME DATA");
     for (unsigned side = 0u; side < 2u; ++side) {
         const float y = top + row * (float)(side + 1u);
-        recomp_overlay_text(box_left, y, scale, 0xffffffffu, line[side]);
+        recomp_overlay_text(box_left, y, scale, 0xffffffffu, text[side].frames);
+        if (text[side].outcome[0] == '\0') continue;
+        const float outcome_x = box_left + (float)(strlen(text[side].frames) + 2u) * 6.0f * scale;
+        /* A dark shadow keeps the label and the value readable where the
+           panel's backing lets a bright stage through. */
+        recomp_overlay_text(outcome_x + scale * 0.5f, y + scale * 0.5f, scale, 0xff000000u, text[side].outcome);
+        recomp_overlay_text(outcome_x, y, scale, 0xffffffffu, text[side].outcome);
+        const float value_x = outcome_x +
+            (float)(strlen(text[side].outcome) - strlen(text[side].value)) * 6.0f * scale;
+        recomp_overlay_text(value_x + scale * 0.5f, y + scale * 0.5f, scale, 0xff000000u, text[side].value);
+        recomp_overlay_text(value_x, y, scale, text[side].outcome_argb, text[side].value);
     }
-    recomp_overlay_text(box_left, top + row * 3.0f + 2.0f, 1.5f, 0xffa0a0a0u,
-        "S STARTUP  A ACTIVE  R RECOVERY  H HIT  B BLOCK");
     recomp_overlay_submit(target, recomp_overlay_display_aspect());
 }
 

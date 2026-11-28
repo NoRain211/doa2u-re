@@ -15,9 +15,9 @@ extern "C" {
 /* Fight HUD additions outside Sparring: the combo's damage under the game's
    own "N HIT COMBO !", Sparring's critical-stun segment over the life bars,
    and PC Settings' life bar colour. PC Settings' Frame Data row adds a panel
-   in Sparring with each side's last move: its own startup, active and
-   recovery frames and the frame advantage on hit and on block, measured from
-   the game's motion and hit state, never a table. */
+   in Sparring with each side's last move: its own startup, active and recovery
+   frames and the frame advantage on hit or on guard, measured from the game's motion
+   and hit state, never a table. */
 
 /* The life bar colours PC Settings offers, in its row's order: the game's own,
    16 to pick from, and Custom, launcher.json's lifeBarCustom (RRGGBB). */
@@ -54,17 +54,35 @@ void recomp_combo_hud_set_choice(unsigned choice);
 
 /* The last move measured for a side. Startup, active and recovery are the
    game's own frames from its per-move record (character data section 0x14).
-   The advantages are the defender's remaining stun less the attacker's
-   remaining recovery, in frames: positive is the attacker's. */
+   `outcome` is the last contact of that move, 1 for a hit or 2 for a guard,
+   and `advantage` is the defender's remaining stun less the attacker's
+   remaining recovery: positive is the attacker's. The outcome is cleared
+   when the side's next move starts. */
 typedef struct RecompFrameDataMove {
     bool valid;
     uint16_t move;          /* the game's own move id (0x87ae62) */
     uint16_t startup;
     uint16_t active;
     uint16_t recovery;
-    bool has_hit, has_block;
-    int hit_advantage, block_advantage;
+    enum { RECOMP_FRAME_DATA_NONE = 0, RECOMP_FRAME_DATA_HIT = 1, RECOMP_FRAME_DATA_GUARD = 2 } outcome;
+    int advantage;
 } RecompFrameDataMove;
+
+/* Plus and minus on the panel, bright enough over the panel's dark backing on
+   any stage; zero stays neutral. */
+#define RECOMP_FRAME_DATA_PLUS_ARGB 0xff7dff9au
+#define RECOMP_FRAME_DATA_MINUS_ARGB 0xffff6b6bu
+#define RECOMP_FRAME_DATA_ZERO_ARGB 0xffe8e8e8u
+
+/* One side's panel row: the move's frames, then the one result that applies.
+   The outcome text is empty until the move connects. `value` is the part of
+   the outcome the panel colours: plus green, minus red, zero neutral. */
+typedef struct RecompFrameDataText {
+    char frames[96];        /* "P1  Startup 14  Active 2  Recovery 25" */
+    char outcome[32];       /* "On Hit +9" or "On Guard -8"; empty when none */
+    char value[8];          /* "+9", "-8" or "0": the coloured part */
+    uint32_t outcome_argb;
+} RecompFrameDataText;
 
 /* One frame of the fight state the frame data follows. The runner's hooks
    fill it from guest memory; tests fill it by hand. */
@@ -83,6 +101,8 @@ void recomp_combo_hud_set_frame_data(bool on);
 /* Online the game's own Sparring cannot start, and the panel never shows. */
 void recomp_combo_hud_set_frame_data_online(bool online);
 const RecompFrameDataMove *recomp_combo_hud_frame_data(unsigned side);
+/* One side's panel text, for the presenter and for tests. */
+void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text);
 void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample);
 /* Adds one frame: a move start, and a hit-frame pass with its before and
    after state. The lookup's wrappers call this. */

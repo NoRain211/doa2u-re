@@ -343,7 +343,42 @@ int main(void)
     expect("frame data startup", m != NULL && m->valid && m->move == 0x2a5u && m->startup == 13u);
     expect("frame data active", m != NULL && m->active == 2u);
     expect("frame data recovery", m != NULL && m->recovery == 25u);
-    expect("frame data hit advantage", m != NULL && m->has_hit && m->hit_advantage == 1);
+    expect("frame data hit advantage", m != NULL && m->outcome == RECOMP_FRAME_DATA_HIT && m->advantage == 1);
+    RecompFrameDataText text;
+    recomp_combo_hud_frame_data_text(0u, &text);
+    expect("frame data hit text", strcmp(text.frames, "P1  Startup 13  Active 2  Recovery 25") == 0 &&
+        strcmp(text.outcome, "On Hit +1") == 0 && strcmp(text.value, "+1") == 0 &&
+        text.outcome_argb == RECOMP_FRAME_DATA_PLUS_ARGB);
+    /* The last move's result goes when the next move starts: it shows no
+       outcome, never an empty one, until the move connects. */
+    s.started[0] = 1u; s.move[0] = 0x2a6u; s.state[0] = 7u;
+    s.record[0][0] = 9u; s.record[0][1] = 1u; s.record[0][2] = 12u;
+    SAMPLE();
+    recomp_combo_hud_frame_data_text(0u, &text);
+    expect("frame data next move drops the last result", text.outcome[0] == '\0' && text.value[0] == '\0' &&
+        strcmp(text.frames, "P1  Startup 9  Active 1  Recovery 12") == 0);
+
+    /* Zero is neutral. */
+    recomp_combo_hud_set_frame_data(false);
+    recomp_combo_hud_set_frame_data(true);
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x2a7u; s.state[0] = 7u;
+    s.record[0][0] = 10u; s.record[0][1] = 2u; s.record[0][2] = 20u;
+    SAMPLE();                                    /* frame 1 */
+    s.damage[1] = 7u; s.state[1] = 10u;           /* contact */
+    SAMPLE();                                    /* frame 2 */
+    s.applied[1] = 1u;
+    SAMPLE();                                    /* frame 3: a hit */
+    s.state[0] = 0u;
+    SAMPLE();                                    /* frame 4: the attacker is free */
+    s.state[1] = 0u;
+    SAMPLE();                                    /* frame 5: its free frame is 4 */
+    const RecompFrameDataMove *even = recomp_combo_hud_frame_data(0u);
+    expect("frame data zero advantage", even != NULL && even->outcome == RECOMP_FRAME_DATA_HIT &&
+        even->advantage == 0);
+    recomp_combo_hud_frame_data_text(0u, &text);
+    expect("frame data zero text", strcmp(text.outcome, "On Hit 0") == 0 &&
+        strcmp(text.value, "0") == 0 && text.outcome_argb == RECOMP_FRAME_DATA_ZERO_ARGB);
 
     /* A guarded hit: no damage, the defender enters its guard-stun class 9,
        and the class change is attributed to the frame before it is seen. */
@@ -366,8 +401,12 @@ int main(void)
     expect("frame data block startup", block != NULL && block->startup == 15u);
     expect("frame data block active", block != NULL && block->active == 3u);
     expect("frame data block recovery", block != NULL && block->recovery == 21u);
-    expect("frame data block advantage", block != NULL && block->has_block && block->block_advantage == -2);
-    expect("frame data block not a hit", block != NULL && !block->has_hit);
+    expect("frame data block advantage", block != NULL &&
+        block->outcome == RECOMP_FRAME_DATA_GUARD && block->advantage == -2);
+    recomp_combo_hud_frame_data_text(1u, &text);
+    expect("frame data block text", strcmp(text.frames, "P2  Startup 15  Active 3  Recovery 21") == 0 &&
+        strcmp(text.outcome, "On Guard -2") == 0 && strcmp(text.value, "-2") == 0 &&
+        text.outcome_argb == RECOMP_FRAME_DATA_MINUS_ARGB);
 
     /* Off, and online, the panel follows nothing. */
     recomp_combo_hud_set_frame_data(false);
