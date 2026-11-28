@@ -1046,7 +1046,7 @@ stale tag. The owners, in order:
   the music class two at `0x009a7bc0` (partition 3, `0x76260` each), the
   element sizes the static constructors `0x341050` and `0x341080` pass. An
   object's ADXT reaches the buffer through `+0xC`, `+0xC`, `+0x50`, `+8`
-  (`FUN_002fc940`).
+  (`adxt_get_dsound_buffer`).
 - Anything else, such as an ADX port no player points at yet, is Effects.
   It is not guessed from its format, and the buffer logs `source=unowned`.
 

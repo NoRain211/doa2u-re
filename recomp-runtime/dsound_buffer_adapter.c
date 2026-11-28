@@ -34,10 +34,10 @@ enum { SFX_CHANNELS = 0x00bacd04u, SFX_CHANNEL_STRIDE = 0x78u, SFX_CHANNEL_COUNT
     SFX_CHANNEL_GAIN_TABLE = 0x60u, SFX_CHANNEL_CATEGORY = 0x59u, SFX_GAIN_TABLE = 0x00df3350u };
 /* The game's ADX player objects, two per class (static constructors at 0x341050
    and 0x341080, which pass each class's element size): the voice class starts AFS
-   partition 4 (FUN_000f86c0, FUN_000f8780), the music class partition 3 (FUN_000f8f30).
+   partition 4 (adx_voice_player_start, adx_voice_player_start_3d), the music class partition 3 (adx_music_player_start).
    An object holds its ADXT at +0xC; the ADXT's +0xC holds the MWRNA whose +0x50 is the
-   port, and the port's +8 the public DirectSound buffer (FUN_002fc940, which
-   FUN_000f8780 calls for 3D voices). */
+   port, and the port's +8 the public DirectSound buffer (adxt_get_dsound_buffer, which
+   adx_voice_player_start_3d calls for 3D voices). */
 enum { VOICE_PLAYERS = 0x008bb740u, VOICE_PLAYER_STRIDE = 0x76240u,
     MUSIC_PLAYERS = 0x009a7bc0u, MUSIC_PLAYER_STRIDE = 0x76260u, PLAYER_COUNT = 2u,
     PLAYER_ADXT = 0x0cu, ADXT_STREAM = 0x0cu, STREAM_PORT = 0x50u, PORT_BUFFER = 0x08u };
