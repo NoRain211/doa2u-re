@@ -479,6 +479,12 @@ bool recomp_input_host_pad_connected(uint32_t port)
     return pads[port] != NULL;
 }
 
+const char *recomp_input_host_pad_name(uint32_t port)
+{
+    if (port >= RECOMP_INPUT_PORT_COUNT || (port == 0u && test_unplugged())) return NULL;
+    return pads[port] != NULL ? SDL_GetGamepadName(pads[port]) : NULL;
+}
+
 int recomp_input_host_take_press(bool pad)
 {
     static bool was[2][RECOMP_INPUT_KEY_COUNT];

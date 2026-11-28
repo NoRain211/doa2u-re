@@ -296,8 +296,11 @@ add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c
 add_test(NAME recomp-runtime-unlock-profile COMMAND recomp_unlock_profile_test)
 add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
 add_test(NAME recomp-runtime-story-roster COMMAND recomp_story_roster_test)
-add_executable(recomp_pc_settings_test pc_settings.c button_config.c runner_assets.c d3d_texture_model.c pc_settings_test.c)
+add_executable(recomp_pc_settings_test pc_settings.c button_config.c controller_names.c runner_assets.c d3d_texture_model.c
+    pc_settings_test.c)
 add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
+add_executable(recomp_controller_names_test controller_names.c controller_names_test.c)
+add_test(NAME recomp-runtime-controller-names COMMAND recomp_controller_names_test)
 add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c quit_prompt.c runner_assets.c d3d_texture_model.c
     menu_quit_test.c)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
@@ -887,7 +890,7 @@ if(RECOMP_PROGRAM_DIR)
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
         hit_voice.c ko_replay.c
-        unlock_profile.c pc_settings.c button_config.c
+        unlock_profile.c pc_settings.c button_config.c controller_names.c
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c
         story_roster.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c

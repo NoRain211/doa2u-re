@@ -67,6 +67,14 @@ static Drawn drawn[64];
 static unsigned drawn_count;
 static uint32_t help_page, help_cursor, help_text;
 static uint32_t labels[16], values[16], label_count, value_count, cursor_marks;
+/* Each label's and value's text as the draw read it: a controller row's buffer is clear afterwards. */
+static char label_str[16][40], value_str[16][40];
+static void snapshot(char *out, uint32_t text)
+{
+    unsigned n = 0u;
+    for (; n < 39u && rd16(text + 2u * n) != 0u; ++n) out[n] = (char)rd16(text + 2u * n);
+    out[n] = '\0';
+}
 /* Each 0x91440 call of a draw: its labels, their count and its cursor. */
 static uint32_t label_lists[2][16], label_list_counts[2], label_cursors[2], label_calls;
 
@@ -138,7 +146,9 @@ void sub_00091440(void)
     label_count = 0u;
     for (uint32_t row = 0u; row < count && row < 16u; ++row) {
         const uint32_t key[2] = {page, row};
-        labels[label_count++] = hook(0x000910a0u, key, 2u);
+        labels[label_count] = hook(0x000910a0u, key, 2u);
+        snapshot(label_str[label_count], labels[label_count]);
+        ++label_count;
         const uint32_t text[8] = {labels[row], 0x1d4u, 0x60u + 0x1au * row, 3u, 0x3f800000u, 0x3f800000u, 2u, 0x3f59999au};
         hook(0x000978e0u, text, 8u);
     }
@@ -160,7 +170,9 @@ void sub_00093270(void)
         const uint32_t which[2] = {page, row};
         const uint32_t kind = hook(0x00091370u, which, 2u);
         const uint32_t key[2] = {kind, rd16(table + 2u * row)};
-        values[value_count++] = hook(0x000910a0u, key, 2u);
+        values[value_count] = hook(0x000910a0u, key, 2u);
+        snapshot(value_str[value_count], values[value_count]);
+        ++value_count;
     }
     ret(0u);
 }
@@ -240,6 +252,8 @@ static unsigned changed_setting = 99u, changed_choice = 99u, closed;
 static unsigned rebinds;
 static void host_changed(unsigned setting, unsigned choice, void *context) { (void)context; changed_setting = setting; changed_choice = choice; }
 static void host_closed(void *context) { (void)context; ++closed; }
+static const char *pad_names[4];
+static const char *host_pad_name(unsigned port, void *context) { (void)context; return pad_names[port]; }
 static unsigned listened = 99u, listened_pad = 99u, reset_pad = 99u;
 static bool listening_now;
 static const char *host_bound(unsigned binding, bool pad)
@@ -282,7 +296,7 @@ int main(void)
     recomp_runtime.registers.esp = STACK;
     make_layout();
     const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 4, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
-    const RecompPcSettingsHost host = {host_changed, host_closed, NULL};
+    const RecompPcSettingsHost host = {host_changed, host_closed, NULL, host_pad_name};
     const RecompButtonConfigHost rebind = {host_bound, host_listen, host_listening, host_reset, host_rebind_closed};
     recomp_runner_assets_reset();
     recomp_pc_settings_install(&host, choices);
@@ -370,11 +384,11 @@ int main(void)
     const uint32_t draw = rd32(0x0067aff0u + 4u * 19u);
     label_calls = 0u; cursor_marks = 0u; text_count = 0u;
     hook(draw, &context, 1u);
-    expect("categories", label_calls == 2u && label_list_counts[0] == 5u && ascii(label_lists[0][0]) == 'D' &&
-        ascii(label_lists[0][1]) == 'G' && ascii(label_lists[0][4]) == 'H' && label_cursors[0] == 0u &&
-        mark_cursors[0] == 0u);
-    expect("categories drawn left", text_count == 11u && texts[0].x == 0x1d4u - 0x10au + 0x24u &&
-        texts[4].x == texts[0].x && texts[5].x == 0x1d4u);
+    expect("categories", label_calls == 2u && label_list_counts[0] == 6u && ascii(label_lists[0][0]) == 'D' &&
+        ascii(label_lists[0][1]) == 'G' && ascii(label_lists[0][4]) == 'H' && ascii(label_lists[0][5]) == 'C' &&
+        label_cursors[0] == 0u && mark_cursors[0] == 0u);
+    expect("categories drawn left", text_count == 12u && texts[0].x == 0x1d4u - 0x10au + 0x24u &&
+        texts[5].x == texts[0].x && texts[6].x == 0x1d4u);
     expect("display settings", label_list_counts[1] == 6u && ascii(label_lists[1][0]) == 'D' &&
         ascii(label_lists[1][1]) == 'R' && label_cursors[1] == 0xffffu && mark_cursors[1] == 0xffffu);
     expect("display values", value_count == 6u && ascii(values[0]) == 'B' && ascii(values[1]) == '1'); /* Borderless, 1080p */
@@ -443,6 +457,37 @@ int main(void)
     expect("german", ascii(label_lists[0][0]) == 'A' && ascii(label_lists[1][0]) == 'A' && rd16(label_lists[1][1] + 8u) == 0xf6u &&
         ascii(values[0]) == 'R'); /* Anzeige, Anzeigemodus, Aufl\u00f6sung, Rahmenlos */
     language = 1u;
+    /* Controllers: a read-only row for each player's port. */
+    pad_names[1] = "Xbox Wireless Controller";
+    pad_names[2] = "";
+    nav_delta = -1; /* wraps to Controllers */
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    label_calls = 0u;
+    hook(draw, &context, 1u);
+    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 4u && value_count == 4u &&
+        strcmp(label_str[0], "P1") == 0 && strcmp(label_str[3], "P4") == 0);
+    expect("controller names", strcmp(value_str[0], "Keyboard") == 0 && strcmp(value_str[1], "Xbox Wireless Controller") == 0 &&
+        strcmp(value_str[2], "Controller") == 0 && strcmp(value_str[3], "None") == 0);
+    expect("controller text is host-only", rd16(labels[0]) == 0u && rd16(values[1]) == 0u);
+    pad_names[0] = "PS5 Controller"; /* plugged in */
+    pad_names[1] = NULL;             /* removed */
+    pad_names[3] = "DualSense Wireless Controller\xc3\xa9";
+    hook(draw, &context, 1u);
+    expect("controller rows follow the pads", strcmp(value_str[0], "PS5 Controller") == 0 &&
+        strcmp(value_str[1], "None") == 0 && strcmp(value_str[3], "DualSense Wireless...") == 0);
+    /* The rows only show: stepping one changes no setting, and its help is the category's. */
+    changed_setting = 99u;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u); /* into the rows */
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(0x00091560u, free_help, 3u);
+    expect("controller rows do not change", rd16(CURSORS + 2u) == 0u && changed_setting == 99u &&
+        rd16(help_text + 2u) == 'h');
+    back_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    back_pressed = 0u;
     /* HUD holds the last rows. */
     nav_delta = -1; /* wraps to HUD */
     hook(0x0011cfc0u, none, 2u);

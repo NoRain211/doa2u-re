@@ -952,13 +952,23 @@ reading the page's layout (`0x90ad0`, page 8's records 26 apart), labels and
 values (`0x910a0`, `0x91370`) and row count, all answered for page 19 by the
 runner. Its input moves through the rows (`0x11b8d0`), steps the selected
 value as the game's pages do (`0x11b9f0`) and goes back (`0x11bca0`). The
-settings are grouped in five categories. Their list is drawn first, through
+settings are grouped in six categories. Their list is drawn first, through
 the same three calls with its own layout at x `0x24` and no values;
 `0x91440` right-aligns every label at x `0x1d4`, so while it draws the list
 `0x978e0` moves each label to the list's bar (`0x1d4 - 0x10a + 0x24`). The
 renderers only compare their cursor with each row, so the list without the
 focus gets one no row matches. Text is UTF-16 in five languages (Japanese
 shows English), in message numbers from `0x7000`.
+
+The last category, Controllers, has four read-only rows, one per player port:
+their labels (`P1` to `P4`) and values (the host's name for the pad on that
+port, `recomp_input_host_pad_name`) are written into a guest buffer as the
+page draws, and the buffer is cleared as the draw ends, so a host's controllers
+never rest in guest memory and rollback and SyncTest see none of them. A name
+is cut to what the game's font and the value column take
+(`controller_names.c`); a port with no pad reads Keyboard (port 0) or None,
+and a pad with no usable name reads Controller. The value draw gets no cursor
+there, so the rows show no arrows.
 
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in

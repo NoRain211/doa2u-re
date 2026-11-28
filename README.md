@@ -82,13 +82,16 @@ keeps running.
 - **PC Settings in the game.** The main menu has a **PC SETTINGS** entry
   beside **JUKEBOX** and **QUIT GAME**. It opens a page drawn and translated
   like the game's option pages: **Display**, **Graphics**, **Audio**,
-  **Gameplay** and **HUD** are listed on the left, and the selected
+  **Gameplay**, **HUD** and **Controllers** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
   **KO Replay** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
   others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
+  **Controllers** only shows which controller is on each player: **P1** is
+  the keyboard until a controller takes it, and the others read **None**
+  until one is plugged in. It follows pads being plugged in and removed.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
