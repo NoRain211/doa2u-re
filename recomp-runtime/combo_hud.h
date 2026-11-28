@@ -15,9 +15,9 @@ extern "C" {
 /* Fight HUD additions outside Sparring: the combo's damage under the game's
    own "N HIT COMBO !", Sparring's critical-stun segment over the life bars,
    and PC Settings' life bar colour. PC Settings' Frame Data row adds a panel
-   in Sparring with each side's last move: startup, active and recovery
-   frames and the frame advantage on hit and on block, measured from the
-   game's motion and hit state, never a table. */
+   in Sparring with each side's last move: startup and recovery frames and the
+   frame advantage on hit and on block, measured from the game's motion and
+   hit state, never a table. */
 
 /* The life bar colours PC Settings offers, in its row's order: the game's own,
    16 to pick from, and Custom, launcher.json's lifeBarCustom (RRGGBB). */
@@ -52,16 +52,14 @@ void recomp_combo_hud_set_choice(unsigned choice);
 
 /* ---- Frame data ------------------------------------------------------- */
 
-/* The last move measured for a side. Startup is the number of frames from
-   the move's start to its first active frame, active the frames a hitbox was
-   live, recovery the frames from the last active frame to the move's end.
-   The advantages are the defender's remaining stun less the attacker's
-   remaining recovery, in frames: positive is the attacker's. */
+/* The last move measured for a side. Startup is the frames from the move's
+   start to its first contact, recovery the frames from that contact to the
+   move's end. The advantages are the defender's remaining stun less the
+   attacker's remaining recovery, in frames: positive is the attacker's. */
 typedef struct RecompFrameDataMove {
     bool valid;
     uint16_t move;          /* the game's own move id (0x87ae62) */
     uint16_t startup;
-    uint16_t active;
     uint16_t recovery;
     bool has_hit, has_block;
     int hit_advantage, block_advantage;
@@ -73,6 +71,7 @@ typedef struct RecompFrameDataSample {
     uint16_t move[2];       /* 0x87ae62 + 0x4a side */
     uint8_t state[2];       /* 0x87ae67 + 0x94 side: the motion class */
     uint8_t connected[2];   /* 0x87ae86 + 0x94 side: a hitbox connected */
+    uint8_t applied[2];     /* 0x87ae92 + 0x94 side: damage was applied this frame */
     uint8_t started[2];     /* fighter_move_start ran for this side this frame */
     uint16_t damage[2];     /* 0x87ae56 + 0x94 side: the side's hit damage */
 } RecompFrameDataSample;

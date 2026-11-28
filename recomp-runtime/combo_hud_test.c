@@ -322,22 +322,22 @@ int main(void)
     recomp_combo_hud_set_frame_data_online(false);
     RecompFrameDataSample s;
 #define SAMPLE() do { recomp_combo_hud_frame_sample(&s); \
-    memset(s.started, 0, sizeof s.started); memset(s.connected, 0, sizeof s.connected); } while (0)
+    memset(s.started, 0, sizeof s.started); memset(s.connected, 0, sizeof s.connected); \
+    memset(s.applied, 0, sizeof s.applied); } while (0)
     memset(&s, 0, sizeof s);
     s.started[0] = 1u; s.move[0] = 0x2a5u; s.state[0] = 7u;
     SAMPLE();                                    /* frame 1: the move starts */
     SAMPLE();                                    /* frame 2 */
     SAMPLE();                                    /* frame 3 */
     SAMPLE();                                    /* frame 4 */
-    s.damage[1] = 12u; s.state[1] = 10u;          /* the hit lands: side 1 takes damage */
+    s.damage[1] = 12u; s.state[1] = 10u;          /* the damage counter rises: a contact */
     SAMPLE();                                    /* frame 5 */
-    s.state[0] = 0u;                              /* the move ends */
+    s.state[0] = 0u; s.applied[1] = 1u;           /* the next frame says damage was applied */
     SAMPLE();                                    /* frame 6 */
     s.state[1] = 0u;                              /* the defender recovers after the attacker */
     SAMPLE();                                    /* frame 7 */
     const RecompFrameDataMove *m = recomp_combo_hud_frame_data(0u);
     expect("frame data startup", m != NULL && m->valid && m->move == 0x2a5u && m->startup == 4u);
-    expect("frame data active", m != NULL && m->active == 0u); /* the window is not in the motion flag */
     expect("frame data recovery", m != NULL && m->recovery == 0u);
     expect("frame data hit advantage", m != NULL && m->has_hit && m->hit_advantage == 1);
 
@@ -349,7 +349,7 @@ int main(void)
     SAMPLE();                                    /* frame 1 */
     SAMPLE();                                    /* frame 2 */
     SAMPLE();                                    /* frame 3 */
-    s.connected[1] = 1u; s.state[0] = 4u;         /* blocked by side 0's guard */
+    s.damage[0] = 5u; s.state[0] = 9u;             /* a contact the game never applies damage for: a guard */
     SAMPLE();                                    /* frame 4 */
     s.state[0] = 10u;                             /* reaction */
     SAMPLE();                                    /* frame 5 */
