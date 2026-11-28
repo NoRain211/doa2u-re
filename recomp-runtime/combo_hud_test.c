@@ -150,22 +150,45 @@ bool recomp_d3d_texture_resolve_cpu_address(uint32_t locked_address, uint32_t *c
     return false;
 }
 
-/* The frame data panel draws through the presenter's overlay, which a
-   synthetic test has no target for. */
-void recomp_overlay_rect(float x, float y, float width, float height, uint32_t argb)
+/* The frame data panel draws through the game's HUD text, which this test
+   replaces with a recorder: the callback it registers, and each run it draws. */
+static RecompHudTextDrawFn panel_draw;
+typedef struct PanelRun {
+    char text[96], value[8];
+    int x, y;
+    RecompHudTextTone tone;
+} PanelRun;
+static PanelRun panel_runs[8];
+static unsigned panel_run_count;
+
+bool recomp_hud_text_add_draw(RecompHudTextDrawFn draw) { panel_draw = draw; return true; }
+void recomp_hud_text_remove_draw(RecompHudTextDrawFn draw) { if (panel_draw == draw) panel_draw = NULL; }
+void recomp_hud_text_style(RecompHudTextStyle *style) { memset(style, 0, sizeof *style); style->scale = 0.9f; }
+int recomp_hud_text_height(float scale) { (void)scale; return 16; }
+int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const RecompHudTextStyle *style)
 {
-    (void)x; (void)y; (void)width; (void)height; (void)argb;
+    (void)tone; (void)style;
+    return (int)strlen(text) * 7;
 }
-float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
+bool recomp_hud_text_draw(const char *text, int x, int y, RecompHudTextTone tone, const RecompHudTextStyle *style)
 {
-    (void)x; (void)y; (void)scale; (void)argb; (void)text;
-    return 0.0f;
+    (void)style;
+    PanelRun *run = &panel_runs[panel_run_count++];
+    snprintf(run->text, sizeof run->text, "%s", text);
+    run->value[0] = '\0'; run->x = x; run->y = y; run->tone = tone;
+    return true;
 }
-void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display_aspect)
+bool recomp_hud_text_row(const char *label, const char *value, int x, int y, int width, RecompHudTextTone tone,
+    const RecompHudTextStyle *style)
 {
-    (void)target; (void)display_aspect;
+    (void)width; (void)style;
+    if (*label == '\0') return false;
+    PanelRun *run = &panel_runs[panel_run_count++];
+    snprintf(run->text, sizeof run->text, "%s", label);
+    snprintf(run->value, sizeof run->value, "%s", value);
+    run->x = x; run->y = y; run->tone = tone;
+    return true;
 }
-float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
 
 /* ---- What the HUD draws ----------------------------------------------- */
 
@@ -241,6 +264,16 @@ static void begin(bool online)
     recomp_runtime.registers.eax = 0u;
     recomp_combo_hud_install();
     recomp_combo_hud_set_enabled(!online); /* the runner turns it off online */
+}
+
+/* One presented frame of the panel in Sparring; false with no callback. */
+static bool draw_panel(void)
+{
+    *recomp_memory(BATTLE_MODE, 1u) = 9u;
+    panel_run_count = 0u;
+    if (panel_draw == NULL) return false;
+    panel_draw();
+    return true;
 }
 
 static void hit(unsigned defender, unsigned damage)
@@ -362,8 +395,14 @@ int main(void)
     RecompFrameDataText text;
     recomp_combo_hud_frame_data_text(0u, &text);
     expect("frame data hit text", strcmp(text.frames, "P1  Startup 13  Active 2  Recovery 25") == 0 &&
-        strcmp(text.outcome, "On Hit +1") == 0 && strcmp(text.value, "+1") == 0 &&
-        text.outcome_argb == RECOMP_FRAME_DATA_PLUS_ARGB);
+        strcmp(text.outcome, "On Hit") == 0 && strcmp(text.value, "+1") == 0 &&
+        text.tone == RECOMP_HUD_TEXT_POSITIVE);
+    /* P1's frames and its plus in the game's blue; P2 has no move yet. */
+    expect("frame data draws the plus in blue", draw_panel() && panel_run_count == 3u &&
+        strcmp(panel_runs[0].text, text.frames) == 0 && panel_runs[0].tone == RECOMP_HUD_TEXT_LABEL &&
+        strcmp(panel_runs[1].text, "On Hit") == 0 && strcmp(panel_runs[1].value, "+1") == 0 &&
+        panel_runs[1].tone == RECOMP_HUD_TEXT_POSITIVE && panel_runs[1].y == panel_runs[0].y &&
+        strcmp(panel_runs[2].text, "P2  No Move Yet") == 0 && panel_runs[2].y > panel_runs[0].y);
     /* The last move's result goes when the next move starts: it shows no
        outcome, never an empty one, until the move connects. */
     s.started[0] = 1u; s.move[0] = 0x2a6u; s.state[0] = 7u;
@@ -391,8 +430,8 @@ int main(void)
     expect("frame data zero advantage", even != NULL && even->outcome == RECOMP_FRAME_DATA_HIT &&
         even->advantage == 0);
     recomp_combo_hud_frame_data_text(0u, &text);
-    expect("frame data zero text", strcmp(text.outcome, "On Hit 0") == 0 &&
-        strcmp(text.value, "0") == 0 && text.outcome_argb == RECOMP_FRAME_DATA_ZERO_ARGB);
+    expect("frame data zero text", strcmp(text.outcome, "On Hit") == 0 &&
+        strcmp(text.value, "0") == 0 && text.tone == RECOMP_HUD_TEXT_VALUE);
 
     /* A guarded hit: no damage, the defender enters its guard-stun class 9,
        and the class change is attributed to the frame before it is seen. */
@@ -419,11 +458,19 @@ int main(void)
         block->outcome == RECOMP_FRAME_DATA_GUARD && block->advantage == -2);
     recomp_combo_hud_frame_data_text(1u, &text);
     expect("frame data block text", strcmp(text.frames, "P2  Startup 15  Active 3  Recovery 21") == 0 &&
-        strcmp(text.outcome, "On Guard -2") == 0 && strcmp(text.value, "-2") == 0 &&
-        text.outcome_argb == RECOMP_FRAME_DATA_MINUS_ARGB);
+        strcmp(text.outcome, "On Guard") == 0 && strcmp(text.value, "-2") == 0 &&
+        text.tone == RECOMP_HUD_TEXT_NEGATIVE);
+    expect("frame data draws the minus in red", draw_panel() && panel_run_count == 3u &&
+        strcmp(panel_runs[0].text, "P1  No Move Yet") == 0 && strcmp(panel_runs[2].value, "-2") == 0 &&
+        panel_runs[2].tone == RECOMP_HUD_TEXT_NEGATIVE && strcmp(panel_runs[2].text, "On Guard") == 0);
+    *recomp_memory(BATTLE_MODE, 1u) = 0u;
+    panel_run_count = 0u;
+    panel_draw();
+    expect("frame data draws nothing outside Sparring", panel_run_count == 0u);
 
-    /* Off, and online, the panel follows nothing. */
+    /* Off, and online, the panel follows nothing and draws nothing. */
     recomp_combo_hud_set_frame_data(false);
+    expect("frame data off removes the draw callback", panel_draw == NULL);
     memset(&s, 0, sizeof s);
     s.started[0] = 1u; s.move[0] = 0x321u; s.state[0] = 7u;
     SAMPLE();
@@ -432,7 +479,7 @@ int main(void)
     recomp_combo_hud_set_frame_data_online(true);
     s.started[0] = 1u;
     SAMPLE();
-    expect("frame data online", recomp_combo_hud_frame_data(0u)->valid == false);
+    expect("frame data online", recomp_combo_hud_frame_data(0u)->valid == false && panel_draw == NULL);
     recomp_combo_hud_set_frame_data_online(false);
 
     /* A measurement ends without a result when it stops meaning its move's
@@ -546,7 +593,7 @@ int main(void)
         recomp_combo_hud_frame_data_text(0u, &text);
         expect("frame data: a thrown or launched defender is a knockdown",
             recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_KNOCKDOWN &&
-            strcmp(text.outcome, "On Hit KND") == 0 && strcmp(text.value, "KND") == 0);
+            strcmp(text.outcome, "On Hit") == 0 && strcmp(text.value, "KND") == 0);
         s.state[0] = 0u; SAMPLE();
         s.state[1] = 12u; SAMPLE();                  /* later frames change nothing */
         s.state[1] = 0u; SAMPLE();
@@ -574,7 +621,7 @@ int main(void)
     recomp_combo_hud_frame_data_text(0u, &text);
     expect("frame data: a critical stun is Cr",
         recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_CRITICAL &&
-        strcmp(text.outcome, "On Hit Cr") == 0 && strcmp(text.value, "Cr") == 0);
+        strcmp(text.outcome, "On Hit") == 0 && strcmp(text.value, "Cr") == 0);
 
     /* A guard is never labelled, even when it ends in a throw's class. */
     CONTACT(0x10u, 1u, 9u);

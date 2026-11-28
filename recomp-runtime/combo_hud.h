@@ -3,7 +3,7 @@
 #define DOA2U_RECOMP_COMBO_HUD_H
 
 #include "runtime.h"
-#include "d3d_presenter.h"
+#include "game_hud_text.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -74,20 +74,15 @@ typedef struct RecompFrameDataMove {
     int advantage;
 } RecompFrameDataMove;
 
-/* Plus and minus on the panel, bright enough over the panel's dark backing on
-   any stage; zero stays neutral. */
-#define RECOMP_FRAME_DATA_PLUS_ARGB 0xff7dff9au
-#define RECOMP_FRAME_DATA_MINUS_ARGB 0xffff6b6bu
-#define RECOMP_FRAME_DATA_ZERO_ARGB 0xffe8e8e8u
-
 /* One side's panel row: the move's frames, then the one result that applies.
-   The outcome text is empty until the move connects. `value` is the part of
-   the outcome the panel colours: plus green, minus red, zero neutral. */
+   The outcome label is empty until the move connects. `value` is its number
+   (or KND, Cr), drawn in `tone`: the game's blue for plus, red for minus, the
+   info bar's value colour for zero and for a knockdown or critical stun. */
 typedef struct RecompFrameDataText {
     char frames[96];        /* "P1  Startup 14  Active 2  Recovery 25" */
-    char outcome[32];       /* "On Hit +9", "On Guard -8", "On Hit KND"; empty when none */
-    char value[8];          /* "+9", "-8", "0", "KND" or "Cr": the coloured part */
-    uint32_t outcome_argb;
+    char outcome[16];       /* "On Hit" or "On Guard"; empty when none */
+    char value[8];          /* "+9", "-8", "0", "KND" or "Cr"; empty when none */
+    RecompHudTextTone tone;
 } RecompFrameDataText;
 
 /* One frame of the fight state the frame data follows. The runner's hooks
@@ -107,12 +102,11 @@ void recomp_combo_hud_set_frame_data(bool on);
 /* Online the game's own Sparring cannot start, and the panel never shows. */
 void recomp_combo_hud_set_frame_data_online(bool online);
 const RecompFrameDataMove *recomp_combo_hud_frame_data(unsigned side);
-/* One side's panel text, for the presenter and for tests. */
+/* One side's panel text, drawn in the game's lettering (game_hud_text.h). */
 void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text);
 /* Adds one frame: what the move-start hook and a hit pass, before and after
    the game's own processing, saw. The hit-pass hook calls this. */
 void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample);
-void recomp_combo_hud_frame_data_overlay(const RecompD3dPresenterTarget *target);
 RecompFunction recomp_combo_hud_lookup_manual(uint32_t guest_address);
 
 #ifdef __cplusplus

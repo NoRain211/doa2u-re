@@ -4,7 +4,7 @@
 #include "d3d8_resource_adapter.h"
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
-#include "overlay.h"
+#include "game_hud_text.h"
 #include "runner_assets.h"
 
 #include <math.h>
@@ -505,6 +505,7 @@ static uint8_t frame_trace_state[2];
 /* The hooks and the sample do nothing unless the panel is on and the game is
    offline: they read guest memory every frame. */
 static bool frame_active(void) { return frame_data_on && !frame_data_online; }
+static void frame_data_sync(void);
 
 /* Guest pointers name RAM in its plain, cached (0x80000000) or physical
    (0xf0000000) window; the table's live pointers are the cached ones. */
@@ -865,9 +866,14 @@ void recomp_combo_hud_set_frame_data(bool on)
         frame_last_move[0] = frame_last_move[1] = 0u;
     }
     frame_data_on = on;
+    frame_data_sync();
 }
 
-void recomp_combo_hud_set_frame_data_online(bool online) { frame_data_online = online; }
+void recomp_combo_hud_set_frame_data_online(bool online)
+{
+    frame_data_online = online;
+    frame_data_sync();
+}
 
 void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
 {
@@ -875,7 +881,7 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
     text->frames[0] = '\0';
     text->outcome[0] = '\0';
     text->value[0] = '\0';
-    text->outcome_argb = RECOMP_FRAME_DATA_ZERO_ARGB;
+    text->tone = RECOMP_HUD_TEXT_VALUE;
     const RecompFrameDataMove *move = side < 2u ? &frame_move[side] : NULL;
     if (move == NULL || !move->valid) {
         snprintf(text->frames, sizeof text->frames, "P%u  No Move Yet", side + 1u);
@@ -886,60 +892,61 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
     if (move->outcome == RECOMP_FRAME_DATA_NONE) return;
     if (move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN || move->outcome == RECOMP_FRAME_DATA_CRITICAL) {
         snprintf(text->value, sizeof text->value, "%s", move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN ? "KND" : "Cr");
-        snprintf(text->outcome, sizeof text->outcome, "On Hit %s", text->value);
+        snprintf(text->outcome, sizeof text->outcome, "On Hit");
         return;
     }
     if (move->advantage > 0) snprintf(text->value, sizeof text->value, "+%d", move->advantage);
     else snprintf(text->value, sizeof text->value, "%d", move->advantage);
-    snprintf(text->outcome, sizeof text->outcome, "%s %s",
-        move->outcome == RECOMP_FRAME_DATA_HIT ? "On Hit" : "On Guard", text->value);
-    text->outcome_argb = move->advantage > 0 ? RECOMP_FRAME_DATA_PLUS_ARGB
-        : move->advantage < 0 ? RECOMP_FRAME_DATA_MINUS_ARGB : RECOMP_FRAME_DATA_ZERO_ARGB;
+    snprintf(text->outcome, sizeof text->outcome, "%s", move->outcome == RECOMP_FRAME_DATA_HIT ? "On Hit" : "On Guard");
+    text->tone = move->advantage > 0 ? RECOMP_HUD_TEXT_POSITIVE
+        : move->advantage < 0 ? RECOMP_HUD_TEXT_NEGATIVE : RECOMP_HUD_TEXT_VALUE;
 }
 
-void recomp_combo_hud_frame_data_overlay(const RecompD3dPresenterTarget *target)
+/* The panel is lettered in the game's own text, as Sparring's info bar is,
+   centred in the 640x480 layer below the hold-feedback band (to y 380). Each
+   side is one row: its frames, then its result in a column a fixed distance
+   along, so the result does not move as it comes and goes. */
+enum { FRAME_DATA_TOP = 396, FRAME_DATA_GAP = 14 };
+
+static void frame_data_draw(void)
 {
-    if (target == NULL || !frame_data_on || frame_data_online) return;
+    if (!frame_active()) return;
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
     if (mode != 9u && mode != 10u) return;
     if (!frame_move[0].valid && !frame_move[1].valid) return;
 
-    /* The widest row sets the scale (at most 2), so a three-digit value still
-       fits the 640 width. */
-    const float row = 17.0f, top = 396.0f, gap_chars = 2.0f;
+    RecompHudTextStyle style;
+    recomp_hud_text_style(&style);
+    const int line = recomp_hud_text_height(style.scale);
+    /* The widest rows the panel usually shows set the columns, so a two-digit
+       frame count or advantage does not move them; a longer row pushes the
+       result along. */
+    int frames_w = recomp_hud_text_width("P1  Startup 99  Active 9  Recovery 99", RECOMP_HUD_TEXT_LABEL, &style);
+    const int outcome_w = recomp_hud_text_width("On Guard -99", RECOMP_HUD_TEXT_LABEL, &style);
     RecompFrameDataText text[2];
-    /* A fixed width, for the longest two-digit row, so the panel does not
-       resize as a result comes and goes. */
-    float chars = 52.0f;
     for (unsigned side = 0u; side < 2u; ++side) {
         recomp_combo_hud_frame_data_text(side, &text[side]);
-        const float n = (float)strlen(text[side].frames) +
-            (text[side].outcome[0] != '\0' ? gap_chars + (float)strlen(text[side].outcome) : 0.0f);
-        if (n > chars) chars = n;
+        const int w = recomp_hud_text_width(text[side].frames, RECOMP_HUD_TEXT_LABEL, &style);
+        if (w > frames_w) frames_w = w;
     }
-    float scale = 600.0f / (chars * 6.0f);
-    if (scale > 2.0f) scale = 2.0f;
-    const float width = chars * 6.0f * scale;
-    const float box_left = 320.0f - width * 0.5f;
-    recomp_overlay_rect(box_left - 6.0f, top - 6.0f, width + 12.0f, row * 3.0f + 14.0f, 0xb0000000u);
-    recomp_overlay_text(box_left, top, scale, 0xffffcf3cu, "FRAME DATA");
+    if (line < 0 || frames_w < 0 || outcome_w < 0) return; /* the font is not loaded yet */
+
+    const int left = (640 - (frames_w + FRAME_DATA_GAP + outcome_w)) / 2;
     for (unsigned side = 0u; side < 2u; ++side) {
-        const float y = top + row * (float)(side + 1u);
-        recomp_overlay_text(box_left, y, scale, 0xffffffffu, text[side].frames);
-        if (text[side].outcome[0] == '\0') continue;
-        const float outcome_x = box_left + (float)(strlen(text[side].frames) + 2u) * 6.0f * scale;
-        /* A dark shadow keeps the label and the value readable where the
-           panel's backing lets a bright stage through. */
-        recomp_overlay_text(outcome_x + scale * 0.5f, y + scale * 0.5f, scale, 0xff000000u, text[side].outcome);
-        recomp_overlay_text(outcome_x, y, scale, 0xffffffffu, text[side].outcome);
-        const float value_x = outcome_x +
-            (float)(strlen(text[side].outcome) - strlen(text[side].value)) * 6.0f * scale;
-        recomp_overlay_text(value_x + scale * 0.5f, y + scale * 0.5f, scale, 0xff000000u, text[side].value);
-        recomp_overlay_text(value_x, y, scale, text[side].outcome_argb, text[side].value);
+        const int y = FRAME_DATA_TOP + (line + 2) * (int)side;
+        recomp_hud_text_draw(text[side].frames, left, y, RECOMP_HUD_TEXT_LABEL, &style);
+        recomp_hud_text_row(text[side].outcome, text[side].value, left + frames_w + FRAME_DATA_GAP, y,
+            outcome_w, text[side].tone, &style);
     }
-    recomp_overlay_submit(target, recomp_overlay_display_aspect());
 }
 
+/* The panel's text callback runs only while the panel is on and offline, so
+   an off panel (and online play) leaves the game's list flush alone. */
+static void frame_data_sync(void)
+{
+    if (frame_active()) recomp_hud_text_add_draw(frame_data_draw);
+    else recomp_hud_text_remove_draw(frame_data_draw);
+}
 
 void recomp_combo_hud_install(void)
 {
@@ -961,6 +968,7 @@ void recomp_combo_hud_install(void)
     frame_started = 0u;
     const char *trace = getenv("RECOMP_FRAME_DATA_TRACE");
     frame_trace = trace != NULL ? atoi(trace) : 0;
+    frame_data_sync();
     damage_label_install();   /* the runner calls this after its asset area is reset */
 }
 

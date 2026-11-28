@@ -96,10 +96,10 @@ keeps running.
   **Stun Meter** or **Original** (the base game's HUD), online too; neither
   addition changes the fight's state or timing.
 - **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) adds a
-  panel in Sparring with each side's last move: its startup, active and
-  recovery frames, taken from the game's own per-move frame record, and the frame
-  advantage on hit or on guard, followed from the live fighter state rather
-  than a table. A hit that throws or knocks the defender down shows **KND**,
+  panel in Sparring, lettered like its info bar, with each side's last move: its
+  startup, active and recovery frames, taken from the game's own per-move frame
+  record, and the frame advantage on hit or on guard (blue for plus, red for
+  minus), followed from the live fighter state rather than a table. A hit that throws or knocks the defender down shows **KND**,
   and one that starts a critical stun shows **Cr**, with no number, as Free
   Step Dodge's frame data does. It is off online.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
