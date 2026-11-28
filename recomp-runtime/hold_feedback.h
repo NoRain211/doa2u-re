@@ -2,7 +2,6 @@
 #ifndef DOA2U_RECOMP_HOLD_FEEDBACK_H
 #define DOA2U_RECOMP_HOLD_FEEDBACK_H
 
-#include "d3d_presenter.h"
 #include "runtime.h"
 
 #include <stdbool.h>
@@ -36,16 +35,14 @@ bool recomp_hold_feedback_catches(const uint16_t rows[6], unsigned category);
 /* The two lines of an outcome, or false when the outcome shows nothing. */
 bool recomp_hold_feedback_message(bool caught, unsigned expected, int grade, const char *lines[2]);
 
-/* Call at each boot, after the runner's asset area is reset. */
+/* Call at each boot, after recomp_game_hud_text_install: registers the draw callback that shows the
+   last outcome in the game's own lettering for 120 game frames, or until Sparring ends. */
 void recomp_hold_feedback_install(void);
 /* PC SETTINGS' Hold Feedback row; off by default, and the runner turns it off
    online, where the game's own state must stay the same on both sides. */
 void recomp_hold_feedback_set_enabled(bool on);
 /* Logged on to DOA ONLINE: no feedback until the session leaves it. */
 void recomp_hold_feedback_set_online(bool online);
-/* The runner's overlay hook: draws the last outcome for 120 game frames, or
-   until Sparring ends. */
-void recomp_hold_feedback_overlay(const RecompD3dPresenterTarget *target);
 /* The per-frame hold resolver (fighter_hold_reversal_try). */
 RecompFunction recomp_hold_feedback_lookup_manual(uint32_t guest_address);
 

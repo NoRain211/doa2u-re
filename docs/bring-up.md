@@ -993,10 +993,14 @@ kick. The expected hold is the first of the six whose row catches the
 attack's category, not a table by category. A catch is graded by
 `fighter_hold_timing_grade` (`0x109b10`) from the hold's age:
 under 4 frames 1 (late, 1.5x damage), over 10 frames 3 (early, 1x), else 2
-(1.25x). The overlay lasts 120 resolver frames of P1 (not presents, so frame
+(1.25x). The message lasts 120 resolver frames of P1 (not presents, so frame
 generation and a high refresh rate do not shorten it; a throw frame skips the
 resolver), ends when Sparring does, is off by default and off online, and is
-PC SETTINGS' Hold Feedback row. `RECOMP_HOLD_FEEDBACK_TRACE=1` logs each
+PC SETTINGS' Hold Feedback row. It is drawn with the HUD text module below,
+as a draw callback: the verdict centred at 640x480 y 344 in the game's blue
+(a catch) or red (a miss), the hint or grade under it in the info bar's label
+colour, with no backing, so it reads as part of Sparring's own bar.
+`RECOMP_HOLD_FEEDBACK_TRACE=1` logs each
 verdict and the six hold rows to stderr.
 
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main

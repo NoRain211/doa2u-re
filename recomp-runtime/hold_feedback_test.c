@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "hold_feedback.h"
+#include "game_hud_text.h"
 #include "runtime.h"
 
 #include <stdio.h>
@@ -51,26 +52,36 @@ void sub_0010FE30(void)
     recomp_runtime.registers.eax = 0xabcdef00u | game_result;
 }
 
-static char drawn[2][32];
-static int drawn_lines, submits;
-float recomp_overlay_text_width(const char *text, float scale) { (void)text; (void)scale; return 0.0f; }
-float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
+/* The game-lettering module: the test records what the draw callback asks it to draw. */
+static RecompHudTextDrawFn registered;
+static int font_loaded = 1;
+static struct { char text[32]; int x, y; RecompHudTextTone tone; uint8_t align; float scale; } drawn[3];
+static int drawn_lines;
+const float recomp_hud_text_scale = 0.9f;
+void recomp_hud_text_style(RecompHudTextStyle *style)
 {
-    (void)x;
-    (void)y;
-    (void)scale;
-    (void)argb;
-    if (drawn_lines < 2) snprintf(drawn[drawn_lines], sizeof drawn[0], "%s", text);
+    memset(style, 0, sizeof *style);
+    style->scale = recomp_hud_text_scale;
+}
+int recomp_hud_text_height(float scale) { return font_loaded ? (int)(scale * 20.0f) : -1; }
+bool recomp_hud_text_add_draw(RecompHudTextDrawFn draw)
+{
+    registered = draw;
+    return true;
+}
+bool recomp_hud_text_draw(const char *text, int x, int y, RecompHudTextTone tone, const RecompHudTextStyle *style)
+{
+    if (drawn_lines < 3) {
+        snprintf(drawn[drawn_lines].text, sizeof drawn[0].text, "%s", text);
+        drawn[drawn_lines].x = x;
+        drawn[drawn_lines].y = y;
+        drawn[drawn_lines].tone = tone;
+        drawn[drawn_lines].align = style->align;
+        drawn[drawn_lines].scale = style->scale;
+    }
     ++drawn_lines;
-    return 0.0f;
+    return true;
 }
-void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display_aspect)
-{
-    (void)target;
-    (void)display_aspect;
-    ++submits;
-}
-float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
 
 static int failures;
 static void expect(const char *name, int ok)
@@ -152,21 +163,20 @@ static void resolve(unsigned side, unsigned result)
 static void draw(void)
 {
     drawn_lines = 0;
-    submits = 0;
-    recomp_hold_feedback_overlay(NULL);
+    if (registered != NULL) registered();
 }
 
 static int shows(const char *first, const char *second)
 {
     draw();
-    return drawn_lines == (second != NULL ? 2 : 1) && strcmp(drawn[0], first) == 0 &&
-        (second == NULL || strcmp(drawn[1], second) == 0);
+    return drawn_lines == (second != NULL ? 2 : 1) && strcmp(drawn[0].text, first) == 0 &&
+        (second == NULL || strcmp(drawn[1].text, second) == 0);
 }
 
 static int shows_nothing(void)
 {
     draw();
-    return submits == 0 && drawn_lines == 0;
+    return drawn_lines == 0;
 }
 
 static void restart(void)
@@ -177,6 +187,8 @@ static void restart(void)
 
 int main(void)
 {
+    recomp_hold_feedback_install();
+    expect("the draw callback is registered", registered != NULL);
     resolver = recomp_hold_feedback_lookup_manual(HOLD_RESOLVER);
     expect("the resolver is bound", resolver != NULL && recomp_hold_feedback_lookup_manual(0x1234u) == NULL);
 
@@ -215,6 +227,14 @@ int main(void)
     resolve(0u, 0u);
     expect("a miss says USE HIGH", shows("HOLD FAILED", "USE HIGH"));
     expect("the holder's own resolver ran", guest_calls == 1);
+    /* A failed hold is red, centred under the HUD, and its hint sits one line below in the label colour. */
+    expect("a failed hold is red and centred", drawn[0].tone == RECOMP_HUD_TEXT_NEGATIVE &&
+        drawn[0].align == RECOMP_HUD_TEXT_CENTRE && drawn[0].x == 320 && drawn[0].y == 344);
+    expect("the hint is a label below it", drawn[1].tone == RECOMP_HUD_TEXT_LABEL && drawn[1].x == 320 &&
+        drawn[1].y > drawn[0].y && drawn[1].y < 380);
+    font_loaded = 0;
+    expect("nothing is drawn before the font loads", shows_nothing());
+    font_loaded = 1;
 
     /* One verdict per attack: the same attack reports once, its end re-arms. */
     resolve(0u, 1u);
@@ -224,6 +244,7 @@ int main(void)
     put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
     resolve(0u, 1u);
     expect("the next attack reports", shows("HOLD OK", "LATE - COUNTER"));
+    expect("a caught hold is blue", drawn[0].tone == RECOMP_HUD_TEXT_POSITIVE);
 
     /* A catch the game's data allows but the game did not start says nothing. */
     fight(1u, 0u, 2u);

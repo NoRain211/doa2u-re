@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "hold_feedback.h"
+#include "game_hud_text.h"
 #include "kernel_abi.h"
-#include "overlay.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,7 +51,10 @@ enum {
     SPARRING = 9u,
     SPARRING_TRAINING = 10u,
 };
-enum { CENTRE_X = 320, LINE_Y = 344, LINE_STEP = 24, SCALE = 2 };
+/* The message sits in 640x480 overlay pixels, centred, from y 344 down: under Sparring's own HUD,
+   clear of the life bars, the combo counter and the frame data panel below it. */
+enum { CENTRE_X = 320, LINE_Y = 344 };
+static const float TEXT_SCALE = 1.1f;
 
 extern void sub_0010FE30(void);
 
@@ -295,11 +298,33 @@ static void hold_reversal_try(void)
     }
 }
 
+/* The module's draw callback, once per presented frame just before the game's own 2D flush. */
+static void draw_message(void)
+{
+    if (!state.enabled || state.online || state.frames == 0u) return;
+    /* The resolver counts the frames down; leaving Sparring ends the message. */
+    const char *lines[2] = {NULL, NULL};
+    if (!sparring() || !recomp_hold_feedback_message(state.caught, state.expected, state.grade, lines)) {
+        state.frames = 0u;
+        return;
+    }
+    RecompHudTextStyle style;
+    recomp_hud_text_style(&style);
+    style.scale = TEXT_SCALE;
+    style.align = RECOMP_HUD_TEXT_CENTRE;
+    const int step = recomp_hud_text_height(style.scale);
+    if (step < 0) return; /* the game's font is not loaded yet */
+    (void)recomp_hud_text_draw(lines[0], CENTRE_X, LINE_Y,
+        state.caught ? RECOMP_HUD_TEXT_POSITIVE : RECOMP_HUD_TEXT_NEGATIVE, &style);
+    if (lines[1] != NULL) (void)recomp_hud_text_draw(lines[1], CENTRE_X, LINE_Y + step, RECOMP_HUD_TEXT_LABEL, &style);
+}
+
 void recomp_hold_feedback_install(void)
 {
     state.enabled = false;
     state.online = false;
     reset_message();
+    (void)recomp_hud_text_add_draw(draw_message);
 }
 
 void recomp_hold_feedback_set_enabled(bool on)
@@ -312,26 +337,6 @@ void recomp_hold_feedback_set_online(bool online)
 {
     state.online = online;
     if (online) reset_message();
-}
-
-void recomp_hold_feedback_overlay(const RecompD3dPresenterTarget *target)
-{
-    if (!state.enabled || state.online || state.frames == 0u) return;
-    /* The resolver counts the frames down; leaving Sparring ends the message. */
-    const char *lines[2] = {NULL, NULL};
-    if (!sparring() || !recomp_hold_feedback_message(state.caught, state.expected, state.grade, lines)) {
-        state.frames = 0u;
-        return;
-    }
-    /* Bottom centre, under Sparring's own HUD and clear of the life bars,
-       combo counter, popups and the frame rate readout. */
-    for (unsigned line = 0u; line < 2u && lines[line] != NULL; ++line) {
-        const float scale = (float)SCALE;
-        const float width = recomp_overlay_text_width(lines[line], scale);
-        recomp_overlay_text((float)CENTRE_X - width / 2.0f, (float)(LINE_Y + LINE_STEP * line), scale,
-            line != 0u ? 0xffe8e8e8u : state.caught ? 0xff60ff60u : 0xffff6060u, lines[line]);
-    }
-    recomp_overlay_submit(target, recomp_overlay_display_aspect());
 }
 
 RecompFunction recomp_hold_feedback_lookup_manual(uint32_t guest_address)
