@@ -636,6 +636,21 @@ static void frame_contact(unsigned attacker, unsigned defender)
     }
 }
 
+/* The contact's result when it has no advantage: shown at once, and the
+   measure ends. */
+static void frame_watch_result(int outcome, const char *what)
+{
+    FrameWatch *watch = &frame_watch;
+    RecompFrameDataMove *move = &frame_move[watch->attacker];
+    if (move->valid && move->move == watch->move) {
+        move->outcome = outcome;
+        move->advantage = 0;
+    }
+    if (frame_trace >= 1)
+        fprintf(stderr, "recomp frame data: side %u move %03x hit result: %s\n", watch->attacker, watch->move, what);
+    watch->active = false;
+}
+
 /* A contact is classified on the frame after it by the defender's class: a
    guard leaves it in its guard-stun class (9), a hit in a hit class. The
    game flags the contact on the attacker (0x87ae92) one frame before the
@@ -659,6 +674,12 @@ static void frame_watch_classify(const RecompFrameDataSample *sample)
     if (frame_trace >= 1)
         fprintf(stderr, "recomp frame data: side %u %s with move %03x at frame %u\n", watch->attacker,
             watch->kind == 1u ? "hits" : "is guarded by", watch->move, watch->frame0);
+    /* Thrown or launched (10, 11) or in a critical stun: the defender's recovery
+       is not a stun to count, so there is no advantage to wait for. */
+    if (watch->kind == 1u && (state == 10u || state == 11u))
+        frame_watch_result(RECOMP_FRAME_DATA_KNOCKDOWN, "knocked down or thrown");
+    else if (watch->kind == 1u && sample->critical[watch->defender] != 0u)
+        frame_watch_result(RECOMP_FRAME_DATA_CRITICAL, "critical stun");
 }
 
 static void frame_watch_finish(void)
@@ -705,6 +726,10 @@ static void frame_watch_tick(const RecompFrameDataSample *sample)
             if (watch->entered) watch->defender_free = frame_clock > 0u ? frame_clock - 1u : 0u;
         } else if (in_stun && (watch->kind == 0u || sample->move[watch->defender] == watch->defender_move)) {
             watch->entered = true;
+        } else if (watch->kind == 1u && watch->entered && (defender_state == 12u || defender_state == 13u)) {
+            /* A hit stun that ends on the floor: knocked down. */
+            frame_watch_result(RECOMP_FRAME_DATA_KNOCKDOWN, "hit stun ended in a knockdown");
+            return;
         } else if (frame_clock > watch->frame0) {
             /* The sample of the contact itself still shows the defender's old
                motion. After it, another class or another move is the
@@ -818,6 +843,7 @@ static void frame_hit_pass(void)
     sub_00107170();
     for (unsigned side = 0u; side < 2u; ++side) {
         sample.connected[side] = *recomp_memory(FRAME_CONNECTED + FRAME_FIGHTER_STRIDE * side, 1u);
+        sample.critical[side] = *recomp_memory(CRITICAL + side, 1u) == 1u;
         sample.damage[side] = *recomp_memory_u16(FRAME_DAMAGE + FRAME_FIGHTER_STRIDE * side);
     }
     recomp_combo_hud_frame_sample(&sample);
@@ -858,6 +884,11 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
     snprintf(text->frames, sizeof text->frames, "P%u  Startup %u  Active %u  Recovery %u",
         side + 1u, move->startup, move->active, move->recovery);
     if (move->outcome == RECOMP_FRAME_DATA_NONE) return;
+    if (move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN || move->outcome == RECOMP_FRAME_DATA_CRITICAL) {
+        snprintf(text->value, sizeof text->value, "%s", move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN ? "KND" : "Cr");
+        snprintf(text->outcome, sizeof text->outcome, "On Hit %s", text->value);
+        return;
+    }
     if (move->advantage > 0) snprintf(text->value, sizeof text->value, "+%d", move->advantage);
     else snprintf(text->value, sizeof text->value, "%d", move->advantage);
     snprintf(text->outcome, sizeof text->outcome, "%s %s",

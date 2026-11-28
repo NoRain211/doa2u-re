@@ -17,7 +17,9 @@ extern "C" {
    and PC Settings' life bar colour. PC Settings' Frame Data row adds a panel
    in Sparring with each side's last move: its own startup, active and recovery
    frames and the frame advantage on hit or on guard, measured from the game's motion
-   and hit state, never a table. */
+   and hit state, never a table. A hit that throws, launches or knocks the
+   defender down, or puts it in a critical stun, has no advantage to measure
+   (Free Step Dodge's frame data gives KND and Cr there), and shows that. */
 
 /* The life bar colours PC Settings offers, in its row's order: the game's own,
    16 to pick from, and Custom, launcher.json's lifeBarCustom (RRGGBB). */
@@ -54,17 +56,21 @@ void recomp_combo_hud_set_choice(unsigned choice);
 
 /* The last move measured for a side. Startup, active and recovery are the
    game's own frames from its per-move record (character data section 0x14).
-   `outcome` is the last contact of that move, 1 for a hit or 2 for a guard,
-   and `advantage` is the defender's remaining stun less the attacker's
-   remaining recovery: positive is the attacker's. The outcome is cleared
-   when the side's next move starts. */
+   `outcome` is the last contact of that move: a hit, a guard, or a hit that
+   knocked the defender down (KNOCKDOWN) or put it in a critical stun
+   (CRITICAL), which have no advantage. `advantage` is the defender's
+   remaining stun less the attacker's remaining recovery: positive is the
+   attacker's. The outcome is cleared when the side's next move starts. */
 typedef struct RecompFrameDataMove {
     bool valid;
     uint16_t move;          /* the game's own move id (0x87ae62) */
     uint16_t startup;
     uint16_t active;
     uint16_t recovery;
-    enum { RECOMP_FRAME_DATA_NONE = 0, RECOMP_FRAME_DATA_HIT = 1, RECOMP_FRAME_DATA_GUARD = 2 } outcome;
+    enum {
+        RECOMP_FRAME_DATA_NONE = 0, RECOMP_FRAME_DATA_HIT = 1, RECOMP_FRAME_DATA_GUARD = 2,
+        RECOMP_FRAME_DATA_KNOCKDOWN = 3, RECOMP_FRAME_DATA_CRITICAL = 4
+    } outcome;
     int advantage;
 } RecompFrameDataMove;
 
@@ -79,8 +85,8 @@ typedef struct RecompFrameDataMove {
    the outcome the panel colours: plus green, minus red, zero neutral. */
 typedef struct RecompFrameDataText {
     char frames[96];        /* "P1  Startup 14  Active 2  Recovery 25" */
-    char outcome[32];       /* "On Hit +9" or "On Guard -8"; empty when none */
-    char value[8];          /* "+9", "-8" or "0": the coloured part */
+    char outcome[32];       /* "On Hit +9", "On Guard -8", "On Hit KND"; empty when none */
+    char value[8];          /* "+9", "-8", "0", "KND" or "Cr": the coloured part */
     uint32_t outcome_argb;
 } RecompFrameDataText;
 
@@ -90,6 +96,7 @@ typedef struct RecompFrameDataSample {
     uint16_t move[2];       /* 0x87ae62 + 0x94 side: the move id */
     uint8_t state[2];       /* 0x87ae67 + 0x94 side: the motion class */
     uint8_t connected[2];   /* 0x87ae86 + 0x94 side: a hitbox connected */
+    uint8_t critical[2];    /* 0xdf38c0 + side: in a critical stun */
     uint8_t started[2];     /* fighter_move_start ran for this side this frame */
     uint16_t damage[2];     /* 0x87ae56 + 0x94 side: the side's hit damage */
     uint16_t record[2][3];  /* section 0x14 per move: startup, active, recovery */

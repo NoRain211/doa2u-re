@@ -99,7 +99,9 @@ keeps running.
   panel in Sparring with each side's last move: its startup, active and
   recovery frames, taken from the game's own per-move frame record, and the frame
   advantage on hit or on guard, followed from the live fighter state rather
-  than a table. It is off online.
+  than a table. A hit that throws or knocks the defender down shows **KND**,
+  and one that starts a critical stun shows **Cr**, with no number, as Free
+  Step Dodge's frame data does. It is off online.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.

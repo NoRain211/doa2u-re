@@ -54,6 +54,7 @@ static uint8_t game[0x2800]; /* 0x87ae00: mode, life, demo flag */
 static uint8_t hud[0x2600];  /* 0x8a0980: origin, counter, HUD y */
 static uint8_t scale[4];     /* 0x415994: the counter's 0.88 */
 static uint8_t combo[0x10];  /* 0xdf4a00: the combo's damage */
+static uint8_t critical[2];  /* 0xdf38c0: the critical stun flags */
 static uint8_t stack[0x200];
 static uint8_t sections[0x100];  /* 0x8a3cf8: the character data sections' pointers */
 static uint8_t moves[0x400];     /* 0x500000: a character's move records */
@@ -72,6 +73,8 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return sections + (address - FRAME_SECTIONS);
     if (address >= MOVE_TABLE && address + width <= MOVE_TABLE + sizeof moves)
         return moves + (address - MOVE_TABLE);
+    if (address >= 0x00df38c0u && address + width <= 0x00df38c0u + sizeof critical)
+        return critical + (address - 0x00df38c0u);
     if (address >= 0x00df4a00u && address + width <= 0x00df4a00u + sizeof combo)
         return combo + (address - 0x00df4a00u);
     fprintf(stderr, "unexpected guest access %08x\n", address);
@@ -342,12 +345,12 @@ int main(void)
     s.record[0][0] = 13u; s.record[0][1] = 2u; s.record[0][2] = 25u;
     SAMPLE();                                    /* frame 1: the move starts */
     SAMPLE();                                    /* frame 2 */
-    s.damage[1] = 12u; s.state[1] = 10u;          /* the damage counter rises: a contact */
+    s.damage[1] = 12u; s.state[1] = 8u;          /* the damage counter rises: a contact */
     SAMPLE();                                    /* frame 3 */
     SAMPLE();                                    /* frame 4: the defender's class says a hit */
     s.state[0] = 0u;                              /* the move ends; the attacker is free */
     SAMPLE();                                    /* frame 5 */
-    s.state[1] = 10u;                             /* still in hit stun */
+    s.state[1] = 8u;                             /* still in hit stun */
     SAMPLE();                                    /* frame 6 */
     s.state[1] = 0u;                              /* the defender's class changes now */
     SAMPLE();                                    /* frame 7: its free frame is the one before */
@@ -377,7 +380,7 @@ int main(void)
     s.started[0] = 1u; s.move[0] = 0x2a7u; s.state[0] = 7u;
     s.record[0][0] = 10u; s.record[0][1] = 2u; s.record[0][2] = 20u;
     SAMPLE();                                    /* frame 1 */
-    s.damage[1] = 7u; s.state[1] = 10u;           /* contact */
+    s.damage[1] = 7u; s.state[1] = 8u;           /* contact */
     SAMPLE();                                    /* frame 2 */
     SAMPLE();                                    /* frame 3: a hit */
     s.state[0] = 0u;
@@ -445,7 +448,7 @@ int main(void)
         s.damage[defender] = 7u; s.state[defender] = (defender_class); \
         SAMPLE(); \
         SAMPLE(); } while (0)
-#define CONTACT_AND_HIT(move_id, defender) CONTACT(move_id, defender, 10u)
+#define CONTACT_AND_HIT(move_id, defender) CONTACT(move_id, defender, 8u)
     CONTACT_AND_HIT(0x10u, 1u);
     s.started[0] = 1u; s.move[0] = 0x11u;           /* a string: the next move before the first is free */
     SAMPLE();
@@ -476,7 +479,7 @@ int main(void)
     s.state[1] = 0u; SAMPLE();                      /* and the defender, a +1 hit; a fresh stray hit follows */
     expect("frame data: the real hit is measured", recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_HIT);
     const int measured = recomp_combo_hud_frame_data(0u)->advantage;
-    s.damage[1] = 20u; s.state[1] = 11u; SAMPLE();  /* damage rises with the attacker idle */
+    s.damage[1] = 20u; s.state[1] = 8u; SAMPLE();  /* damage rises with the attacker idle */
     SAMPLE();
     for (unsigned i = 0u; i < 90u; ++i) SAMPLE();
     s.state[1] = 0u; SAMPLE();
@@ -487,7 +490,7 @@ int main(void)
     /* A contact while a measure is armed and the attacker is idle spoils it. */
     CONTACT_AND_HIT(0x10u, 1u);
     s.state[0] = 0u; SAMPLE();
-    s.damage[1] = 30u; s.state[1] = 11u; SAMPLE();  /* struck again before the defender recovers */
+    s.damage[1] = 30u; s.state[1] = 8u; SAMPLE();  /* struck again before the defender recovers */
     s.state[1] = 0u; SAMPLE();
     s.state[1] = 0u; SAMPLE();
     expect("frame data: a second contact with the attacker idle drops the measure",
@@ -498,7 +501,7 @@ int main(void)
     for (unsigned late = 0u; late < 2u; ++late) {
         CONTACT_AND_HIT(0x10u, 1u);                 /* frames 1-3; the contact is frame 2 */
         s.state[0] = 0u; SAMPLE();                  /* frame 4: the attacker is free */
-        s.state[1] = 10u;
+        s.state[1] = 8u;
         for (unsigned frame_no = 5u; frame_no < 242u + late; ++frame_no) SAMPLE();
         s.state[1] = 0u; SAMPLE();                  /* frame 242 or 243 */
         const RecompFrameDataMove *timed = recomp_combo_hud_frame_data(0u);
@@ -533,6 +536,61 @@ int main(void)
     s.state[1] = 0u; SAMPLE();
     s.state[1] = 0u; SAMPLE();
     expect("frame data: a guard that ends in a knockdown is dropped",
+        recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_NONE);
+
+    /* A hit with no advantage to measure is labelled, as Free Step Dodge's
+       frame data does: a defender thrown or launched (class 10 or 11) is KND
+       at once, and so is a hit stun that ends on the floor. */
+    for (unsigned thrown = 10u; thrown <= 11u; ++thrown) {
+        CONTACT(0x10u, 1u, thrown);
+        recomp_combo_hud_frame_data_text(0u, &text);
+        expect("frame data: a thrown or launched defender is a knockdown",
+            recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_KNOCKDOWN &&
+            strcmp(text.outcome, "On Hit KND") == 0 && strcmp(text.value, "KND") == 0);
+        s.state[0] = 0u; SAMPLE();
+        s.state[1] = 12u; SAMPLE();                  /* later frames change nothing */
+        s.state[1] = 0u; SAMPLE();
+        expect("frame data: a knockdown result stays", recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_KNOCKDOWN);
+    }
+
+    CONTACT(0x10u, 1u, 8u);
+    s.state[1] = 8u; SAMPLE();
+    s.state[1] = 12u; SAMPLE();                      /* the hit stun ends on the floor */
+    s.state[0] = 0u; SAMPLE();
+    expect("frame data: a hit stun that ends in a knockdown is a knockdown",
+        recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_KNOCKDOWN);
+
+    /* A critical stun is Cr whatever its class, and is not a number. */
+    recomp_combo_hud_set_frame_data(false);
+    recomp_combo_hud_set_frame_data(true);
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x10u; s.state[0] = 3u;
+    SAMPLE();
+    s.damage[1] = 7u; s.state[1] = 8u;
+    SAMPLE();
+    s.critical[1] = 1u;                              /* the game flags the critical stun with the reaction */
+    SAMPLE();
+    s.critical[1] = 0u;
+    recomp_combo_hud_frame_data_text(0u, &text);
+    expect("frame data: a critical stun is Cr",
+        recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_CRITICAL &&
+        strcmp(text.outcome, "On Hit Cr") == 0 && strcmp(text.value, "Cr") == 0);
+
+    /* A guard is never labelled, even when it ends in a throw's class. */
+    CONTACT(0x10u, 1u, 9u);
+    s.state[0] = 0u; SAMPLE();
+    s.state[1] = 10u; SAMPLE();
+    s.state[1] = 0u; SAMPLE();
+    expect("frame data: a guard that ends thrown is not a knockdown",
+        recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_NONE);
+
+    /* A hit chain that moves on to another reaction move is still dropped. */
+    CONTACT(0x10u, 1u, 8u);
+    s.move[1] = 0x1eeu; s.state[1] = 8u; SAMPLE();
+    s.state[1] = 12u; SAMPLE();
+    s.state[0] = 0u; SAMPLE();
+    s.state[1] = 0u; SAMPLE();
+    expect("frame data: a hit chain onto another reaction is dropped",
         recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_NONE);
 
     /* A move whose class changes a frame after its start is still tracked,
