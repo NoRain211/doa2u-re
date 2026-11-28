@@ -315,8 +315,8 @@ int main(void)
     frame();
     expect("online shows no lone hit", digit_draws() == 0u);
 
-    /* Frame data: a move's startup, active and recovery frames and its
-       advantage come from the move's own frames, not a table. */
+    /* Frame data: the move's frames are the game's own per-move record, and
+       the advantage comes from the live free frames. */
     begin(false);
     recomp_combo_hud_set_frame_data(true);
     recomp_combo_hud_set_frame_data_online(false);
@@ -326,39 +326,47 @@ int main(void)
     memset(s.applied, 0, sizeof s.applied); } while (0)
     memset(&s, 0, sizeof s);
     s.started[0] = 1u; s.move[0] = 0x2a5u; s.state[0] = 7u;
+    s.record[0][0] = 13u; s.record[0][1] = 2u; s.record[0][2] = 25u;
     SAMPLE();                                    /* frame 1: the move starts */
     SAMPLE();                                    /* frame 2 */
-    SAMPLE();                                    /* frame 3 */
-    SAMPLE();                                    /* frame 4 */
     s.damage[1] = 12u; s.state[1] = 10u;          /* the damage counter rises: a contact */
+    SAMPLE();                                    /* frame 3 */
+    s.applied[1] = 1u;                            /* the next frame says damage was applied */
+    SAMPLE();                                    /* frame 4: a hit */
+    s.state[0] = 0u;                              /* the move ends; the attacker is free */
     SAMPLE();                                    /* frame 5 */
-    s.state[0] = 0u; s.applied[1] = 1u;           /* the next frame says damage was applied */
+    s.state[1] = 10u;                             /* still in hit stun */
     SAMPLE();                                    /* frame 6 */
-    s.state[1] = 0u;                              /* the defender recovers after the attacker */
-    SAMPLE();                                    /* frame 7 */
+    s.state[1] = 0u;                              /* the defender's class changes now */
+    SAMPLE();                                    /* frame 7: its free frame is the one before */
     const RecompFrameDataMove *m = recomp_combo_hud_frame_data(0u);
-    expect("frame data startup", m != NULL && m->valid && m->move == 0x2a5u && m->startup == 4u);
-    expect("frame data recovery", m != NULL && m->recovery == 0u);
+    expect("frame data startup", m != NULL && m->valid && m->move == 0x2a5u && m->startup == 13u);
+    expect("frame data active", m != NULL && m->active == 2u);
+    expect("frame data recovery", m != NULL && m->recovery == 25u);
     expect("frame data hit advantage", m != NULL && m->has_hit && m->hit_advantage == 1);
 
-    /* A guarded hit: no damage, and the guard recovers before the attacker. */
+    /* A guarded hit: no damage, the defender enters its guard-stun class 9,
+       and the class change is attributed to the frame before it is seen. */
     recomp_combo_hud_set_frame_data(false);
     recomp_combo_hud_set_frame_data(true);
     memset(&s, 0, sizeof s);
     s.started[1] = 1u; s.move[1] = 0x2b0u; s.state[1] = 7u;
+    s.record[1][0] = 15u; s.record[1][1] = 3u; s.record[1][2] = 21u;
     SAMPLE();                                    /* frame 1 */
     SAMPLE();                                    /* frame 2 */
-    SAMPLE();                                    /* frame 3 */
     s.damage[0] = 5u; s.state[0] = 9u;             /* a contact the game never applies damage for: a guard */
-    SAMPLE();                                    /* frame 4 */
-    s.state[0] = 10u;                             /* reaction */
+    SAMPLE();                                    /* frame 3 */
+    s.state[0] = 9u;                             /* guard stun */
+    SAMPLE();                                    /* frame 4: a block */
+    s.state[0] = 0u;                              /* the guard ends; its free frame is the one before */
     SAMPLE();                                    /* frame 5 */
-    s.state[0] = 0u;                              /* free before the attacker */
+    s.state[1] = 0u;                              /* the attacker is free */
     SAMPLE();                                    /* frame 6 */
-    s.state[1] = 0u;
-    SAMPLE();                                    /* frame 7 */
     const RecompFrameDataMove *block = recomp_combo_hud_frame_data(1u);
-    expect("frame data block advantage", block != NULL && block->has_block && block->block_advantage < 0);
+    expect("frame data block startup", block != NULL && block->startup == 15u);
+    expect("frame data block active", block != NULL && block->active == 3u);
+    expect("frame data block recovery", block != NULL && block->recovery == 21u);
+    expect("frame data block advantage", block != NULL && block->has_block && block->block_advantage == -2);
     expect("frame data block not a hit", block != NULL && !block->has_hit);
 
     /* Off, and online, the panel follows nothing. */
