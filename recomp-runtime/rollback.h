@@ -24,9 +24,6 @@ typedef struct RecompRollbackSession {
     uint32_t frame;        /* next frame to run */
     uint32_t local_count;  /* local pads known for frames [0, local_count) */
     uint32_t remote_count;
-    /* Frames both sides waited before the first one; the session's input
-       delay (rollback-netcode.md). */
-    uint32_t input_delay;
     uint32_t rewind_to;    /* earliest frame that ran with a wrong prediction */
     /* Frames the local side may run past the last remote pad, at most
        RECOMP_ROLLBACK_WINDOW; 0 is lockstep. */

@@ -72,7 +72,6 @@ int main(void)
 
     // Input delay: both sides start with neutral pads already known.
     recomp_rollback_init(&s, 2u);
-    check("delay remembered", s.input_delay == 2u);
     check("delay runs at once", recomp_rollback_can_run(&s));
     recomp_rollback_run(&s, &local, &remote);
     check("delay frames neutral", local.buttons == 0u && remote.buttons == 0u);

@@ -203,15 +203,31 @@ the runner. See [Xbox Live](xbox-live.md).
 
 PC SETTINGS' **Netplay Stats** row, off by default, draws a corner readout
 over every presented frame of a session (`recomp-runtime/netplay_stats.c`):
-the round trip the transport measured (`rtt_ms`, `--` until a sample exists and
-in a Loopback run, which has no peer), the session's input delay, the frames
-the newest rewind ran again and the most any rewind ran again in the last
-second, and one of `NET OK`, `NET STALL` (a frame waited for the other player's
-pads in the last second), `NET DROP` (the other player went quiet or left) or
-`NET TEST` (Loopback). The runner samples it at a Swap and draws the runtime's
-overlay text: it reads the session's own counters and writes no guest memory,
-input record or desync hash, so it is safe in a Live fight and applies at once
-online. A synctest with it on still matches.
+
+- `PING`: the transport's pad round trip (`rtt_ms`, `--` until a sample exists
+  and in a Loopback run, which has no peer): the time from stamping a pad to
+  the other side's ack of it. The ack rides the other side's next packet, so
+  the figure is the network plus up to one of its frames, and it keeps its last
+  value while a wait goes on, since no new pad is stamped. It reads higher than
+  an ICMP ping and does not measure a stall.
+- `WINDOW n F`: the frames this side may run ahead of the other's pads
+  (`session.window`, at most `RECOMP_ROLLBACK_WINDOW`), or `LOCKSTEP` while the
+  window is closed (a Live round's first 10 frames, and menus). A Loopback run
+  shows its full window; its generated peer's lateness is `RECOMP_ROLLBACK_LAG`.
+- `ROLLBACK last/most`: the frames the newest rewind ran again, and the most
+  any rewind ran again in the last second.
+- `NET OK`, `NET STALL` or `NET TEST` (Loopback). `NET STALL` shows for a
+  second after a frame waited 17 ms or more for the other player's pads in a
+  rollback window: the other side is more than the window behind, and the
+  player saw a hitch. Lockstep frames wait for the other side by design and
+  never count. A wait of a second or more shows the session's own waiting
+  panel, not this one, and an opponent who left ends the session and hides it.
+
+The runner samples it at every Swap, whether the row is on or not, so turning
+it on mid-fight shows the session's numbers and a session that ends clears it.
+It draws the runtime's overlay text and reads the session's own counters; it
+writes no guest memory, input record or desync hash, so it is safe in a Live
+fight and applies at once online. A synctest with it on still matches.
 
 ## Transport and pacing
 

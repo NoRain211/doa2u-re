@@ -8,6 +8,7 @@
 /* netplay_stats.c's drawing hook links against these; the test drives the meter
    and counts what the hook draws. */
 static unsigned rects, texts;
+static char drawn[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
 static float panel_x, panel_y, panel_w, panel_h, first_text_x, first_text_y;
 static bool sample_valid;
 static RecompNetplayStatsSample sample;
@@ -22,7 +23,8 @@ void recomp_overlay_rect(float x, float y, float width, float height, uint32_t a
 }
 float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
 {
-    (void)scale; (void)argb; (void)text;
+    (void)scale; (void)argb;
+    if (texts < RECOMP_NETPLAY_STATS_LINES) snprintf(drawn[texts], sizeof drawn[texts], "%s", text);
     if (texts == 0u) {
         first_text_x = x;
         first_text_y = y;
@@ -71,29 +73,30 @@ int main(void)
 
     s.active = true;
     s.loopback = true;
-    s.input_delay = 0u;
+    s.session = 1u;
+    s.window = 6u;
     expect("a live session draws four lines", recomp_netplay_stats_frame(&meter, &s, 200.0) == 4u);
-    const char *const test_lines[4] = {"PING -- MS", "DELAY  0 F", "ROLLBACK 0/0", "NET TEST"};
+    const char *const test_lines[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 0/0", "NET TEST"};
     lines_are(&meter, test_lines);
 
     /* A rewind: its frames are the "last", the deepest this second the "most". */
     s.rewinds = 1u;
     s.rewound = 3u;
     recomp_netplay_stats_frame(&meter, &s, 250.0);
-    const char *const first_roll[4] = {"PING -- MS", "DELAY  0 F", "ROLLBACK 3/3", "NET TEST"};
+    const char *const first_roll[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 3/3", "NET TEST"};
     lines_are(&meter, first_roll);
 
     s.rewinds = 2u;
     s.rewound = 5u;
     recomp_netplay_stats_frame(&meter, &s, 300.0);
-    const char *const deeper[4] = {"PING -- MS", "DELAY  0 F", "ROLLBACK 5/5", "NET TEST"};
+    const char *const deeper[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 5/5", "NET TEST"};
     lines_are(&meter, deeper);
 
     /* A shallower rewind moves "last" but keeps the second's deepest. */
     s.rewinds = 3u;
     s.rewound = 2u;
     recomp_netplay_stats_frame(&meter, &s, 350.0);
-    const char *const shallower[4] = {"PING -- MS", "DELAY  0 F", "ROLLBACK 2/5", "NET TEST"};
+    const char *const shallower[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 2/5", "NET TEST"};
     lines_are(&meter, shallower);
 
     /* The same depth again is a new rewind, not a stale sample. */
@@ -103,34 +106,48 @@ int main(void)
 
     /* A second with no rewind: "most" is 0, the last rollback still stands. */
     recomp_netplay_stats_frame(&meter, &s, 1400.0);
-    const char *const quiet[4] = {"PING -- MS", "DELAY  0 F", "ROLLBACK 2/0", "NET TEST"};
+    const char *const quiet[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 2/0", "NET TEST"};
     lines_are(&meter, quiet);
 
-    /* A live session: the measured round trip and the session's input delay. */
+    /* A live session: the measured pad round trip and the window in use. */
     s.loopback = false;
     s.ping_known = true;
     s.ping_ms = 37u;
-    s.input_delay = 2u;
+    s.window = 4u;
     s.rewinds = 5u;
     s.rewound = 4u;
     recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    const char *const live[4] = {"PING  37 MS", "DELAY  2 F", "ROLLBACK 4/4", "NET OK"};
+    const char *const live[4] = {"PING  37 MS", "WINDOW  4 F", "ROLLBACK 4/4", "NET OK"};
     lines_are(&meter, live);
 
-    /* One frame that waited for the other player keeps STALL up for a second. */
-    s.stalled = true;
+    /* Jitter under a frame is not a stall; a wait of a frame or more keeps STALL up for a second. */
+    s.blocked_ms = 1.0;
     recomp_netplay_stats_frame(&meter, &s, 1500.0);
-    s.stalled = false;
+    expect("a 1 ms wait is not a stall", strcmp(meter.line[3], "NET OK") == 0);
+    s.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
+    recomp_netplay_stats_frame(&meter, &s, 1550.0);
+    expect("a frame's wait is a stall", strcmp(meter.line[3], "NET STALL") == 0);
+    s.blocked_ms = 0.0;
     recomp_netplay_stats_frame(&meter, &s, 1600.0);
     expect("a stall stays readable", strcmp(meter.line[3], "NET STALL") == 0);
     recomp_netplay_stats_frame(&meter, &s, 2600.0);
     expect("and clears after a second", strcmp(meter.line[3], "NET OK") == 0);
 
-    /* The other player going quiet is a drop, whatever the stall timer says. */
-    s.stalled = true;
-    s.dropped = true;
+    /* Lockstep waits for the other's pad every frame by design: shown, never a stall. */
+    s.window = 0u;
+    s.blocked_ms = 60.0;
     recomp_netplay_stats_frame(&meter, &s, 2700.0);
-    expect("a drop outranks a stall", strcmp(meter.line[3], "NET DROP") == 0);
+    const char *const lockstep[4] = {"PING  37 MS", "LOCKSTEP", "ROLLBACK 4/0", "NET OK"};
+    lines_are(&meter, lockstep);
+    s.window = 4u;
+    s.blocked_ms = 0.0;
+
+    /* A new session of the same boot starts clean, even with a rewind count that matches the old one. */
+    s.session = 2u;
+    s.rewinds = 5u;
+    s.rewound = 0u;
+    recomp_netplay_stats_frame(&meter, &s, 2800.0);
+    expect("a new session clears the meter", meter.last == 0u && meter.most == 0u && meter.seen == 5u);
 
     /* The PC SETTINGS row: off draws nothing even in a session. */
     recomp_netplay_stats_set_enabled(false);
@@ -149,6 +166,35 @@ int main(void)
         panel_x + panel_w <= 640.0f && panel_y + panel_h <= 480.0f);
     expect("lines inside the panel", first_text_x >= panel_x && first_text_y >= panel_y &&
         first_text_y + 4.0f * 18.0f <= panel_y + panel_h);
+
+    /* The meter keeps sampling while the row is off, so an old session's numbers never
+       show: session 1 rewinds deep with the row off and ends, session 2 turns it on. */
+    recomp_netplay_stats_set_enabled(false);
+    sample = s;
+    sample.session = 7u;
+    sample.rewinds = 3u;
+    sample.rewound = 9u;
+    recomp_netplay_stats_overlay(NULL);
+    sample.active = false;
+    recomp_netplay_stats_overlay(NULL);
+    sample.active = true;
+    sample.session = 8u;
+    sample.rewinds = 0u;
+    sample.rewound = 0u;
+    recomp_netplay_stats_set_enabled(true);
+    reset_draws();
+    recomp_netplay_stats_overlay(NULL);
+    expect("a restarted session shows its own numbers", texts == RECOMP_NETPLAY_STATS_LINES &&
+        strcmp(drawn[2], "ROLLBACK 0/0") == 0);
+    /* Turned on mid-session, it shows what the session already did. */
+    recomp_netplay_stats_set_enabled(false);
+    sample.rewinds = 1u;
+    sample.rewound = 4u;
+    recomp_netplay_stats_overlay(NULL);
+    recomp_netplay_stats_set_enabled(true);
+    reset_draws();
+    recomp_netplay_stats_overlay(NULL);
+    expect("turning it on shows the session so far", strcmp(drawn[2], "ROLLBACK 4/4") == 0);
 
     /* The end of a session clears the readout for the next one. */
     s.active = false;

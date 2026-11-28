@@ -12,24 +12,30 @@ extern "C" {
 #endif
 
 /* A corner readout of a rollback fight, from the session the runtime keeps
-   (docs/rollback-netcode.md): the round-trip ping, the session's input delay,
-   the frames the last rewind ran again and the most any rewind did in the last
-   second, and whether the fight is waiting on the other player. It reads the
-   session and draws host text only: no guest memory, no input and no network
-   traffic. PC SETTINGS' Netplay Stats row turns it on. */
+   (docs/rollback-netcode.md): the pad ping, the rollback window, the frames
+   the last rewind ran again and the most any rewind did in the last second,
+   and whether the fight waited on the other player. It reads the session and
+   draws host text only: no guest memory, no input and no network traffic.
+   PC SETTINGS' Netplay Stats row turns it on. */
 
 /* One shown frame of a session, as netplay_session.cpp reports it. */
 typedef struct RecompNetplayStatsSample {
     bool active;         /* a rollback session runs */
     bool loopback;       /* RECOMP_ROLLBACK=loopback: a generated peer, so no round trip */
-    bool ping_known;     /* the transport has measured a round trip */
-    uint32_t ping_ms;
-    uint32_t input_delay; /* frames both sides hold their pads back */
+    bool ping_known;     /* the transport has measured a pad round trip */
+    uint32_t ping_ms;    /* from stamping a pad to its ack: the network plus up to one of the
+                            other side's frames, and the last value while a wait goes on */
+    uint32_t session;    /* counts this boot's sessions, so a new one starts a clean meter */
+    uint32_t window;     /* frames this side may run ahead of the other's pads; 0 is lockstep */
     uint32_t rewinds;    /* rewinds this session has taken */
     uint32_t rewound;    /* frames the most recent rewind ran again; stays until the next */
-    bool stalled;        /* this frame waited for the other player's pads */
-    bool dropped;        /* the other player went quiet or left */
+    double blocked_ms;   /* how long the newest frame lacked the other player's pads */
 } RecompNetplayStatsSample;
+
+/* A wait of this long in a rollback window means the other player is more
+   than the window behind: a hitch, where a shorter one is jitter. A lockstep
+   frame waits for the other's pad by design, so it never counts. */
+#define RECOMP_NETPLAY_STATS_STALL_MS 17.0
 
 enum { RECOMP_NETPLAY_STATS_LINES = 4, RECOMP_NETPLAY_STATS_LINE_SIZE = 40 };
 
@@ -37,6 +43,7 @@ typedef struct RecompNetplayStatsMeter {
     uint32_t last;       /* the last rollback's frames */
     uint32_t most;       /* the deepest rollback this second */
     uint32_t seen;       /* the session's rewind count the last sample reported */
+    uint32_t session;    /* the session the numbers belong to */
     double window_ms;    /* the current second's start */
     double stall_ms;     /* when a frame last waited for the other player */
     bool stall_seen;
@@ -46,15 +53,16 @@ typedef struct RecompNetplayStatsMeter {
 
 /* Fills the meter's lines for one shown frame at now_ms, a monotonic clock
    above 0, and returns how many there are; 0 when no session runs, which also
-   clears the meter for the next fight. "Last" is the newest rewind's frames,
-   kept while it stands; "most" is the deepest this second, 0 after a second
-   with none. */
+   clears the meter, as does a sample from a different session than the last.
+   "Last" is the newest rewind's frames, kept while it stands; "most" is the
+   deepest this second, 0 after a second with none. Call it every shown frame
+   whether the readout is on or not, so turning it on shows current numbers. */
 unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms);
 /* PC SETTINGS' Netplay Stats row: Off (the default) draws nothing. */
 void recomp_netplay_stats_set_enabled(bool on);
 /* The runner's overlay hook: samples the session and draws the readout in the
-   top-right corner once per shown frame. */
+   bottom-right corner once per shown frame. */
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target);
 
 /* The session's numbers for the meter (netplay_session.cpp). */

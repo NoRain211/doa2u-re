@@ -99,10 +99,10 @@ keeps running.
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
 - **Netplay stats.** PC SETTINGS' **Netplay Stats** row (off by default) puts
-  a small corner readout over a rollback fight: the round-trip ping, the
-  session's input delay, the frames the newest rollback ran again and the most
-  any restored in the last second, and whether the fight is waiting on the
-  other player. It reads the session's own numbers and draws over the picture,
+  a small corner readout over a rollback fight: the pad ping, the rollback
+  window, the frames the newest rollback ran again and the most any ran again
+  in the last second, and whether the fight just waited a frame or more on the
+  other player ([details](docs/rollback-netcode.md#netplay-stats)). It reads the session's own numbers and draws over the picture,
   changing no game state, input or traffic; online it applies at once.
 - **Hit voices.** DOA2U's fighters are silent when hit; with your own copy
   of Dead or Alive 4, drop its ISO on the launcher (or choose it with

@@ -10,8 +10,8 @@
    the life bars, portraits, timer and round marks are along the top, the
    combo and damage text below them, and the stun meter inside the life bar.
    It stays clear of them at 4:3, 16:9 and the wider shapes, where the HUD is
-   kept 16:9. A frame that waited for the other player is called a stall for a
-   second, so one late pad stays readable. */
+   kept 16:9. A rollback frame that waited a frame or more for the other player
+   is called a stall for a second, so one late pad stays readable. */
 enum {
     STATS_SCALE_X100 = 200,  /* 2 px per dot, as the F3 meter */
     STATS_MARGIN = 12,       /* inside the game's own margins at every shape */
@@ -30,13 +30,17 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
         *meter = (RecompNetplayStatsMeter){0};
         return 0u;
     }
+    if (sample->session != meter->session) {
+        *meter = (RecompNetplayStatsMeter){0};
+        meter->session = sample->session;
+    }
     if (meter->window_ms == 0.0) meter->window_ms = now_ms;
     if (sample->rewinds != meter->seen) {
         meter->seen = sample->rewinds;
         meter->last = sample->rewound;
         if (sample->rewound > meter->most) meter->most = sample->rewound;
     }
-    if (sample->stalled) {
+    if (sample->window != 0u && sample->blocked_ms >= RECOMP_NETPLAY_STATS_STALL_MS) {
         meter->stall_ms = now_ms;
         meter->stall_seen = true;
     }
@@ -49,18 +53,20 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
         snprintf(meter->line[0], sizeof meter->line[0], "PING %3u MS", sample->ping_ms);
     else
         snprintf(meter->line[0], sizeof meter->line[0], "PING -- MS");
-    snprintf(meter->line[1], sizeof meter->line[1], "DELAY %2u F", sample->input_delay);
+    if (sample->window != 0u)
+        snprintf(meter->line[1], sizeof meter->line[1], "WINDOW %2u F", sample->window);
+    else
+        snprintf(meter->line[1], sizeof meter->line[1], "LOCKSTEP");
     snprintf(meter->line[2], sizeof meter->line[2], "ROLLBACK %u/%u", meter->last, meter->most);
     const bool stalled = meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
     snprintf(meter->line[3], sizeof meter->line[3], "%s",
-        sample->dropped ? "NET DROP" : stalled ? "NET STALL" : sample->loopback ? "NET TEST" : "NET OK");
+        stalled ? "NET STALL" : sample->loopback ? "NET TEST" : "NET OK");
     meter->count = RECOMP_NETPLAY_STATS_LINES;
     return meter->count;
 }
 
 static uint32_t status_colour(const char *line)
 {
-    if (line[4] == 'D') return 0xffff7060u; /* DROP */
     if (line[4] == 'S') return 0xffffd24au; /* STALL */
     if (line[4] == 'T') return 0xffa8b8d8u; /* TEST */
     return 0xff88e088u;                     /* OK */
@@ -69,12 +75,12 @@ static uint32_t status_colour(const char *line)
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
 {
     static RecompNetplayStatsMeter meter;
-    if (!enabled) return;
-    /* Sample even without a session, so the next fight starts from a clean meter. */
+    /* Sample with the readout off too: a session that ends clears the meter, and
+       turning the row on mid-fight shows this session's numbers, not the last one's. */
     RecompNetplayStatsSample sample;
-    const bool active = recomp_netplay_session_stats(&sample);
+    (void)recomp_netplay_session_stats(&sample);
     const unsigned count = recomp_netplay_stats_frame(&meter, &sample, (double)SDL_GetTicksNS() / 1e6);
-    if (!active || count == 0u) return;
+    if (!enabled || count == 0u) return;
     const float scale = (float)STATS_SCALE_X100 / 100.0f;
     float width = 0.0f;
     for (unsigned i = 0u; i < count; ++i) {

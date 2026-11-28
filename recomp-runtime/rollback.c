@@ -7,7 +7,6 @@ enum { HISTORY = RECOMP_ROLLBACK_HISTORY };
 void recomp_rollback_init(RecompRollbackSession *s, uint32_t input_delay)
 {
     memset(s, 0, sizeof *s);
-    s->input_delay = input_delay;
     s->local_count = s->remote_count = input_delay;
     s->rewind_to = RECOMP_ROLLBACK_NONE;
     s->window = RECOMP_ROLLBACK_WINDOW;
