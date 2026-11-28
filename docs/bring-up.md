@@ -985,21 +985,62 @@ info bar (`0x28e610`, called from `sparring_hud_update`) shows both of the
 game's ways to print. Labels and units go through the text engine
 (`ui_draw_text`, `0xb20b0`) from a `0x20`-byte descriptor of 1/16 px
 coordinates in the 720x480 layer: charset 0, style 0, scale `0.9`,
-`0xffd3c8ff`, layer 3. Numbers go through the score digits (`draw_score_digits`,
+`0xffd3c8ff`, flags `0x30031100` (layer 3, kerning, English, the enable bit 28
+and bit 29, which turns off the `@` and `]` escapes of `ui_text_parse_escape`,
+`0xacea0`). Numbers go through the score digits (`draw_score_digits`,
 `0xbb370`): white sprites, left to right from `g_ui_draw_origin` (`0x8a0980`)
 with `int(14 x scale)` px per digit (12 for `/`, 10 for `.` and `"`, 8 for `'`),
-right-aligned by padding with spaces (`"%3d"`). The module draws a plain value
-the second way and everything else the first, in 640x480 coordinates, so the
-text matches the bar at every size and, in the same 2D list the game flushes,
-follows the HUD's 16:9 centering on 21:9 and 32:9. Blue and red are the
-Sparring menu's player colours (`0x28fc50`); the digits cannot be tinted, so
-coloured numbers use the lettering. A run resets the 2D draw state, as the
-game's own text does, and puts the origin, scale and mode back afterwards;
-the sprite queue is not restored. It keeps no host state and writes only
-guest memory in the runner's asset area, so a SyncTest or rollback rewind
-needs nothing from it. `RECOMP_GAME_HUD_TEXT_DEMO=1` shows a label with a
-plus and a minus value in Sparring's bottom right corner; `=2` shows it in
-every scene.
+right-aligned by padding with spaces (`"%3d"`). The digits read their scale
+from `g_ui_sprite_scale_x` and `_y` (`0x8a0990`, `0x8a0994`) and a mode byte
+from `g_ui_sprite_mode` (`0x8a0998`); `combo_hud.c` draws through `0x75a50`
+and `ui_sprite_draw`, which read `0x8a098c` and `0x8a0999` (a layer offset)
+instead, so the two modules' constants differ on purpose. The caller picks
+the face of each run (`RECOMP_HUD_TEXT_LETTERS` or `_DIGITS`), in 640x480
+coordinates, so the text matches the bar at every size and, in the same 2D
+list the game flushes, follows the HUD's 720x480 centering on 21:9 and 32:9.
+Blue and red are the Sparring menu's player colours (`0x28fc50`); the digits
+cannot be tinted. The module is ready once `ui_system_init` (`0xafa10`) has
+run: it clears `g_ui_init_pending` (`0x68ebd4`, 1 in the executable) and sets
+charset 0's line height at `0x88eec0` (0 in the executable).
+
+Overlays register a draw callback (`recomp_hud_text_add_draw`); the module's
+one hook on the 2D list flush (`ui_sprite_list_draw`, `0xb0600`) calls them
+once per presented frame, before the flush, and puts the list back after it.
+What a drawn frame leaves in guest RAM outside the runner's asset area is
+what it would be with nothing drawn: each guest call runs with the 2 KiB
+below ESP saved and restored (the engine reaches 212 bytes), each run restores
+the 2D draw state `ui_draw_state_reset` rewrites (origin, scale, mode, clip,
+fit width, clip depth `0x8a0758`, the score digits' state at `0x692250`), and
+after the flush the sprite queue from its tail, the list nodes and heads and
+the text engine's variables (`0x89c110` to `0x8a01e0`), each layer's tail
+(`0x8a0940`), the newline scratch (`0x8a0e9c`) and the queue tail (`0x8a0754`)
+are put back. The registers and the x87 and SSE context are restored per call.
+The runner area holds the text buffers and the frame mark; a rewind restores
+them and the hashes ignore that area. The host keeps the callback list and
+the demo's counter, which a rewind does not restore. With no callback the
+hook calls the flush and nothing else.
+
+One effect is not undone: the XDK's `SetTexture`, which the flush runs, stamps
+a texture header in the guest heap the first time it binds it, and a glyph on
+a font page the scene does not otherwise bind (the demo's backtick, braces,
+bar, tilde, `@` and `]` were such) stamps that page's header, one word of
+`D3DTexture.Common` (`0x147e168` in the dumps below). It is renderer state
+the simulation has no reason to read (not traced) and outside the Live fight's
+hashed ranges.
+
+Checked on this build (Sparring, Kasumi against Kasumi, loopback and
+SyncTest from the scripted boot): `RECOMP_GAME_HUD_TEXT_DEMO=3` draws text that
+changes with a host counter a rewind does not restore, plus every printable
+ASCII character, so a SyncTest replay draws other text than its first pass.
+775 SyncTest checks (`loop`, 3 frames) matched. Without the list restore the
+first check failed (`ram_equal rejects +0x88fbd4`, the queue); without the
+stack restore 189 checks matched, as thread and fiber stacks are ignored.
+Loopback at lag 4 from swap 3000 for 600 frames (594 rollbacks, 2,376 frames
+run again) dumped guest RAM identical to the same run with the demo off for
+`=2`, and differing only in the two `D3DTexture.Common` bytes for `=3`.
+`RECOMP_GAME_HUD_TEXT_DEMO=1` shows a label with a plus and a minus value in
+Sparring's bottom right corner; `=2` shows it in every scene; `=3` adds the
+host-text line and the ASCII rows.
 
 Both features' guest data lives in the runner's asset area (256 KiB at
 `0x03f00000`, below the startup stack), which `runner_assets.c` hands out at

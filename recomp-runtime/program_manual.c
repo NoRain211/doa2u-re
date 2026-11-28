@@ -266,7 +266,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
     /* The combo counter, critical bar and life bar colour (combo_hud.c). */
     if (function == NULL) function = recomp_combo_hud_lookup_manual(guest_address);
-    /* The game-font HUD text module's demo (game_hud_text.c). */
+    /* The game-font HUD text module's flush hook (game_hud_text.c). */
     if (function == NULL) function = recomp_game_hud_text_lookup_manual(guest_address);
     /* The fighters' hit grunts and KO cries (hit_voice.c). */
     if (function == NULL) function = recomp_hit_voice_lookup_manual(guest_address);
