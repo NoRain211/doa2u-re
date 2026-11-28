@@ -472,25 +472,15 @@ static void check_game_datagrams(void)
     check("a settings answer passes", recomp_live_game_datagram_ok(d, 0x15u + 0x16u));
     d[0x13] = 0x15u;
     check("a settings answer of another size is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x15u));
-    /* Requests: the game sends the payload its builder at that index writes
-       (0 while it has nothing to say, 0x14 for a fighter, 0x54 plus its
-       stage's state for match settings), and the peer's handler rewrites it. */
-    d[3] = 6u;
+    /* Builders: the game never sends their indexes. */
     d[0x13] = 0u;
-    check("an empty character-select request passes", recomp_live_game_datagram_ok(d, 0x15u));
-    d[0x13] = 0x14u;
-    check("a character-select request passes", recomp_live_game_datagram_ok(d, 0x15u + 0x14u));
-    d[0x13] = 0x15u;
-    check("a character-select request of another size is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x15u));
+    for (uint8_t handler = 6u; handler < 12u; ++handler) {
+        d[3] = handler;
+        check("a builder index is dropped", !recomp_live_game_datagram_ok(d, 0x15u));
+    }
     d[3] = 10u;
     d[0x13] = 0x54u;
-    check("a match-settings request passes", recomp_live_game_datagram_ok(d, 0x15u + 0x54u));
-    d[0x13] = 0x54u + 0x1du;
-    check("a match-settings request with its stage's state passes",
-        recomp_live_game_datagram_ok(d, 0x15u + 0x54u + 0x1du));
-    d[0x13] = 0x54u + 0x1eu;
-    check("a match-settings request past 0x1d bytes is dropped",
-        !recomp_live_game_datagram_ok(d, 0x15u + 0x54u + 0x1eu));
+    check("a match-settings builder index with a payload is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x54u));
 
     /* Type 9: the batch that starts lockstep names frames and delay. */
     memset(d, 0, sizeof d);

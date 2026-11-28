@@ -1203,13 +1203,11 @@ bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
            not-ready reply (0xd00b0) would apply stale ones. Asked again
            every second (0xd1874). */
         if (handler == 5u) return payload == 0x16u;
-        /* Requests: the builder at that index makes the payload the game sends
-           (0x130d30/0x130e10's 0x14 bytes once a fighter is chosen, 0xd00b0's
-           0x54 plus the stage's state), and the peer's handler rewrites it in
-           place and answers. Nothing else is a shape one of the game's
-           senders builds. */
-        if (handler <= 9u) return payload == 0u || payload == 0x14u;
-        return payload == 0u || (payload >= 0x54u && payload <= 0x54u + 0x1du);
+        /* Indexes 6-11 are the builders, which online_send_msg0f_request
+           (0x2995f0) calls locally; its datagram carries 0-5. One received
+           at an even index on slot 0 makes online_dispatch_msg0f (0x29da50)
+           call the builder at index + 7, past the 12-entry table. */
+        return false;
     }
     case 16u: { /* a record from byte 3: its subtype at 0x13, its own length at 0x17 */
         if (size < 3u + 0x18u) return false;
