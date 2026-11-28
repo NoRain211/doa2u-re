@@ -93,7 +93,8 @@ keeps running.
 - **Hold feedback in Sparring.** When P1 tries a hold, a brief line says
   whether it caught the attack and, on a miss, which hold the attack needed:
   **High**, **Middle Punch**, **Middle Kick** or **Low**, read from the
-  attack's own height and type in the game's data. A catch adds the game's
+  catch rows of P1's own character for the attack's height and type (the
+  game's six hold motions make these four holds). A catch adds the game's
   timing grade: **Late - Hi Counter**, **Late - Counter** or **Early Hold**.
   PC SETTINGS' **Hold Feedback** row turns it on; it is off by default and off
   while logged on to DOA ONLINE.

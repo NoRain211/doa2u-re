@@ -6,20 +6,36 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* DOA2's four-way holds: the high hold catches both kinds of high attack and
-   the low hold both kinds of low attack, while the middle punch and middle
-   kick holds split the middle. The rows below are that shape, as the game's
-   section 3 hold rows carry it; the classifier must not invent a per-move
-   table of its own. */
+/* The resolver wrapper reads the game's character data from guest memory; a
+   flat fake RAM stands in for it. Holders' catch rows are laid out as the
+   game's section 3 carries them, and a character's rows, not a table of
+   attack heights, must decide the hold an attack needs. */
+
+enum {
+    SIDE_RECORD = 0x0087ae30u,
+    SIDE_STRIDE = 0x94u,
+    BATTLE_MODE = 0x0087cfa0u,
+    CHARACTER_SECTIONS = 0x008a3cf8u,
+    HOLD_GRADE = 0x00df38e8u,
+    HOLD_RESOLVER = 0x0010fe30u,
+    STACK = 0x00100000u,
+    DATA = 0x00400000u, /* the fake character data */
+    NO_CATCH = 0xffffu,
+    ATTACK_MOVE = 0x20u,
+};
 
 RecompRuntime recomp_runtime;
-uint8_t *recomp_fast_ram;
+uint8_t *recomp_fast_ram; /* NULL: every access goes through recomp_memory */
+static uint8_t ram[0x01000000u];
+static int guest_calls;
 
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
-    (void)width;
-    fprintf(stderr, "unexpected guest access %08x\n", address);
-    abort();
+    if ((size_t)address + width > sizeof ram) {
+        fprintf(stderr, "unexpected guest access %08x\n", address);
+        abort();
+    }
+    return ram + address;
 }
 
 uint32_t *recomp_memory_u32_checked(uint32_t address)
@@ -27,8 +43,16 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
     return (uint32_t *)(void *)recomp_memory(address, 4u);
 }
 
-/* The guest functions and the overlay the resolver wrapper would use. */
-void sub_0010FE30(void) {}
+/* The game's resolver: the test sets what it returns. */
+static unsigned game_result;
+void sub_0010FE30(void)
+{
+    ++guest_calls;
+    recomp_runtime.registers.eax = 0xabcdef00u | game_result;
+}
+
+static char drawn[2][32];
+static int drawn_lines, submits;
 float recomp_overlay_text_width(const char *text, float scale) { (void)text; (void)scale; return 0.0f; }
 float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
 {
@@ -36,13 +60,15 @@ float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const ch
     (void)y;
     (void)scale;
     (void)argb;
-    (void)text;
+    if (drawn_lines < 2) snprintf(drawn[drawn_lines], sizeof drawn[0], "%s", text);
+    ++drawn_lines;
     return 0.0f;
 }
 void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display_aspect)
 {
     (void)target;
     (void)display_aspect;
+    ++submits;
 }
 float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
 
@@ -55,60 +81,260 @@ static void expect(const char *name, int ok)
     }
 }
 
+static void put8(uint32_t address, unsigned value) { *recomp_memory(address, 1u) = (uint8_t)value; }
+static void put16(uint32_t address, unsigned value) { memcpy(recomp_memory(address, 2u), &(uint16_t){(uint16_t)value}, 2u); }
+static void put32(uint32_t address, uint32_t value) { memcpy(recomp_memory(address, 4u), &value, 4u); }
+
+/* Character data in the fake heap: character n's sections start at
+   DATA + 0x10000 n. Section 0 (per-move table, slot at +4 + 8 move) gives
+   the hold motions slots 0 to 5 in id order and the attack move slot 2;
+   section 2 holds the attack slots (category at +0x18 + 0x24 slot);
+   section 3 the six rows of each hold slot. */
+static void character(unsigned index, const uint16_t holds[RECOMP_HOLD_MOVES][6], unsigned category)
+{
+    const uint32_t base = DATA + 0x10000u * index;
+    put32(CHARACTER_SECTIONS + 4u * (index * 0x21u + 0u), base);
+    put32(CHARACTER_SECTIONS + 4u * (index * 0x21u + 2u), base + 0x1000u);
+    put32(CHARACTER_SECTIONS + 4u * (index * 0x21u + 3u), base + 0x2000u);
+    for (unsigned hold = 0u; hold < RECOMP_HOLD_MOVES; ++hold) {
+        put8(base + 4u + (0x6du + hold) * 8u, hold);
+        for (unsigned column = 0u; column < 6u; ++column)
+            put16(base + 0x2000u + 2u * (hold * 6u + column), holds[hold][column]);
+    }
+    put8(base + 4u + ATTACK_MOVE * 8u, 2u);
+    put16(base + 0x1000u + 0x18u + 2u * 0x24u, category);
+}
+
+#define X NO_CATCH
+/* Kasumi: high and low rows catch either punch or kick. */
+static const uint16_t kasumi[RECOMP_HOLD_MOVES][6] = {
+    {0x16b, 0x16d, X, X, X, X}, {0x16b, 0x16d, X, X, X, X}, {X, X, 0x16f, X, X, X},
+    {X, X, X, 0x171, X, X}, {X, X, X, X, 0x173, 0x175}, {X, X, X, X, 0x173, 0x175},
+};
+/* Tina: her second high and low holds catch only the kick. */
+static const uint16_t tina[RECOMP_HOLD_MOVES][6] = {
+    {0x18a, 0x18c, X, X, X, X}, {X, 0x18c, X, X, X, X}, {X, X, 0x18e, X, X, X},
+    {X, X, X, 0x192, X, X}, {X, X, X, X, 0x198, 0x19a}, {X, X, X, X, X, 0x19a},
+};
+/* A character whose rows let the middle punch hold catch a low punch and
+   leave the low hold without one: a category table cannot know that. */
+static const uint16_t odd[RECOMP_HOLD_MOVES][6] = {
+    {0x1, 0x2, X, X, X, X}, {X, X, X, X, X, X}, {X, X, 0x3, X, 0x4, X},
+    {X, X, X, 0x5, X, X}, {X, X, X, X, X, 0x6}, {X, X, X, X, X, X},
+};
+#undef X
+
+static RecompFunction resolver;
+
+/* Move 0x6d + hold of P1 (class 5) against P2's attack (class 2, slot active). */
+static void fight(unsigned holder_character, unsigned hold, unsigned attacker_character)
+{
+    memset(ram, 0, sizeof ram);
+    put8(BATTLE_MODE, 9u);
+    put8(SIDE_RECORD + 0x21u, holder_character);
+    put8(SIDE_RECORD + 0x37u, 5u);
+    put16(SIDE_RECORD + 0x32u, 0x6du + hold);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x21u, attacker_character);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x37u, 2u);
+    put16(SIDE_RECORD + SIDE_STRIDE + 0x32u, ATTACK_MOVE);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
+    put8(HOLD_GRADE + 1u, 2u);
+    recomp_runtime.registers.esp = STACK;
+}
+
+static void resolve(unsigned side, unsigned result)
+{
+    put32(STACK + 4u, side);
+    game_result = result;
+    resolver();
+}
+
+static void draw(void)
+{
+    drawn_lines = 0;
+    submits = 0;
+    recomp_hold_feedback_overlay(NULL);
+}
+
+static int shows(const char *first, const char *second)
+{
+    draw();
+    return drawn_lines == (second != NULL ? 2 : 1) && strcmp(drawn[0], first) == 0 &&
+        (second == NULL || strcmp(drawn[1], second) == 0);
+}
+
+static int shows_nothing(void)
+{
+    draw();
+    return submits == 0 && drawn_lines == 0;
+}
+
+static void restart(void)
+{
+    recomp_hold_feedback_install();
+    recomp_hold_feedback_set_enabled(true);
+}
+
 int main(void)
 {
-    /* The attack's level and type pick the hold. */
-    expect("high punch", recomp_hold_feedback_expected(0u) == RECOMP_HOLD_HIGH);
-    expect("high kick", recomp_hold_feedback_expected(1u) == RECOMP_HOLD_HIGH);
-    expect("middle punch", recomp_hold_feedback_expected(2u) == RECOMP_HOLD_MIDDLE_PUNCH);
-    expect("middle kick", recomp_hold_feedback_expected(3u) == RECOMP_HOLD_MIDDLE_KICK);
-    expect("low punch", recomp_hold_feedback_expected(4u) == RECOMP_HOLD_LOW);
-    expect("low kick", recomp_hold_feedback_expected(5u) == RECOMP_HOLD_LOW);
-    expect("special move", recomp_hold_feedback_expected(6u) == RECOMP_HOLD_NONE);
+    resolver = recomp_hold_feedback_lookup_manual(HOLD_RESOLVER);
+    expect("the resolver is bound", resolver != NULL && recomp_hold_feedback_lookup_manual(0x1234u) == NULL);
 
-    const uint16_t none = 0xffffu;
-    /* 0x6d high, 0x6f middle punch, 0x70 middle kick, 0x71 low, as DOA2U's
-       section 3 rows are laid out for every character. */
-    const uint16_t high[6] = {0x0101u, 0x0102u, none, none, none, none};
-    const uint16_t middle_punch[6] = {none, none, 0x0110u, none, none, none};
-    const uint16_t middle_kick[6] = {none, none, none, 0x0111u, none, none};
-    const uint16_t low[6] = {none, none, none, none, 0x0120u, 0x0121u};
+    /* The hold an attack needs comes from the holder's rows. */
+    expect("kasumi high punch", recomp_hold_feedback_expected(kasumi, 0u) == RECOMP_HOLD_HIGH);
+    expect("kasumi high kick", recomp_hold_feedback_expected(kasumi, 1u) == RECOMP_HOLD_HIGH);
+    expect("kasumi middle punch", recomp_hold_feedback_expected(kasumi, 2u) == RECOMP_HOLD_MIDDLE_PUNCH);
+    expect("kasumi middle kick", recomp_hold_feedback_expected(kasumi, 3u) == RECOMP_HOLD_MIDDLE_KICK);
+    expect("kasumi low punch", recomp_hold_feedback_expected(kasumi, 4u) == RECOMP_HOLD_LOW);
+    expect("kasumi low kick", recomp_hold_feedback_expected(kasumi, 5u) == RECOMP_HOLD_LOW);
+    expect("tina high kick", recomp_hold_feedback_expected(tina, 1u) == RECOMP_HOLD_HIGH);
+    expect("tina low kick", recomp_hold_feedback_expected(tina, 5u) == RECOMP_HOLD_LOW);
+    expect("rows over height", recomp_hold_feedback_expected(odd, 4u) == RECOMP_HOLD_MIDDLE_PUNCH &&
+        recomp_hold_feedback_expected(odd, 5u) == RECOMP_HOLD_LOW);
+    expect("a special move", recomp_hold_feedback_expected(kasumi, 6u) == RECOMP_HOLD_NONE &&
+        recomp_hold_feedback_expected(kasumi, 0xffu) == RECOMP_HOLD_NONE &&
+        recomp_hold_feedback_expected(NULL, 0u) == RECOMP_HOLD_NONE);
+    expect("a row with no catch", !recomp_hold_feedback_catches(kasumi[2], 3u) &&
+        recomp_hold_feedback_catches(kasumi[2], 2u) && !recomp_hold_feedback_catches(kasumi[2], 0xffu));
 
-    expect("high catches highs only", recomp_hold_feedback_catches(high, 0u) &&
-        recomp_hold_feedback_catches(high, 1u) && !recomp_hold_feedback_catches(high, 2u) &&
-        !recomp_hold_feedback_catches(high, 5u));
-    expect("middle punch catches middle punches only", recomp_hold_feedback_catches(middle_punch, 2u) &&
-        !recomp_hold_feedback_catches(middle_punch, 3u) && !recomp_hold_feedback_catches(middle_punch, 1u));
-    expect("middle kick catches middle kicks only", recomp_hold_feedback_catches(middle_kick, 3u) &&
-        !recomp_hold_feedback_catches(middle_kick, 2u));
-    expect("low catches lows only", recomp_hold_feedback_catches(low, 4u) &&
-        recomp_hold_feedback_catches(low, 5u) && !recomp_hold_feedback_catches(low, 0u));
-    expect("no category", !recomp_hold_feedback_catches(high, 6u) &&
-        !recomp_hold_feedback_catches(high, 0xffu));
-
-    /* A wrong hold misses, and the message names the hold the attack needed. */
-    const uint16_t *holds[6] = {high, high, middle_punch, middle_kick, low, low};
-    const char *wanted[6] = {"USE HIGH", "USE HIGH", "USE MIDDLE PUNCH", "USE MIDDLE KICK", "USE LOW",
-        "USE LOW"};
-    for (unsigned category = 0u; category < 6u; ++category) {
-        const char *lines[2] = {NULL, NULL};
-        expect("a wrong hold is a miss", !recomp_hold_feedback_catches(holds[category == 2u ? 3u : 2u], category));
-        expect("a miss says the hold needed", recomp_hold_feedback_message(false, category, 0, lines) &&
-            strcmp(lines[0], "HOLD FAILED") == 0 && strcmp(lines[1], wanted[category]) == 0);
-        expect("a right hold is a catch", recomp_hold_feedback_catches(holds[category], category));
-    }
-    const char *lines[2] = {NULL, NULL};
-    expect("a special move has no miss text", !recomp_hold_feedback_message(false, 0xffu, 0, lines));
-
-    /* The hold's age at the catch, as the game grades it. */
+    const char *lines[2];
+    expect("a miss says the hold needed", recomp_hold_feedback_message(false, RECOMP_HOLD_MIDDLE_KICK, 0, lines) &&
+        strcmp(lines[0], "HOLD FAILED") == 0 && strcmp(lines[1], "USE MIDDLE KICK") == 0);
+    expect("a miss with no hold shows nothing", !recomp_hold_feedback_message(false, RECOMP_HOLD_NONE, 0, lines));
     expect("late hi counter", recomp_hold_feedback_message(true, 0u, 1, lines) &&
         strcmp(lines[0], "HOLD OK") == 0 && strcmp(lines[1], "LATE - HI COUNTER") == 0);
-    expect("late counter", recomp_hold_feedback_message(true, 0u, 2, lines) &&
-        strcmp(lines[1], "LATE - COUNTER") == 0);
+    expect("late counter", recomp_hold_feedback_message(true, 0u, 2, lines) && strcmp(lines[1], "LATE - COUNTER") == 0);
     expect("early", recomp_hold_feedback_message(true, 0u, 3, lines) && strcmp(lines[1], "EARLY HOLD") == 0);
-    expect("unknown grade still says ok", recomp_hold_feedback_message(true, 0u, 0, lines) &&
-        strcmp(lines[0], "HOLD OK") == 0 && lines[1] == NULL);
+    expect("unknown grade still says ok", recomp_hold_feedback_message(true, 0u, 0, lines) && lines[1] == NULL);
+
+    /* A wrong hold against a high punch says USE HIGH. */
+    fight(1u, 2u, 2u);
+    character(1u, kasumi, 0u);
+    character(2u, kasumi, 0u);
+    restart();
+    resolve(0u, 0u);
+    expect("a miss says USE HIGH", shows("HOLD FAILED", "USE HIGH"));
+    expect("the holder's own resolver ran", guest_calls == 1);
+
+    /* One verdict per attack: the same attack reports once, its end re-arms. */
+    resolve(0u, 1u);
+    expect("the same attack does not report again", shows("HOLD FAILED", "USE HIGH"));
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 0u);
+    resolve(0u, 0u);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
+    resolve(0u, 1u);
+    expect("the next attack reports", shows("HOLD OK", "LATE - COUNTER"));
+
+    /* A catch the game's data allows but the game did not start says nothing. */
+    fight(1u, 0u, 2u);
+    character(1u, kasumi, 0u);
+    character(2u, kasumi, 0u);
+    restart();
+    resolve(0u, 0u);
+    expect("a blocked hold says nothing", shows_nothing());
+
+    /* A split character: Tina's rows, then rows no category table matches. */
+    fight(1u, 5u, 2u);
+    character(1u, tina, 1u);
+    character(2u, tina, 1u);
+    restart();
+    resolve(0u, 0u);
+    expect("tina's wrong hold says USE HIGH", shows("HOLD FAILED", "USE HIGH"));
+    fight(1u, 3u, 2u);
+    character(1u, odd, 4u);
+    character(2u, odd, 4u);
+    restart();
+    resolve(0u, 0u);
+    expect("the rows pick the hold, not the height", shows("HOLD FAILED", "USE MIDDLE PUNCH"));
+
+    /* No hit slot, no category: the slot table is not read past its end. */
+    fight(1u, 2u, 2u);
+    character(1u, kasumi, 0u);
+    character(2u, kasumi, 0u);
+    put8(DATA + 0x20000u + 4u + ATTACK_MOVE * 8u, 0xffu);
+    restart();
+    resolve(0u, 0u);
+    expect("slot 0xff has no verdict", shows_nothing());
+    put32(CHARACTER_SECTIONS + 4u * (2u * 0x21u + 0u), 0u);
+    restart();
+    resolve(0u, 0u);
+    expect("no section 0, no verdict", shows_nothing());
+
+    /* A stale pointer or move at a character data swap must not stop the game. */
+    fight(1u, 2u, 2u);
+    character(1u, kasumi, 0u);
+    character(2u, kasumi, 0u);
+    put32(CHARACTER_SECTIONS + 4u * (2u * 0x21u + 2u), 0xdeadbeefu);
+    restart();
+    resolve(0u, 0u);
+    expect("a stale section 2 pointer is ignored", shows_nothing());
+    put32(CHARACTER_SECTIONS + 4u * (2u * 0x21u + 2u), DATA + 0x21000u);
+    put32(CHARACTER_SECTIONS + 4u * (1u * 0x21u + 3u), 0x10000000u);
+    restart();
+    resolve(0u, 0u);
+    expect("a section 3 pointer outside RAM is ignored", shows_nothing());
+    put32(CHARACTER_SECTIONS + 4u * (1u * 0x21u + 3u), DATA + 0x12000u);
+    put16(SIDE_RECORD + SIDE_STRIDE + 0x32u, 0xffffu);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x37u, 2u);
+    restart();
+    resolve(0u, 0u);
+    expect("a wild move id is ignored", shows_nothing());
+    put8(SIDE_RECORD + 0x21u, 0xffu);
+    put16(SIDE_RECORD + SIDE_STRIDE + 0x32u, ATTACK_MOVE);
+    restart();
+    resolve(0u, 0u);
+    expect("a wild character index is ignored", shows_nothing());
+
+    /* Only P1 is judged, only in Sparring, only when on and offline. */
+    fight(1u, 2u, 2u);
+    character(1u, kasumi, 0u);
+    character(2u, kasumi, 0u);
+    restart();
+    resolve(1u, 0u);
+    expect("P2 is not judged", shows_nothing());
+    resolve(7u, 0u);
+    expect("a wild side is not judged", shows_nothing());
+    put8(BATTLE_MODE, 4u);
+    resolve(0u, 0u);
+    expect("outside Sparring says nothing", shows_nothing());
+    put8(BATTLE_MODE, 10u);
+    resolve(0u, 0u);
+    expect("Sparring training is judged", shows("HOLD FAILED", "USE HIGH"));
+    recomp_hold_feedback_set_online(true);
+    expect("online shows nothing", shows_nothing());
+    resolve(0u, 0u);
+    expect("online judges nothing", shows_nothing());
+    recomp_hold_feedback_set_online(false);
+    resolve(0u, 0u);
+    expect("offline judges again", shows("HOLD FAILED", "USE HIGH"));
+    recomp_hold_feedback_set_enabled(false);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 0u);
+    resolve(0u, 0u);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
+    resolve(0u, 0u);
+    expect("off says nothing", shows_nothing());
+
+    /* The message lasts 120 game frames, not presents, and ends with Sparring. */
+    recomp_hold_feedback_set_enabled(true);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 0u);
+    resolve(0u, 0u);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
+    resolve(0u, 0u);
+    for (int present = 0; present < 500; ++present) draw();
+    expect("presents do not age the message", shows("HOLD FAILED", "USE HIGH"));
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 0u);
+    for (int frame = 0; frame < 119; ++frame) resolve(0u, 0u);
+    expect("it lasts 120 game frames", shows("HOLD FAILED", "USE HIGH"));
+    resolve(0u, 0u);
+    expect("and then goes", shows_nothing());
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
+    resolve(0u, 0u);
+    expect("a new verdict shows", shows("HOLD FAILED", "USE HIGH"));
+    put8(BATTLE_MODE, 0u);
+    expect("leaving Sparring clears it", shows_nothing());
+    put8(BATTLE_MODE, 9u);
+    expect("and it stays cleared", shows_nothing());
 
     if (failures == 0) puts("hold feedback tests passed");
-    return failures != 0;
+    return failures == 0 ? 0 : 1;
 }

@@ -970,19 +970,34 @@ the next launch.
 
 Sparring's hold feedback (`hold_feedback.c`) wraps
 `fighter_hold_reversal_try` (`0x10fe30`), which the interaction resolver
-(`0x116030`) runs once a frame for each side. P1's hold is judged only while
-the opponent is attacking (motion class 2 or 3) with its hit slot active
-(`0x87ae7d`). The attack's category is the attacker's section 2 at
-`0x18 + slot * 0x24`, slot from `fighter_motion_hit_slot` (`0x108c00`):
-0 and 1 high punch and kick, 2 middle punch, 3 middle kick, 4 and 5 low punch
-and kick. `fighter_hold_reversal_row_entry` (`0x109d80`) reads the holder's
-section 3 at `cat + slot * 6`, 0xffff meaning no catch; on this disc Kasumi's
-high and low rows catch either punch or kick while Tina's split both, so the
-expected hold comes from the attack's category, not a per-move table. A catch
-is graded by `fighter_hold_timing_grade` (`0x109b10`) from the hold's age:
+(`0x116030`) runs once a frame for each side. It is cdecl: the side is the
+stack argument at `esp+4` on entry and the result is a byte in `al` (1 when
+the hold starts a reversal; the rest of `eax` is leftover). P1's hold is
+judged only while the opponent is attacking (motion class 2 or 3) with its
+hit slot active (`0x87ae7d`); P2 is never judged, because the message has one
+place on screen and P2 may be the CPU. The attack's category is the
+attacker's section 2 at `0x18 + slot * 0x24`, slot from
+`fighter_motion_hit_slot` (`0x108c00`): 0 and 1 high punch and kick, 2 middle
+punch, 3 middle kick, 4 and 5 low punch and kick. A slot of `0xff`, a null or
+out-of-RAM section pointer or a move id past `0x400` gives no verdict, so a
+stale pointer at a character data swap cannot stop the game.
+`fighter_hold_reversal_row_entry` (`0x109d80`) reads the holder's section 3
+at `cat + slot * 6`, 0xffff meaning no catch. The game takes motions
+`0x6d` to `0x72` as holds (its own range test here and in
+`fighter_hold_timing_grade`); by the rows they catch, `0x6d` and `0x6e` are
+the high hold, `0x6f` the middle punch hold, `0x70` the middle kick hold and
+`0x71` and `0x72` the low hold, so six motions make the four holds the
+message names. Characters differ: Kasumi's `0x6d`/`0x6e` rows are the same
+and catch high punch and kick, while Tina's `0x6e` and `0x72` catch only the
+kick. The expected hold is the first of the six whose row catches the
+attack's category, not a table by category. A catch is graded by
+`fighter_hold_timing_grade` (`0x109b10`) from the hold's age:
 under 4 frames 1 (late, 1.5x damage), over 10 frames 3 (early, 1x), else 2
-(1.25x). The 120-frame overlay is off by default, off online, and is PC
-SETTINGS' Hold Feedback row.
+(1.25x). The overlay lasts 120 resolver frames of P1 (not presents, so frame
+generation and a high refresh rate do not shorten it; a throw frame skips the
+resolver), ends when Sparring does, is off by default and off online, and is
+PC SETTINGS' Hold Feedback row. `RECOMP_HOLD_FEEDBACK_TRACE=1` logs each
+verdict and the six hold rows to stderr.
 
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and

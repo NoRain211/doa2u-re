@@ -4,6 +4,7 @@
 #include "overlay.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 /* Sparring's COM ACTION presets and the game's own hold resolver. Per side s
    the fight record is at 0x87ae30 + 0x94 s (+0x21 character data index,
@@ -16,10 +17,14 @@
    fighter_hold_catch_lookup (0x10f4d0) reads the attacker's category and
    fighter_hold_reversal_row_entry (0x109d80) looks it up in the holder's row
    for the current hold motion: cat + slot * 6, 0xffff meaning no catch. The
-   four-way holds are that data's shape: high and low rows catch either punch
-   or kick, the middle rows split. fighter_hold_reversal_try (0x10fe30) runs
-   once a frame for each side from fighter_interaction_resolve and returns 1
-   when the hold starts a reversal. fighter_hold_timing_grade (0x109b10)
+   hold motions are 0x6d to 0x72 (the game's own range test): by the rows
+   they catch, 0x6d and 0x6e are the high hold, 0x6f the middle punch hold,
+   0x70 the middle kick hold and 0x71 and 0x72 the low hold. A character's
+   rows differ (Tina's 0x6e and 0x72 catch only the kick), so the hold an
+   attack needs is the first of them whose row catches its category.
+   fighter_hold_reversal_try (0x10fe30) is cdecl with the side at esp+4,
+   runs once a frame for each side from fighter_interaction_resolve and
+   returns 1 in al when the hold starts a reversal. fighter_hold_timing_grade (0x109b10)
    grades the hold's age at the catch: under 4 frames 1 (late, 1.5x damage),
    over 10 frames 3 (early, 1x), else 2 (1.25x); the grade lands in
    g_hold_timing_grade (0xdf38e8) for the attacker. */
@@ -39,6 +44,9 @@ enum {
     HOLD_FIRST = 0x6du,
     HOLD_LAST = 0x72u,
     NO_CATCH = 0xffffu,
+    NO_CATEGORY = 0xffu,
+    NO_SLOT = 0xffu,
+    MOVE_LIMIT = 0x400u,             /* shortcut: no table size is known, a move id past this is stale */
     SHOW_FRAMES = 120u,
     SPARRING = 9u,
     SPARRING_TRAINING = 10u,
@@ -47,96 +55,136 @@ enum { CENTRE_X = 320, LINE_Y = 344, LINE_STEP = 24, SCALE = 2 };
 
 extern void sub_0010FE30(void);
 
+/* The hold each of the six hold motions is, in id order. */
+static const unsigned char hold_kind[RECOMP_HOLD_MOVES] = {
+    RECOMP_HOLD_HIGH, RECOMP_HOLD_HIGH, RECOMP_HOLD_MIDDLE_PUNCH,
+    RECOMP_HOLD_MIDDLE_KICK, RECOMP_HOLD_LOW, RECOMP_HOLD_LOW,
+};
+
 /* The attempt the fight resolver is looking at this frame; the message it
    left behind is what the overlay shows. */
 static struct {
     bool enabled;
     bool online;          /* logged on to DOA ONLINE: no feedback */
-    bool overlap[2];      /* the current attack already got its verdict */
-    bool rows_logged;
+    bool judged;          /* the current attack already got its verdict */
     bool caught;
-    unsigned category;
+    unsigned expected;
     int grade;
-    unsigned frames;
+    unsigned frames;      /* game frames the message has left */
 } state;
 
-static uint32_t u16(uint32_t address) { return *recomp_memory_u16(address); }
+static bool trace(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("RECOMP_HOLD_FEEDBACK_TRACE") != NULL;
+    return on != 0;
+}
+
+/* The character data is read through pointers the game can swap between
+   matches, and recomp_memory stops the game on a bad address: anything
+   outside guest RAM reads as the fallback. */
+static bool in_ram(uint32_t address, uint32_t width)
+{
+    const uint32_t window = address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
+    const uint32_t offset = address & (RECOMP_XBOX_RAM_SIZE - 1u);
+    return address != 0u && width <= RECOMP_XBOX_RAM_SIZE - offset &&
+        (window == 0u || window == RECOMP_XBOX_CACHED_ALIAS || window == RECOMP_XBOX_PHYSICAL_ALIAS);
+}
+
+static unsigned peek8(uint32_t address, unsigned fallback)
+{
+    return in_ram(address, 1u) ? *recomp_memory(address, 1u) : fallback;
+}
+
+static unsigned peek16(uint32_t address, unsigned fallback)
+{
+    return in_ram(address, 2u) ? *recomp_memory_u16(address) : fallback;
+}
+
+static uint32_t peek32(uint32_t address, uint32_t fallback)
+{
+    return in_ram(address, 4u) ? *recomp_memory_u32(address) : fallback;
+}
 
 static unsigned character_index(unsigned side)
 {
-    return *recomp_memory(SIDE_RECORD + SIDE_STRIDE * side + CHARACTER_INDEX, 1u);
+    return peek8(SIDE_RECORD + SIDE_STRIDE * side + CHARACTER_INDEX, 0u);
 }
 
+/* A section pointer, or 0 when the game has none or a stale one. */
 static uint32_t character_section(unsigned character, unsigned section)
 {
-    return *recomp_memory_u32(CHARACTER_SECTIONS + 4u * (character * SECTIONS_PER_CHARACTER + section));
+    const uint32_t pointer =
+        peek32(CHARACTER_SECTIONS + 4u * (character * SECTIONS_PER_CHARACTER + section), 0u);
+    return in_ram(pointer, 1u) ? pointer : 0u;
 }
 
 static unsigned fighter_move(unsigned side)
 {
-    return (unsigned)u16(SIDE_RECORD + SIDE_STRIDE * side + MOVE_ID);
+    return peek16(SIDE_RECORD + SIDE_STRIDE * side + MOVE_ID, 0xffffu);
 }
 
 static unsigned fighter_class(unsigned side)
 {
-    return *recomp_memory(SIDE_RECORD + SIDE_STRIDE * side + MOTION_CLASS, 1u);
+    return peek8(SIDE_RECORD + SIDE_STRIDE * side + MOTION_CLASS, 0xffu);
 }
 
 static bool fighter_paired(unsigned side)
 {
-    return *recomp_memory(SIDE_RECORD + SIDE_STRIDE * side + PAIRED_PARTNER, 1u) == 1u;
+    return peek8(SIDE_RECORD + SIDE_STRIDE * side + PAIRED_PARTNER, 0u) == 1u;
 }
 
 static bool attack_active(unsigned side)
 {
-    return *recomp_memory(SIDE_RECORD + SIDE_STRIDE * side + ATTACK_ACTIVE, 1u) == 1u;
+    return peek8(SIDE_RECORD + SIDE_STRIDE * side + ATTACK_ACTIVE, 0u) == 1u;
 }
 
 // As fighter_motion_hit_slot (0x108c00): a paired side's move belongs to its partner.
-static unsigned hit_slot(unsigned side)
+static unsigned hit_slot(unsigned side, unsigned move)
 {
     const unsigned data_side = fighter_paired(side) ? side ^ 1u : side;
-    const uint32_t section0 = character_section(character_index(data_side), 0u);
-    return section0 != 0u ? *recomp_memory(section0 + 4u + fighter_move(side) * 8u, 1u) : 0xffu;
+    const uint32_t section0 = move < MOVE_LIMIT ? character_section(character_index(data_side), 0u) : 0u;
+    return section0 != 0u ? peek8(section0 + 4u + move * 8u, NO_SLOT) : NO_SLOT;
 }
 
 // The attack category of the move side is in: the attacker's section 2 at its hit slot.
 static unsigned attack_category(unsigned side)
 {
     const uint32_t section2 = character_section(character_index(side), 2u);
-    if (section2 == 0u) return 0xffu;
-    return (unsigned)u16(section2 + 0x18u + hit_slot(side) * 0x24u);
+    const unsigned slot = hit_slot(side, fighter_move(side));
+    if (section2 == 0u || slot == NO_SLOT) return NO_CATEGORY;
+    return peek16(section2 + 0x18u + slot * 0x24u, NO_CATEGORY);
 }
 
 // The six catch-row entries of a hold motion, as fighter_hold_reversal_row_entry reads them.
 static bool hold_rows(unsigned side, unsigned move, uint16_t rows[6])
 {
-    const unsigned data_side = fighter_paired(side) ? side ^ 1u : side;
-    const uint32_t section0 = character_section(character_index(data_side), 0u);
     const uint32_t section3 = character_section(character_index(side), 3u);
-    if (section0 == 0u || section3 == 0u) return false;
-    const unsigned slot = *recomp_memory(section0 + 4u + move * 8u, 1u);
+    const unsigned slot = hit_slot(side, move);
+    if (section3 == 0u || slot == NO_SLOT) return false;
     for (unsigned category = 0u; category < 6u; ++category)
-        rows[category] = (uint16_t)u16(section3 + 2u * (category + slot * 6u));
+        rows[category] = (uint16_t)peek16(section3 + 2u * (category + slot * 6u), NO_CATCH);
     return true;
 }
 
-unsigned recomp_hold_feedback_expected(unsigned category)
+static bool hold_table(unsigned side, uint16_t holds[RECOMP_HOLD_MOVES][6])
 {
-    switch (category) {
-    case 0u:
-    case 1u: return RECOMP_HOLD_HIGH;
-    case 2u: return RECOMP_HOLD_MIDDLE_PUNCH;
-    case 3u: return RECOMP_HOLD_MIDDLE_KICK;
-    case 4u:
-    case 5u: return RECOMP_HOLD_LOW;
-    default: return RECOMP_HOLD_NONE;
-    }
+    for (unsigned hold = 0u; hold < RECOMP_HOLD_MOVES; ++hold)
+        if (!hold_rows(side, HOLD_FIRST + hold, holds[hold])) return false;
+    return true;
 }
 
 bool recomp_hold_feedback_catches(const uint16_t rows[6], unsigned category)
 {
     return rows != NULL && category < 6u && rows[category] != NO_CATCH;
+}
+
+unsigned recomp_hold_feedback_expected(const uint16_t holds[RECOMP_HOLD_MOVES][6], unsigned category)
+{
+    if (holds == NULL) return RECOMP_HOLD_NONE;
+    for (unsigned hold = 0u; hold < RECOMP_HOLD_MOVES; ++hold)
+        if (recomp_hold_feedback_catches(holds[hold], category)) return hold_kind[hold];
+    return RECOMP_HOLD_NONE;
 }
 
 static const char *expected_text(unsigned expected)
@@ -150,7 +198,7 @@ static const char *expected_text(unsigned expected)
     }
 }
 
-bool recomp_hold_feedback_message(bool caught, unsigned category, int grade, const char *lines[2])
+bool recomp_hold_feedback_message(bool caught, unsigned expected, int grade, const char *lines[2])
 {
     if (lines == NULL) return false;
     if (caught) {
@@ -163,7 +211,7 @@ bool recomp_hold_feedback_message(bool caught, unsigned category, int grade, con
         }
         return true;
     }
-    const char *text = expected_text(recomp_hold_feedback_expected(category));
+    const char *text = expected_text(expected);
     if (text == NULL) return false;
     lines[0] = "HOLD FAILED";
     lines[1] = text;
@@ -187,97 +235,91 @@ static bool hold_attempt(unsigned side, unsigned *category, uint32_t *move)
 
 static bool sparring(void)
 {
-    const unsigned mode = *recomp_memory(BATTLE_MODE, 1u);
+    const unsigned mode = peek8(BATTLE_MODE, 0u);
     return mode == SPARRING || mode == SPARRING_TRAINING;
 }
 
-static void log_rows(unsigned side)
+static void reset_message(void)
 {
-    if (state.rows_logged) return;
-    state.rows_logged = true;
-    for (unsigned move = HOLD_FIRST; move <= HOLD_LAST; ++move) {
-        uint16_t rows[6];
-        if (!hold_rows(side, move, rows)) {
-            fprintf(stderr, "recomp hold feedback: hold 0x%02x has no data yet\n", move);
-            break;
-        }
-        fprintf(stderr, "recomp hold feedback: hold 0x%02x rows hiP %04x hiK %04x midP %04x midK %04x "
-            "lowP %04x lowK %04x\n", move, rows[0], rows[1], rows[2], rows[3], rows[4], rows[5]);
-    }
+    state.frames = 0u;
+    state.judged = false;
 }
 
+/* Only P1's holds are judged: the message has one place on screen and the
+   other side may be the CPU. The resolver runs once a game frame for each
+   side, so side 0's call also counts the message's frames down. */
 static void hold_reversal_try(void)
 {
     const unsigned side = *recomp_memory_u32(recomp_runtime.registers.esp + 4u) & 0xffu;
-    if (side > 1u) {
+    if (side != 0u) {
         sub_0010FE30();
         return;
     }
-    unsigned category = 0xffu;
+    const bool live = state.enabled && !state.online && sparring();
+    if (!live) state.frames = 0u;
+    else if (state.frames != 0u) --state.frames;
+    unsigned category = NO_CATEGORY;
     uint32_t move = 0u;
-    const bool judged = side == 0u && state.enabled && !state.online && sparring() &&
-        hold_attempt(side, &category, &move);
-    if (judged) log_rows(side);
+    const bool attempt = live && hold_attempt(side, &category, &move);
     sub_0010FE30();
-    if (!judged) {
-        state.overlap[side] = false;
+    if (!attempt) {
+        state.judged = false;
         return;
     }
-    if (state.overlap[side]) return; /* this attack's verdict already showed */
-    state.overlap[side] = true;
+    if (state.judged) return; /* this attack's verdict already showed */
+    state.judged = true;
     const bool caught = (recomp_runtime.registers.eax & 0xffu) == 1u;
-    uint16_t rows[6];
-    const bool row_catches = hold_rows(side, move, rows) && recomp_hold_feedback_catches(rows, category);
+    uint16_t holds[RECOMP_HOLD_MOVES][6];
+    if (!hold_table(side, holds)) return;
     int grade = 0;
     if (caught) {
-        grade = (int)*recomp_memory(HOLD_GRADE + (side ^ 1u), 1u);
+        grade = (int)peek8(HOLD_GRADE + (side ^ 1u), 0u);
         if (grade < 1 || grade > 3) grade = 0;
-    } else if (row_catches) {
+    } else if (recomp_hold_feedback_catches(holds[move - HOLD_FIRST], category)) {
         /* The hold's data says it catches, but the game did not start it:
            another rule stopped it, so no wrong-hold message. */
-        fprintf(stderr, "recomp hold feedback: blocked move 0x%02x cat %u\n", move, category);
+        if (trace()) fprintf(stderr, "recomp hold feedback: blocked move 0x%02x cat %u\n", (unsigned)move, category);
         return;
     }
     state.caught = caught;
-    state.category = category;
+    state.expected = recomp_hold_feedback_expected(holds, category);
     state.grade = grade;
     state.frames = SHOW_FRAMES;
-    fprintf(stderr, "recomp hold feedback: %s move 0x%02x cat %u expected %u row_catches %d grade %d\n",
-        caught ? "caught" : "missed", move, category, recomp_hold_feedback_expected(category), row_catches, grade);
+    if (trace()) {
+        fprintf(stderr, "recomp hold feedback: %s move 0x%02x cat %u expected %u grade %d\n",
+            caught ? "caught" : "missed", (unsigned)move, category, state.expected, grade);
+        for (unsigned hold = 0u; hold < RECOMP_HOLD_MOVES; ++hold)
+            fprintf(stderr, "recomp hold feedback: hold 0x%02x rows %04x %04x %04x %04x %04x %04x\n",
+                HOLD_FIRST + hold, holds[hold][0], holds[hold][1], holds[hold][2], holds[hold][3],
+                holds[hold][4], holds[hold][5]);
+    }
 }
 
 void recomp_hold_feedback_install(void)
 {
     state.enabled = false;
     state.online = false;
-    state.overlap[0] = state.overlap[1] = false;
-    state.rows_logged = false;
-    state.frames = 0u;
+    reset_message();
 }
 
 void recomp_hold_feedback_set_enabled(bool on)
 {
     state.enabled = on;
-    if (!on) {
-        state.frames = 0u;
-        state.overlap[0] = state.overlap[1] = false;
-    }
+    if (!on) reset_message();
 }
 
 void recomp_hold_feedback_set_online(bool online)
 {
     state.online = online;
-    if (online) {
-        state.frames = 0u;
-        state.overlap[0] = state.overlap[1] = false;
-    }
+    if (online) reset_message();
 }
 
 void recomp_hold_feedback_overlay(const RecompD3dPresenterTarget *target)
 {
     if (!state.enabled || state.online || state.frames == 0u) return;
+    /* The resolver counts the frames down; leaving Sparring ends the message. */
     const char *lines[2] = {NULL, NULL};
-    if (!recomp_hold_feedback_message(state.caught, state.category, state.grade, lines)) {
+    if (!sparring() || !recomp_hold_feedback_message(state.caught, state.expected, state.grade, lines)) {
         state.frames = 0u;
         return;
     }
@@ -290,7 +332,6 @@ void recomp_hold_feedback_overlay(const RecompD3dPresenterTarget *target)
             line != 0u ? 0xffe8e8e8u : state.caught ? 0xff60ff60u : 0xffff6060u, lines[line]);
     }
     recomp_overlay_submit(target, recomp_overlay_display_aspect());
-    --state.frames;
 }
 
 RecompFunction recomp_hold_feedback_lookup_manual(uint32_t guest_address)
