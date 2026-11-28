@@ -815,6 +815,7 @@ static void onRollbackFrame(std::uint32_t swap)
     recomp_d3d8_set_gpu_work_suppressed(rollback.hidden);
     recomp_dsound_buffer_set_output_suppressed(rollback.hidden);
     recomp_hit_voice_set_rollback_frame(s.frame, rollback.hidden);
+    if (rollback.mode == RollbackMode::Live) recomp_live_transport_frame_begin();
     recomp_rollback_run(&s, &rollback.pads[rollback.player], &rollback.pads[1u - rollback.player]);
     if (rollback.mode == RollbackMode::Live &&
         recomp_live_pads_carry_stop(rollback.pads[0].buttons, rollback.pads[1].buttons)) {

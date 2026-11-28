@@ -1045,6 +1045,13 @@ static void clear_log(void)
     live.replay_at = 0u;
 }
 
+void recomp_live_transport_frame_begin(void)
+{
+    /* Shown frames never replay, so without this a second rewind to the frame
+       last replayed would resume past what the first run handed out. */
+    live.replay_frame = UINT32_MAX;
+}
+
 void recomp_live_transport_session_begin(void)
 {
     clear_log();
