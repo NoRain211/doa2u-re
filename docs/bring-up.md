@@ -1001,15 +1001,20 @@ height. The fight HUD (`fight_hud_draw` `0xba120`, called by
 is up. The page's update keeps the game's
 own page update running behind it with the pad held still, since the pause
 menu's frame expects its turn. Online the list is left exactly as the game
-built it.
+built it, and a synctest or rollback run lists neither entry, since its
+replays rewind the guest but not the page.
 
 The entries follow the game's own menu in two more ways. The game reads one
 pad, `g_player_controller_slot[g_pause_menu_player]`, and ignores the other three, so
 `recomp_fight_menu_buttons` does too, and QUICK SETTINGS reads its input from
 it: confirm and back are `0x110` and `0x220` of that pad's pressed word
-(`0xa94a78`, `0x30` bytes a pad), and a direction is its fresh-press bits 0 to
-3 or, once any direction is held in `g_pad_state` (`0xa94a70`, bits 16 to 19),
-its repeat bits 16 to 19, which is how a held direction repeats there. The
+(`g_pad_pressed_buttons`, `0xa94a78`, `0x30` bytes a pad). The game's list takes
+only fresh presses, taking the d-pad's bits 0 to 3 or, while the stick is held
+(`g_pad_state`, `0xa94a70`, bits 16 to 19), the stick's bits 16 to 19. The page
+reads the repeat word beside it (`0xa94a80`, set by `input_update_pad_state`,
+`0xfa760`: a fresh press, then a held direction again `0x14` frames later and
+every 5 frames after), under the same d-pad or stick rule, so a held direction
+steps a value as the frontend's pages do. The
 page's input follows PC SETTINGS' (`0x11b8d0`, `0x11bca0`, `0x11b9f0` and
 `0x11bda0` read the frontend's pad slots and state, so a fight cannot call
 them): up and down wrap, left and right step a setting and wrap, confirm or

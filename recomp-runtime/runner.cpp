@@ -503,6 +503,9 @@ static void setOnlineMode(bool online)
     }
 }
 
+// A synctest or rollback replay rewinds the guest but not the page over the paused fight.
+static bool fightQuickAvailable() { return !onlineApplied; }
+
 static void applyOnlineSwitch()
 {
     // Never inside a Live fight's session: its snapshots carry the clock state.
@@ -819,7 +822,7 @@ static void bootGuest()
        19 over the paused fight. Both entries exist offline only. */
     recomp_free_camera_set_photo_exit(recomp_fight_menu_reopen_pause);
     const RecompFightMenuHost fightMenu{fightPhotoAvailable, fightPhotoEnter, fightQuickOpen,
-        fightQuickInput, fightQuickDraw, fightQuickActive, fightQuickClose};
+        fightQuickInput, fightQuickDraw, fightQuickActive, fightQuickClose, fightQuickAvailable};
     recomp_fight_menu_install(&fightMenu);
     staffrollOffsets.clear();
     recomp_menu_quit_set_pc_settings(recomp_pc_settings_request_page);

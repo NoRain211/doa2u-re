@@ -30,7 +30,7 @@ enum {
     LIST = 0x00df5d18u, COUNT = 0x008a6196u, LIST_POINTER = 0x008a6198u,
     PAGE = 0x008a6188u, STATE = 0x008a6189u, POSITION = 0x008a618bu,
     CONTINUE = 0x008a61acu, OPEN_FLAG = 0x0087ae02u,
-    SCREEN = 0x008783b8u, PAD = 0x00a94a78u, PAD_STATE = 0x00a94a70u, PAD_STRIDE = 0x30u,
+    SCREEN = 0x008783b8u, PAD = 0x00a94a78u, PAD_STATE = 0x00a94a70u, PAD_REPEAT = 0x00a94a80u, PAD_STRIDE = 0x30u,
     PLAYER = 0x00878390u, PLAYER_PAD = 0x008a56c0u,
     COLOURS = 0x006e1a74u, COLOURS_ALT = 0x006e1a84u,
     SCALE = 0x003c1a44u,
@@ -119,7 +119,8 @@ void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "stop %d: 
 
 /* The host the runner wires. */
 static unsigned photos, quick_opens, quick_inputs, quick_draws;
-static bool photo_available = true, quick_up;
+static bool photo_available = true, quick_up, quick_listed = true;
+static bool fake_quick_available(void) { return quick_listed; }
 static bool fake_photo_available(void) { return photo_available; }
 static void fake_photo_enter(void) { ++photos; }
 static bool quick_can_open = true;
@@ -150,10 +151,21 @@ static void draw(void)
     const uint32_t args[3] = {0u, PAGE, 0u};
     hook(0x000b9900u, args, 3u);
 }
-static void press(uint32_t mask) { wr32(PAD, mask); }
-static void release(void) { wr32(PAD, 0u); }
-static void press_on(unsigned pad, uint32_t mask) { wr32(PAD + PAD_STRIDE * pad, mask); }
-static void release_all(void) { for (unsigned pad = 0u; pad < 4u; ++pad) wr32(PAD + PAD_STRIDE * pad, 0u); }
+/* A fresh press is in the pressed word and the repeat word both. */
+static void press_on(unsigned pad, uint32_t mask)
+{
+    wr32(PAD + PAD_STRIDE * pad, mask);
+    wr32(PAD_REPEAT + PAD_STRIDE * pad, mask);
+}
+static void press(uint32_t mask) { press_on(0u, mask); }
+static void release_all(void)
+{
+    for (unsigned pad = 0u; pad < 4u; ++pad) {
+        wr32(PAD + PAD_STRIDE * pad, 0u);
+        wr32(PAD_REPEAT + PAD_STRIDE * pad, 0u);
+    }
+}
+static void release(void) { release_all(); }
 
 static void setup(void)
 {
@@ -166,7 +178,7 @@ static void setup(void)
     wr32(PLAYER_PAD, 0u);
     recomp_runner_assets_reset();
     const RecompFightMenuHost host = {fake_photo_available, fake_photo_enter, fake_quick_open,
-        fake_quick_input, fake_quick_draw, fake_quick_active, fake_quick_close};
+        fake_quick_input, fake_quick_draw, fake_quick_active, fake_quick_close, fake_quick_available};
     recomp_fight_menu_install(&host);
 }
 
@@ -200,6 +212,14 @@ int main(void)
     photo_available = false;
     begin();
     expect("quick only", rd8(COUNT) == 5u && rd8(rd32(LIST_POINTER) + 4u) == 0x0eu);
+    photo_available = true;
+
+    /* A synctest or rollback run lists neither extra entry (no camera either). */
+    quick_listed = false;
+    photo_available = false;
+    begin();
+    expect("nothing added", rd8(COUNT) == 4u && rd32(LIST_POINTER) == LIST);
+    quick_listed = true;
     photo_available = true;
 
     /* Drawing: two labels and their four bars, after the game's draw. */
@@ -331,11 +351,15 @@ int main(void)
     expect("buttons: pausing pad only", (press_on(0u, 0x110u), recomp_fight_menu_buttons()) == 0u);
     release_all();
 
-    /* A held direction repeats through bits 16 to 19, a fresh press through 0 to 3. */
+    /* A held direction repeats in the repeat word alone, not in the fresh presses;
+       the d-pad's bits 0 to 3 count until the stick is held, then its 16 to 19. */
+    wr32(PAD + PAD_STRIDE * 2u, 0u);
+    wr32(PAD_REPEAT + PAD_STRIDE * 2u, 0x8u);
+    expect("repeat", recomp_fight_menu_buttons() == 0x8u);
     press_on(2u, 0x10001u);
-    expect("fresh press", recomp_fight_menu_buttons() == 0x1u);
+    expect("d-pad", recomp_fight_menu_buttons() == 0x1u);
     wr32(PAD_STATE + PAD_STRIDE * 2u, 0x10000u);
-    expect("held direction", recomp_fight_menu_buttons() == 0x10000u);
+    expect("stick held", recomp_fight_menu_buttons() == 0x10000u);
     wr32(PAD_STATE + PAD_STRIDE * 2u, 0u);
     release_all();
     wr32(PLAYER, 0u);

@@ -33,6 +33,9 @@ typedef struct RecompFightMenuHost {
     bool (*quick_active)(void);
     /* Closes it without input, when the pause menu is rebuilt or closes. */
     void (*quick_close)(void);
+    /* QUICK SETTINGS may be listed: false in a synctest or rollback run, whose
+       replays rewind the guest but not the page. NULL means always. */
+    bool (*quick_available)(void);
 } RecompFightMenuHost;
 
 /* Call at each boot, after recomp_runner_assets_reset and the host's own
@@ -44,8 +47,8 @@ void recomp_fight_menu_reopen_pause(void);
 
 /* The pause menu's input and sound, for pages drawn over it. The buttons are
    those pressed this frame on the pad of the player who paused (the other
-   pads do nothing, as in the game's menu), with a held direction repeating as
-   it does there; the sound is the game's, by id. */
+   pads do nothing, as in the game's menu), plus the game's own repeat of a
+   held direction; the sound is the game's, by id. */
 uint32_t recomp_fight_menu_buttons(void);
 void recomp_fight_menu_sound(unsigned id);
 

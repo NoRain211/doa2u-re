@@ -43,8 +43,9 @@ enum {
     PLAYER_PAD = 0x008a56c0u,      /* u8 per player: the pad the pause menu reads */
     PLAYER_COLOURS = 0x006e1a74u,
     PLAYER_COLOURS_ALT = 0x006e1a84u,
-    PAD_STATE = 0x00a94a70u,       /* u32 per pad, 0x30 bytes apart */
-    PAD_PRESSED = 0x00a94a78u,
+    PAD_STATE = 0x00a94a70u,       /* u32 per pad, 0x30 bytes apart: held */
+    PAD_PRESSED = 0x00a94a78u,     /* pressed this frame */
+    PAD_REPEAT = 0x00a94a80u,      /* pressed, or a held direction repeating (0x14 frames in, then every 5) */
     PAD_STRIDE = 0x30u,
 
     SCREEN_WIDTH = 0x008783b8u,    /* u16 */
@@ -157,15 +158,17 @@ void recomp_fight_menu_sound(unsigned id)
     kernel_call_lifted(sub_000FE450, &argument, 1u);
 }
 
-/* The buttons pressed this frame on the pad of whoever paused, as
-   pause_menu_page_update reads them: the other pads do nothing. A held
-   direction repeats through its bits 16 to 19, a fresh press through bits 0
-   to 3; the game takes one set, by whether any is held (0xa94a70). */
+/* The buttons pressed this frame on the pad of whoever paused, which is the
+   only pad pause_menu_page_update reads. The game's list takes fresh presses
+   (0xa94a78); this takes the pad's repeat word (0xa94a80), which holds those
+   same presses and, for a held direction, a repeat, so a page can step a value
+   by holding. As the game does, it takes the d-pad's bits 0 to 3 or, while the
+   stick is held (0xa94a70 bits 16 to 19), the stick's bits 16 to 19. */
 uint32_t recomp_fight_menu_buttons(void)
 {
     const unsigned pad = *recomp_memory(PLAYER_PAD + *recomp_memory(PAUSE_PLAYER, 1u), 1u);
     if (pad > 3u) return 0u;
-    const uint32_t pressed = *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * pad);
+    const uint32_t pressed = *recomp_memory_u32(PAD_REPEAT + PAD_STRIDE * pad);
     return (*recomp_memory_u32(PAD_STATE + PAD_STRIDE * pad) & 0xf0000u) == 0u ? pressed & 0xfff0ffffu
                                                                                : pressed & 0xfffffff0u;
 }
@@ -182,15 +185,21 @@ static void reset_extensions(void)
 
 /* The guest list: the game's own entries, then PHOTO MODE while the free
    camera can fly and QUICK SETTINGS. Rebuilt when the camera setting changes. */
+static bool photo_wanted(void) { return host.photo_available != NULL && host.photo_available(); }
+static bool quick_wanted(void)
+{
+    return host.quick_open != NULL && (host.quick_available == NULL || host.quick_available());
+}
+
 static void layout_list(void)
 {
     unsigned length = base;
     photo_position = quick_position = -1;
-    if (host.photo_available != NULL && host.photo_available()) {
+    if (photo_wanted()) {
         photo_position = (int)length;
         set_u8(list + length++, PHOTO_ID);
     }
-    if (host.quick_open != NULL) {
+    if (quick_wanted()) {
         quick_position = (int)length;
         set_u8(list + length++, QUICK_ID);
     }
@@ -202,7 +211,7 @@ static void layout_list(void)
 static void extend_list(void)
 {
     if (host.quick_close != NULL) host.quick_close();
-    if (host.photo_available == NULL && host.quick_open == NULL) {
+    if (!photo_wanted() && !quick_wanted()) {
         reset_extensions();
         return;
     }
@@ -226,7 +235,7 @@ static void extend_list(void)
    drop PHOTO MODE, and keep the cursor on the row it was on. */
 static void sync_list(void)
 {
-    if (base == 0u || host.photo_available == NULL || host.photo_available() == (photo_position >= 0)) return;
+    if (base == 0u || photo_wanted() == (photo_position >= 0)) return;
     const bool on_quick = quick_position >= 0 && *recomp_memory(PAUSE_POSITION, 1u) == (unsigned)quick_position;
     layout_list();
     const unsigned length = *recomp_memory(PAUSE_COUNT, 1u);
