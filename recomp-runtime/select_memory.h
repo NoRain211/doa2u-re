@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 /* Character Select starts each pad on that pad's last confirmed character and
-   costume, and Stage Select on the last confirmed stage (issue #7). The picks
+   costume, and Stage Select on the last confirmed stage. The picks
    are kept in <path> (private/last-picks.json) and applied offline only: Live
    selection and rollback keep the game's own defaults. A remembered costume
    the profile has not earned is not preselected. */

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "select_memory.h"
 #include "settings_file.h"
+#include "stage_select.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -20,15 +21,18 @@ enum {
     RECORD_STRIDE = 0x40u,
     SELECTED_MODE = 0x00df57b4u,
     ONLINE_FLAG = 0x00f252a4u,
+    SIDE_IN_USE = 0x008a56d4u,
 };
 
 uint8_t stack[0x200]; /* at 0x0f00; the arguments start at 0x1000 */
 uint8_t records[RECORD_COUNT * RECORD_STRIDE];
 uint32_t selectedMode;
 uint8_t onlineFlag;
+uint8_t sideInUse[4];
 
 /* The lifted routines the module calls, standing in for the game. */
 uint8_t nextCharacter, nextCursor;
+uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu; /* the side each costume routine was given */
 
 uint8_t characterAt(uint8_t cursor) { return cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
 uint8_t cursorOf(uint8_t character) { return character == 7u ? 3u : character == 6u ? 2u : character == 5u ? 0u : 8u; }
@@ -56,6 +60,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= RECORDS && address + width <= RECORDS + sizeof records) return &records[address - RECORDS];
     if (address == SELECTED_MODE && width == 4u) return reinterpret_cast<uint8_t *>(&selectedMode);
     if (address == ONLINE_FLAG && width == 1u) return &onlineFlag;
+    if (address >= SIDE_IN_USE && address + width <= SIDE_IN_USE + sizeof sideInUse) return &sideInUse[address - SIDE_IN_USE];
     std::abort();
 }
 
@@ -94,8 +99,16 @@ void sub_001357A0(void) { openedRow = arg(1u); }
 
 void sub_0011E360(void) { recomp_runtime.registers.eax = cursorOf(static_cast<uint8_t>(arg(1u))); }
 void sub_0011E250(void) { recomp_runtime.registers.eax = characterAt(static_cast<uint8_t>(arg(1u))); }
-void sub_0011E410(void) { recomp_runtime.registers.eax = groupsOf(static_cast<uint8_t>(arg(1u))); }
-void sub_0011E570(void) { recomp_runtime.registers.eax = arg(2u) & 0xffu; } /* group -> costume id */
+void sub_0011E410(void)
+{
+    lastGroupSide = arg(2u);
+    recomp_runtime.registers.eax = groupsOf(static_cast<uint8_t>(arg(1u)));
+}
+void sub_0011E570(void)
+{
+    lastIdSide = arg(4u);
+    recomp_runtime.registers.eax = arg(2u) & 0xffu; /* group -> costume id */
+}
 bool confirmCharacter;
 void sub_00123760(void)
 {
@@ -107,6 +120,8 @@ void sub_00123760(void)
 /* stage_select.c's row lookup, standing in for the game's list: stage 3 is
    row 5, anything else is not listed. */
 extern "C" uint8_t recomp_stage_select_row_for_stage(uint8_t stage) { return stage == 3u ? 5u : 0xffu; }
+RecompStageConfirmHook stageConfirmHook;
+extern "C" void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook) { stageConfirmHook = hook; }
 
 namespace {
 
@@ -160,7 +175,9 @@ uint32_t openStageGrid(uint32_t row)
 void freshRecords()
 {
     std::memset(records, 0, sizeof records);
-    for (unsigned pad = 0u; pad < RECORD_COUNT; ++pad) record(pad)[0x18] = static_cast<uint8_t>(pad);
+    /* A record's side is not its index: pad 0 plays side 3, and so on. */
+    for (unsigned pad = 0u; pad < RECORD_COUNT; ++pad) record(pad)[0x18] = static_cast<uint8_t>(RECORD_COUNT - 1u - pad);
+    std::memset(sideInUse, 1, sizeof sideInUse);
 }
 
 void writePicks(const std::filesystem::path &path, const std::string &text)
@@ -181,6 +198,7 @@ bool test_applies_pick()
     check(record(0u)[0x14] == 3u, "cursor");
     check(record(0u)[3] == 2u, "costume group");
     check(record(0u)[0x13] == 2u, "costume id follows the group");
+    check(lastGroupSide == 3u && lastIdSide == 3u, "reset passes the record's side");
     check(recomp_runtime.registers.esp == STACK + 8u, "reset pops its argument");
     /* select_setup_new_match clears the group array afterwards; opening the
        costume list restores it before that state draws. */
@@ -189,6 +207,16 @@ bool test_applies_pick()
     confirmCharacter = true;
     chooseCharacter(0u);
     check(record(0u)[3] == 2u && record(0u)[0x13] == 2u, "costume list opens on the group");
+    check(lastGroupSide == 3u && lastIdSide == 3u, "costume routines get the record's side, not its index");
+    /* The player changes the costume; the list must keep the change on every
+       later frame and when the list is entered again. */
+    record(0u)[3] = 1u;
+    record(0u)[0x13] = 1u;
+    chooseCharacter(0u);
+    check(record(0u)[3] == 1u && record(0u)[0x13] == 1u, "costume stays changeable");
+    record(0u)[0x38] = 0u;
+    chooseCharacter(0u);
+    check(record(0u)[3] == 1u, "a later entry keeps the player's costume");
     confirmCharacter = false;
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 5u, "another pad keeps its default");
@@ -237,6 +265,16 @@ bool test_remembers_confirmation()
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 7u && record(1u)[0x14] == 3u && record(1u)[3] == 1u,
         "confirmed pick restored");
+    /* A side no human plays (a CPU) is not remembered. */
+    nextCharacter = 6u;
+    nextCursor = 2u;
+    sideInUse[record(1u)[0x18]] = 0u;
+    confirmPad(1u);
+    sideInUse[record(1u)[0x18]] = 1u;
+    recomp_select_memory_install(path.string().c_str(), false);
+    freshRecords();
+    resetPad(1u, 0xffu);
+    check(record(1u)[0x12] == 7u, "CPU side ignored");
     /* Random and locked slots are not remembered. */
     nextCharacter = 0xffu;
     confirmPad(1u);

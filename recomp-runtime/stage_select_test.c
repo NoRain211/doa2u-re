@@ -97,17 +97,6 @@ void sub_001357F0(void)
     ret(0x77u);
 }
 
-/* select_memory.cpp's lifted bindings, linked in but unused by these tests
-   (its install is not called, so its hooks stand down). */
-void sub_0011EE20(void) {}
-void sub_00122FA0(void) {}
-void sub_001357A0(void) {}
-void sub_0011E360(void) {}
-void sub_0011E250(void) {}
-void sub_0011E410(void) {}
-void sub_0011E570(void) {}
-void sub_00123760(void) {}
-
 /* Stage select lists the regular stages, then Tengu's boss stage, then Random;
    the tag list is unchanged. Row lookups go both ways through the new entry,
    and Up on it steps through the five ids of its stage group. */
@@ -151,6 +140,22 @@ static int test_stage_select(void)
         stage_rows[5] != 0x16u || stage_rows[6] != 0x15u || call_cdecl(0x00135510u, 5u, 0u) != 18u))
         failed = "online tag list";
     else if (failed == NULL && recomp_stage_select_row_for_stage(18u) != 5u) failed = "online tag Miyama row";
+    /* Team Battle opens the grid with list 1 and no tag flag (game mode 8): the
+       lookup must read the rows the builder makes for that list, with and
+       without Miyama. */
+    stage_tag_match = 0u;
+    game_mode = 8u;
+    online_select_flag = 0u;
+    selected_mode = 0u;
+    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 6u ||
+        recomp_stage_select_row_for_stage(50u) != 4u || recomp_stage_select_row_for_stage(18u) != 0xffu ||
+        stage_rows[recomp_stage_select_row_for_stage(46u)] != 16u ||
+        stage_rows[recomp_stage_select_row_for_stage(50u)] != 20u)) failed = "mode 8 list";
+    online_select_flag = 1u;
+    selected_mode = 0x12u;
+    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 7u ||
+        recomp_stage_select_row_for_stage(18u) != 5u || stage_rows[5] != 0x16u)) failed = "online mode 8 list";
+    game_mode = 5u;
     stage_tag_match = 0u;
     modes[0] = 0u; modes[1] = 3u; /* list 0 stays unchanged online */
     if (failed == NULL && (call_cdecl(0x001354a0u, 0u, 0u) != 4u || stage_rows[3] != 0x15u))

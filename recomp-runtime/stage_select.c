@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "stage_select.h"
 #include "kernel_abi.h"
-#include "select_memory.h"
 #include "xbox_memory_layout.h"
 
 #include <string.h>
@@ -89,10 +88,17 @@ static bool online_select(void)
         guest_byte(ONLINE_SELECT_FLAG) != 0u;
 }
 
+/* stage_select_build_rows forces the tag list during a tag match. */
+static uint32_t stage_effective_list(uint32_t requested)
+{
+    return guest_byte(STAGE_TAG_MATCH) != 0u ? STAGE_TAG_LIST : requested;
+}
+
+/* The only caller of the row builder, stage_select_open_grid (0x1357a0),
+   asks for the tag list in a tag match and in game mode 8, else the regular one. */
 uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
 {
-    const uint32_t list = guest_byte(STAGE_TAG_MATCH) != 0u || guest_byte(GAME_MODE) == 8u
-        ? STAGE_TAG_LIST : STAGE_REGULAR_LIST;
+    const uint32_t list = stage_effective_list(guest_byte(GAME_MODE) == 8u ? STAGE_TAG_LIST : STAGE_REGULAR_LIST);
     const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
     const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
     for (uint8_t row = 0u; row < count; ++row) {
@@ -106,6 +112,13 @@ uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
     return 0xffu;
 }
 
+static RecompStageConfirmHook confirm_hook;
+
+void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook)
+{
+    confirm_hook = hook;
+}
+
 static uint8_t stage_row_entry(uint32_t row)
 {
     const uint32_t count = guest_byte(STAGE_ROW_COUNT);
@@ -114,8 +127,7 @@ static uint8_t stage_row_entry(uint32_t row)
 
 static void stage_select_build_rows(void)
 {
-    uint32_t list = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
-    if (guest_byte(STAGE_TAG_MATCH) != 0u) list = STAGE_TAG_LIST;
+    const uint32_t list = stage_effective_list(*recomp_memory_u32(recomp_runtime.registers.esp + 4u));
     const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
     const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
     uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
@@ -207,8 +219,8 @@ static void stage_select_confirm_input(void)
         return;
     }
     const uint32_t confirmed = kernel_call_lifted(sub_001357F0, &pad_slot, 1u);
-    if (confirmed != 0u)
-        recomp_select_memory_note_stage(guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u));
+    if (confirmed != 0u && confirm_hook != NULL)
+        confirm_hook(guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u));
     kernel_return(0u, confirmed);
 }
 

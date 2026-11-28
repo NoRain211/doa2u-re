@@ -90,8 +90,8 @@ keeps running.
   **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the
   others say they apply the next time the game starts. Leaving the page saves them for the launcher too.
 - **Last picks.** Character Select starts each controller on the character and
-  costume it last confirmed, in Versus, Story and Sparring, and Stage Select
-  starts on the last stage it confirmed. The picks are kept in
+  costume it last confirmed, in every offline mode that opens it, and Stage
+  Select starts on the last stage it confirmed. The picks are kept in
   `private\last-picks.json`; they are applied offline only, so Live selection
   keeps the game's defaults, and a costume the profile has not earned is not
   preselected.

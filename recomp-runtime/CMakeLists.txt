@@ -290,7 +290,7 @@ target_sources(recomp_manual_test PRIVATE live_xapi.c live_backend.c live_backen
 add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp
     d3d_device_model.c d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c d3d_card_model.c)
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
-add_executable(recomp_stage_select_test stage_select.c select_memory.cpp settings_file.cpp stage_select_test.c)
+add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
 add_executable(recomp_select_memory_test select_memory.cpp settings_file.cpp select_memory_test.cpp)
 add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)

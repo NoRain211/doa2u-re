@@ -4,6 +4,7 @@
 #include "settings_file.h"
 #include "stage_select.h"
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -20,9 +21,11 @@
    the pad's last confirmed pick instead.
 
    select_confirm_character (0x122fa0) is where a player's pick becomes the
-   record's character, costume and group; remembering it there covers Versus,
-   Story and Sparring, which all enter through frontend_match_enter (0x138e10)
-   and select_init_new_match (0x1203f0).
+   record's character, costume and group. The costume list confirms through it
+   (select_state_choose_costume, 0x123e90), so the group is final there, and
+   backing out of the list never reaches it. Every offline mode that opens
+   Character Select goes through frontend_match_enter (0x138e10) and
+   select_init_new_match (0x1203f0), and none is singled out here.
 
    Stage Select opens through stage_select_open_grid (0x1357a0), which builds
    the rows and passes the row to centre and select to the grid; its confirmed
@@ -39,6 +42,9 @@ enum {
     SELECT_RECORD_CHARACTER = 0x12u,
     SELECT_RECORD_COSTUME = 0x13u,
     SELECT_RECORD_CURSOR = 0x14u,
+    SELECT_RECORD_SIDE = 0x18u,
+    SELECT_RECORD_STATE = 0x38u, /* 0 choosing a character, 1 the costume list */
+    SIDE_IN_USE = 0x008a56d4u, /* per side: a human pad plays it */
     SELECT_DEFAULT_CURSOR = 0xffu,
     MAX_CHARACTER = 0x1cu,
     MAX_COSTUME_GROUP = 0x14u,
@@ -67,6 +73,7 @@ struct Pick {
 
 Pick picks[SELECT_RECORD_COUNT];
 int stage = -1;
+bool restorePending[SELECT_RECORD_COUNT];
 std::string settingsPath;
 bool installed, sessionOnline;
 
@@ -161,6 +168,15 @@ uint32_t call_byte(RecompFunction function, uint32_t *arguments, unsigned count)
     return kernel_call_lifted(function, arguments, count) & 0xffu;
 }
 
+/* The index of the record at this address, or -1 when it is not one of the four. */
+int pad_of(uint32_t record)
+{
+    if (record < SELECT_RECORD_BASE) return -1;
+    const uint32_t offset = record - SELECT_RECORD_BASE;
+    return offset % SELECT_RECORD_STRIDE == 0u && offset / SELECT_RECORD_STRIDE < SELECT_RECORD_COUNT
+        ? static_cast<int>(offset / SELECT_RECORD_STRIDE) : -1;
+}
+
 void remember(unsigned pad, uint8_t character, uint8_t costume)
 {
     if (picks[pad].character == character && picks[pad].costume == costume) return;
@@ -170,31 +186,40 @@ void remember(unsigned pad, uint8_t character, uint8_t costume)
     note("pad %u now remembers character %u costume group %u", pad, character, costume);
 }
 
+/* Put the pad's remembered costume group on the record's cursor (group 0 when
+   the profile has not earned it) and the costume id the preview and the match
+   config read. Both costume routines take the record's own side. */
+void apply_costume(uint32_t record, unsigned pad, uint32_t character, uint32_t cursor)
+{
+    uint8_t *fields = recomp_memory(record, SELECT_RECORD_STRIDE);
+    const uint32_t side = fields[SELECT_RECORD_SIDE];
+    uint32_t groupsArguments[2] = {character, side};
+    const uint32_t groups = call_byte(sub_0011E410, groupsArguments, 2u);
+    const uint32_t remembered = static_cast<uint32_t>(picks[pad].costume);
+    fields[cursor] = picks[pad].costume >= 0 && remembered < groups ? static_cast<uint8_t>(remembered) : 0u;
+    uint32_t costumeArguments[4] = {character, fields[cursor], 0u, side};
+    fields[SELECT_RECORD_COSTUME] = static_cast<uint8_t>(call_byte(sub_0011E570, costumeArguments, 4u));
+}
+
 /* select_player_reset(record, cursor): after the game's own default, move the
    record to the pad's remembered character and its unlocked costume group. */
 void player_reset()
 {
     const uint32_t record = recomp_runtime.registers.ecx;
-    const uint32_t cursorWord = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
-    const uint8_t cursorArg = guest_byte(recomp_runtime.registers.esp + 4u); /* the game's byte parameter */
-    if (verbose() && record >= SELECT_RECORD_BASE && (record - SELECT_RECORD_BASE) % SELECT_RECORD_STRIDE == 0u)
-        note("reset pad %u with cursor %u", (record - SELECT_RECORD_BASE) / SELECT_RECORD_STRIDE, cursorArg);
-    uint32_t arguments[1] = {cursorWord};
+    const uint32_t cursorArg = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const int pad = pad_of(record);
+    if (pad >= 0) note("reset pad %d with cursor %u", pad, cursorArg & 0xffu);
+    uint32_t arguments[1] = {cursorArg};
     recomp_runtime.registers.ecx = record;
     kernel_call_lifted(sub_0011EE20, arguments, 1u);
 
-    if (!enabled() || cursorArg != SELECT_DEFAULT_CURSOR || record < SELECT_RECORD_BASE ||
-        (record - SELECT_RECORD_BASE) % SELECT_RECORD_STRIDE != 0u) {
-        kernel_return(1u, 0u);
-        return;
-    }
-    const uint32_t pad = (record - SELECT_RECORD_BASE) / SELECT_RECORD_STRIDE;
-    if (pad >= SELECT_RECORD_COUNT) {
+    if (pad >= 0) restorePending[pad] = false;
+    if (!enabled() || pad < 0 || (cursorArg & 0xffu) != SELECT_DEFAULT_CURSOR) {
         kernel_return(1u, 0u);
         return;
     }
     if (picks[pad].character < 0) {
-        note("pad %u has no remembered pick yet", pad);
+        note("pad %d has no remembered pick yet", pad);
         kernel_return(1u, 0u);
         return;
     }
@@ -203,29 +228,24 @@ void player_reset()
     uint32_t cursor = call_byte(sub_0011E360, &character, 1u);
     uint32_t onGrid = call_byte(sub_0011E250, &cursor, 1u);
     if (onGrid != character || cursor >= SELECT_RECORD_STRIDE) {
-        note("pad %u keeps the default: character %u is not on the grid", pad, character);
+        note("pad %d keeps the default: character %u is not on the grid", pad, character);
         kernel_return(1u, 0u);
         return;
     }
-    uint32_t groupsArguments[2] = {character, pad};
-    const uint32_t groups = call_byte(sub_0011E410, groupsArguments, 2u);
     uint8_t *fields = recomp_memory(record, SELECT_RECORD_STRIDE);
     fields[SELECT_RECORD_CURSOR] = static_cast<uint8_t>(cursor);
     fields[SELECT_RECORD_CHARACTER] = static_cast<uint8_t>(character);
-    /* A group the profile has not earned is never preselected. */
-    fields[cursor] = picks[pad].costume >= 0 && static_cast<uint32_t>(picks[pad].costume) < groups
-        ? static_cast<uint8_t>(picks[pad].costume) : 0u;
-    /* The preview and the match config read the costume id, computed from the
-       group; match setup clears the group array again afterwards. */
-    uint32_t costumeArguments[4] = {character, fields[cursor], 0u, pad};
-    fields[SELECT_RECORD_COSTUME] = static_cast<uint8_t>(call_byte(sub_0011E570, costumeArguments, 4u));
-    note("pad %u starts on character %u costume group %u", pad, character, fields[cursor]);
+    apply_costume(record, static_cast<unsigned>(pad), character, cursor);
+    restorePending[pad] = true; /* match setup clears the group array; see state_character */
+    note("pad %d starts on character %u costume group %u", pad, character, fields[cursor]);
     kernel_return(1u, 0u);
 }
 
-/* select_confirm_character(state, pad slot, column): remember the pick the
-   record now holds. Random and locked slots have no character and are kept
-   out of the file. */
+/* select_confirm_character(state, pad slot, column) runs when the player
+   confirms the costume (select_state_choose_costume, 0x123e90) or confirms
+   Random, so the record's costume group is final here. Random and locked
+   slots hold no character, and a side without a human pad (a CPU) is never
+   confirmed by a player; both are kept out of the file. */
 void confirm_character()
 {
     const uint32_t state = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
@@ -238,39 +258,36 @@ void confirm_character()
         const uint32_t record = SELECT_RECORD_BASE + slot * SELECT_RECORD_STRIDE;
         const uint8_t character = guest_byte(record + SELECT_RECORD_CHARACTER);
         const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
-        if (character <= MAX_CHARACTER && cursor <= MAX_CHARACTER)
+        const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
+        if (character <= MAX_CHARACTER && cursor <= MAX_CHARACTER && side < SELECT_RECORD_COUNT &&
+            guest_byte(SIDE_IN_USE + side) != 0u)
             remember(static_cast<unsigned>(slot), character, guest_byte(record + cursor));
     }
     kernel_return(0u, result);
 }
 
 /* select_setup_new_match clears the record's costume group array after
-   select_player_reset, so the remembered group is applied when the character
-   is confirmed and the costume list opens (state 0 sets +0x38 to 1). Doing it
-   here, before that state's first frame is drawn, leaves the cursor on it. */
+   select_player_reset, so the remembered group is written once more when the
+   pad first confirms its character and the costume list opens (state 0 sets
+   +0x38 to 1). Doing it in that call, before the costume state's first frame,
+   leaves the list on it; the player's own changes after that are not touched. */
 void state_character()
 {
     const uint32_t state = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     const uint32_t record = *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
+    const int pad = pad_of(record);
+    const bool wasCostumeList = pad >= 0 && guest_byte(record + SELECT_RECORD_STATE) == 1u;
     uint32_t arguments[2] = {state, record};
     const uint32_t result = kernel_call_lifted(sub_00123760, arguments, 2u);
 
-    if (enabled() && record >= SELECT_RECORD_BASE && (record - SELECT_RECORD_BASE) % SELECT_RECORD_STRIDE == 0u &&
-        guest_byte(record + 0x38) == 1u) {
-        const uint32_t pad = (record - SELECT_RECORD_BASE) / SELECT_RECORD_STRIDE;
+    if (enabled() && pad >= 0 && restorePending[pad] && !wasCostumeList &&
+        guest_byte(record + SELECT_RECORD_STATE) == 1u) {
+        restorePending[pad] = false;
         const uint8_t character = guest_byte(record + SELECT_RECORD_CHARACTER);
         const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
-        if (pad < SELECT_RECORD_COUNT && picks[pad].character == character && cursor < SELECT_RECORD_STRIDE &&
-            picks[pad].costume >= 0) {
-            uint32_t groupArguments[2] = {character, pad};
-            const uint32_t groups = call_byte(sub_0011E410, groupArguments, 2u);
-            if (static_cast<uint32_t>(picks[pad].costume) < groups) {
-                recomp_memory(record, SELECT_RECORD_STRIDE)[cursor] = static_cast<uint8_t>(picks[pad].costume);
-                uint32_t costumeArguments[4] = {character, static_cast<uint32_t>(picks[pad].costume), 0u, pad};
-                recomp_memory(record, SELECT_RECORD_STRIDE)[SELECT_RECORD_COSTUME] =
-                    static_cast<uint8_t>(call_byte(sub_0011E570, costumeArguments, 4u));
-                note("pad %u costume list starts on group %u", pad, picks[pad].costume);
-            }
+        if (picks[pad].character == character && cursor < SELECT_RECORD_STRIDE) {
+            apply_costume(record, static_cast<unsigned>(pad), character, cursor);
+            note("pad %d costume list starts on group %d", pad, picks[pad].costume);
         }
     }
     kernel_return(0u, result);
@@ -299,6 +316,8 @@ void recomp_select_memory_install(const char *path, bool online)
 {
     picks[0] = picks[1] = picks[2] = picks[3] = Pick{};
     stage = -1;
+    std::fill(restorePending, restorePending + SELECT_RECORD_COUNT, false);
+    recomp_stage_select_set_confirm_hook(recomp_select_memory_note_stage);
     settingsPath = path != nullptr ? path : "";
     sessionOnline = online;
     installed = true;
