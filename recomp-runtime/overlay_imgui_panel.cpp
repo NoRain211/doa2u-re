@@ -10,9 +10,6 @@ namespace {
 constexpr float kReferenceHeight = 480.0f;
 constexpr float kFontPixels = 13.0f;
 float panel_scale = 1.0f;
-/* Where the hint line's top is, and in which frame: the toast sits above it. */
-float hint_top = 0.0f;
-int hint_frame = -1;
 
 }  // namespace
 
@@ -57,37 +54,8 @@ void recomp_overlay_imgui_build(const RecompOverlayText &text, float width, floa
     ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.97f), 0, ImVec2(0.5f, 1.0f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(width * 0.96f, height));
     ImGui::Begin("recomp-overlay-hint", nullptr, flags);
-    hint_top = ImGui::GetWindowPos().y;
-    hint_frame = ImGui::GetFrameCount();
     ImGui::PushTextWrapPos(width * 0.94f);
     ImGui::TextUnformatted(text.hint);
     ImGui::PopTextWrapPos();
     ImGui::End();
-}
-
-/* The Jukebox's now-playing line: a small box in the bottom right corner,
-   as wide as its text and never past the screen, above the hint line while
-   one shows. The font is ImGui's Latin one, so a name in another script
-   shows its other characters as "?" (jukebox_toast.h). */
-void recomp_overlay_imgui_toast(const char *text, unsigned alpha, float width, float height)
-{
-    if (text == nullptr || text[0] == '\0' || alpha == 0u) return;
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
-        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    const float margin = 16.0f * panel_scale;
-    const float fade = static_cast<float>(alpha) / 255.0f;
-    const float bottom = hint_frame == ImGui::GetFrameCount() && hint_top > 0.0f
-        ? hint_top - margin * 0.5f : height - margin;
-    ImGui::SetNextWindowPos(ImVec2(width - margin, bottom), 0, ImVec2(1.0f, 1.0f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(width * 0.9f, height));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-        ImVec2(10.0f * panel_scale, 6.0f * panel_scale));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.04f, 0.06f, 0.72f * fade));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, fade));
-    ImGui::Begin("recomp-overlay-toast", nullptr, flags);
-    ImGui::TextUnformatted(text);
-    ImGui::End();
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar();
 }

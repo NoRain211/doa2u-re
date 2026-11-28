@@ -9,7 +9,5 @@
    the build between ImGui::NewFrame and ImGui::Render. */
 void recomp_overlay_imgui_style(float target_height);
 void recomp_overlay_imgui_build(const RecompOverlayText &text, float width, float height);
-/* The Jukebox toast: one line in the bottom right, alpha 0-255. */
-void recomp_overlay_imgui_toast(const char *text, unsigned alpha, float width, float height);
 
 #endif

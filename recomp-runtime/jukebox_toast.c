@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "jukebox_toast.h"
+#include "game_hud_text.h"
 #include "overlay_text.h"
 #include "utf8_text.h"
 
@@ -24,9 +25,13 @@ enum {
     FADE_MS = 1200,                    /* ...then this long fading out */
     MAX_CHARS = 64,                    /* a caption, not a paragraph */
     LINE_SIZE = ALBUM_SIZE + TRACK_SIZE + 4,
+    CAPTION_SIZE = MAX_CHARS * 4 + 1, /* 64 characters of up to four UTF-8 bytes */
+    /* Where the caption sits, in 640x480 pixels from the bottom right corner. */
+    RIGHT_GAP = 16,
+    BOTTOM_GAP = 16,
+    HINT_LIFT = 88,  /* clears the free camera's three-line hint along the bottom */
+    MAX_WIDTH = 360, /* a longer caption is cut to this, ending in "..." */
 };
-
-_Static_assert(RECOMP_OVERLAY_TOAST_SIZE >= MAX_CHARS * 4u + 1u, "a caption of 4-byte characters fits the presenter's buffer");
 
 static char album_text[ALBUM_SIZE], track_text[TRACK_SIZE];
 static double start_ms;
@@ -133,6 +138,16 @@ void recomp_jukebox_toast_reset(void)
     unlock();
 }
 
+/* Cuts to the first keep characters and marks the cut. */
+static void cut_to(char *out, size_t size, const char *text, unsigned keep)
+{
+    const char *end = text;
+    for (unsigned i = 0u; i < keep && *end != '\0'; ++i) recomp_utf8_next(&end);
+    size_t bytes = (size_t)(end - text);
+    if (bytes + 4u > size) bytes = size > 4u ? size - 4u : 0u;
+    memcpy(out, text, bytes);
+    memcpy(out + bytes, "...", 4u);
+}
 /* Counts characters, one per UTF-8 code point. */
 static unsigned text_chars(const char *text)
 {
@@ -144,18 +159,8 @@ static unsigned text_chars(const char *text)
 /* Cuts to max_chars code points and marks the cut, without splitting one. */
 static void fit_text(char *out, size_t size, const char *text, unsigned max_chars)
 {
-    const char *end = text;
-    if (text_chars(text) <= max_chars) {
-        snprintf(out, size, "%s", text);
-        return;
-    }
-    const unsigned keep = max_chars > 3u ? max_chars - 3u : 0u;
-    for (unsigned i = 0u; i < keep && *end != '\0'; ++i) recomp_utf8_next(&end);
-    size_t bytes = (size_t)(end - text);
-    if (bytes + 4u > size) bytes = size > 4u ? size - 4u : 0u;
-    memcpy(out, text, bytes);
-    out[bytes] = '\0';
-    if (size > 4u) strcat(out, "...");
+    if (text_chars(text) <= max_chars) snprintf(out, size, "%s", text);
+    else cut_to(out, size, text, max_chars > 3u ? max_chars - 3u : 0u);
 }
 
 static bool current_at(char *text, size_t size, unsigned *alpha, double now)
@@ -181,4 +186,56 @@ static bool current_at(char *text, size_t size, unsigned *alpha, double now)
 bool recomp_jukebox_toast_current(char *text, size_t size, unsigned *alpha)
 {
     return current_at(text, size, alpha, now_ms());
+}
+
+
+/* Shortens text until the game's font draws it within MAX_WIDTH. A line's
+   width is measured through the guest, so the answer is kept until the text
+   changes. */
+static void fit_width(char *text, size_t size, const RecompHudTextStyle *style)
+{
+    static char source[CAPTION_SIZE], fitted[CAPTION_SIZE];
+    if (strcmp(source, text) != 0) {
+        const int full = recomp_hud_text_width(text, RECOMP_HUD_TEXT_LABEL, style);
+        if (full < 0) return; /* the font is not loaded, so the draw fails too: measure again next frame */
+        snprintf(source, sizeof source, "%s", text);
+        snprintf(fitted, sizeof fitted, "%s", text);
+        if (full > MAX_WIDTH) {
+            unsigned low = 0u, high = text_chars(text); /* the longest cut that fits */
+            while (low + 1u < high) {
+                const unsigned mid = (low + high) / 2u;
+                cut_to(fitted, sizeof fitted, text, mid);
+                if (recomp_hud_text_width(fitted, RECOMP_HUD_TEXT_LABEL, style) > MAX_WIDTH) high = mid;
+                else low = mid;
+            }
+            cut_to(fitted, sizeof fitted, text, low);
+        }
+    }
+    snprintf(text, size, "%s", fitted);
+}
+
+/* The game's 2D list flush calls this once a frame (game_hud_text.h). */
+static void draw_toast(void)
+{
+    char text[CAPTION_SIZE];
+    unsigned alpha = 0u;
+    if (!recomp_jukebox_toast_current(text, sizeof text, &alpha)) return;
+    RecompHudTextStyle style;
+    recomp_hud_text_style(&style);
+    style.label = (style.label & 0x00ffffffu) | (uint32_t)alpha << 24;
+    style.align = RECOMP_HUD_TEXT_RIGHT;
+    style.valign = RECOMP_HUD_TEXT_BOTTOM;
+    style.anchor_x = RECOMP_HUD_TEXT_ANCHOR_RIGHT;
+    style.anchor_y = RECOMP_HUD_TEXT_ANCHOR_BOTTOM;
+    fit_width(text, sizeof text, &style);
+    RecompOverlayText overlay;
+    recomp_overlay_take(&overlay);
+    recomp_hud_text_draw(text, RIGHT_GAP, BOTTOM_GAP + (overlay.hint[0] != '\0' ? HINT_LIFT : 0),
+        RECOMP_HUD_TEXT_LABEL, &style);
+}
+
+void recomp_jukebox_toast_set_online(bool online)
+{
+    if (online) recomp_hud_text_remove_draw(draw_toast);
+    else recomp_hud_text_add_draw(draw_toast);
 }

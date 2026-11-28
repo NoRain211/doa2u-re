@@ -485,6 +485,7 @@ static void setOnlineMode(bool online)
     recomp_ko_replay_set_online(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
     recomp_jukebox_set_online(online);
+    recomp_jukebox_toast_set_online(online);
     recomp_menu_quit_set_jukebox(online ? nullptr : recomp_jukebox_request_page);
     // Online, those two rows apply when Live leaves DOA ONLINE, or at the next start
     // for a run that stays online; offline they apply at once.
@@ -785,7 +786,6 @@ static void bootGuest()
     recomp_input_adapter_set_source(sampleInput);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = recomp_perf_overlay;
-    recomp_overlay_toast_hook = recomp_jukebox_toast_current;
     recomp_netplay_session_install(recomp_synctest_enabled());
     /* Live switches at the player's logon: the run starts offline, with the
        mods the player chose, until the game logs on. A Loopback or synctest

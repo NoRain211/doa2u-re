@@ -370,7 +370,7 @@ add_executable(recomp_mod_loader_test mod_loader.c adx_encoder.c adx_decoder.c m
 add_test(NAME recomp-runtime-mod-loader COMMAND recomp_mod_loader_test)
 add_executable(recomp_jukebox_test jukebox_test.c mod_loader.c adx_encoder.c adx_decoder.c)
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
-add_executable(recomp_jukebox_toast_test jukebox_toast_test.c)
+add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
 add_test(NAME recomp-runtime-jukebox-toast COMMAND recomp_jukebox_toast_test)
 add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
 if(NOT MSVC)

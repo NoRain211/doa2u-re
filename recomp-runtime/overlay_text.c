@@ -52,7 +52,6 @@ bool recomp_overlay_empty(const RecompOverlayText *text)
 }
 
 static RecompOverlayText published[RECOMP_OVERLAY_SOURCES];
-RecompOverlayToastHook recomp_overlay_toast_hook;
 /* The copy is a few hundred bytes, so a spin lock held only for it is
    enough between the game thread and a render thread. MSVC's C has no
    <stdatomic.h> by default, so Windows uses its interlocked calls. */

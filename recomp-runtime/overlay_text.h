@@ -3,7 +3,6 @@
 #define DOA2U_RECOMP_OVERLAY_TEXT_H
 
 #include <stdbool.h>
-#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,16 +47,6 @@ typedef enum RecompOverlaySource {
    possibly on its own thread, takes a copy of the one to draw. */
 void recomp_overlay_publish(RecompOverlaySource source, const RecompOverlayText *text);
 void recomp_overlay_take(RecompOverlayText *text);
-
-/* A corner caption drawn over the shown frame, outside the panel: the owner
-   (the Jukebox toast) answers with its text and opacity, 0-255. Presenters
-   call it once a frame; NULL leaves nothing. Read from whichever thread
-   presents, so the hook must be safe there. */
-typedef bool (*RecompOverlayToastHook)(char *text, size_t size, unsigned *alpha);
-/* A presenter's buffer for it: the hook's longest caption, 64 characters of up
-   to four UTF-8 bytes each, and the terminator. */
-#define RECOMP_OVERLAY_TOAST_SIZE 260u
-extern RecompOverlayToastHook recomp_overlay_toast_hook;
 
 #ifdef __cplusplus
 }
