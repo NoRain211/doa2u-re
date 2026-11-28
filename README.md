@@ -150,8 +150,10 @@ keeps running.
   `jukebox\assignments.txt`. The game's own sound is muted while a
   track plays; leaving the page returns to the main menu. Each track that
   starts, played on the page or assigned to the game's music, shows its
-  album and name in the screen's corner for a few seconds; **Jukebox Toast**
-  on PC SETTINGS' **Audio** page turns that off. Online the game
+  album and name in the screen's corner for a few seconds (once per change of
+  track, and above any hint line); the overlay's font is Latin only, so
+  characters in other scripts (Japanese names, say) show as `?`. **Jukebox
+  Toast** on PC SETTINGS' **Audio** page turns that off. Online the game
   plays its own music. To add an album, choose **Import Disc** on the
   launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3 or DOA4
   disc is imported; any other disc is used as the game's disc and built), or

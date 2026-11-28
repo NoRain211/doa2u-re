@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "jukebox_toast.h"
+#include "overlay_text.h"
 #include "utf8_text.h"
 
 #include <stdio.h>
@@ -24,6 +25,8 @@ enum {
     MAX_CHARS = 64,                    /* a caption, not a paragraph */
     LINE_SIZE = ALBUM_SIZE + TRACK_SIZE + 4,
 };
+
+_Static_assert(RECOMP_OVERLAY_TOAST_SIZE >= MAX_CHARS * 4u + 1u, "a caption of 4-byte characters fits the presenter's buffer");
 
 static char album_text[ALBUM_SIZE], track_text[TRACK_SIZE];
 static double start_ms;

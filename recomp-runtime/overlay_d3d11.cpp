@@ -43,7 +43,7 @@ bool start(ID3D11Device *device, ID3D11DeviceContext *context, UINT height)
 void recomp_overlay_d3d11_draw(ID3D11Device *device, ID3D11DeviceContext *context,
     ID3D11RenderTargetView *target, UINT width, UINT height, const RecompOverlayText *text)
 {
-    char toast[128];
+    char toast[RECOMP_OVERLAY_TOAST_SIZE];
     unsigned toast_alpha = 0u;
     const bool toast_shown = recomp_overlay_toast_hook != nullptr &&
         recomp_overlay_toast_hook(toast, sizeof toast, &toast_alpha);

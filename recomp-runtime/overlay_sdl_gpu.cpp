@@ -61,7 +61,7 @@ void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_Window *window,
     SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *target,
     Uint32 width, Uint32 height, const RecompOverlayText *text)
 {
-    char toast[128];
+    char toast[RECOMP_OVERLAY_TOAST_SIZE];
     unsigned toast_alpha = 0u;
     const bool toast_shown = recomp_overlay_toast_hook != nullptr &&
         recomp_overlay_toast_hook(toast, sizeof toast, &toast_alpha);

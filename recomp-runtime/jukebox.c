@@ -748,6 +748,11 @@ static bool load(const Track *track)
     return true;
 }
 
+/* The music the loader reported starting last: its entry and the album and
+   track assigned to it (-1 for none). Cleared once anything else sounded (a
+   preview, going online or off), so the next start names its track. */
+static struct { int entry, album, track; } last_start = {-1, -1, -1};
+
 static void play(unsigned album, unsigned track)
 {
     /* The game stays muted while the next track loads, so it never plays in between. */
@@ -766,6 +771,7 @@ static void play(unsigned album, unsigned track)
     recomp_dsound_buffer_set_output_muted(true);
     fprintf(stderr, "recomp jukebox: playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
     recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
+    last_start.entry = -1;
 }
 
 /* The next sample frame (stereo) into out; false at the end. */
@@ -946,14 +952,22 @@ static const RecompModSource *entry_start(const char *key, unsigned index, const
 {
     (void)wanted;
     if (strcmp(key, BGM) != 0) return NULL;
-    for (unsigned i = 0u; i < target_count; ++i) {
+    const Target *named = NULL;
+    for (unsigned i = 0u; i < target_count && named == NULL; ++i) {
         const Target *target = &targets[i];
-        if (target->entry < 0 || (unsigned)target->entry != index || target->album < 0) continue;
-        fprintf(stderr, "recomp jukebox: %s starts %s / %s\n", target->name, albums[target->album].tab,
-            albums[target->album].tracks[target->track].name);
-        recomp_jukebox_toast_show(albums[target->album].tab, albums[target->album].tracks[target->track].name);
-        break;
+        if (target->entry >= 0 && (unsigned)target->entry == index && target->album >= 0) named = target;
     }
+    /* The same music again (a loop or a reopened stream) is no new track:
+       no second toast. */
+    const int album = named != NULL ? named->album : -1, track = named != NULL ? named->track : -1;
+    const bool again = (int)index == last_start.entry && album == last_start.album && track == last_start.track;
+    last_start.entry = (int)index;
+    last_start.album = album;
+    last_start.track = track;
+    if (named == NULL) return NULL;
+    fprintf(stderr, "recomp jukebox: %s starts %s / %s%s\n", named->name, albums[album].tab,
+        albums[album].tracks[track].name, again ? " (again, no toast)" : "");
+    if (!again) recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
     return NULL;
 }
 
@@ -1118,6 +1132,7 @@ void recomp_jukebox_set_online(bool online)
        it opened is the disc's own, so its slots stay off whatever comes
        after; previews read their own files and come back at logoff. */
     online_now = online;
+    last_start.entry = -1; /* the tracks change with it: the next start is a new one */
     if (online) stop();
     const bool slots_off = online || installed_online;
     recomp_mod_loader_enable_slots(!slots_off);

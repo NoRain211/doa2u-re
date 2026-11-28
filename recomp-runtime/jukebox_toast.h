@@ -15,7 +15,11 @@ extern "C" {
    resolution. It is pure host state: it reads no guest memory and changes no
    fight or menu state. jukebox.c shows it for its own preview starts and for
    an assigned track the game starts; PC SETTINGS' Jukebox Toast row sets it
-   on or off. */
+   on or off.
+
+   Limit: the overlay's font is ImGui's built-in Latin one, so characters
+   outside it (a Japanese track name, say) show as "?". Text is cut to 64
+   characters at a character boundary, ending in "...". */
 
 /* A track start, from the game thread or the thread reading bgm.afs. */
 void recomp_jukebox_toast_show(const char *album, const char *track);

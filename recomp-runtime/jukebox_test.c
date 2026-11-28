@@ -461,9 +461,16 @@ static void test_assignments(const char *base)
         CHECK(entry_byte(overlay, at) == 'Q');
         /* The assigned track's first read is a track start: the toast names it. */
         CHECK(toasts == 1u && strcmp(toast_album, "DOA3") == 0 && strcmp(toast_track, "Track") == 0);
-        /* An entry with no assignment starts no toast. */
+        /* The same music reopened (a loop, a probe) is no new track. */
+        CHECK(entry_byte(overlay, at) == 'Q');
+        CHECK(toasts == 1u);
+        /* An entry with no assignment starts no toast, but it is other music:
+           the assigned one starting after it is a change again. */
         (void)entry_byte(overlay, second_at);
         CHECK(toasts == 1u);
+        CHECK(entry_byte(overlay, at) == 'Q');
+        CHECK(toasts == 2u);
+        toasts = 1u;
         /* Going online mid-run, the open archive plays the entry's own track,
            and going offline again brings the assignment back. */
         recomp_jukebox_set_online(true);

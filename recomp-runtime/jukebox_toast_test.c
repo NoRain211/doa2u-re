@@ -79,13 +79,17 @@ int main(void)
     CHECK(current_at(text, sizeof text, &alpha, 40000.0) && strlen(text) <= MAX_CHARS &&
         strstr(text, "...") != NULL);
 
-    /* Cutting a multi-byte name keeps whole characters. */
-    static char wide_track[600];
-    wide_track[0] = '\0';
-    for (unsigned i = 0u; i < 90u; ++i) strcat(wide_track, "\xe6\x97\xa5");
-    show_at("DOA4", wide_track, 50000.0);
-    CHECK(current_at(text, sizeof text, &alpha, 50000.0) && valid_utf8(text) &&
-        strstr(text, "...") != NULL);
+    /* Cutting a multi-byte name keeps whole characters, in the presenters'
+       own buffer even when every character takes four bytes. */
+    static const char *const wide[] = {"\xe6\x97\xa5", "\xf0\x9f\x8e\xb5"};
+    for (unsigned w = 0u; w < 2u; ++w) {
+        char wide_track[600], presenter[RECOMP_OVERLAY_TOAST_SIZE];
+        wide_track[0] = '\0';
+        for (unsigned i = 0u; i < 90u; ++i) strcat(wide_track, wide[w]);
+        show_at("\xf0\x9f\x8e\xb5\xf0\x9f\x8e\xb5", wide_track, 50000.0);
+        CHECK(current_at(presenter, sizeof presenter, &alpha, 50000.0) && valid_utf8(presenter) &&
+            strlen(presenter) > 3u && strcmp(presenter + strlen(presenter) - 3u, "...") == 0);
+    }
 
     /* A boot drops the last run's toast but keeps the setting. */
     recomp_jukebox_toast_reset();

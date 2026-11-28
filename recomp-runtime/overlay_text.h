@@ -54,6 +54,9 @@ void recomp_overlay_take(RecompOverlayText *text);
    call it once a frame; NULL leaves nothing. Read from whichever thread
    presents, so the hook must be safe there. */
 typedef bool (*RecompOverlayToastHook)(char *text, size_t size, unsigned *alpha);
+/* A presenter's buffer for it: the hook's longest caption, 64 characters of up
+   to four UTF-8 bytes each, and the terminator. */
+#define RECOMP_OVERLAY_TOAST_SIZE 260u
 extern RecompOverlayToastHook recomp_overlay_toast_hook;
 
 #ifdef __cplusplus
