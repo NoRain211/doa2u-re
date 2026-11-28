@@ -64,6 +64,13 @@ typedef struct RecompPcSettingsHost {
     /* The page closed: the host saves the choices. */
     void (*closed)(void *context);
     void *context;
+    /* QUICK SETTINGS' pause-menu visuals (fight_menu.c): a row plate, the
+       header, a row's text and the bottom description. NULL leaves the page
+       undrawn, as model tests do. */
+    void (*draw_plate)(int x, int y, int width, bool selected);
+    void (*draw_title)(int x, int y, int width, uint32_t text);
+    void (*draw_text)(uint32_t text, int x, int y, bool bright, bool left);
+    void (*draw_description)(uint32_t text);
 } RecompPcSettingsHost;
 
 /* Call at each boot, after the XBE is loaded and before the game runs: puts

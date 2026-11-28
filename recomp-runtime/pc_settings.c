@@ -80,17 +80,16 @@ enum {
     /* The pause menu's own pad reads, for QUICK SETTINGS. */
     PAD_PRESSED = 0x00a94a78u,     /* u32 pressed edges per pad */
     PAD_STRIDE = 0x30u,
+    SCREEN_WIDTH = 0x008783b8u,    /* u16, the menus' width */
 };
 /* The game's own sound and UI reset; a test that links this module without
    the generated program leaves them out. */
 #if defined(__GNUC__) || defined(__clang__)
 extern void sub_0006BAA0(void) __attribute__((weak));    /* ui_draw_state_reset */
 extern void sub_000FE450(void) __attribute__((weak));    /* game_sfx_play_ex */
-extern void sub_000978E0(void) __attribute__((weak));    /* frontend_text_draw */
 #else
 extern void sub_0006BAA0(void);
 extern void sub_000FE450(void);
-extern void sub_000978E0(void);
 #endif
 
 /* A page layout is a record per row (x 0x10a), then one per row with a value
@@ -487,7 +486,7 @@ void recomp_pc_settings_quick_input(void)
             reset_layout();
             refresh_shown();
         }
-        if ((pressed & 0x110u) != 0u || (pressed & 0x4u) != 0u) {
+        if ((pressed & 0x110u) != 0u || (pressed & 0x80008u) != 0u) {
             on_categories = false;
             *cursor = 0u;
             play_sound(0x24u);
@@ -534,42 +533,75 @@ void recomp_pc_settings_quick_input(void)
     }
 }
 
-/* One line of the page, drawn with the game's own option-page text: its
-   description and frontend_text_draw (0x978e0). The option page's bars are
-   sprites of the frontend's groups, which a fight does not load, so QUICK
-   SETTINGS leaves them out. */
+/* One line of the page was drawn with the frontend's option-page text; the
+   pause menu's own plates and text (fight_menu.c) now draw the page, so it
+   keeps the game's look over a frozen fight. */
 static uint32_t pc_text_for(uint32_t key, uint32_t row);
-
-static void quick_text(uint32_t key, uint32_t row, int16_t x, int16_t y, uint32_t brightness)
-{
-    const uint32_t text = pc_text_for(key, row);
-    if (text == 0u || sub_000978E0 == NULL) return;
-    const uint32_t draw[8] = {text, (uint32_t)(int32_t)x, (uint32_t)(int32_t)y, 3u,
-        0x3f800000u, brightness, 2u, 0x3f59999au};
-    kernel_call_lifted(sub_000978E0, draw, 8u);
-}
 
 void recomp_pc_settings_quick_draw(void)
 {
+    enum {
+        CAT_W = 0xC80,        /* the category column's plate, 200 px */
+        ROW_W = 0x17C0,       /* the settings column's plate, 380 px */
+        GAP = 0x180,          /* between the columns, 24 px */
+        ROW_H = 0x1a0,        /* its row height, 26 px */
+        BAR_Y = 0xa90,
+        TEXT_Y = 0xae0,
+        TITLE_Y = 0x8f0,      /* the PAUSED plate */
+        LEFT_TEXT = 0x640,    /* the category plate's middle */
+        RIGHT_LABEL = 0x100,   /* a label starts 16 px in */
+        RIGHT_VALUE = 0x1400,
+    };
     if (!quick) return;
+    if (host.draw_plate == NULL || host.draw_title == NULL || host.draw_text == NULL ||
+        host.draw_description == NULL)
+        return;
     if (sub_0006BAA0 != NULL) kernel_call_lifted(sub_0006BAA0, NULL, 0u);
-    const uint32_t selected = 0x3f800000u, other = 0x3e99999au;
+    const unsigned language = game_language();
+    const int cx = ((int)u16(SCREEN_WIDTH) >> 1) << 4;
+    const int left_x = cx - (CAT_W + ROW_W + GAP) / 2;
+    const int right_x = left_x + CAT_W + GAP;
+    uint32_t string = 0u;
+    if (recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_FIGHT_QUICK, language, &string))
+        host.draw_title(left_x + 0x10, TITLE_Y, CAT_W + GAP + ROW_W, string);
+
     drawing_pc = true;
     drawing_categories = true;
-    for (unsigned row = 0u; row < CATEGORIES; ++row)
-        quick_text(PC_PAGE, row, 0x68, (int16_t)(0x5d + 26 * row), row == category ? selected : other);
+    for (unsigned row = 0u; row < CATEGORIES; ++row) {
+        const bool chosen = on_categories && row == category;
+        host.draw_plate(left_x, BAR_Y + (int)row * ROW_H, CAT_W, chosen);
+        const uint32_t label = text_for(MSG_CATEGORIES + row);
+        if (label != 0u)
+            host.draw_text(label, left_x + LEFT_TEXT, TEXT_Y + (int)row * ROW_H, row == category, false);
+    }
     drawing_categories = false;
     const unsigned rows = page_rows();
+    const uint16_t cursor = u16(CURSORS + 2u);
     for (unsigned row = 0u; row < rows; ++row) {
-        const uint16_t cursor = u16(CURSORS + 2u);
-        const uint32_t at = row == cursor ? selected : other;
-        const int16_t y = (int16_t)(0x5d + 26 * row);
-        quick_text(PC_PAGE, row, 0x10a, y, at);
+        const bool chosen = !on_categories && row == cursor;
+        host.draw_plate(right_x, BAR_Y + (int)row * ROW_H, ROW_W, chosen);
         const int setting = setting_at(row);
         if (setting < 0) continue;
-        quick_text(VALUE_KIND + row, u16(values + 2u * (unsigned)setting), 0x1e0, y, at);
+        const uint32_t label = text_for(MSG_ROWS + (unsigned)setting);
+        if (label != 0u)
+            host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, true);
+        const uint16_t choice = u16(values + 2u * (unsigned)setting);
+        const uint32_t value = text_for(value_message((unsigned)setting) +
+            (choice < CHOICES[setting] ? choice : 0u));
+        if (value != 0u)
+            host.draw_text(value, right_x + RIGHT_VALUE, TEXT_Y + (int)row * ROW_H, chosen, false);
     }
     drawing_pc = false;
+
+    uint32_t help;
+    if (on_categories) {
+        help = text_for(MSG_CATEGORY_HELP + category);
+    } else {
+        const int setting = setting_at(cursor);
+        help = text_for(MSG_HELP + (setting < 0 ? HELP_NEXT
+            : live[setting] ? HELP_NOW : after_online[setting] ? HELP_LEAVE : HELP_NEXT));
+    }
+    if (help != 0u) host.draw_description(help);
 }
 
 void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t choices[RECOMP_PC_SETTING_COUNT])

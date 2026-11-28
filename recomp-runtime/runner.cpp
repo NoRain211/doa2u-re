@@ -273,7 +273,9 @@ static void installPcSettings(bool online)
     recomp_hit_voice_set_choice(choices[RECOMP_PC_HIT_VOICES]);
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
-    const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr};
+    const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
+        recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
+        recomp_fight_menu_description};
     recomp_pc_settings_install(&host, choices);
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);

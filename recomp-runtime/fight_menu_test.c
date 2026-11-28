@@ -62,7 +62,7 @@ static void ret(uint32_t eax) { recomp_runtime.registers.eax = eax; recomp_runti
 
 /* The game, faked: the pause menu's own list of four entries. */
 static const uint8_t GAME_LIST[5] = {0u, 1u, 2u, 3u, 0xffu};
-static unsigned online, updates, closes, opens, game_help;
+static unsigned online, updates, closes, opens, game_help, hud_draws;
 static uint32_t sounds[8], sound_count;
 void sub_000DB2F0(void)
 {
@@ -86,6 +86,7 @@ void sub_000FE450(void) { if (sound_count < 8u) sounds[sound_count++] = arg(1u);
 void sub_000212E0(void) { ret(1u); }
 void sub_000B9900(void) { ++updates; ret(0u); }
 void sub_000B7840(void) { ++game_help; ret(0u); }
+void sub_000BA120(void) { ++hud_draws; ret(0u); }
 void sub_0006A3E0(void) { ret(0x1234u); }
 void sub_000AA970(void) { ret(0x5555u); }
 void sub_000AA9B0(void) { ret(0x6666u); }
@@ -226,6 +227,40 @@ int main(void)
     drawn_texts = 0u;
     hook(0x000b7840u, help_args, 2u);
     expect("game help", drawn_texts == 0u && game_help == 1u);
+
+    /* The pause menu's own visuals, which QUICK SETTINGS reuses. */
+    drawn_sprites = 0u;
+    recomp_fight_menu_plate(100, 200, 0xE70, true);
+    expect("plate pair", drawn_sprites == 2u && sprites[0].id == 0x1018du && sprites[1].id == 0x1018eu &&
+        sprites[0].x == 100 && sprites[0].y == 200 && sprites[0].colour == 0xffff0000u);
+    drawn_sprites = drawn_texts = 0u;
+    recomp_fight_menu_title(100, 0x8f0, 0x2000, 0x1234u);
+    expect("title plate", drawn_sprites == 2u && sprites[0].colour == 0xff1a1a1au &&
+        sprites[1].flags == 0x10500005u && sprites[0].x == 100 && sprites[0].y == 0x8f0);
+    {
+        float stretch;
+        memcpy(&stretch, &sprites[0].scale_x, 4u);
+        expect("title plate width", stretch > 2.2f && stretch < 2.3f);   /* 0x2000 / 0xE70 */
+    }
+    expect("title text", drawn_texts == 1u && texts[0].x == 100 + 0xb0 && texts[0].y == 0x930 &&
+        texts[0].flags == 0x10011100u);
+    drawn_texts = 0u;
+    recomp_fight_menu_text(0x1234u, 300, 400, true, false);
+    recomp_fight_menu_text(0x1234u, 300, 400, false, true);
+    expect("centred and left text", drawn_texts == 2u && texts[0].flags == 0x10029101u &&
+        texts[0].colour == 0xffffffffu && texts[1].flags == 0x10029100u && texts[1].colour == 0xff7f7f7fu);
+    drawn_texts = 0u;
+    recomp_fight_menu_description(0x5678u);
+    expect("description", drawn_texts == 1u && texts[0].y == 0x1aa0);
+
+    /* The fight HUD stands down while the page is up. */
+    quick_up = true;
+    const unsigned hud_before = hud_draws;
+    hook(0x000ba120u, (const uint32_t[]){0x8847ec}, 1u);
+    expect("hud hidden", hud_draws == hud_before);
+    quick_up = false;
+    hook(0x000ba120u, (const uint32_t[]){0x8847ec}, 1u);
+    expect("hud back", hud_draws == hud_before + 1u);
 
     /* A confirm on PHOTO MODE closes the menu and takes photo mode up. */
     *recomp_memory(POSITION, 1u) = 4u;

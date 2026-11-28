@@ -40,6 +40,17 @@ void recomp_fight_menu_install(const RecompFightMenuHost *host);
 /* Puts the pause menu back up, as leaving PHOTO MODE does. Skipped online and
    while it already asks. */
 void recomp_fight_menu_reopen_pause(void);
+
+/* The pause menu's own drawing, so other runner pages look like the game's.
+   Coordinates are its 1/16 pixels (26 px rows). recomp_fight_menu_plate draws
+   a row's plate, in the player's colours when selected; title draws the
+   PAUSED-style plate and header; text draws a row's label in its font and
+   colour, centred at x or starting there when left; description draws the
+   bottom line. */
+void recomp_fight_menu_plate(int x, int y, int width, bool selected);
+void recomp_fight_menu_title(int x, int y, int width, uint32_t text);
+void recomp_fight_menu_text(uint32_t text, int x, int y, bool bright, bool left);
+void recomp_fight_menu_description(uint32_t text);
 RecompFunction recomp_fight_menu_lookup_manual(uint32_t guest_address);
 
 #ifdef __cplusplus

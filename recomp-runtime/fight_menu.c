@@ -31,6 +31,7 @@ enum {
     PAUSE_OPEN = 0xdbb50u,
     PAUSE_DRAW = 0xb9900u,
     PAUSE_HELP_LINE = 0xb7840u,
+    PAUSE_HUD = 0xba120u,
 
     PAUSE_STATE = 0x008a6189u,     /* its state */
     PAUSE_POSITION = 0x008a618bu,  /* the selected list position */
@@ -56,9 +57,13 @@ enum {
     BAR_X = 0xf30,
     TEXT_FLAGS = 0x10029101u,
     TEXT_WIDTH = 0xdc,
+    TITLE_FLAGS = 0x10011100u,
+    TITLE_WIDTH = TEXT_WIDTH,   /* the game's 100 would squeeze a longer header */
     BAR_SPRITE = 0x1018du,
     BAR_SPRITE_ALT = 0x1018eu,
     BAR_FLAGS = 0x10000004u,
+    TITLE_BAR_FLAGS = 0x10000005u,
+    TITLE_BAR_FLAGS_ALT = 0x10500005u,
     SOUND_CONFIRM = 0x24,
 };
 
@@ -95,6 +100,7 @@ extern void sub_000DB280(void);
 extern void sub_000DBB50(void);
 extern void sub_000B9900(void);
 extern void sub_000B7840(void);
+extern void sub_000BA120(void);
 extern void sub_000FE450(void);
 extern void sub_000B20B0(void);
 extern void sub_000B1060(void);
@@ -286,62 +292,21 @@ static void menu_close(void)
 
 /* ---- Drawing ---------------------------------------------------------- */
 
-/* The pause menu's own row colour: white when selected, dimmed grey else. */
-static uint32_t row_colour(unsigned position)
-{
-    const unsigned selected = *recomp_memory(PAUSE_POSITION, 1u);
-    return (((uint32_t)(position != selected) - 1u) & 0x808080u) - 0x808081u;
-}
-
-/* A bar's colour for its row: the player's colours when selected. */
-static void bar_colours(unsigned position, uint32_t *first, uint32_t *second)
-{
-    const unsigned player = *recomp_memory(PAUSE_PLAYER, 1u);
-    const unsigned pad = *recomp_memory(PLAYER_PAD + player, 1u);
-    if (position == *recomp_memory(PAUSE_POSITION, 1u)) {
-        *first = (*recomp_memory_u32(PLAYER_COLOURS + 4u * pad) & 0xffffffu) | 0xff000000u;
-        *second = *recomp_memory_u32(PLAYER_COLOURS_ALT + 4u * pad);
-    } else {
-        *first = 0x80000000u;
-        *second = 0x808c8c8cu;
-    }
-}
-
-/* Draws one of the runner's labels the way the pause menu draws its own. */
-static void draw_row(unsigned position, uint32_t string)
+/* One pair of the pause menu's plate sprites, scaled to width, at x/y. */
+static void plate(int x, int y, int width, uint32_t first, uint32_t second, uint32_t first_flags, uint32_t second_flags)
 {
     const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
-    FightText desc;
-    memset(&desc, 0, sizeof desc);
-    desc.type = 0x20u;
-    desc.font = 0x108u;
-    desc.text = string;
-    desc.x = (int16_t)((*recomp_memory_u16(SCREEN_WIDTH) >> 1) << 4);
-    desc.y = (int16_t)(position * ROW_Y + ROW_TEXT_Y);
-    desc.colour = row_colour(position);
-    desc.flags = TEXT_FLAGS;
-    desc.width = TEXT_WIDTH;
-    desc.indent = 0x40u;
-    desc.height = 0x30u;
-    memcpy(&desc.scale_x, &scale, 4u);
-    memcpy(&desc.scale_y, &scale, 4u);
-    memcpy(recomp_memory(text, sizeof desc), &desc, sizeof desc);
-    {
-        const uint32_t arguments[2] = {text, 0u};
-        kernel_call_lifted(sub_000B20B0, arguments, 2u);
-    }
-    uint32_t first, second;
-    bar_colours(position, &first, &second);
+    const float stretch = (float)width / (float)0xE70;
     for (unsigned i = 0u; i < 2u; ++i) {
         FightSprite bar;
         memset(&bar, 0, sizeof bar);
         bar.type = 0x20u;
         bar.mode = 0x101u;
         bar.id = i == 0u ? BAR_SPRITE : BAR_SPRITE_ALT;
-        bar.x = BAR_X;
-        bar.y = (int16_t)(position * ROW_Y + ROW_BAR_Y);
-        bar.flags = BAR_FLAGS;
-        memcpy(&bar.scale_x, &scale, 4u);
+        bar.x = (int16_t)x;
+        bar.y = (int16_t)y;
+        bar.flags = i == 0u ? first_flags : second_flags;
+        bar.scale_x = stretch;
         memcpy(&bar.scale_y, &scale, 4u);
         bar.colour = i == 0u ? first : second;
         const uint32_t at = sprite + (uint32_t)i * (uint32_t)sizeof bar;
@@ -351,8 +316,73 @@ static void draw_row(unsigned position, uint32_t string)
     }
 }
 
+/* The pause menu's row plate: the player's colours on the selected row. */
+void recomp_fight_menu_plate(int x, int y, int width, bool selected)
+{
+    const unsigned player = *recomp_memory(PAUSE_PLAYER, 1u);
+    const unsigned pad = *recomp_memory(PLAYER_PAD + player, 1u);
+    uint32_t first, second;
+    if (selected) {
+        first = (*recomp_memory_u32(PLAYER_COLOURS + 4u * pad) & 0xffffffu) | 0xff000000u;
+        second = *recomp_memory_u32(PLAYER_COLOURS_ALT + 4u * pad);
+    } else {
+        first = 0x80000000u;
+        second = 0x808c8c8cu;
+    }
+    plate(x, y, width, first, second, BAR_FLAGS, BAR_FLAGS);
+}
+
+/* A row of the pause menu's text, centred at x, or starting at x when left
+   (the title's flags without the centring bit). */
+void recomp_fight_menu_text(uint32_t string, int x, int y, bool bright, bool left)
+{
+    const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
+    FightText desc;
+    memset(&desc, 0, sizeof desc);
+    desc.type = 0x20u;
+    desc.font = 0x108u;
+    desc.text = string;
+    desc.x = (int16_t)x;
+    desc.y = (int16_t)y;
+    desc.colour = bright ? 0xffffffffu : 0xff7f7f7fu;
+    desc.flags = left ? TEXT_FLAGS & ~1u : TEXT_FLAGS;
+    desc.width = TEXT_WIDTH;
+    desc.indent = 0x40u;
+    desc.height = 0x30u;
+    memcpy(&desc.scale_x, &scale, 4u);
+    memcpy(&desc.scale_y, &scale, 4u);
+    memcpy(recomp_memory(text, sizeof desc), &desc, sizeof desc);
+    const uint32_t arguments[2] = {text, 0u};
+    kernel_call_lifted(sub_000B20B0, arguments, 2u);
+}
+
+/* The PAUSED header's plate and its title, left-aligned 0xb0 in and 0x40
+   below the plate's top, as 0xb9900 draws them. */
+void recomp_fight_menu_title(int x, int y, int width, uint32_t string)
+{
+    const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
+    plate(x, y, width, 0xff1a1a1au, 0x808c8c8cu, TITLE_BAR_FLAGS, TITLE_BAR_FLAGS_ALT);
+    FightText desc;
+    memset(&desc, 0, sizeof desc);
+    desc.type = 0x20u;
+    desc.font = 0x108u;
+    desc.text = string;
+    desc.x = (int16_t)(x + 0xb0);
+    desc.y = (int16_t)(y + 0x40);
+    desc.colour = 0xffffffffu;
+    desc.flags = TITLE_FLAGS;
+    desc.width = TITLE_WIDTH;
+    desc.indent = 0x40u;
+    desc.height = 0x30u;
+    memcpy(&desc.scale_x, &scale, 4u);
+    memcpy(&desc.scale_y, &scale, 4u);
+    memcpy(recomp_memory(text, sizeof desc), &desc, sizeof desc);
+    const uint32_t arguments[2] = {text, 0u};
+    kernel_call_lifted(sub_000B20B0, arguments, 2u);
+}
+
 /* The pause menu's help line, in the game's own place at the bottom. */
-static void draw_help_line(uint32_t string)
+void recomp_fight_menu_description(uint32_t string)
 {
     const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
     const unsigned language = game_language();
@@ -372,6 +402,16 @@ static void draw_help_line(uint32_t string)
     kernel_call_lifted(sub_000B20B0, arguments, 2u);
 }
 
+/* Draws one of the runner's labels the way the pause menu draws its own. */
+static void draw_row(unsigned position, uint32_t string)
+{
+    const int x = ((int)*recomp_memory_u16(SCREEN_WIDTH) >> 1) << 4;
+    const int y = (int)position * ROW_Y;
+    const bool selected = position == *recomp_memory(PAUSE_POSITION, 1u);
+    recomp_fight_menu_plate(x - 0x750, y + ROW_BAR_Y, 0xE70, selected);
+    recomp_fight_menu_text(string, x, y + ROW_TEXT_Y, selected, false);
+}
+
 /* 0xb7840: the description beside the list. The game has none for the
    runner's ids and would fall back to its "reconnect the controller"
    message, so the two draw their own. */
@@ -384,7 +424,7 @@ static void menu_help_line(void)
         const uint32_t number = entry == PHOTO_ID ? RECOMP_RUNNER_TEXT_FIGHT_PHOTO_HELP
                                                   : RECOMP_RUNNER_TEXT_FIGHT_QUICK_HELP;
         if (recomp_runner_text_lookup(number, game_language(), &string)) {
-            draw_help_line(string);
+            recomp_fight_menu_description(string);
             kernel_return_caller_cleanup(0u);
             return;
         }
@@ -414,6 +454,18 @@ static void menu_draw(void)
     }
     sub_000B9900();
     draw_entries();
+}
+
+/* 0xba120, fight_hud_draw: the fight's life bars, portraits, timer and stage
+   banner. fight_screen_update (0x97c90) draws it apart from the pause menu,
+   so leaving it out hides the HUD without touching the page. */
+static void menu_hud(void)
+{
+    if (quick_page_active()) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    sub_000BA120();
 }
 
 /* ---- Install ---------------------------------------------------------- */
@@ -454,6 +506,7 @@ RecompFunction recomp_fight_menu_lookup_manual(uint32_t guest_address)
     case PAUSE_HELP_LINE: return menu_help_line;
     case PAUSE_CLOSE: return menu_close;
     case PAUSE_DRAW: return menu_draw;
+    case PAUSE_HUD: return menu_hud;
     default: return NULL;
     }
 }

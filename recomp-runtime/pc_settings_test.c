@@ -277,6 +277,24 @@ static void make_layout(void)
     }
 }
 
+/* The pause menu's drawing, as QUICK SETTINGS asks for it. */
+static int chosen_x;
+static unsigned plates, chosen_plates, titles, title_width, descriptions, left_texts, centred_texts;
+static void quick_plate(int x, int y, int width, bool selected)
+{
+    (void)y; (void)width;
+    ++plates;
+    chosen_plates += selected;
+    if (selected) chosen_x = x;
+}
+static void quick_title(int x, int y, int width, uint32_t text) { (void)x; (void)y; (void)text; ++titles; title_width = (unsigned)width; }
+static void quick_text(uint32_t text, int x, int y, bool bright, bool left)
+{
+    (void)text; (void)x; (void)y; (void)bright;
+    left ? ++left_texts : ++centred_texts;
+}
+static void quick_description(uint32_t text) { (void)text; ++descriptions; }
+
 int main(void)
 {
     recomp_runtime.registers.esp = STACK;
@@ -609,6 +627,43 @@ int main(void)
     hook(0x0011afd0u, none, 0u);
     expect("options init clears jukebox", options_inits == 2u);
     expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 2u); /* HUD, the category it left on */
+
+    /* QUICK SETTINGS over a fight: Right goes into a category, Left does not, and the page
+       draws through the pause menu's plates, header, text and description. */
+    const RecompPcSettingsHost quick_host = {host_changed, host_closed, NULL,
+        quick_plate, quick_title, quick_text, quick_description};
+    recomp_pc_settings_install(&quick_host, choices);
+    static const recomp_utf16 quick_title_text[] = u"QUICK SETTINGS";
+    const recomp_utf16 *const quick_titles[6] = {quick_title_text, quick_title_text, quick_title_text,
+        quick_title_text, quick_title_text, quick_title_text};
+    recomp_runner_text_set(RECOMP_RUNNER_TEXT_FIGHT_QUICK, quick_titles);
+    wr16(0x008783b8u, 640u);
+    expect("quick opens", recomp_pc_settings_quick_open() && recomp_pc_settings_quick_active());
+    wr32(0x00a94a78u, 0x4u);   /* Left */
+    recomp_pc_settings_quick_input();
+    wr32(0x00a94a78u, 0u);
+    plates = chosen_plates = titles = descriptions = left_texts = centred_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    const int category_x = chosen_x;
+    expect("left stays on the categories", chosen_plates == 1u && plates == 5u + 6u && titles == 1u &&
+        title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 5u + 6u);
+    wr32(0x00a94a78u, 0x8u);   /* Right */
+    recomp_pc_settings_quick_input();
+    wr32(0x00a94a78u, 0u);
+    plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 5u + 6u && descriptions == 1u);
+    const unsigned mode = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
+    wr32(0x00a94a78u, 0x8u);   /* Right again steps the row's value */
+    recomp_pc_settings_quick_input();
+    wr32(0x00a94a78u, 0u);
+    expect("right steps a value", recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE) != mode);
+    wr32(0x00a94a78u, 0x20u);  /* Back returns to the categories, then closes */
+    recomp_pc_settings_quick_input();
+    expect("back to categories", recomp_pc_settings_quick_active());
+    recomp_pc_settings_quick_input();
+    wr32(0x00a94a78u, 0u);
+    expect("back closes", !recomp_pc_settings_quick_active());
     return fails == 0 ? 0 : 1;
 }
 

@@ -991,8 +991,14 @@ well), draws their labels and bars in the menu's own font, and replaces the
 description line the game has only for its own ids. A confirm on PHOTO MODE
 closes the menu as CONTINUE does and takes up the free camera in photo mode;
 a confirm on QUICK SETTINGS shows PC Settings' page 19 over the paused fight
-with its option-page text (its bars are frontend sprites a fight does not
-load), and B returns to the pause menu. The page's update keeps the game's
+and B returns to the pause menu. The page draws with the pause menu's own
+row plates, blue selection bar, PAUSED-style header plate and description
+line (`recomp_fight_menu_plate`, `_title`, `_text`, `_description`; the
+frontend's option-page bars are sprites a fight does not load), with
+categories left, the category's settings right and the pause menu's row
+height. The fight HUD (`fight_hud_draw` `0xba120`, called by
+`fight_screen_update` `0x97c90` apart from the pause menu) is skipped while it
+is up. The page's update keeps the game's
 own page update running behind it with the pad held still, since the pause
 menu's frame expects its turn. Online the list is left exactly as the game
 built it.
