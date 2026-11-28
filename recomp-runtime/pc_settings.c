@@ -146,7 +146,7 @@ typedef struct Language {
 #define SHARPEN(off, low, medium, high) off, low, medium, high
 #define SHAPES(wide) u"4:3", u"16:9", u"16:10", wide, u"32:9"
 #define RENDERERS u"Direct3D 11", u"Vulkan", u"Direct3D 12"
-#define VOLUMES u"0", u"10", u"20", u"30", u"40", u"50", u"60", u"70", u"80", u"90", u"100"
+#define VOLUMES u"0%", u"10%", u"20%", u"30%", u"40%", u"50%", u"60%", u"70%", u"80%", u"90%", u"100%"
 
 /* English, French, German, Italian and Spanish; Japanese shows English. */
 static const Language LANGUAGES[5] = {
