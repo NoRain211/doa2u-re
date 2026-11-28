@@ -979,6 +979,24 @@ play the same confirm sound inside the menu's update. PC SETTINGS' label is
 the P of SPARRING (`0x70015`), the C of CG GALLERY (`0x7000e`) and the whole
 of SETTINGS (`0x70009`, the Options entry's own label).
 
+The fight's own pause menu is separate from those pages: `pause_menu_begin`
+(`0xdb2f0`) points `DAT_008a6198` at one hardcoded list of action ids for the
+mode and stores its length in `DAT_008a6196`; `pause_menu_page_update`
+(`0xdb400`) moves the position in `DAT_008a618b` and switches on the selected
+id, and `0xb9900` draws PAUSED, a label and a small bar per entry. Offline,
+`fight_menu.c` appends two ids the switch ignores, `0xd` PHOTO MODE and `0xe`
+QUICK SETTINGS, to that list (`pause_menu_open` `0xdbb50` tail-jumps into
+`0xdb2f0` past the manual lookup, so the list is extended after the open as
+well), draws their labels and bars in the menu's own font, and replaces the
+description line the game has only for its own ids. A confirm on PHOTO MODE
+closes the menu as CONTINUE does and takes up the free camera in photo mode;
+a confirm on QUICK SETTINGS shows PC Settings' page 19 over the paused fight
+with its option-page text (its bars are frontend sprites a fight does not
+load), and B returns to the pause menu. The page's update keeps the game's
+own page update running behind it with the pad held still, since the pause
+menu's frame expects its turn. Online the list is left exactly as the game
+built it.
+
 Both features' guest data lives in the runner's asset area (256 KiB at
 `0x03f00000`, below the startup stack), which `runner_assets.c` hands out at
 each boot. It also owns their sprites, a group past the game's `0x1a5`

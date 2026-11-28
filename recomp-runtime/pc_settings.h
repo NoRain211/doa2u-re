@@ -74,6 +74,14 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *host,
 uint8_t recomp_pc_settings_choice(unsigned setting);
 /* The main menu's PC SETTINGS entry: Options, entered next, opens the page alone. */
 void recomp_pc_settings_request_page(void);
+/* QUICK SETTINGS (fight_menu.h): the same page over a paused fight, driven by
+   the pause menu's own pad reads. open false when the page has no choices yet.
+   input closes it (Back); draw shows it. */
+bool recomp_pc_settings_quick_open(void);
+void recomp_pc_settings_quick_input(void);
+void recomp_pc_settings_quick_draw(void);
+bool recomp_pc_settings_quick_active(void);
+void recomp_pc_settings_quick_close(void);
 RecompFunction recomp_pc_settings_lookup_manual(uint32_t guest_address);
 
 #ifdef __cplusplus

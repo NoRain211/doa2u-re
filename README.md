@@ -86,7 +86,9 @@ keeps running.
   like the game's option pages: **Display**, **Graphics**, **Audio**,
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
-  back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
+  back). In an offline fight, the pause menu also has a **QUICK SETTINGS**
+  entry that opens the same page over the paused fight, and B returns to the
+  pause menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
   **KO Replay** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening** and **Ambient Occlusion**, on any renderer; the

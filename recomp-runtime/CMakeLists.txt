@@ -301,6 +301,8 @@ add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
 add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c quit_prompt.c runner_assets.c d3d_texture_model.c
     menu_quit_test.c)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
+add_executable(recomp_fight_menu_test fight_menu.c runner_assets.c d3d_texture_model.c fight_menu_test.c)
+add_test(NAME recomp-runtime-fight-menu COMMAND recomp_fight_menu_test)
 add_executable(recomp_hit_voice_test hit_voice.c hit_voice_test.c)
 add_test(NAME recomp-runtime-hit-voice COMMAND recomp_hit_voice_test)
 add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
@@ -339,6 +341,7 @@ if(NOT MSVC)
     target_link_libraries(recomp_pc_settings_test PRIVATE m)
     target_link_libraries(recomp_ko_replay_test PRIVATE m)
     target_link_libraries(recomp_menu_quit_test PRIVATE m)
+    target_link_libraries(recomp_fight_menu_test PRIVATE m)
     target_link_libraries(recomp_model_test PRIVATE m)
     target_link_libraries(recomp_d3d8_adapter_test PRIVATE m)
     target_link_libraries(recomp_d3d8_state_test PRIVATE m)
@@ -889,6 +892,7 @@ if(RECOMP_PROGRAM_DIR)
         hit_voice.c ko_replay.c
         unlock_profile.c pc_settings.c button_config.c
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c
+        fight_menu.c
         story_roster.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
         live_client.c live_identity.c live_bridge.cpp

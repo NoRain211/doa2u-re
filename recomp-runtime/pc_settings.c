@@ -76,7 +76,22 @@ enum {
     JB_ROWS = RECOMP_JUKEBOX_ROWS,
     JB_TEXT = 64,                  /* UTF-16 units per label or value buffer */
     JB_HELP = 160,
+
+    /* The pause menu's own pad reads, for QUICK SETTINGS. */
+    PAD_PRESSED = 0x00a94a78u,     /* u32 pressed edges per pad */
+    PAD_STRIDE = 0x30u,
 };
+/* The game's own sound and UI reset; a test that links this module without
+   the generated program leaves them out. */
+#if defined(__GNUC__) || defined(__clang__)
+extern void sub_0006BAA0(void) __attribute__((weak));    /* ui_draw_state_reset */
+extern void sub_000FE450(void) __attribute__((weak));    /* game_sfx_play_ex */
+extern void sub_000978E0(void) __attribute__((weak));    /* frontend_text_draw */
+#else
+extern void sub_0006BAA0(void);
+extern void sub_000FE450(void);
+extern void sub_000978E0(void);
+#endif
 
 /* A page layout is a record per row (x 0x10a), then one per row with a value
    (x 0x1e0), then a zero word; the cursor (0x90f00) walks and animates all of
@@ -289,9 +304,13 @@ static bool drawing_pc;          /* page 19's own draw is running */
 static bool pc_requested;        /* the main menu's PC SETTINGS asked for page 19 */
 static bool jukebox_mode;        /* page 19 shows the Jukebox, not PC Settings */
 static bool from_menu;           /* page 19 opened by the main menu: back leaves Options */
+static bool quick;               /* page 19 shows over the paused fight */
+static bool quick_dirty;         /* its rows changed: save on close */
 static uint32_t jb_values;       /* guest u16 per Jukebox row: its choice */
 static uint32_t jb_layout;       /* guest layout of the Jukebox's rows */
 static uint32_t jb_labels, jb_texts, jb_help; /* guest UTF-16 buffers */
+
+static void page_draw(uint32_t context, uint32_t visible);
 
 /* ---- Guest helpers -------------------------------------------------- */
 
@@ -407,6 +426,152 @@ static void refresh_jukebox(void)
 
 void recomp_pc_settings_request_page(void) { pc_requested = true; }
 
+/* ---- QUICK SETTINGS over the paused fight ----------------------------- */
+
+static void play_sound(unsigned id)
+{
+    if (sub_000FE450 == NULL) return;
+    const uint32_t argument = id;
+    kernel_call_lifted(sub_000FE450, &argument, 1u);
+}
+
+/* Every pad's buttons pressed this frame, as the pause menu reads them. */
+static uint32_t pause_pressed(void)
+{
+    uint32_t pressed = 0u;
+    for (unsigned pad = 0u; pad < 4u; ++pad) pressed |= *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * pad);
+    return pressed;
+}
+
+bool recomp_pc_settings_quick_active(void) { return quick; }
+void recomp_pc_settings_quick_close(void)
+{
+    if (quick && quick_dirty && host.closed != NULL) host.closed(host.context);
+    quick = false;
+    quick_dirty = false;
+}
+
+bool recomp_pc_settings_quick_open(void)
+{
+    if (values == 0u) return false;
+    quick = true;
+    quick_dirty = false;
+    category = 0u;
+    on_categories = true;
+    set_u16(CURSORS + 2u, 0u);
+    reset_layout();
+    reset_category_layout();
+    refresh_shown();
+    fprintf(stderr, "recomp pc settings: quick page open\n");
+    return true;
+}
+
+/* The page's own input: up and down move, left and right step a setting (or
+   go into a category), confirm goes in, and back closes the page. */
+void recomp_pc_settings_quick_input(void)
+{
+    if (!quick) return;
+    const uint32_t pressed = pause_pressed();
+    uint16_t *cursor = recomp_memory_u16(CURSORS + 2u);
+    if (on_categories) {
+        if ((pressed & 0x10001u) != 0u) {
+            *cursor = (uint16_t)((*cursor + CATEGORIES - 1u) % CATEGORIES);
+            play_sound(0x23u);
+        } else if ((pressed & 0x20002u) != 0u) {
+            *cursor = (uint16_t)((*cursor + 1u) % CATEGORIES);
+            play_sound(0x23u);
+        }
+        if (*cursor >= CATEGORIES) *cursor = 0u;
+        if (*cursor != category) {
+            category = *cursor;
+            reset_layout();
+            refresh_shown();
+        }
+        if ((pressed & 0x110u) != 0u || (pressed & 0x4u) != 0u) {
+            on_categories = false;
+            *cursor = 0u;
+            play_sound(0x24u);
+        } else if ((pressed & 0x220u) != 0u) {
+            if (host.closed != NULL && quick_dirty) host.closed(host.context);
+            quick = false;
+            quick_dirty = false;
+            play_sound(0x29u);
+        }
+        return;
+    }
+    const unsigned rows = category_rows(category);
+    if (rows == 0u) return;
+    if ((pressed & 0x10001u) != 0u) {
+        *cursor = (uint16_t)((*cursor + rows - 1u) % rows);
+        play_sound(0x23u);
+    } else if ((pressed & 0x20002u) != 0u) {
+        *cursor = (uint16_t)((*cursor + 1u) % rows);
+        play_sound(0x23u);
+    }
+    if (*cursor >= rows) *cursor = 0u;
+    const int setting = setting_at(*cursor);
+    if (setting >= 0) {
+        uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
+        const uint16_t before = *value;
+        if ((pressed & 0x40004u) != 0u)
+            *value = (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
+        else if ((pressed & 0x80008u) != 0u)
+            *value = (uint16_t)((*value + 1u) % CHOICES[setting]);
+        if (*value != before) {
+            play_sound(0x23u);
+            quick_dirty = true;
+            if (host.changed != NULL) host.changed((unsigned)setting, *value, host.context);
+        }
+    }
+    if ((pressed & 0x220u) != 0u) {
+        on_categories = true;
+        *cursor = (uint16_t)category;
+        play_sound(0x29u);
+    } else if ((pressed & 0x110u) != 0u) {
+        on_categories = true;
+        *cursor = (uint16_t)category;
+        play_sound(0x24u);
+    }
+}
+
+/* One line of the page, drawn with the game's own option-page text: its
+   description and frontend_text_draw (0x978e0). The option page's bars are
+   sprites of the frontend's groups, which a fight does not load, so QUICK
+   SETTINGS leaves them out. */
+static uint32_t pc_text_for(uint32_t key, uint32_t row);
+
+static void quick_text(uint32_t key, uint32_t row, int16_t x, int16_t y, uint32_t brightness)
+{
+    const uint32_t text = pc_text_for(key, row);
+    if (text == 0u || sub_000978E0 == NULL) return;
+    const uint32_t draw[8] = {text, (uint32_t)(int32_t)x, (uint32_t)(int32_t)y, 3u,
+        0x3f800000u, brightness, 2u, 0x3f59999au};
+    kernel_call_lifted(sub_000978E0, draw, 8u);
+}
+
+void recomp_pc_settings_quick_draw(void)
+{
+    if (!quick) return;
+    if (sub_0006BAA0 != NULL) kernel_call_lifted(sub_0006BAA0, NULL, 0u);
+    const uint32_t selected = 0x3f800000u, other = 0x3e99999au;
+    drawing_pc = true;
+    drawing_categories = true;
+    for (unsigned row = 0u; row < CATEGORIES; ++row)
+        quick_text(PC_PAGE, row, 0x68, (int16_t)(0x5d + 26 * row), row == category ? selected : other);
+    drawing_categories = false;
+    const unsigned rows = page_rows();
+    for (unsigned row = 0u; row < rows; ++row) {
+        const uint16_t cursor = u16(CURSORS + 2u);
+        const uint32_t at = row == cursor ? selected : other;
+        const int16_t y = (int16_t)(0x5d + 26 * row);
+        quick_text(PC_PAGE, row, 0x10a, y, at);
+        const int setting = setting_at(row);
+        if (setting < 0) continue;
+        quick_text(VALUE_KIND + row, u16(values + 2u * (unsigned)setting), 0x1e0, y, at);
+    }
+    drawing_pc = false;
+}
+
 void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t choices[RECOMP_PC_SETTING_COUNT])
 {
     host = with != NULL ? *with : (RecompPcSettingsHost){0};
@@ -423,6 +588,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     layout = recomp_runner_alloc(28u * LAYOUT_RECORDS + 4u, 4u);
     category_layout = recomp_runner_alloc(28u * CATEGORIES + 4u, 4u);
     probe = recomp_runner_alloc(4u, 4u);
+    quick = false;
     for (unsigned row = 0u; row < PC_ROWS; ++row)
         set_u16(values + 2u * row, choices[row] < CHOICES[row] ? choices[row] : 0u);
 
@@ -612,7 +778,7 @@ static void row_count_alias(void) { row_count(sub_0011AD10); }
 static void options_init(void)
 {
     if (jukebox_mode) recomp_jukebox_page_closed(); /* releases its mute */
-    jukebox_mode = from_menu = false;
+    jukebox_mode = from_menu = quick = false;
     sub_0011AFD0();
 }
 
@@ -700,6 +866,20 @@ static void page_cursor(void)
 
 /* 0x910a0 (page, row) for labels; for values 0x93270 asks 0x91370 (page,
    value row) for a kind and then 0x910a0 (kind, choice) for the text. */
+/* The page's own text for a label or value key, or 0. */
+static uint32_t pc_text_for(uint32_t key, uint32_t row)
+{
+    if (key == PC_PAGE && drawing_categories && row < CATEGORIES)
+        return text_for(MSG_CATEGORIES + row);
+    const int setting = setting_at(key == PC_PAGE ? row : key - VALUE_KIND);
+    if (key == PC_PAGE && setting >= 0) return text_for(MSG_ROWS + (unsigned)setting);
+    if (key >= VALUE_KIND && key < VALUE_KIND + SHOWN && setting >= 0) {
+        const uint32_t choice = row & 0xffffu;
+        return text_for(value_message((unsigned)setting) + (choice < CHOICES[setting] ? choice : 0u));
+    }
+    return 0u;
+}
+
 static void page_text(void)
 {
     if (recomp_button_config_text()) return;
@@ -717,19 +897,9 @@ static void page_text(void)
         }
     }
     if (drawing_pc) {
-        const uint16_t key = (uint16_t)kernel_arg(1u);
-        if (key == PC_PAGE && drawing_categories && kernel_arg(2u) < CATEGORIES) {
-            kernel_return_caller_cleanup(text_for(MSG_CATEGORIES + kernel_arg(2u)));
-            return;
-        }
-        const int setting = setting_at(key == PC_PAGE ? kernel_arg(2u) : key - VALUE_KIND);
-        if (key == PC_PAGE && setting >= 0) {
-            kernel_return_caller_cleanup(text_for(MSG_ROWS + (unsigned)setting));
-            return;
-        }
-        if (key >= VALUE_KIND && key < VALUE_KIND + SHOWN && setting >= 0) {
-            const uint32_t choice = kernel_arg(2u) & 0xffffu;
-            kernel_return_caller_cleanup(text_for(value_message((unsigned)setting) + (choice < CHOICES[setting] ? choice : 0u)));
+        const uint32_t text = pc_text_for((uint16_t)kernel_arg(1u), kernel_arg(2u));
+        if (text != 0u) {
+            kernel_return_caller_cleanup(text);
             return;
         }
     }
@@ -758,9 +928,9 @@ static void pc_enter(void)
 /* As page 8's 0x93df0 and 0x93e90: rows, values, then the cursor. PC
    Settings draws its category list first the same way, without values; the
    list the cursor is not in shows no cursor. */
-static void pc_page_draw(uint32_t visible)
+static void page_draw(uint32_t context, uint32_t visible)
 {
-    const uint32_t context = kernel_arg(1u), fade = *recomp_memory_u32(context + 0x10u);
+    const uint32_t fade = *recomp_memory_u32(context + 0x10u);
     const uint32_t cursor = u16(CURSORS + 2u);
     static unsigned reported;
     if (reported < 2u) {
@@ -792,8 +962,8 @@ static void pc_page_draw(uint32_t visible)
     drawing_pc = false;
     kernel_return_caller_cleanup(eax);
 }
-static void pc_draw(void) { pc_page_draw(1u); }
-static void pc_leave(void) { pc_page_draw(0u); }
+static void pc_draw(void) { page_draw(kernel_arg(1u), 1u); }
+static void pc_leave(void) { page_draw(kernel_arg(1u), 0u); }
 
 RecompFunction recomp_pc_settings_lookup_manual(uint32_t guest_address)
 {

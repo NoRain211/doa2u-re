@@ -47,11 +47,16 @@ game.
 
 Taking the camera up puts it in photo mode: the scene freezes and the game's
 HUD is hidden, and a small strip of the controls stays over the picture. Take
-it with **F1**, **`** or a right-stick click, and **B** or **Escape** leaves
-it. The strip and the panel are the runtime's, so a screenshot (**F12** or the
-d-pad's right) never has them. The rest of the controls are the free camera's:
-**P** freezes and resumes the scene, **H** shows or hides the HUD, and
-everything in the table above flies.
+it with **F1**, **`** or a right-stick click, or, offline in a fight, choose
+**PHOTO MODE** at the end of the game's own pause menu; **B** or **Escape**
+leaves photo mode, and from the pause menu it goes back to the pause menu. The
+strip and the panel are the runtime's, so a screenshot (**F12** or the d-pad's
+right) never has them. The rest of the controls are the free camera's: **P**
+freezes and resumes the scene, **H** shows or hides the HUD, and everything in
+the table above flies.
+
+The entry appears in the pause menu only while the free camera is allowed,
+and only offline: a Live fight or a synctest turns the camera off.
 
 The launchers save the choice in `private/launcher.json` as `freeCamera`, and
 `tools/run_game.py` turns it into the variable.
