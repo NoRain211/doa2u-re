@@ -87,10 +87,9 @@ typedef struct RecompFrameDataText {
 /* One frame of the fight state the frame data follows. The runner's hooks
    fill it from guest memory; tests fill it by hand. */
 typedef struct RecompFrameDataSample {
-    uint16_t move[2];       /* 0x87ae62 + 0x4a side */
+    uint16_t move[2];       /* 0x87ae62 + 0x94 side: the move id */
     uint8_t state[2];       /* 0x87ae67 + 0x94 side: the motion class */
     uint8_t connected[2];   /* 0x87ae86 + 0x94 side: a hitbox connected */
-    uint8_t applied[2];     /* 0x87ae92 + 0x94 side: damage was applied this frame */
     uint8_t started[2];     /* fighter_move_start ran for this side this frame */
     uint16_t damage[2];     /* 0x87ae56 + 0x94 side: the side's hit damage */
     uint16_t record[2][3];  /* section 0x14 per move: startup, active, recovery */
@@ -103,9 +102,9 @@ void recomp_combo_hud_set_frame_data_online(bool online);
 const RecompFrameDataMove *recomp_combo_hud_frame_data(unsigned side);
 /* One side's panel text, for the presenter and for tests. */
 void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text);
+/* Adds one frame: what the move-start hook and a hit pass, before and after
+   the game's own processing, saw. The hit-pass hook calls this. */
 void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample);
-/* Adds one frame: a move start, and a hit-frame pass with its before and
-   after state. The lookup's wrappers call this. */
 void recomp_combo_hud_frame_data_overlay(const RecompD3dPresenterTarget *target);
 RecompFunction recomp_combo_hud_lookup_manual(uint32_t guest_address);
 
