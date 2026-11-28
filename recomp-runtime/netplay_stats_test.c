@@ -8,17 +8,25 @@
 /* netplay_stats.c's drawing hook links against these; the test drives the meter
    and counts what the hook draws. */
 static unsigned rects, texts;
+static float panel_x, panel_y, panel_w, panel_h, first_text_x, first_text_y;
 static bool sample_valid;
 static RecompNetplayStatsSample sample;
 static void reset_draws(void) { rects = texts = 0u; }
 void recomp_overlay_rect(float x, float y, float width, float height, uint32_t argb)
 {
-    (void)x; (void)y; (void)width; (void)height; (void)argb;
+    (void)argb;
+    if (rects == 0u) {
+        panel_x = x; panel_y = y; panel_w = width; panel_h = height;
+    }
     ++rects;
 }
 float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
 {
-    (void)x; (void)y; (void)scale; (void)argb; (void)text;
+    (void)scale; (void)argb; (void)text;
+    if (texts == 0u) {
+        first_text_x = x;
+        first_text_y = y;
+    }
     ++texts;
     return 0.0f;
 }
@@ -135,6 +143,12 @@ int main(void)
     reset_draws();
     recomp_netplay_stats_overlay(NULL);
     expect("on draws the panel", rects == 1u && texts == RECOMP_NETPLAY_STATS_LINES);
+    /* Bottom-right, clear of the fight HUD along the top (life bars, portraits,
+       timer) and its combo and damage text below that. */
+    expect("panel in the bottom-right corner", panel_x > 400.0f && panel_y > 300.0f &&
+        panel_x + panel_w <= 640.0f && panel_y + panel_h <= 480.0f);
+    expect("lines inside the panel", first_text_x >= panel_x && first_text_y >= panel_y &&
+        first_text_y + 4.0f * 18.0f <= panel_y + panel_h);
 
     /* The end of a session clears the readout for the next one. */
     s.active = false;

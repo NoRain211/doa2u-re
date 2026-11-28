@@ -6,13 +6,16 @@
 
 #include <SDL3/SDL.h>
 
-/* The readout sits in the top-right corner, opposite the F3 frame meter, in
-   the 640 x 480 space overlay.h draws in. A frame that waited for the other
-   player is called a stall for a second, so one late pad stays readable. */
+/* The readout sits in the bottom-right corner, where a fight draws nothing:
+   the life bars, portraits, timer and round marks are along the top, the
+   combo and damage text below them, and the stun meter inside the life bar.
+   It stays clear of them at 4:3, 16:9 and the wider shapes, where the HUD is
+   kept 16:9. A frame that waited for the other player is called a stall for a
+   second, so one late pad stays readable. */
 enum {
-    STATS_SCALE_X100 = 160,  /* 1.6 px per dot */
-    STATS_MARGIN = 8,
-    STATS_ROW = 14,
+    STATS_SCALE_X100 = 200,  /* 2 px per dot, as the F3 meter */
+    STATS_MARGIN = 12,       /* inside the game's own margins at every shape */
+    STATS_ROW = 18,
     STALL_MS = 1000,
 };
 
@@ -79,8 +82,9 @@ void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
         if (line > width) width = line;
     }
     const float x = 640.0f - (float)STATS_MARGIN - width - 6.0f;
-    const float y = (float)STATS_MARGIN;
-    recomp_overlay_rect(x, y, width + 12.0f, (float)(count * STATS_ROW) + 6.0f, 0xb0000000u);
+    const float height = (float)(count * STATS_ROW) + 6.0f;
+    const float y = 480.0f - (float)STATS_MARGIN - height;
+    recomp_overlay_rect(x, y, width + 12.0f, height, 0xb0000000u);
     for (unsigned i = 0u; i < count; ++i) {
         const uint32_t colour = i + 1u == count ? status_colour(meter.line[i]) : 0xffffffffu;
         recomp_overlay_text(x + 6.0f, y + 3.0f + (float)(i * STATS_ROW), scale, colour, meter.line[i]);
