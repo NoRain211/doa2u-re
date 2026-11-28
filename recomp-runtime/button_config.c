@@ -3,6 +3,7 @@
 #include "controller_names.h"
 #include "input_host_win32.h"
 #include "kernel_abi.h"
+#include "rebind.h"
 #include "runner_assets.h"
 
 #include <string.h>
@@ -24,10 +25,12 @@
    lines to the pad. Its draw (0x96720) keeps the game's art; its texts and
    sprites are swapped as they are drawn.
 
-   The device list is the game's five-row one (Type A to D and Free Settings,
-   which a pad type other than 4 asks for): the keyboard, then the controller
-   on each port by name, which the host's draw buffer clears after. A
-   controller's rows rebind its model's own set. */
+   The device list is the game's five-row list (Type A to D and Free Settings,
+   which a pad type other than 4 asks for). Its items are the keyboard, All
+   Controllers (the shared set), then each connected controller by name, which
+   the host's draw buffer clears after. A controller's item rebinds its
+   model's own set. With four controllers there are six items, and the rows
+   scroll as the cursor leaves them. */
 enum {
     CONTROLLER_PAGE = 4,
     REBIND_ROW = 3,
@@ -46,7 +49,8 @@ enum {
     PLATE_X = 0x252, PLATE_Y = 0x58, PLATE_STEP = 0x22, PLATE_TOP = 0x4d, ICON_X = 500,
     LIST_X = 0xa1, LIST_Y = 0x6b, LIST_STEP = 0x1e,
     NAME_CHARS = 16,
-    PORTS = RECOMP_INPUT_PORT_COUNT, DEVICES = PORTS + 1, DEVICE_TEXT = 32, /* UTF-16 units of a controller's row */
+    PORTS = RECOMP_INPUT_PORT_COUNT, LIST_ROWS = 5, NO_DEVICE = 99,
+    DEVICE_TEXT = 32, /* UTF-16 units of a row's label */
     SPRITE_PLATE = 0x019a0006u, SPRITE_ICONS = 0x019a0009u, SPRITE_ICONS_END = 0x019a0019u,
     SPRITE_ARROW_LEFT = 0x019a0020u, SPRITE_ARROW_RIGHT = 0x019a0021u,
     SPRITE_TYPE_A = 0x019a0000u, SPRITE_FREE = 0x019a0004u, SPRITE_LIST_ARROW = 0x019a0005u,
@@ -89,33 +93,33 @@ typedef struct RebindText {
     const recomp_utf16 *rebind, *rebind_help; /* the Controller page's row */
     /* The devices, the second plates, the help lines (devices, plates,
        listening) and the listening plate. */
-    const recomp_utf16 *devices[2], *labels[SECOND_SET], *helps[3], *press[2];
+    const recomp_utf16 *devices[3], *labels[SECOND_SET], *helps[3], *press[2];
 } RebindText;
 
 /* English, French, German, Italian and Spanish; Japanese shows English. */
 static const RebindText REBIND_LANGUAGES[5] = {
     {u"Rebind", u"Change the keyboard keys and controller buttons.",
-     {u"Keyboard", u"Controller"}, {u"Up", u"Down", u"Left", u"Right", u"Start", u"Back"},
+     {u"Keyboard", u"Controller", u"All Controllers"}, {u"Up", u"Down", u"Left", u"Right", u"Start", u"Back"},
      {u"Choose the keyboard or the controllers.", u"A: change. Left/Right: more buttons.",
       u"Press the new key or button. The other device cancels."},
      {u"Press a key", u"Press a button"}},
     {u"R\u00e9assigner", u"Modifier les touches du clavier et les boutons de la manette.",
-     {u"Clavier", u"Manette"}, {u"Haut", u"Bas", u"Gauche", u"Droite", u"Start", u"Back"},
+     {u"Clavier", u"Manette", u"Toutes les manettes"}, {u"Haut", u"Bas", u"Gauche", u"Droite", u"Start", u"Back"},
      {u"Choisissez le clavier ou les manettes.", u"A : modifier. Gauche/Droite : autres boutons.",
       u"Appuyez sur la nouvelle touche ou le nouveau bouton. L'autre appareil annule."},
      {u"Une touche...", u"Un bouton..."}},
     {u"Tastenbelegung", u"Tastatur- und Controllerbelegung \u00e4ndern.",
-     {u"Tastatur", u"Controller"}, {u"Hoch", u"Runter", u"Links", u"Rechts", u"Start", u"Back"},
+     {u"Tastatur", u"Controller", u"Alle Controller"}, {u"Hoch", u"Runter", u"Links", u"Rechts", u"Start", u"Back"},
      {u"W\u00e4hle die Tastatur oder die Controller.", u"A: \u00e4ndern. Links/Rechts: weitere Tasten.",
       u"Dr\u00fccke die neue Taste. Das andere Ger\u00e4t bricht ab."},
      {u"Taste...", u"Knopf..."}},
     {u"Riassegna", u"Cambia i tasti della tastiera e i pulsanti del controller.",
-     {u"Tastiera", u"Controller"}, {u"Su", u"Gi\u00f9", u"Sinistra", u"Destra", u"Start", u"Back"},
+     {u"Tastiera", u"Controller", u"Tutti i controller"}, {u"Su", u"Gi\u00f9", u"Sinistra", u"Destra", u"Start", u"Back"},
      {u"Scegli la tastiera o i controller.", u"A: cambia. Sinistra/Destra: altri pulsanti.",
       u"Premi il nuovo tasto o pulsante. L'altro dispositivo annulla."},
      {u"Un tasto...", u"Un pulsante..."}},
     {u"Reasignar", u"Cambia las teclas y los botones del mando.",
-     {u"Teclado", u"Mando"}, {u"Arriba", u"Abajo", u"Izquierda", u"Derecha", u"Start", u"Back"},
+     {u"Teclado", u"Mando", u"Todos los mandos"}, {u"Arriba", u"Abajo", u"Izquierda", u"Derecha", u"Start", u"Back"},
      {u"Elige el teclado o los mandos.", u"A: cambiar. Izquierda/Derecha: m\u00e1s botones.",
       u"Pulsa la nueva tecla o bot\u00f3n. El otro dispositivo cancela."},
      {u"Una tecla...", u"Un bot\u00f3n..."}},
@@ -126,7 +130,7 @@ static const RebindText REBIND_LANGUAGES[5] = {
    listening plate. */
 enum {
     MSG_REBIND = 0, MSG_REBIND_HELP, MSG_DEVICES,
-    MSG_LABELS = MSG_DEVICES + 2, MSG_HELPS = MSG_LABELS + SECOND_SET,
+    MSG_LABELS = MSG_DEVICES + 3, MSG_HELPS = MSG_LABELS + SECOND_SET,
     MSG_PRESS = MSG_HELPS + 3, MSG_COUNT = MSG_PRESS + 2
 };
 enum { HELP_DEVICES, HELP_PLATES, HELP_LISTEN };
@@ -143,7 +147,9 @@ static bool drawing_list;          /* ... and its left list's */
 static bool drawing_labels;        /* the Controller page's labels are being drawn */
 static uint32_t plate_set;         /* guest u16: 0 the eight buttons, 1 the d-pad, Start and Back */
 static uint32_t plate_names;       /* guest UTF-16, NAME_CHARS per plate */
-static uint32_t device_names;      /* guest UTF-16, DEVICE_TEXT per controller row, clear but while the list draws */
+static uint32_t device_names;      /* guest UTF-16, DEVICE_TEXT per list row, clear but while the list draws */
+static unsigned list_top;          /* the device list's first item on its top row */
+static unsigned chosen;            /* the device whose plates are showing */
 
 /* ---- Guest helpers --------------------------------------------------- */
 
@@ -172,7 +178,7 @@ void recomp_button_config_install(const RecompButtonConfigHost *with)
     controller_layout = recomp_runner_alloc(28u * CONTROLLER_RECORDS + 4u, 4u);
     plate_set = recomp_runner_alloc(2u, 4u);
     plate_names = recomp_runner_alloc(2u * NAME_CHARS * PLATES, 4u);
-    device_names = recomp_runner_alloc(2u * DEVICE_TEXT * PORTS, 4u);
+    device_names = recomp_runner_alloc(2u * DEVICE_TEXT * LIST_ROWS, 4u);
 
     /* Page 4's rows, Default's again 26 lower as row 4, then its two values. */
     for (unsigned record = 0u; record < CONTROLLER_RECORDS; ++record) {
@@ -192,7 +198,7 @@ void recomp_button_config_install(const RecompButtonConfigHost *with)
         unsigned m = 0u;
         texts[l][m++] = t->rebind;
         texts[l][m++] = t->rebind_help;
-        for (unsigned i = 0u; i < 2u; ++i) texts[l][m++] = t->devices[i];
+        for (unsigned i = 0u; i < 3u; ++i) texts[l][m++] = t->devices[i];
         for (unsigned i = 0u; i < SECOND_SET; ++i) texts[l][m++] = t->labels[i];
         for (unsigned i = 0u; i < 3u; ++i) texts[l][m++] = t->helps[i];
         for (unsigned i = 0u; i < 2u; ++i) texts[l][m++] = t->press[i];
@@ -216,6 +222,7 @@ bool recomp_button_config_input(void)
     set_u16(DEPTH, DEVICE_DEPTH);
     set_u16(PAGE, DEVICE_PAGE);
     set_u16(CURSORS + 2u * DEVICE_DEPTH, 0u);
+    list_top = 0u;
     rebinding = true;
     return true;
 }
@@ -278,28 +285,65 @@ static const uint8_t PLATE_BINDINGS[2][PLATES] = {
      RECOMP_INPUT_BIND_START, RECOMP_INPUT_BIND_BACK, RECOMP_INPUT_BIND_COUNT, RECOMP_INPUT_BIND_COUNT},
 };
 
-/* The device the list's cursor chose: 0 the keyboard, else a port + 1. */
-static unsigned device(void) { return u16(CURSORS + 2u * DEVICE_DEPTH); }
-/* A device that can be rebound: the keyboard, or a port with a pad. */
-static bool device_present(unsigned which)
+/* A pad is on this port. */
+static bool pad_on(unsigned port) { return host.pad_name != NULL && host.pad_name(port) != NULL; }
+
+/* The list's items: the keyboard, All Controllers, then each connected pad by port. */
+static unsigned item_count(void)
 {
-    return which == 0u || (which < DEVICES && host.pad_name != NULL && host.pad_name(which - 1u) != NULL);
+    unsigned count = 2u;
+    for (unsigned port = 0u; port < PORTS; ++port) count += pad_on(port);
+    return count;
 }
 
-/* A device's label in the list, as guest text: the keyboard, a controller's name
-   as the game's font can draw it, or - for a port with no pad. */
-static uint32_t device_label(unsigned which)
+/* An item's device: 0 the keyboard, a port + 1, or RECOMP_REBIND_ALL; NO_DEVICE past the last. */
+static unsigned item_device(unsigned item)
 {
-    if (which == 0u) return text_for(MSG_DEVICES);
+    if (item < 2u) return item == 0u ? 0u : RECOMP_REBIND_ALL;
+    unsigned seen = 2u;
+    for (unsigned port = 0u; port < PORTS; ++port)
+        if (pad_on(port) && seen++ == item) return port + 1u;
+    return NO_DEVICE;
+}
+
+/* The device the game's screen shows: the plates' own, or the list's cursor's. */
+static unsigned shown_device(void)
+{
+    return u16(PAGE) == PLATE_PAGE ? chosen : item_device(list_top + u16(CURSORS + 2u * DEVICE_DEPTH));
+}
+
+/* A device's label on a list row, as guest text: the keyboard, All Controllers, a
+   controller's name as the game's font can draw it, or - for no device. */
+static uint32_t device_label(unsigned which, unsigned row)
+{
+    if (which == 0u || which == RECOMP_REBIND_ALL) return text_for(MSG_DEVICES + (which == 0u ? 0u : 2u));
     char name[RECOMP_CONTROLLER_NAME_MAX + 1];
-    const char *pad = host.pad_name != NULL ? host.pad_name(which - 1u) : NULL;
+    const char *pad = which <= PORTS && host.pad_name != NULL ? host.pad_name(which - 1u) : NULL;
     if (pad != NULL && !recomp_controller_name(pad, name)) return text_for(MSG_DEVICES + 1u);
-    const uint32_t text = device_names + 2u * DEVICE_TEXT * (which - 1u);
+    const uint32_t text = device_names + 2u * DEVICE_TEXT * row;
     const char *shown = pad != NULL ? name : "-";
     unsigned i = 0u;
     for (; shown[i] != '\0'; ++i) set_u16(text + 2u * i, (uint8_t)shown[i]);
     set_u16(text + 2u * i, 0u);
     return text;
+}
+
+/* The device list's input: the cursor moves through the items, and the rows
+   scroll when there are more items than rows. */
+static void move_list(void)
+{
+    const unsigned items = item_count(), rows = items < LIST_ROWS ? items : LIST_ROWS;
+    const uint32_t cursor = CURSORS + 2u * DEVICE_DEPTH;
+    if (list_top + rows > items) list_top = items - rows;
+    if (u16(cursor) >= rows) set_u16(cursor, (uint16_t)(rows - 1u));
+    const unsigned before = list_top + u16(cursor);
+    const uint32_t navigate[2] = {cursor, rows};
+    const uint32_t moved = kernel_call_lifted(sub_0011B8D0, navigate, 2u);
+    if (moved == 0u) return;
+    const unsigned now = (before + (moved == 0xffffffffu ? items - 1u : 1u)) % items;
+    if (now < list_top) list_top = now;
+    else if (now >= list_top + LIST_ROWS) list_top = now - (LIST_ROWS - 1u);
+    set_u16(cursor, (uint16_t)(now - list_top));
 }
 /* The device list previews the first plates. */
 static unsigned shown_set(void) { return u16(PAGE) == PLATE_PAGE ? u16(plate_set) & 1u : 0u; }
@@ -318,7 +362,7 @@ static void draw_text(uint32_t text, uint32_t x, uint32_t y, uint32_t fade, uint
 static uint32_t plate_name(unsigned row, unsigned binding)
 {
     const uint32_t text = plate_names + 2u * NAME_CHARS * row;
-    const char *name = host.bound(binding, device());
+    const char *name = host.bound(binding, shown_device());
     if (name == NULL) name = "-";
     unsigned i = 0u;
     for (; name[i] != '\0' && i + 1u < NAME_CHARS; ++i) set_u16(text + 2u * i, (uint8_t)name[i]);
@@ -335,11 +379,11 @@ static void config_update(void)
     if (*recomp_memory_u32(kernel_arg(1u) + 0x20u) == 1u) kernel_call_lifted(sub_0011AB90, NULL, 0u);
     const uint32_t back[2] = {0u, 0u};
     if (u16(DEPTH) == DEVICE_DEPTH) {
-        const uint32_t navigate[2] = {CURSORS + 2u * DEVICE_DEPTH, DEVICES};
-        kernel_call_lifted(sub_0011B8D0, navigate, 2u);
+        move_list();
         if ((kernel_call_lifted(sub_0011BCA0, back, 2u) & 0xffu) != 0u) {
             call1(sub_00134950, 1u);
-        } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u && device_present(device())) {
+        } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u && item_device(list_top + u16(CURSORS + 2u * DEVICE_DEPTH)) != NO_DEVICE) {
+            chosen = item_device(list_top + u16(CURSORS + 2u * DEVICE_DEPTH));
             set_u16(DEPTH, PLATE_DEPTH);
             set_u16(PAGE, PLATE_PAGE);
             set_u16(CURSORS + 2u * PLATE_DEPTH, 0u);
@@ -359,8 +403,8 @@ static void config_update(void)
             set_u16(PAGE, DEVICE_PAGE);
         } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) {
             const unsigned row = u16(cursor);
-            if (row == DEFAULT_ROW) host.reset(device());
-            else host.listen(plate_binding(row), device());
+            if (row == DEFAULT_ROW) host.reset(chosen);
+            else host.listen(plate_binding(row), chosen);
         }
     }
     kernel_return_caller_cleanup(1u);
@@ -401,7 +445,7 @@ static void config_list(void)
     drawing_list = drawing_config;
     sub_000955E0();
     drawing_list = false;
-    memset(recomp_memory(device_names, 2u * DEVICE_TEXT * PORTS), 0, 2u * DEVICE_TEXT * PORTS);
+    memset(recomp_memory(device_names, 2u * DEVICE_TEXT * LIST_ROWS), 0, 2u * DEVICE_TEXT * LIST_ROWS);
 }
 
 static void pad_type(void)
@@ -423,7 +467,7 @@ static void list_sprite(void)
     }
     if (label) {
         const unsigned row = u16(PAGE) == PLATE_PAGE ? 0u : id - SPRITE_TYPE_A;
-        draw_text(device_label(row == 0u && u16(PAGE) == PLATE_PAGE ? device() : row), LIST_X, LIST_Y + LIST_STEP * row,
+        draw_text(device_label(u16(PAGE) == PLATE_PAGE ? chosen : item_device(list_top + row), row), LIST_X, LIST_Y + LIST_STEP * row,
             kernel_arg(5u), kernel_arg(6u), 1u);
     }
     kernel_return_caller_cleanup(0u);
@@ -439,7 +483,7 @@ static void config_text(void)
             return;
         }
         const bool asking = u16(PAGE) == PLATE_PAGE && row == u16(CURSORS + 2u * PLATE_DEPTH) && host.listening();
-        set_arg(1u, asking ? text_for(MSG_PRESS + (device() > 0u)) : plate_name(row, binding));
+        set_arg(1u, asking ? text_for(MSG_PRESS + (shown_device() > 0u)) : plate_name(row, binding));
     }
     sub_000978E0();
 }

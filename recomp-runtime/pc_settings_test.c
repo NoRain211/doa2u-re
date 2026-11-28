@@ -3,6 +3,7 @@
 #include "button_config.h"
 #include "input_host_win32.h"
 #include "jukebox.h"
+#include "rebind.h"
 #include "runner_assets.h"
 #include "xbox_memory_layout.h"
 #include <stdio.h>
@@ -87,7 +88,7 @@ void sub_0011B8D0(void)
 {
     const uint32_t cursor = arg(1u), count = arg(2u);
     wr16(cursor, (uint16_t)((rd16(cursor) + count + (unsigned)nav_delta) % count));
-    ret(0u);
+    ret(nav_delta > 0 ? 1u : nav_delta < 0 ? 0xffffffffu : 0u);
 }
 void sub_0011BCA0(void) { ret(back_pressed); }
 void sub_0011BDA0(void) { ret(confirm_pressed); }
@@ -564,32 +565,69 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     expect("game rows", scene == 0u && original_update == updates + 2u);
 
-    /* Button Config's device list: Down picks Controller; the list shows both devices. */
+    /* Button Config's device list: the keyboard, All Controllers, then each connected pad. */
     const uint32_t config = 0x00260000u;
     wr16(DEPTH, 3u); wr16(PAGE, 0x10u); nav_delta = 1;
     hook(0x0011d480u, &config, 1u);
     expect("device pick", config_updates == 0u && rd16(CURSORS + 6u) == 1u);
     nav_delta = 0; text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    /* The keyboard, then each port's controller by name; a pad whose name has no letter is Controller, no pad is -. */
+    /* Each connected pad by name (port 1 has none; a pad whose name has no letter is Controller). */
     expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count == 7u &&
-        strcmp(texts[0].s, "Keyboard") == 0 && strcmp(texts[1].s, "PS5 Controller") == 0 && strcmp(texts[2].s, "-") == 0 &&
-        strcmp(texts[3].s, "Controller") == 0 && strcmp(texts[4].s, "DualSense Wireless...") == 0 &&
-        texts[1].y > texts[0].y && texts[4].y > texts[3].y);
-    expect("device names are host-only", rd16(texts[1].text) == 0u && rd16(texts[4].text) == 0u);
+        strcmp(texts[0].s, "Keyboard") == 0 && strcmp(texts[1].s, "All Controllers") == 0 &&
+        strcmp(texts[2].s, "PS5 Controller") == 0 && strcmp(texts[3].s, "Controller") == 0 &&
+        strcmp(texts[4].s, "DualSense Wireless...") == 0 && texts[1].y > texts[0].y && texts[4].y > texts[3].y);
+    expect("device names are host-only", rd16(texts[2].text) == 0u && rd16(texts[4].text) == 0u);
     expect("plate names", strcmp(texts[5].s, "LB") == 0 && strcmp(texts[6].s, "W") == 0 &&
         config_sprites == 2u && config_lines == 1u);
-    /* A port with no pad cannot be chosen. */
-    wr16(CURSORS + 6u, 2u); confirm_pressed = 1u;
+    /* All Controllers opens the shared set's plates; its buttons listen and reset as a device of their own. */
+    confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
-    expect("no pad no plates", rd16(DEPTH) == 3u && rd16(PAGE) == 0x10u);
-    wr16(CURSORS + 6u, 1u);
-    /* A opens the plates; A on a plate listens on the chosen device. */
+    expect("all plates", rd16(DEPTH) == 4u && rd16(PAGE) == 0x11u);
+    hook(0x0011d480u, &config, 1u);
+    expect("listen on all", rebinds == 1u && listened == RECOMP_INPUT_BIND_A && listened_device == RECOMP_REBIND_ALL);
+    text_count = 0u;
+    hook(0x00096720u, &config, 1u);
+    expect("all named", strcmp(texts[0].s, "All Controllers") == 0);
+    wr16(CURSORS + 8u, 8u);
+    hook(0x0011d480u, &config, 1u);
+    expect("default on all", reset_device == RECOMP_REBIND_ALL && rebinds == 1u);
+    confirm_pressed = 0u; back_pressed = 1u;
+    hook(0x0011d480u, &config, 1u);
+    back_pressed = 0u;
+    expect("back to the devices", rd16(DEPTH) == 3u && rd16(PAGE) == 0x10u);
+    /* Four pads make six items: the rows scroll when the cursor leaves them, and wrap. */
+    pad_names[1] = "Pad Two";
+    wr16(CURSORS + 6u, 4u); nav_delta = 1; text_count = 0u;
+    hook(0x0011d480u, &config, 1u);
+    hook(0x00096720u, &config, 1u);
+    expect("scrolls down", rd16(CURSORS + 6u) == 4u && strcmp(texts[0].s, "All Controllers") == 0 &&
+        strcmp(texts[2].s, "Pad Two") == 0 && strcmp(texts[4].s, "DualSense Wireless...") == 0);
+    hook(0x0011d480u, &config, 1u);
+    expect("wraps to the top", rd16(CURSORS + 6u) == 0u);
+    text_count = 0u;
+    hook(0x00096720u, &config, 1u);
+    expect("top again", strcmp(texts[0].s, "Keyboard") == 0 && strcmp(texts[4].s, "Controller") == 0);
+    nav_delta = -1;
+    hook(0x0011d480u, &config, 1u);
+    expect("wraps up to the last", rd16(CURSORS + 6u) == 4u);
+    nav_delta = 1;
+    hook(0x0011d480u, &config, 1u);
+    nav_delta = 0;
+    pad_names[1] = NULL;
+    /* A pad unplugged while the cursor is on its row leaves the cursor on the last item. */
+    pad_names[3] = NULL;
+    wr16(CURSORS + 6u, 4u);
+    hook(0x0011d480u, &config, 1u);
+    expect("cursor kept in range", rd16(CURSORS + 6u) == 3u && rd16(DEPTH) == 3u);
+    pad_names[3] = "DualSense Wireless ControllerÃ©";
+    /* A pad's own item opens its plates; A on a plate listens on that device. */
+    wr16(CURSORS + 6u, 2u);
     confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
     expect("plates", rd16(DEPTH) == 4u && rd16(PAGE) == 0x11u && rd16(CURSORS + 8u) == 0u);
     hook(0x0011d480u, &config, 1u);
-    expect("listen", rebinds == 1u && listened == RECOMP_INPUT_BIND_A && listened_device == 1u);
+    expect("listen", rebinds == 2u && listened == RECOMP_INPUT_BIND_A && listened_device == 1u);
     listening_now = true; confirm_pressed = 0u; nav_delta = 1; text_count = 0u;
     hook(0x0011d480u, &config, 1u);
     hook(0x00096720u, &config, 1u);
@@ -608,7 +646,7 @@ int main(void)
     expect("skip missing plates", rd16(CURSORS + 8u) == 8u);
     nav_delta = 0; confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
-    expect("default", reset_device == 1u && rebinds == 1u);
+    expect("default", reset_device == 1u && rebinds == 2u);
     /* B steps back to the devices, then out of the scene; leaving saves once. */
     confirm_pressed = 0u; back_pressed = 1u;
     const unsigned leaves = scene_leaves;

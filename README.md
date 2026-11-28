@@ -285,18 +285,20 @@ fullscreen, borderless or exclusive as **Display Mode** in the game's **PC
 SETTINGS** page chooses.
 
 To rebind, open **Options**, **Controller**, **Rebind**. This opens the game's
-Button Config screen with **Keyboard** and the controller on each player
-port, by name, in its left list; a port with no controller reads `-`.
-Choose one, pick a button's plate, press A, then press the new key or
+Button Config screen with **Keyboard**, **All Controllers** and each
+connected controller, by name, in its left list. (With four controllers the
+six entries scroll as the cursor passes the last row.) Choose one, pick a button's plate, press A, then press the new key or
 controller button on that device; a press on the keyboard (for a controller)
 or on a controller (for the keyboard) cancels. The key or button
 swaps with the Xbox button that had it. Left/Right turns the plates to Up,
 Down, Left, Right, Start and Back. **Default** restores that device's
-defaults (a controller goes back to the shared buttons, below), B goes back,
-and leaving the screen saves. A controller's buttons belong to its model,
-so two pads of one model share them, they come back when it is plugged in
-again, and they change at once. A model you have not rebound uses the shared
-buttons.
+defaults, B goes back, and leaving the screen saves. A controller's
+buttons belong to its model, so two pads of one model share them, they come
+back when it is plugged in again, and they change at once. **All Controllers**
+edits the shared buttons, which every model you have not rebound uses; there,
+a press on any controller sets the button, and **Default** puts the shared
+buttons back to the built-in ones. **Default** on a single controller drops
+its own buttons, so it uses the shared ones again.
 
 Rebind saves to `private/keyboard.json` and `private/controller.json`, which
 you can also write by hand with the buttons to change, for example

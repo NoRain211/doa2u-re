@@ -39,7 +39,8 @@ void listen(int request)
 {
     const unsigned device = requestDevice(request);
     const int key = recomp_input_host_take_press(false);
-    const int button = device == 0u ? recomp_input_host_take_press(true) : recomp_input_host_take_press_on(device - 1u);
+    const bool anyPad = device == 0u || device == RECOMP_REBIND_ALL;
+    const int button = anyPad ? recomp_input_host_take_press(true) : recomp_input_host_take_press_on(device - 1u);
     if (!armed) {
         armed = true; // the press that started listening, or anything still held
         return;
@@ -47,8 +48,8 @@ void listen(int request)
     const int source = device == 0u ? key : button, other = device == 0u ? button : key;
     if (source >= 0) {
         char id[RECOMP_INPUT_PAD_ID_MAX];
-        if (device == 0u) {
-            recomp_input_host_bind(requestBinding(request), false, source);
+        if (device == 0u || device == RECOMP_REBIND_ALL) {
+            recomp_input_host_bind(requestBinding(request), device == RECOMP_REBIND_ALL, source);
             changed = true;
         } else if (recomp_input_host_pad_id(device - 1u, id) &&
                    recomp_input_host_pad_bind(requestBinding(request), id, source)) {
@@ -167,19 +168,20 @@ void recomp_rebind_load(void)
 
 void recomp_rebind_listen(unsigned binding, unsigned device)
 {
-    if (binding >= RECOMP_INPUT_BIND_COUNT || device > RECOMP_INPUT_PORT_COUNT) return;
+    if (binding >= RECOMP_INPUT_BIND_COUNT || device > RECOMP_REBIND_ALL) return;
     armed = false;
     listening = makeRequest(binding, device);
 }
 
 bool recomp_rebind_listening(void) { return listening != 0; }
 
-void recomp_rebind_reset(unsigned device) { if (device <= RECOMP_INPUT_PORT_COUNT) resetting = makeRequest(0u, device); }
+void recomp_rebind_reset(unsigned device) { if (device <= RECOMP_REBIND_ALL) resetting = makeRequest(0u, device); }
 
 const char *recomp_rebind_name(unsigned binding, unsigned device)
 {
     char id[RECOMP_INPUT_PAD_ID_MAX];
-    if (device == 0u) return recomp_input_host_source_name(false, recomp_input_host_bound(binding, false));
+    if (device == 0u || device == RECOMP_REBIND_ALL)
+        return recomp_input_host_source_name(device == RECOMP_REBIND_ALL, recomp_input_host_bound(binding, device == RECOMP_REBIND_ALL));
     if (device > RECOMP_INPUT_PORT_COUNT || !recomp_input_host_pad_id(device - 1u, id)) return nullptr;
     return recomp_input_host_source_name(true, recomp_input_host_pad_bound(binding, id));
 }
@@ -198,9 +200,9 @@ void recomp_rebind_filter(uint32_t port, RecompInputGamepad *pad)
     if (const int reset = resetting.exchange(0); reset != 0) {
         const unsigned device = requestDevice(reset);
         char id[RECOMP_INPUT_PAD_ID_MAX];
-        if (device == 0u) {
+        if (device == 0u || device == RECOMP_REBIND_ALL) {
             for (unsigned binding = 0u; binding < RECOMP_INPUT_BIND_COUNT; ++binding)
-                recomp_input_host_bind(binding, false, -1);
+                recomp_input_host_bind(binding, device == RECOMP_REBIND_ALL, -1);
             changed = true;
         } else if (recomp_input_host_pad_id(device - 1u, id)) {
             recomp_input_host_pad_reset(id);

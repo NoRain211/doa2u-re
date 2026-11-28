@@ -153,6 +153,22 @@ static int pad_sets(void)
     /* Other models and the shared set keep theirs. */
     CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "045e:028e") == a && recomp_input_host_bound(RECOMP_INPUT_BIND_A, true) == a);
 
+    /* Editing the shared set reaches a model with no set of its own, not one with its own. */
+    recomp_input_host_bind(RECOMP_INPUT_BIND_START, true, pad_source("LT"));
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_START, "045e:028e") == pad_source("LT") &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_START, NULL) == pad_source("LT") &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_START, "054c:0ce6") == pad_source("Start"));
+    CHECK(strcmp(recomp_rebind_name(RECOMP_INPUT_BIND_START, RECOMP_REBIND_ALL), "LT") == 0 &&
+          recomp_rebind_name(RECOMP_INPUT_BIND_START, 1u) == NULL); /* no pad on port 0 here */
+    /* Default on All Controllers gives the shared set the built-in defaults; a model's own set stays. */
+    recomp_rebind_reset(RECOMP_REBIND_ALL);
+    RecompInputGamepad idle;
+    recomp_rebind_filter(0u, &idle);
+    CHECK(recomp_input_host_bound(RECOMP_INPUT_BIND_START, true) == pad_source("Start") &&
+          recomp_input_host_bound(RECOMP_INPUT_BIND_B, true) == pad_source("B") &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_START, "045e:028e") == pad_source("Start") &&
+          recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "054c:0ce6") == x);
+
     /* Binding on a model edits its own set, and swaps as the shared one does. */
     CHECK(recomp_input_host_pad_bind(RECOMP_INPUT_BIND_Y, "045e:028e", pad_source("LB")));
     CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_Y, "045e:028e") == pad_source("LB") &&
@@ -352,6 +368,28 @@ int main(int argc, char **argv)
     CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_WEST, false);
     SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, false);
+    /* All Controllers: listening takes a press on any pad into the shared set, which the first pad
+       (a model with no set) follows at once; Default puts the defaults back. */
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    recomp_rebind_listen(RECOMP_INPUT_BIND_A, RECOMP_REBIND_ALL);
+    CHECK(recomp_rebind_listening());
+    recomp_rebind_filter(0u, &pad); /* the call that arms it */
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_MISC1, true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_rebind_filter(0u, &pad);
+    CHECK(!recomp_rebind_listening() && recomp_input_host_bound(RECOMP_INPUT_BIND_A, true) == pad_source("Misc"));
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_MISC1, false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_rebind_filter(0u, &pad); /* settled */
+    recomp_rebind_reset(RECOMP_REBIND_ALL);
+    recomp_rebind_filter(0u, &pad);
+    CHECK(recomp_input_host_bound(RECOMP_INPUT_BIND_A, true) == pad_source("A"));
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_MISC1, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_MISC1, false);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, true);
     /* The replugged pad starts with nothing pressed; give it what the rest of the test left on the second. */
     SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_BACK, true);
     SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_RIGHT_STICK, true);

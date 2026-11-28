@@ -14,15 +14,20 @@ extern "C" {
 /* What REBIND in the game's Button Config screen (pc_settings.c) changes:
    the key or host pad button behind each pad button (input_host_win32.h).
    The screen runs on the game's thread; the changes happen where pads are
-   sampled, in recomp_rebind_filter. A device is 0 for the keyboard, or 1 to
-   4 for the controller on that port, whose model's own set it changes. */
+   sampled, in recomp_rebind_filter. A device is 0 for the keyboard, 1 to 4
+   for the controller on that port, whose model's own set it changes, or
+   RECOMP_REBIND_ALL for the shared set. */
 
-/* The next fresh press on the keyboard (device 0) or on that port's pad goes
-   to binding; a press on the other kind of device cancels. */
+/* The device that stands for every controller: the shared set. */
+#define RECOMP_REBIND_ALL (RECOMP_INPUT_PORT_COUNT + 1u)
+
+/* The next fresh press on the keyboard (device 0), on that port's pad or, for
+   RECOMP_REBIND_ALL, on any pad goes to binding; a press on the other kind of
+   device cancels. */
 void recomp_rebind_listen(unsigned binding, unsigned device);
 bool recomp_rebind_listening(void);
-/* Gives every binding of the keyboard its default, or drops the controller
-   model's own set so its pads use the shared one. */
+/* Gives every binding of the keyboard, or of the shared set, its default, or
+   drops the controller model's own set so its pads use the shared one. */
 void recomp_rebind_reset(unsigned device);
 /* The name of what presses a binding, as the JSON files spell it; NULL for
    nothing, or for a device with no pad. */
