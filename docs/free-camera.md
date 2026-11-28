@@ -43,6 +43,16 @@ it looked at, and it steps by the time since its last step, so it flies at
 the same speed at any frame rate. Giving the camera back resumes a frozen
 game.
 
+## Photo mode
+
+Taking the camera up puts it in photo mode: the scene freezes and the game's
+HUD is hidden, and a small strip of the controls stays over the picture. Take
+it with **F1**, **`** or a right-stick click, and **B** or **Escape** leaves
+it. The strip and the panel are the runtime's, so a screenshot (**F12** or the
+d-pad's right) never has them. The rest of the controls are the free camera's:
+**P** freezes and resumes the scene, **H** shows or hides the HUD, and
+everything in the table above flies.
+
 The launchers save the choice in `private/launcher.json` as `freeCamera`, and
 `tools/run_game.py` turns it into the variable.
 
@@ -152,6 +162,7 @@ stick's click goes to the camera and never to the game.
 | `RECOMP_FREE_CAMERA_AT=<n>` | Test: takes the camera up at the n-th camera build. |
 | `RECOMP_FREE_CAMERA_DRIFT=right,up,forward,turn,pitch` | Test: holds those controls (each -1 to 1) while flying. |
 | `RECOMP_FREE_CAMERA_FREEZE_AT=<frame>` | Test: freezes the scene at that presented frame (`RECOMP_FREE_CAMERA_HIDE=1` also hides the overlay). |
+| `RECOMP_FREE_CAMERA_PHOTO_EXIT_AT=<frame>` | Test: leaves photo mode at that presented frame, as **B** or **Escape** does. |
 | `RECOMP_FREE_CAMERA_TEST_AT=<frame>` | Test: requests a screenshot and turns the camera to the next fighter. |
 
 ## Recorded runs
