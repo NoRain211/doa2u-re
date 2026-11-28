@@ -1,9 +1,48 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "free_camera.h"
+#include "free_camera_adapter.h"
+#include "d3d8_adapter.h"
+#include "fiber_adapter.h"
+#include "input_host_win32.h"
+#include "input_pulse_source.h"
+#include "overlay_text.h"
+#include "scene_freeze_adapter.h"
+#include "screenshot.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* The adapter's neighbours, faked: the freeze, the input host, the frame
+   counter and the game's camera build. */
+RecompRuntime recomp_runtime;
+void recomp_guest_load(void *destination, uint32_t source, size_t size) { (void)source; memset(destination, 0, size); }
+void recomp_guest_store(uint32_t destination, const void *source, size_t size) { (void)destination; (void)source; (void)size; }
+static uint32_t frame;
+uint32_t recomp_d3d8_swap_counter(void) { return frame; }
+void recomp_fiber_set_switch_hook(RecompFiberSwitchHook hook) { (void)hook; }
+static RecompInputCaptureHook capture_hook;
+void recomp_input_host_set_capture_hook(RecompInputCaptureHook hook) { capture_hook = hook; }
+void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed) { memset(pressed, 0, sizeof *pressed); }
+static bool keys[RECOMP_INPUT_HOST_KEY_COUNT];
+bool recomp_input_host_key(RecompInputHostKey key) { return keys[key]; }
+bool recomp_input_host_mouse_drag(float *dx, float *dy) { *dx = *dy = 0.0f; return false; }
+bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad) { (void)port; memset(gamepad, 0, sizeof *gamepad); return true; }
+static bool frozen, hidden;
+static uint32_t kept;
+void recomp_scene_freeze_set(bool on) { frozen = on; }
+bool recomp_scene_freeze_active(void) { return frozen; }
+void recomp_scene_freeze_set_overlay_hidden(bool on) { hidden = on; }
+bool recomp_scene_freeze_overlay_hidden(void) { return hidden; }
+void recomp_scene_freeze_keep(uint32_t function) { kept = function; }
+void recomp_scene_freeze_step(void) {}
+void recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook) { (void)hook; }
+bool recomp_scene_freeze_switch(uint32_t outgoing, uint32_t target) { (void)outgoing; (void)target; return false; }
+static unsigned shots;
+void recomp_screenshot_request(void) { ++shots; }
+static unsigned builds;
+void sub_000399D0(void) { ++builds; }
 
 static int failures;
 
@@ -20,8 +59,110 @@ static bool near(float a, float b)
     return fabsf(a - b) < 1e-4f;
 }
 
+static unsigned exits;
+static void pause_back(void) { ++exits; }
+
+/* One camera build, as the game's camera task makes it. */
+static void build(void)
+{
+    recomp_free_camera_lookup_manual(0x000399D0u)();
+}
+/* One pad and keyboard sample, as the input host makes it. */
+static void sample(uint8_t back, uint16_t clicks)
+{
+    RecompInputGamepad pad;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[RECOMP_INPUT_ANALOG_B] = back;
+    capture_hook(0u, &pad, clicks);
+}
+
+/* Photo mode: the pause menu's entry, F1, the right stick's click, Back,
+   Escape, the test hook and the camera going away. */
+static void photo_tests(void)
+{
+    putenv("RECOMP_FREE_CAMERA=1");
+    putenv("RECOMP_FREE_CAMERA_PHOTO_EXIT_AT=100");
+    check(!recomp_free_camera_available() && !recomp_free_camera_enter_photo(false), "no photo before install");
+    check(recomp_free_camera_install(false) && capture_hook != NULL, "the camera installs offline");
+    recomp_free_camera_set_photo_exit(pause_back);
+    check(recomp_free_camera_available() && !recomp_free_camera_photo_active(), "available, not in photo mode");
+
+    /* From the pause menu: freezes, hides the HUD, and Back returns to the pause menu. */
+    check(recomp_free_camera_enter_photo(true) && recomp_free_camera_photo_active(), "enter from the pause menu");
+    check(frozen && hidden && kept != 0u, "entry freezes the scene, hides the HUD and keeps the camera task");
+    sample(0u, 0u);
+    build();
+    check(recomp_free_camera_photo_active() && exits == 0u, "a camera build without Back stays in photo mode");
+    sample(0xffu, 0u);
+    build();
+    check(!recomp_free_camera_photo_active() && !frozen && !hidden && kept == 0u && exits == 1u,
+        "Back leaves, thaws, shows the HUD and brings the pause menu back");
+    build();
+    check(exits == 1u, "the pause menu comes back once");
+
+    /* From F1: not from the pause menu, so no pause menu; F1 again leaves. */
+    keys[RECOMP_INPUT_HOST_KEY_F1] = true;
+    sample(0u, 0u);
+    check(recomp_free_camera_photo_active() && frozen && hidden, "F1 enters photo mode");
+    sample(0u, 0u);
+    check(recomp_free_camera_photo_active(), "a held F1 does not toggle again");
+    keys[RECOMP_INPUT_HOST_KEY_F1] = false;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_F1] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_F1] = false;
+    build();
+    check(!recomp_free_camera_photo_active() && !frozen && exits == 1u, "a second F1 leaves, without the pause menu");
+    sample(0u, 0u);
+
+    /* The right stick's click toggles the same way. */
+    sample(0u, 0x80u);
+    check(recomp_free_camera_photo_active(), "R3 enters photo mode");
+    sample(0u, 0u);
+    sample(0u, 0x80u);
+    build();
+    check(!recomp_free_camera_photo_active(), "R3 again leaves");
+    sample(0u, 0u);
+
+    /* Escape leaves too. */
+    check(recomp_free_camera_enter_photo(true), "enter again");
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    build();
+    check(!recomp_free_camera_photo_active() && exits == 2u, "Escape leaves to the pause menu");
+    sample(0u, 0u);
+
+    /* RECOMP_FREE_CAMERA_PHOTO_EXIT_AT leaves at that presented frame. */
+    check(recomp_free_camera_enter_photo(true), "enter for the test hook");
+    frame = 99u;
+    build();
+    check(recomp_free_camera_photo_active(), "before the hook's frame");
+    frame = 100u;
+    build();
+    build();
+    check(!recomp_free_camera_photo_active() && exits == 3u, "the hook leaves at its frame");
+    check(recomp_free_camera_enter_photo(false), "enter after the hook fired");
+    frame = 500u;
+    build();
+    check(recomp_free_camera_photo_active(), "the hook fires only once");
+
+    /* The camera going away takes photo mode with it. */
+    recomp_free_camera_set_enabled(false);
+    check(!recomp_free_camera_photo_active() && !frozen && !hidden && !recomp_free_camera_available(),
+        "turning the camera off ends photo mode and thaws the scene");
+    check(!recomp_free_camera_enter_photo(true), "no photo mode while the camera is off");
+    recomp_free_camera_set_enabled(true);
+    check(recomp_free_camera_enter_photo(true), "and back on");
+    recomp_free_camera_set_online(true);
+    check(!recomp_free_camera_photo_active() && !frozen && !recomp_free_camera_enter_photo(true),
+        "a Live logon ends photo mode and refuses it");
+    recomp_free_camera_set_online(false);
+}
+
 int main(void)
 {
+    photo_tests();
     RecompFreeCamera camera;
     RecompFreeCameraControls controls;
     float target[3];
