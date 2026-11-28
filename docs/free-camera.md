@@ -56,7 +56,9 @@ freezes and resumes the scene, **H** shows or hides the HUD, and everything in
 the table above flies.
 
 The entry appears in the pause menu only while the free camera is allowed,
-and only offline: a Live fight or a synctest turns the camera off.
+and only offline: a Live fight or a synctest turns the camera off. Turning
+**Free Camera** on or off in **QUICK SETTINGS** adds or removes the entry at
+once.
 
 The launchers save the choice in `private/launcher.json` as `freeCamera`, and
 `tools/run_game.py` turns it into the variable.

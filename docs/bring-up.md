@@ -980,9 +980,9 @@ the P of SPARRING (`0x70015`), the C of CG GALLERY (`0x7000e`) and the whole
 of SETTINGS (`0x70009`, the Options entry's own label).
 
 The fight's own pause menu is separate from those pages: `pause_menu_begin`
-(`0xdb2f0`) points `DAT_008a6198` at one hardcoded list of action ids for the
-mode and stores its length in `DAT_008a6196`; `pause_menu_page_update`
-(`0xdb400`) moves the position in `DAT_008a618b` and switches on the selected
+(`0xdb2f0`) points `g_pause_menu_list` at one hardcoded list of action ids for the
+mode and stores its length in `g_pause_menu_count`; `pause_menu_page_update`
+(`0xdb400`) moves the position in `g_pause_menu_position` and switches on the selected
 id, and `0xb9900` draws PAUSED, a label and a small bar per entry. Offline,
 `fight_menu.c` appends two ids the switch ignores, `0xd` PHOTO MODE and `0xe`
 QUICK SETTINGS, to that list (`pause_menu_open` `0xdbb50` tail-jumps into
@@ -1002,6 +1002,24 @@ is up. The page's update keeps the game's
 own page update running behind it with the pad held still, since the pause
 menu's frame expects its turn. Online the list is left exactly as the game
 built it.
+
+The entries follow the game's own menu in two more ways. The game reads one
+pad, `g_player_controller_slot[g_pause_menu_player]`, and ignores the other three, so
+`recomp_fight_menu_buttons` does too, and QUICK SETTINGS reads its input from
+it: confirm and back are `0x110` and `0x220` of that pad's pressed word
+(`0xa94a78`, `0x30` bytes a pad), and a direction is its fresh-press bits 0 to
+3 or, once any direction is held in `g_pad_state` (`0xa94a70`, bits 16 to 19),
+its repeat bits 16 to 19, which is how a held direction repeats there. The
+page's input follows PC SETTINGS' (`0x11b8d0`, `0x11bca0`, `0x11b9f0` and
+`0x11bda0` read the frontend's pad slots and state, so a fight cannot call
+them): up and down wrap, left and right step a setting and wrap, confirm or
+right goes into a category, and back goes out a level; confirm on a setting
+does nothing. The list is laid out again when the Free Camera setting changes
+while the menu is up, so PHOTO MODE appears or goes at once and the cursor
+stays on the row it was on. `0xb9900`, `0xba120` and `0xb7840` end in a plain
+`RET` whose result their callers ignore (the first two are called with three
+and one argument and cleaned up by the caller), so the skipped draws return
+as `kernel_return_caller_cleanup(0)`.
 
 Both features' guest data lives in the runner's asset area (256 KiB at
 `0x03f00000`, below the startup stack), which `runner_assets.c` hands out at

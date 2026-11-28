@@ -71,6 +71,11 @@ typedef struct RecompPcSettingsHost {
     void (*draw_title)(int x, int y, int width, uint32_t text);
     void (*draw_text)(uint32_t text, int x, int y, bool bright, bool left);
     void (*draw_description)(uint32_t text);
+    /* QUICK SETTINGS' input: the pause menu's buttons pressed this frame on
+       the pausing player's pad (hold-repeat included), and a game sound by id.
+       NULL buttons leaves the page without input. */
+    uint32_t (*buttons)(void);
+    void (*sound)(unsigned id);
 } RecompPcSettingsHost;
 
 /* Call at each boot, after the XBE is loaded and before the game runs: puts
@@ -82,7 +87,7 @@ uint8_t recomp_pc_settings_choice(unsigned setting);
 /* The main menu's PC SETTINGS entry: Options, entered next, opens the page alone. */
 void recomp_pc_settings_request_page(void);
 /* QUICK SETTINGS (fight_menu.h): the same page over a paused fight, driven by
-   the pause menu's own pad reads. open false when the page has no choices yet.
+   the pause menu's own pad (the host's buttons). open false when the page has no choices yet.
    input closes it (Back); draw shows it. */
 bool recomp_pc_settings_quick_open(void);
 void recomp_pc_settings_quick_input(void);

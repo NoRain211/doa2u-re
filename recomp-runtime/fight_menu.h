@@ -22,8 +22,9 @@ typedef struct RecompFightMenuHost {
     bool (*photo_available)(void);
     /* PHOTO MODE chosen: the pause menu is closing; the host takes it up. */
     void (*photo_enter)(void);
-    /* QUICK SETTINGS chosen: the host opens its page. */
-    void (*quick_open)(void);
+    /* QUICK SETTINGS chosen: the host opens its page. False (no page to open)
+       leaves the menu as it is, without the confirm sound. */
+    bool (*quick_open)(void);
     /* Called instead of the pause menu's update while the page is open. */
     void (*quick_input)(void);
     /* Called instead of the pause menu's draw while the page is open. */
@@ -40,6 +41,13 @@ void recomp_fight_menu_install(const RecompFightMenuHost *host);
 /* Puts the pause menu back up, as leaving PHOTO MODE does. Skipped online and
    while it already asks. */
 void recomp_fight_menu_reopen_pause(void);
+
+/* The pause menu's input and sound, for pages drawn over it. The buttons are
+   those pressed this frame on the pad of the player who paused (the other
+   pads do nothing, as in the game's menu), with a held direction repeating as
+   it does there; the sound is the game's, by id. */
+uint32_t recomp_fight_menu_buttons(void);
+void recomp_fight_menu_sound(unsigned id);
 
 /* The pause menu's own drawing, so other runner pages look like the game's.
    Coordinates are its 1/16 pixels (26 px rows). recomp_fight_menu_plate draws

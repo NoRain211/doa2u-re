@@ -8,9 +8,9 @@
 
 /* DOA2U's fight pause menu is one hardcoded list per mode and a hand-drawn
    page, not the frontend's page tables. pause_menu_begin (0xdb2f0) points
-   DAT_008a6198 at the list for the mode and stores its length in
-   DAT_008a6196; pause_menu_page_update (0xdb400) moves a position in
-   DAT_008a618b and switches on the list entry's id; pause_menu_draw
+   g_pause_menu_list at the list for the mode and stores its length in
+   g_pause_menu_count; pause_menu_page_update (0xdb400) moves a position in
+   g_pause_menu_position and switches on the list entry's id; pause_menu_draw
    (0xb9900) draws PAUSED, one label per entry and a small bar per entry;
    pause_menu_close (0xdb280) resumes the fight. The list's ids are actions:
    0 CONTINUE, 1 SAVE REPLAY, 2 CHARACTER SELECT, 3 QUIT, 4 CAMERA TYPE,
@@ -40,10 +40,11 @@ enum {
     PAUSE_CONTINUE = 0x008a61acu,  /* set: the next update closes the menu */
     PAUSE_OPEN_FLAG = 0x0087ae02u,
     PAUSE_PLAYER = 0x00878390u,    /* u8: who paused */
-    PLAYER_PAD = 0x008a56dcu,      /* u8 per player: its pad */
+    PLAYER_PAD = 0x008a56c0u,      /* u8 per player: the pad the pause menu reads */
     PLAYER_COLOURS = 0x006e1a74u,
     PLAYER_COLOURS_ALT = 0x006e1a84u,
-    PAD_PRESSED = 0x00a94a78u,     /* u32 per pad, 0x30 bytes apart */
+    PAD_STATE = 0x00a94a70u,       /* u32 per pad, 0x30 bytes apart */
+    PAD_PRESSED = 0x00a94a78u,
     PAD_STRIDE = 0x30u,
 
     SCREEN_WIDTH = 0x008783b8u,    /* u16 */
@@ -98,6 +99,7 @@ extern void sub_000DB2F0(void);
 extern void sub_000DB400(void);
 extern void sub_000DB280(void);
 extern void sub_000DBB50(void);
+extern void sub_0006BAA0(void);
 extern void sub_000B9900(void);
 extern void sub_000B7840(void);
 extern void sub_000BA120(void);
@@ -149,19 +151,23 @@ static unsigned game_language(void)
     return kernel_call_lifted(sub_000212E0, NULL, 0u) & 0xffu;
 }
 
-static void play_sound(unsigned id)
+void recomp_fight_menu_sound(unsigned id)
 {
     const uint32_t argument = id;
     kernel_call_lifted(sub_000FE450, &argument, 1u);
 }
 
-/* A pad's buttons pressed this frame: the list's confirm, cancel and
-   directions, as the pause menu reads them (0xa94a78, one block per pad). */
-static uint32_t pressed_buttons(void)
+/* The buttons pressed this frame on the pad of whoever paused, as
+   pause_menu_page_update reads them: the other pads do nothing. A held
+   direction repeats through its bits 16 to 19, a fresh press through bits 0
+   to 3; the game takes one set, by whether any is held (0xa94a70). */
+uint32_t recomp_fight_menu_buttons(void)
 {
-    uint32_t pressed = 0u;
-    for (unsigned pad = 0u; pad < 4u; ++pad) pressed |= *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * pad);
-    return pressed;
+    const unsigned pad = *recomp_memory(PLAYER_PAD + *recomp_memory(PAUSE_PLAYER, 1u), 1u);
+    if (pad > 3u) return 0u;
+    const uint32_t pressed = *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * pad);
+    return (*recomp_memory_u32(PAD_STATE + PAD_STRIDE * pad) & 0xf0000u) == 0u ? pressed & 0xfff0ffffu
+                                                                               : pressed & 0xfffffff0u;
 }
 
 /* ---- The entries ------------------------------------------------------ */
@@ -172,6 +178,25 @@ static void reset_extensions(void)
     base = 0u;
     photo_position = quick_position = -1;
     photo_pending = false;
+}
+
+/* The guest list: the game's own entries, then PHOTO MODE while the free
+   camera can fly and QUICK SETTINGS. Rebuilt when the camera setting changes. */
+static void layout_list(void)
+{
+    unsigned length = base;
+    photo_position = quick_position = -1;
+    if (host.photo_available != NULL && host.photo_available()) {
+        photo_position = (int)length;
+        set_u8(list + length++, PHOTO_ID);
+    }
+    if (host.quick_open != NULL) {
+        quick_position = (int)length;
+        set_u8(list + length++, QUICK_ID);
+    }
+    set_u8(list + length, 0xffu);
+    set_u32(PAUSE_LIST, list);
+    set_u8(PAUSE_COUNT, (uint8_t)length);
 }
 
 static void extend_list(void)
@@ -193,19 +218,20 @@ static void extend_list(void)
     const uint32_t source = *recomp_memory_u32(PAUSE_LIST);
     const uint8_t *entries = recomp_memory(source, count + 1u);
     for (unsigned i = 0u; i < count; ++i) set_u8(list + i, entries[i]);
-    unsigned length = count;
-    if (host.photo_available != NULL && host.photo_available()) {
-        photo_position = (int)length;
-        set_u8(list + length++, PHOTO_ID);
-    }
-    if (host.quick_open != NULL) {
-        quick_position = (int)length;
-        set_u8(list + length++, QUICK_ID);
-    }
-    set_u8(list + length, 0xffu);
-    set_u32(PAUSE_LIST, list);
-    set_u8(PAUSE_COUNT, (uint8_t)length);
     base = count;
+    layout_list();
+}
+
+/* PC settings turn the free camera on and off while the menu is up: add or
+   drop PHOTO MODE, and keep the cursor on the row it was on. */
+static void sync_list(void)
+{
+    if (base == 0u || host.photo_available == NULL || host.photo_available() == (photo_position >= 0)) return;
+    const bool on_quick = quick_position >= 0 && *recomp_memory(PAUSE_POSITION, 1u) == (unsigned)quick_position;
+    layout_list();
+    const unsigned length = *recomp_memory(PAUSE_COUNT, 1u);
+    if (on_quick) set_u8(PAUSE_POSITION, (uint8_t)quick_position);
+    else if (*recomp_memory(PAUSE_POSITION, 1u) >= length) set_u8(PAUSE_POSITION, (uint8_t)(length - 1u));
 }
 
 static void menu_begin(void)
@@ -236,16 +262,15 @@ static void act_on_confirm(void)
     const unsigned position = *recomp_memory(PAUSE_POSITION, 1u);
     const int entry = entry_at(position);
     if (entry < 0) return;
-    const uint32_t pressed = pressed_buttons();
-    if ((pressed & 0x110u) == 0u) return;
-    play_sound(SOUND_CONFIRM);
+    if ((recomp_fight_menu_buttons() & 0x110u) == 0u) return;
     if (entry == PHOTO_ID) {
+        recomp_fight_menu_sound(SOUND_CONFIRM);
         photo_pending = true;
         /* As CONTINUE: the next update returns it and the menu closes. */
         set_u32(PAUSE_CONTINUE, 1u);
         fprintf(stderr, "recomp fight menu: PHOTO MODE\n");
-    } else {
-        host.quick_open();
+    } else if (host.quick_open()) {
+        recomp_fight_menu_sound(SOUND_CONFIRM);
         fprintf(stderr, "recomp fight menu: QUICK SETTINGS\n");
     }
 }
@@ -260,22 +285,24 @@ static void menu_update(void)
 {
     if (quick_page_active()) {
         host.quick_input();
+        if (!quick_page_active()) sync_list(); /* the page may have turned the camera on or off */
         /* Keep the game's own page update alive behind the page: the pause
            menu's frame expects its turn. It reads no input this frame, since
            the page owns the pad. Calling it consumes the return address, as
            it does for the game. */
         uint32_t pressed[4];
         for (unsigned pad = 0u; pad < 4u; ++pad) {
-            pressed[pad] = *recomp_memory_u32(0x00a94a78u + 0x30u * pad);
-            *recomp_memory_u32(0x00a94a78u + 0x30u * pad) = 0u;
+            pressed[pad] = *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * pad);
+            *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * pad) = 0u;
         }
         sub_000DB400();
         const uint32_t result = recomp_runtime.registers.eax;
         for (unsigned pad = 0u; pad < 4u; ++pad)
-            *recomp_memory_u32(0x00a94a78u + 0x30u * pad) = pressed[pad];
+            *recomp_memory_u32(PAD_PRESSED + PAD_STRIDE * pad) = pressed[pad];
         recomp_runtime.registers.eax = result;
         return;
     }
+    sync_list();
     act_on_confirm();
     sub_000DB400();
     /* Its caller reads EAX, so the original update's answer must stand. */
@@ -448,6 +475,7 @@ static void menu_draw(void)
     if (quick_page_active()) {
         /* The page replaces the pause menu's own labels; the game's draw is
            skipped, as the page draws its own text. */
+        kernel_call_lifted(sub_0006BAA0, NULL, 0u); /* ui_draw_state_reset, as 0xb9900 starts */
         host.quick_draw();
         kernel_return_caller_cleanup(0u);
         return;

@@ -30,8 +30,8 @@ enum {
     LIST = 0x00df5d18u, COUNT = 0x008a6196u, LIST_POINTER = 0x008a6198u,
     PAGE = 0x008a6188u, STATE = 0x008a6189u, POSITION = 0x008a618bu,
     CONTINUE = 0x008a61acu, OPEN_FLAG = 0x0087ae02u,
-    SCREEN = 0x008783b8u, PAD = 0x00a94a78u, PAD_STRIDE = 0x30u,
-    PLAYER = 0x00878390u, PLAYER_PAD = 0x008a56dcu,
+    SCREEN = 0x008783b8u, PAD = 0x00a94a78u, PAD_STATE = 0x00a94a70u, PAD_STRIDE = 0x30u,
+    PLAYER = 0x00878390u, PLAYER_PAD = 0x008a56c0u,
     COLOURS = 0x006e1a74u, COLOURS_ALT = 0x006e1a84u,
     SCALE = 0x003c1a44u,
 };
@@ -85,6 +85,8 @@ void sub_00134550(void) { ret(online); }
 void sub_000FE450(void) { if (sound_count < 8u) sounds[sound_count++] = arg(1u); ret(0u); }
 void sub_000212E0(void) { ret(1u); }
 void sub_000B9900(void) { ++updates; ret(0u); }
+static unsigned resets;
+void sub_0006BAA0(void) { ++resets; ret(0u); }
 void sub_000B7840(void) { ++game_help; ret(0u); }
 void sub_000BA120(void) { ++hud_draws; ret(0u); }
 void sub_0006A3E0(void) { ret(0x1234u); }
@@ -120,7 +122,14 @@ static unsigned photos, quick_opens, quick_inputs, quick_draws;
 static bool photo_available = true, quick_up;
 static bool fake_photo_available(void) { return photo_available; }
 static void fake_photo_enter(void) { ++photos; }
-static void fake_quick_open(void) { ++quick_opens; quick_up = true; }
+static bool quick_can_open = true;
+static bool fake_quick_open(void)
+{
+    if (!quick_can_open) return false;
+    ++quick_opens;
+    quick_up = true;
+    return true;
+}
 static void fake_quick_input(void) { ++quick_inputs; }
 static void fake_quick_draw(void) { ++quick_draws; }
 static bool fake_quick_active(void) { return quick_up; }
@@ -143,6 +152,8 @@ static void draw(void)
 }
 static void press(uint32_t mask) { wr32(PAD, mask); }
 static void release(void) { wr32(PAD, 0u); }
+static void press_on(unsigned pad, uint32_t mask) { wr32(PAD + PAD_STRIDE * pad, mask); }
+static void release_all(void) { for (unsigned pad = 0u; pad < 4u; ++pad) wr32(PAD + PAD_STRIDE * pad, 0u); }
 
 static void setup(void)
 {
@@ -289,8 +300,65 @@ int main(void)
     update();
     draw();
     expect("page input", quick_inputs == 1u && updates == paused_updates + 1u);
-    expect("page draw", quick_draws == 1u && drawn_texts == 0u);
+    expect("page draw", quick_draws == 1u && drawn_texts == 0u && resets == 1u);
     quick_up = false;
+
+    /* A QUICK SETTINGS that cannot open stays silent and leaves the menu as it was. */
+    release();
+    *recomp_memory(POSITION, 1u) = 5u;
+    quick_can_open = false;
+    sound_count = 0u;
+    press(0x110u);
+    update();
+    release();
+    expect("no page, no sound", sound_count == 0u && quick_opens == 1u && !quick_up);
+    quick_can_open = true;
+
+    /* Only the pausing player's pad drives it: here player 1 paused on pad 2. */
+    wr32(PLAYER, 1u);
+    *recomp_memory(PLAYER_PAD + 1u, 1u) = 2u;
+    for (unsigned pad = 0u; pad < 4u; ++pad) if (pad != 2u) {
+        press_on(pad, 0x110u);
+        update();
+        release_all();
+    }
+    expect("other pads ignored", quick_opens == 1u && sound_count == 0u);
+    press_on(2u, 0x110u);
+    update();
+    release_all();
+    expect("pausing pad acts", quick_opens == 2u && quick_up);
+    quick_up = false;
+    expect("buttons: pausing pad only", (press_on(0u, 0x110u), recomp_fight_menu_buttons()) == 0u);
+    release_all();
+
+    /* A held direction repeats through bits 16 to 19, a fresh press through 0 to 3. */
+    press_on(2u, 0x10001u);
+    expect("fresh press", recomp_fight_menu_buttons() == 0x1u);
+    wr32(PAD_STATE + PAD_STRIDE * 2u, 0x10000u);
+    expect("held direction", recomp_fight_menu_buttons() == 0x10000u);
+    wr32(PAD_STATE + PAD_STRIDE * 2u, 0u);
+    release_all();
+    wr32(PLAYER, 0u);
+
+    /* The free camera turns off and on while the menu is up (QUICK SETTINGS):
+       PHOTO MODE goes and comes back, and the cursor stays on QUICK SETTINGS. */
+    begin();
+    *recomp_memory(POSITION, 1u) = 5u;
+    photo_available = false;
+    update();
+    expect("photo dropped", rd8(COUNT) == 5u && rd8(rd32(LIST_POINTER) + 4u) == 0x0eu &&
+        rd8(rd32(LIST_POINTER) + 5u) == 0xffu && rd8(POSITION) == 4u);
+    photo_available = true;
+    update();
+    expect("photo back", rd8(COUNT) == 6u && rd8(rd32(LIST_POINTER) + 4u) == 0x0du &&
+        rd8(rd32(LIST_POINTER) + 5u) == 0x0eu && rd8(POSITION) == 5u);
+    drawn_texts = 0u;
+    photo_available = false;
+    update();
+    draw();
+    expect("one row drawn", drawn_texts == 1u && texts[0].y == 4 * 0x1a0 + 0xae0);
+    photo_available = true;
+    update();
 
     /* Reopening the pause menu: offline once, not online, not while open. */
     const unsigned opens_before = opens;

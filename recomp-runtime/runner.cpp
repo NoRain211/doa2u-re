@@ -275,7 +275,7 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
-        recomp_fight_menu_description};
+        recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound};
     recomp_pc_settings_install(&host, choices);
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
@@ -304,7 +304,7 @@ static void installPcSettings(bool online)
    the PC Settings page, the way their modules already know them. */
 static bool fightPhotoAvailable() { return recomp_free_camera_available(); }
 static void fightPhotoEnter() { recomp_free_camera_enter_photo(true); }
-static void fightQuickOpen() { recomp_pc_settings_quick_open(); }
+static bool fightQuickOpen() { return recomp_pc_settings_quick_open(); }
 static void fightQuickInput() { recomp_pc_settings_quick_input(); }
 static void fightQuickDraw() { recomp_pc_settings_quick_draw(); }
 static bool fightQuickActive() { return recomp_pc_settings_quick_active(); }
