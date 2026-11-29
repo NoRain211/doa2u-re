@@ -864,9 +864,8 @@ changes. The entry's id bytes hold the pick, and it stays across visits to
 the screen. Random's `row_stage(row, 0)` and the confirm take the current
 variant. The pad block at `0x87d268` is filled from local pads only, and a
 peer's grid takes a stage id only when the cursor changes row (`0x1393b0`) or
-on the countdown, never another pad's Up or Down, so Up and Down do nothing
-while `frontend_online_select_enabled` is true and the row keeps what the
-game's own cursor and confirm pick. The row's id goes only to
+on the countdown, never another pad's Up or Down, so a step made online does
+not reach the other player. The row's id goes only to
 spectators: `0x293f00` sends it to session players 2 and up, a spectator
 (local slot -1) keeps player 1's at `0xf0a564`, and its scene
 (`frontend_offline_match_update`, find-stage's only caller) writes it back
@@ -874,8 +873,7 @@ into the entry through find-stage (`0x135580`). Replays restore the stage id
 itself (`0x136bb0`), so any variant replays without a row. Played in game:
 the Up cycle, a fight on each variant, the X, Y and Left trigger picks, the
 kept variant and Random; 27 was the black void. Online play and the
-spectator scene's restore were not tested in game, while the offline-only
-block is covered by the stage-select unit test. The entry sits in the kernel
+spectator scene's restore were not tested in game. The entry sits in the kernel
 page that rollback restores, so both sides need this build for the row to
 appear, which netplay's build check already requires.
 
@@ -885,9 +883,9 @@ The same Up/Down pair on The Aerial Gardens row steps its id between 15
 `0x03ff0c68`, so the game's stage table is not written and rollback restores
 the pick; a copy is seeded from the retail table the first time anything reads
 it, so a lookup before the grid opens (a remembered stage restored at boot)
-still sees the row's retail ids. These rows step only offline, for the same
-reason as Miyama's: the peer's per-player pad block holds local pads, and it
-takes a stage id only on a row change. The White Storm toggle is offline only
+still sees the row's retail ids. These rows step only offline (while
+`frontend_online_select_enabled` is false): the peer's per-player pad block
+holds local pads, and it takes a stage id only on a row change. The White Storm toggle is offline only
 too, and its flag cannot travel on the game's stage-id message (`0x293f00`)
 at all. That row toggles the flag at `0x6fe9d0`, the same u32 its own confirm
 sets from X; the choice lives at `0x03ff0c40`, and the game's A/Start confirm

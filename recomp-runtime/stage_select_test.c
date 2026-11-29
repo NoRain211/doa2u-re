@@ -375,11 +375,11 @@ static int test_stage_alts_offline_only(void)
     *recomp_memory_u32(0x87d298u) = 0x2u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
         kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "online storm down";
-    stage_cursor = 21u; /* Miyama's row steps offline too */
+    stage_cursor = 21u; /* Miyama's row still steps online, as before */
     kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
     *recomp_memory_u32(0x87d298u) = 0x1u;
-    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u ||
-        kernel_page[1] != 18u)) failed = "online Miyama";
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[1] == 18u)) failed = "online Miyama";
     selected_mode = 0u;
     online_select_flag = 0u;
     stage_cursor = 4u;

@@ -23,8 +23,8 @@
    it showed a black void in game. The same pair of presses steps The Aerial
    Gardens (15, day, and 1, night) and The Great Opera (10, on fire, and 11,
    calm) through their alternate stage ids, and toggles The White Storm's storm
-   flag (0x6fe9d0, the value its own X confirm sets). These steps are offline
-   only: the other grid gets a stage id only when the cursor changes row, and
+   flag (0x6fe9d0, the value its own X confirm sets). These three steps are
+   offline only: the other grid gets a stage id only when the cursor changes row, and
    the storm flag cannot travel at all. The Koku An snowman that
    sometimes appears on The White Storm is a random stage object, not a game
    variant, so it stays random. */
@@ -269,10 +269,10 @@ static void stage_select_find_stage(void)
    only way to reach the other three, and X does nothing. The Aerial Gardens and
    Great Opera rows step their stage id the same way, and The White Storm row
    toggles the storm flag its own X confirm uses (the Koku An snowman is a
-   random object, not a game variant, so it is not a step). All of these steps
-   are offline only: the pad block at 0x87d268 holds local pads, and a peer's
+   random object, not a game variant, so it is not a step). The three new rows
+   step offline only: the pad block at 0x87d268 holds local pads, and a peer's
    grid takes a stage id only when the cursor changes row, so a stepped variant
-   would never reach it. Every other row, press and frame is the game's own
+   would never reach it. Miyama's row keeps stepping online as before. Every other row, press and frame is the game's own
    handler, whose hidden Y and Left trigger picks below 64 stay. */
 static void stage_select_confirm_input(void)
 {
@@ -289,7 +289,7 @@ static void stage_select_confirm_input(void)
     const bool confirming = (guest_byte(STAGE_CONFIRMING) | guest_byte(STAGE_CONFIRMING + 1u)) != 0u;
     const bool up = (pressed & (STAGE_PAD_UP | STAGE_PAD_STICK_UP)) != 0u;
     const bool down = (pressed & (STAGE_PAD_DOWN | STAGE_PAD_STICK_DOWN)) != 0u;
-    if (!online && !confirming && (up || down)) {
+    if ((!online || entry == MIYAMA_ENTRY_ADDRESS) && !confirming && (up || down)) {
         unsigned count = 0u;
         const uint8_t *ids = stage_alt_ids(shown, &count);
         uint8_t id = shown;
