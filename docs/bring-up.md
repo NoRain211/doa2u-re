@@ -1052,10 +1052,11 @@ The Frame Data panel (`combo_hud.c`, PC SETTINGS) is a client of this module
 and has no host overlay of its own: while it is on and the game offline, it
 registers a draw callback, so an off panel or online play leaves the flush
 alone. In Sparring and Training it draws two rows centred in the 640x480 layer
-from y 396, below the hold-feedback band. Each row has the move's frames in the
-bar's lettering, then a result column a fixed distance along, so it does not
-move as a result comes and goes: the label ("On Hit", "On Guard") at its left
-and the number or KND or Cr at its right, blue for a plus, red for a minus,
+from y 80, just under the info bar, clear of the hold-feedback band and of the
+game's input display along the bottom. Each row has the move's frames in the
+bar's lettering, then a result column starting a fixed distance along, so it
+does not move as a result comes and goes: the label ("On Hit", "On Guard") then,
+one space on, the number or KND or Cr, blue for a plus, red for a minus,
 the bar's value colour for zero, KND and Cr. Checked on this build (Sparring,
 Kasumi against Kasumi, 720p and 21:9 at 1080p): a plus on guard (+1), a minus
 (-4), KND, Cr and "No Move Yet" read in the same lettering as the top bar. A

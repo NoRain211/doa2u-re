@@ -903,10 +903,12 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
 }
 
 /* The panel is lettered in the game's own text, as Sparring's info bar is,
-   centred in the 640x480 layer below the hold-feedback band (to y 380). Each
-   side is one row: its frames, then its result starting in a column a fixed
-   distance along, so the result does not move as it comes and goes. */
-enum { FRAME_DATA_TOP = 396, FRAME_DATA_GAP = 14 };
+   centred in the 640x480 layer just under Sparring's info bar (which ends near
+   y 71), clear of the hold-feedback band (344-380) and the game's input display
+   along the bottom. Each side is one row: its frames, then its result starting
+   in a column a fixed distance along, so the result does not move as it comes
+   and goes. */
+enum { FRAME_DATA_TOP = 80, FRAME_DATA_GAP = 14 };
 
 static void frame_data_draw(void)
 {
