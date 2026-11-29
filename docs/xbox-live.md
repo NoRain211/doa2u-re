@@ -136,13 +136,12 @@ game's own lockstep works.
 ## Limits
 
 - No voice: the voice engine's stream creation fails and the game carries on.
-- Lobby spectating ran once on one machine: three runners against a local
-  matchmaker, where the third watched the other two's match with the live
-  stage, both fighters and the round timer. That run used the earlier rule
-  (a pair with the same host); the session-membership rule now in place has
-  unit tests only. A second spectator, which needs four instances, and two
-  machines have not run. The built-in matchmaker must be redeployed for the
-  rule to apply.
+- Lobby spectating ran on one machine only: three and then four runners
+  against a local matchmaker, with the session-membership rule. With three,
+  the third watched the other two's match with the live stage, both fighters
+  and the round timer; with four, both spectators did, one streaming from each
+  fighter. Two machines have not run. The built-in matchmaker must be
+  redeployed for the rule to apply.
 - QoS reports a fixed 50 ms round trip, which gives the game's shipped
   lockstep delay; a measured one needs a backend call.
 - Stat writes for an opponent are not tied to a played match: the client
