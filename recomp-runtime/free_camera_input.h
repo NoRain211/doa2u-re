@@ -22,9 +22,9 @@ typedef struct RecompFreeCameraKeys {
     bool roll_right, roll_left;
 } RecompFreeCameraKeys;
 
-/* The zoom (positive narrows) and roll (positive is the ] key's direction)
-   axes one sample asks for, each in [-2, 2] since a key and the d-pad can
-   agree. Both are zero while the camera is away. */
+/* The zoom (positive narrows, up to 2: Z or X and the d-pad can agree) and
+   roll (positive is the ] key's direction, up to 1) axes one sample asks for.
+   Both are zero while the camera is away. */
 void recomp_free_camera_keys(const RecompFreeCameraKeys *keys,
     float *zoom, float *roll);
 

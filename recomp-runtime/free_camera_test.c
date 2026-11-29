@@ -182,7 +182,7 @@ int main(void)
         near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.0f),
         "a switch levels the object it leaves behind");
     check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_EYE), 1.0f),
-        "leaving an object keeps what the game put in it");
+        "leaving an object writes only the roll");
 
     recomp_free_camera_object_store(next_object, eye, ahead, 0.8f, -0.4f);
     check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), -0.4f) &&
