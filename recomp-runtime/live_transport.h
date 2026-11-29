@@ -77,7 +77,7 @@ bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size);
    every second; recvfrom drops these without a log line. */
 bool recomp_live_game_datagram_expected_drop(const uint8_t *datagram, size_t size);
 /* The Live log's datagram counts by game type (the type byte at 2): "9x600
-   22x20" for the non-zero entries, the last index as "?" for any type past the
+   ?x3" for the non-zero entries, the last index as "?" for any type past the
    others, or "none". Returns the length written, as snprintf does within
    capacity. Every 10 s the pump logs these per peer, and once when a peer it
    used to hear has gone quiet. */
