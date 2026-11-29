@@ -4670,13 +4670,17 @@ void applyQuality(RecompD3dPresenter *presenter)
         mainWidth(presenter), mainHeight(presenter), presenter->msaa, presenter->smaa ? 1 : 0);
 }
 
-/* The frame dump and the draw log of the picture the window shows, taken
-   before the overlay and Present so both read what this program rendered.
-   Frame generation takes them at the real frame's own slot, from its
-   main-sized picture. */
-void capturePresentedFrame(RecompD3dPresenter *presenter, ID3D11Texture2D *frame, uint32_t frame_index)
+/* The frame dump of the picture the window shows, taken before the overlay and
+   Present so it reads what this program rendered. Frame generation takes it as
+   each real frame arrives, from its main-sized picture. */
+void dumpPresentedFrame(RecompD3dPresenter *presenter, ID3D11Texture2D *frame, uint32_t frame_index)
 {
     dumpBackBufferOnce(presenter, frame_index, frame);
+}
+
+/* The draw log of that picture and of its offscreen targets. */
+void captureDrawLog(RecompD3dPresenter *presenter, ID3D11Texture2D *frame, uint32_t frame_index)
+{
     if (presenter->draw_log_active) {
         char path[1024];
         std::snprintf(path, sizeof path, "%s-%u.bmp", presenter->draw_log_trigger, frame_index);
@@ -4703,6 +4707,13 @@ void capturePresentedFrame(RecompD3dPresenter *presenter, ID3D11Texture2D *frame
         presenter->draw_log_active = false;
         DeleteFileA(presenter->draw_log_trigger);
     }
+}
+
+/* Both of the above, for the direct present path. */
+void capturePresentedFrame(RecompD3dPresenter *presenter, ID3D11Texture2D *frame, uint32_t frame_index)
+{
+    dumpPresentedFrame(presenter, frame, frame_index);
+    captureDrawLog(presenter, frame, frame_index);
 }
 
 // Starts the draw log when its trigger file appears, for the frame about to be drawn.

@@ -770,6 +770,9 @@ bool framegenResolvePicture(RecompD3dPresenter *presenter)
     return true;
 }
 
+/* Defined with the presents below; framegenRecord takes the frame dump. */
+void framegenDumpFrame(RecompD3dPresenter *presenter);
+
 /* Keeps real frame N's picture in the history and starts its slots. False
    while frame generation is off. N starts the history again, so no generated
    frame mixes it with N-1, after frame generation was off, a quality change
@@ -803,6 +806,10 @@ bool framegenRecord(RecompD3dPresenter *presenter, float aspect)
             presenter->fg_present_ns);
         presenter->fg_present_ns = presenter->vrr_slot_ns;
     }
+    /* A frame dump is one picture per real frame, taken as the frame arrives:
+       the chain may have no room for N's last slot, and a slot presented twice
+       must not dump twice. */
+    if (std::getenv("RECOMP_D3D_FRAME_DUMP") != nullptr) framegenDumpFrame(presenter);
     presenter->fg_next_slot = 0u;
     return true;
 }
@@ -845,12 +852,34 @@ void fgGamma(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *source, ID
     context->ClearState();
 }
 
+/* The real frame's picture as the window shows it, for the frame dump. */
+void framegenDumpFrame(RecompD3dPresenter *presenter)
+{
+    auto *context = presenter->context;
+    context->ClearState();
+    ID3D11Resource *output = nullptr;
+    presenter->vrr_source->GetResource(&output);
+    /* The output keeps a mip chain for the window blit, and CopyResource
+       refuses that against a single-level picture: copy level 0 only. */
+    if (gammaPassOn(presenter)) {
+        fgGamma(presenter, presenter->fg_cur.view, presenter->vrr_target_view);
+    } else if (output != nullptr) {
+        context->CopySubresourceRegion(output, 0u, 0u, 0u, 0u, presenter->fg_cur.texture, 0u, nullptr);
+    }
+    ID3D11Texture2D *frame = nullptr;
+    if (output != nullptr) output->QueryInterface(IID_PPV_ARGS(&frame));
+    releaseCom(output);
+    dumpPresentedFrame(presenter, frame, presenter->present_count + 1u);
+    releaseCom(frame);
+}
+
 /* Shows picture (the main target's size, before gamma) in the window through
    gamma, the aspect fit and the overlay, then presents it: at one refresh, or
    for a timed slot (VRR) with tearing at at_ns. A real frame also takes the
-   frame dump, the draw log and a screenshot, as submitPresent does when it
-   presents directly. 1 when shown, 0 when the chain had no room for it this
-   time, and -1 when Present failed. waited_ns is the time slept until at_ns. */
+   draw log and a screenshot, as submitPresent does when it presents directly;
+   its frame dump was taken when the frame arrived. 1 when shown, 0 when the
+   chain had no room for it this time, and -1 when Present failed. waited_ns is
+   the time slept until at_ns. */
 int framegenShowPicture(RecompD3dPresenter *presenter, const FramegenTexture &picture, float aspect,
     bool real, int64_t at_ns, int64_t &waited_ns)
 {
@@ -898,7 +927,7 @@ int framegenShowPicture(RecompD3dPresenter *presenter, const FramegenTexture &pi
         releaseCom(shown);
         releaseCom(back_buffer);
     }
-    if (real) capturePresentedFrame(presenter, frame, presenter->present_count);
+    if (real) captureDrawLog(presenter, frame, presenter->present_count);
     if (real && recomp_screenshot_take_request()) saveScreenshot(presenter, frame);
     releaseCom(frame);
     {
@@ -983,10 +1012,10 @@ void framegenPrepare(RecompD3dPresenter *presenter, unsigned slot)
     presenter->fg_ready_slot = slot;
 }
 
-/* Shows slot's picture: an in-between from the flow, or the real frame
-   itself at the last slot, which is the only one that is dumped. A slot whose
-   swap chain image is not ready is skipped, as the SDL_GPU presenter skips
-   one; a lost device turns frame generation off for real frames.
+/* Shows slot's picture: an in-between from the flow, or the real frame itself
+   at the last slot, which also takes its draw log. A slot whose swap chain
+   image is not ready is skipped, as the SDL_GPU presenter skips one; a lost
+   device turns frame generation off for real frames.
 
    A timed slot (VRR) starts at the time the grid put it at, or one refresh
    after the last present when that is later: two pictures inside one refresh
