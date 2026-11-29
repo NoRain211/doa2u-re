@@ -65,6 +65,7 @@ enum {
     TEXT_WIDTH = 0xdc,
     TITLE_FLAGS = 0x10011100u,
     TITLE_WIDTH = TEXT_WIDTH,   /* the game's 100 would squeeze a longer header */
+    DESCRIPTION_WIDTH = 680,    /* 720 px less a 20 px margin each side: a longer line is squeezed */
     BAR_SPRITE = 0x1018du,
     BAR_SPRITE_ALT = 0x1018eu,
     BAR_FLAGS = 0x10000004u,
@@ -453,6 +454,7 @@ void recomp_fight_menu_description(uint32_t string)
     desc.y = 0x1aa0;
     desc.colour = 0xffffffffu;
     desc.flags = ((((language & 0xfu) | 0x100090u) << 8) | 1u);
+    desc.width = DESCRIPTION_WIDTH;
     memcpy(&desc.scale_x, &scale, 4u);
     memcpy(&desc.scale_y, &scale, 4u);
     memcpy(recomp_memory(text, sizeof desc), &desc, sizeof desc);

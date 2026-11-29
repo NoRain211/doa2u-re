@@ -329,7 +329,7 @@ int main(void)
         texts[2].flags == 0x10029102u);
     drawn_texts = 0u;
     recomp_fight_menu_description(0x5678u);
-    expect("description", drawn_texts == 1u && texts[0].y == 0x1aa0);
+    expect("description", drawn_texts == 1u && texts[0].y == 0x1aa0 && texts[0].width == 680u);
 
     /* The fight HUD stands down while the page is up. */
     quick_up = true;
