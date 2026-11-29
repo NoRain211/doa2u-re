@@ -17,9 +17,11 @@
    5 QUIT to the mode menu, and the online ids 6 to 0xc.
 
    The runner adds two ids the switch ignores, 0xd PHOTO MODE and 0xe QUICK
-   SETTINGS, to the end of an offline list. Its draw wrapper draws their
-   labels and bars after the game's own, in the same font and layout, and its
-   update wrapper acts on a confirm on either one. Online the game never
+   SETTINGS, to an offline list, before its last entry (QUIT). The game's draw
+   lays out its labels and bars by position, not from the list, so while it
+   draws, the wrapper holds back its last row's label and bars, then draws the
+   runner's rows and that last row below them, in the same font and layout.
+   Its update wrapper acts on a confirm on either id. Online the game never
    pauses, so the list is left exactly as the game built it.
 
    The page's update only runs while g_pause_menu_open is 1; the draw runs
@@ -32,6 +34,8 @@ enum {
     PAUSE_DRAW = 0xb9900u,
     PAUSE_HELP_LINE = 0xb7840u,
     PAUSE_HUD = 0xba120u,
+    UI_TEXT = 0xb20b0u,            /* ui_draw_text(desc, continuation) */
+    UI_SPRITE = 0xb1060u,          /* ui_draw_sprite(desc) */
 
     PAUSE_STATE = 0x008a6189u,     /* its state */
     PAUSE_POSITION = 0x008a618bu,  /* the selected list position */
@@ -141,7 +145,10 @@ static uint32_t list;          /* guest copy of the game's list, then the two id
 static uint32_t text;          /* guest text descriptor */
 static uint32_t sprite;        /* two guest bar descriptors */
 static unsigned base;          /* the game's own entry count */
-static int photo_position, quick_position;
+static int photo_position, quick_position, quit_position;
+static uint8_t last_entry;     /* the game's last id, moved below the runner's */
+static uint32_t quit_text;     /* the game's label for that row, as its draw passed it */
+static bool drawing;           /* inside the game's pause menu draw */
 static bool photo_pending;     /* PHOTO MODE chosen; the close takes it up */
 
 static void set_u8(uint32_t address, uint8_t v) { *recomp_memory(address, 1u) = v; }
@@ -183,21 +190,25 @@ uint32_t recomp_fight_menu_buttons(void)
 static void reset_extensions(void)
 {
     base = 0u;
-    photo_position = quick_position = -1;
+    photo_position = quick_position = quit_position = -1;
     photo_pending = false;
 }
 
-/* The guest list: the game's own entries, then PHOTO MODE while the free
-   camera can fly and QUICK SETTINGS. Rebuilt when the camera setting changes. */
+/* The guest list: the game's own entries, PHOTO MODE while the free camera
+   can fly, QUICK SETTINGS, then the game's last entry. Rebuilt when the
+   camera setting changes. */
 static bool photo_wanted(void) { return host.photo_available != NULL && host.photo_available(); }
 static bool quick_wanted(void)
 {
     return host.quick_open != NULL && (host.quick_available == NULL || host.quick_available());
 }
 
+/* The game's last entry sits below the runner's rows. */
+static bool moved(void) { return base != 0u && quit_position > (int)base - 1; }
+
 static void layout_list(void)
 {
-    unsigned length = base;
+    unsigned length = base - 1u;
     photo_position = quick_position = -1;
     if (photo_wanted()) {
         photo_position = (int)length;
@@ -207,6 +218,8 @@ static void layout_list(void)
         quick_position = (int)length;
         set_u8(list + length++, QUICK_ID);
     }
+    quit_position = (int)length;
+    set_u8(list + length++, last_entry);
     set_u8(list + length, 0xffu);
     set_u32(PAUSE_LIST, list);
     set_u8(PAUSE_COUNT, (uint8_t)length);
@@ -227,24 +240,28 @@ static void extend_list(void)
     if (*recomp_memory_u32(PAUSE_LIST) == list) return; /* already extended */
     reset_extensions();
     const unsigned count = *recomp_memory(PAUSE_COUNT, 1u);
-    if (count > LIST_MAX - 2u) return;
+    if (count == 0u || count > LIST_MAX - 2u) return;
     const uint32_t source = *recomp_memory_u32(PAUSE_LIST);
     const uint8_t *entries = recomp_memory(source, count + 1u);
     for (unsigned i = 0u; i < count; ++i) set_u8(list + i, entries[i]);
     base = count;
+    last_entry = entries[count - 1u];
     layout_list();
 }
 
 /* PC settings turn the free camera on and off while the menu is up: add or
-   drop PHOTO MODE, and keep the cursor on the row it was on. */
+   drop PHOTO MODE, and keep the cursor on the entry it was on. */
 static void sync_list(void)
 {
     if (base == 0u || photo_wanted() == (photo_position >= 0)) return;
-    const bool on_quick = quick_position >= 0 && *recomp_memory(PAUSE_POSITION, 1u) == (unsigned)quick_position;
+    const unsigned position = *recomp_memory(PAUSE_POSITION, 1u);
+    const uint8_t was = *recomp_memory(list + position, 1u);
     layout_list();
     const unsigned length = *recomp_memory(PAUSE_COUNT, 1u);
-    if (on_quick) set_u8(PAUSE_POSITION, (uint8_t)quick_position);
-    else if (*recomp_memory(PAUSE_POSITION, 1u) >= length) set_u8(PAUSE_POSITION, (uint8_t)(length - 1u));
+    unsigned at = position < length ? position : length - 1u;
+    for (unsigned i = 0u; i < length; ++i)
+        if (*recomp_memory(list + i, 1u) == was) at = i;
+    set_u8(PAUSE_POSITION, (uint8_t)at);
 }
 
 static void menu_begin(void)
@@ -469,6 +486,9 @@ static void menu_help_line(void)
             return;
         }
     }
+    /* The game picks its description by row: QUIT's is its own last row. */
+    if (moved() && (int)position == quit_position)
+        *recomp_memory_u32(recomp_runtime.registers.esp + 4u) = base - 1u;
     sub_000B7840();
 }
 
@@ -481,6 +501,41 @@ static void draw_entries(void)
         draw_row((unsigned)photo_position, string);
     if (quick_position >= 0 && recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_FIGHT_QUICK, language, &string))
         draw_row((unsigned)quick_position, string);
+    if (moved() && quit_text != 0u) draw_row((unsigned)quit_position, quit_text);
+}
+
+/* The game's last row is held back while it draws: it now sits below the
+   runner's rows, and draw_entries draws it there. */
+static bool held_back(int y, int row_y)
+{
+    return moved() && y == (int)(base - 1u) * ROW_Y + row_y;
+}
+
+static void text_draw(void)
+{
+    if (drawing) {
+        FightText desc;
+        memcpy(&desc, recomp_memory(*recomp_memory_u32(recomp_runtime.registers.esp + 4u), sizeof desc), sizeof desc);
+        if (desc.flags == TEXT_FLAGS && held_back(desc.y, ROW_TEXT_Y)) {
+            quit_text = desc.text;
+            kernel_return_caller_cleanup(0u);
+            return;
+        }
+    }
+    sub_000B20B0();
+}
+
+static void sprite_draw(void)
+{
+    if (drawing) {
+        FightSprite bar;
+        memcpy(&bar, recomp_memory(*recomp_memory_u32(recomp_runtime.registers.esp + 4u), sizeof bar), sizeof bar);
+        if ((bar.id == BAR_SPRITE || bar.id == BAR_SPRITE_ALT) && bar.x == BAR_X && held_back(bar.y, ROW_BAR_Y)) {
+            kernel_return_caller_cleanup(0u);
+            return;
+        }
+    }
+    sub_000B1060();
 }
 
 static void menu_draw(void)
@@ -493,7 +548,10 @@ static void menu_draw(void)
         kernel_return_caller_cleanup(0u);
         return;
     }
+    quit_text = 0u;
+    drawing = true;
     sub_000B9900();
+    drawing = false;
     draw_entries();
 }
 
@@ -515,8 +573,9 @@ void recomp_fight_menu_install(const RecompFightMenuHost *with)
 {
     host = with != NULL ? *with : (RecompFightMenuHost){0};
     base = 0u;
-    photo_position = quick_position = -1;
+    photo_position = quick_position = quit_position = -1;
     photo_pending = false;
+    drawing = false;
     list = recomp_runner_alloc(LIST_MAX + 1u, 4u);
     text = recomp_runner_alloc(sizeof (FightText), 4u);
     sprite = recomp_runner_alloc(2u * sizeof (FightSprite), 4u);
@@ -548,6 +607,8 @@ RecompFunction recomp_fight_menu_lookup_manual(uint32_t guest_address)
     case PAUSE_CLOSE: return menu_close;
     case PAUSE_DRAW: return menu_draw;
     case PAUSE_HUD: return menu_hud;
+    case UI_TEXT: return text_draw;
+    case UI_SPRITE: return sprite_draw;
     default: return NULL;
     }
 }

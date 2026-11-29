@@ -62,7 +62,7 @@ static void ret(uint32_t eax) { recomp_runtime.registers.eax = eax; recomp_runti
 
 /* The game, faked: the pause menu's own list of four entries. */
 static const uint8_t GAME_LIST[5] = {0u, 1u, 2u, 3u, 0xffu};
-static unsigned online, updates, closes, opens, game_help, hud_draws;
+static unsigned online, updates, closes, opens, game_help, game_help_row, hud_draws;
 static uint32_t sounds[8], sound_count;
 void sub_000DB2F0(void)
 {
@@ -84,35 +84,57 @@ void sub_000DBB50(void)
 void sub_00134550(void) { ret(online); }
 void sub_000FE450(void) { if (sound_count < 8u) sounds[sound_count++] = arg(1u); ret(0u); }
 void sub_000212E0(void) { ret(1u); }
-void sub_000B9900(void) { ++updates; ret(0u); }
 static unsigned resets;
 void sub_0006BAA0(void) { ++resets; ret(0u); }
-void sub_000B7840(void) { ++game_help; ret(0u); }
+void sub_000B7840(void) { ++game_help; game_help_row = arg(1u); ret(0u); }
 void sub_000BA120(void) { ++hud_draws; ret(0u); }
 void sub_0006A3E0(void) { ret(0x1234u); }
 void sub_000AA970(void) { ret(0x5555u); }
 void sub_000AA9B0(void) { ret(0x6666u); }
-static uint32_t drawn_texts, drawn_sprites, last_text[8], last_sprite[8];
+static uint32_t drawn_texts, drawn_sprites, last_text[16], last_sprite[16];
 struct TextFields { uint16_t type, font; uint32_t text; int16_t x, y; uint32_t colour, flags; uint16_t width;
     uint8_t indent, height; uint32_t scale_x, scale_y; };
 struct SpriteFields { uint16_t type, mode; uint32_t id, unused; int16_t x, y; uint32_t flags; uint32_t scale_x, scale_y, colour; };
-static struct TextFields texts[8];
-static struct SpriteFields sprites[8];
+static struct TextFields texts[16];
+static struct SpriteFields sprites[16];
 void sub_000B20B0(void)
 {
-    if (drawn_texts < 8u) {
+    if (drawn_texts < 16u) {
         memcpy(&texts[drawn_texts], recomp_memory(arg(1u), sizeof texts[0]), sizeof texts[0]);
         last_text[drawn_texts] = arg(1u);
     }
     ++drawn_texts;
+    ret(0u);
 }
 void sub_000B1060(void)
 {
-    if (drawn_sprites < 8u) {
+    if (drawn_sprites < 16u) {
         memcpy(&sprites[drawn_sprites], recomp_memory(arg(1u), sizeof sprites[0]), sizeof sprites[0]);
         last_sprite[drawn_sprites] = arg(1u);
     }
     ++drawn_sprites;
+    ret(0u);
+}
+static uint32_t hook(uint32_t address, const uint32_t *args, unsigned count);
+/* The game's pause draw, faked: with game_rows, its four labels and their bars
+   by position, through the hooked draws as the lifted code calls them. */
+static bool game_rows;
+void sub_000B9900(void)
+{
+    ++updates;
+    for (unsigned row = 0u; game_rows && row < 4u; ++row) {
+        const uint32_t label = 0x00200000u + 8u * row, desc = 0x00210000u, bar = 0x00210040u;
+        *recomp_memory_u16(label) = (uint16_t)('A' + row);
+        struct TextFields t = {0x20u, 0x108u, label, 5120, (int16_t)(row * 0x1a0 + 0xae0), 0xffffffffu, 0x10029101u, 0xdcu, 0x40u, 0x30u, 0u, 0u};
+        memcpy(recomp_memory(desc, sizeof t), &t, sizeof t);
+        hook(0x000b20b0u, (const uint32_t[]){desc, 0u}, 2u);
+        for (unsigned half = 0u; half < 2u; ++half) {
+            struct SpriteFields b = {0x20u, 0x101u, 0x1018du + half, 0u, 0xf30, (int16_t)(row * 0x1a0 + 0xa90), 0x10000004u, 0u, 0u, 0u};
+            memcpy(recomp_memory(bar, sizeof b), &b, sizeof b);
+            hook(0x000b1060u, &bar, 1u);
+        }
+    }
+    ret(0u);
 }
 void recomp_d3d8_invalidate_textures(uint32_t base, uint32_t size) { (void)base; (void)size; }
 void recomp_stop(int code, const char *format, ...) { fprintf(stderr, "stop %d: %s\n", code, format); abort(); }
@@ -187,12 +209,13 @@ int main(void)
     setup();
     expect("clean list", rd32(LIST_POINTER) == 0u && rd8(COUNT) == 0u);
 
-    /* Offline: both entries follow the game's four. */
+    /* Offline: both entries go before the game's last (QUIT). */
     begin();
     expect("count with both", rd8(COUNT) == 6u);
-    expect("game entries kept", rd8(rd32(LIST_POINTER)) == 0u && rd8(rd32(LIST_POINTER) + 3u) == 3u);
-    expect("photo id", rd8(rd32(LIST_POINTER) + 4u) == 0x0du);
-    expect("quick id", rd8(rd32(LIST_POINTER) + 5u) == 0x0eu);
+    expect("game entries kept", rd8(rd32(LIST_POINTER)) == 0u && rd8(rd32(LIST_POINTER) + 2u) == 2u &&
+        rd8(rd32(LIST_POINTER) + 5u) == 3u);
+    expect("photo id", rd8(rd32(LIST_POINTER) + 3u) == 0x0du);
+    expect("quick id", rd8(rd32(LIST_POINTER) + 4u) == 0x0eu);
     expect("terminator", rd8(rd32(LIST_POINTER) + 6u) == 0xffu);
 
     /* The game's pause_menu_open tail-jumps into begin past the lookup; the
@@ -200,7 +223,7 @@ int main(void)
     wr32(LIST_POINTER, LIST);
     *recomp_memory(COUNT, 1u) = 4u;
     hook(0x000dbb50u, NULL, 0u);
-    expect("open extends", rd8(COUNT) == 6u && rd8(rd32(LIST_POINTER) + 5u) == 0x0eu);
+    expect("open extends", rd8(COUNT) == 6u && rd8(rd32(LIST_POINTER) + 4u) == 0x0eu);
 
     /* Online: the game's list is left exactly as built. */
     online = 1u;
@@ -211,7 +234,8 @@ int main(void)
     online = 0u;
     photo_available = false;
     begin();
-    expect("quick only", rd8(COUNT) == 5u && rd8(rd32(LIST_POINTER) + 4u) == 0x0eu);
+    expect("quick only", rd8(COUNT) == 5u && rd8(rd32(LIST_POINTER) + 3u) == 0x0eu &&
+        rd8(rd32(LIST_POINTER) + 4u) == 3u);
     photo_available = true;
 
     /* A synctest or rollback run lists neither extra entry (no camera either). */
@@ -229,18 +253,34 @@ int main(void)
     draw();
     expect("game draw ran", updates == game_updates + 1u);
     expect("two labels", drawn_texts == 2u && drawn_sprites == 4u);
-    /* The first is PHOTO MODE at row 4: y = 4 * 0x1a0 + 0xae0, x centred. */
+    /* The first is PHOTO MODE at row 3: y = 3 * 0x1a0 + 0xae0, x centred. */
     expect("label text", texts[0].text != 0u && *recomp_memory_u16(texts[0].text) == 'P');
-    expect("label place", texts[0].x == 5120 && texts[0].y == 4 * 0x1a0 + 0xae0);
+    expect("label place", texts[0].x == 5120 && texts[0].y == 3 * 0x1a0 + 0xae0);
     expect("label flags", texts[0].type == 0x20u && texts[0].font == 0x108u && texts[0].flags == 0x10029101u);
     expect("label colour", texts[0].colour == 0xff7f7f7fu && texts[1].colour == 0xff7f7f7fu);
-    expect("quick label", *recomp_memory_u16(texts[1].text) == 'Q' && texts[1].y == 5 * 0x1a0 + 0xae0);
+    expect("quick label", *recomp_memory_u16(texts[1].text) == 'Q' && texts[1].y == 4 * 0x1a0 + 0xae0);
     expect("bars", sprites[0].id == 0x1018du && sprites[1].id == 0x1018eu &&
-        sprites[0].y == 4 * 0x1a0 + 0xa90 && sprites[2].y == 5 * 0x1a0 + 0xa90);
+        sprites[0].y == 3 * 0x1a0 + 0xa90 && sprites[2].y == 4 * 0x1a0 + 0xa90);
     expect("bar colour unselected", sprites[0].colour == 0x80000000u && sprites[1].colour == 0x808c8c8cu);
 
+    /* The game's last row (QUIT) is held back while it draws and drawn below
+       the runner's two; its other rows draw as they were. */
+    game_rows = true;
+    drawn_texts = drawn_sprites = 0u;
+    draw();
+    expect("game rows", drawn_texts == 6u && drawn_sprites == 12u &&
+        *recomp_memory_u16(texts[2].text) == 'C' && texts[2].y == 2 * 0x1a0 + 0xae0);
+    expect("rows in order", *recomp_memory_u16(texts[3].text) == 'P' && *recomp_memory_u16(texts[4].text) == 'Q');
+    expect("quit below", *recomp_memory_u16(texts[5].text) == 'D' && texts[5].y == 5 * 0x1a0 + 0xae0 &&
+        sprites[10].y == 5 * 0x1a0 + 0xa90 && sprites[5].y == 2 * 0x1a0 + 0xa90 &&
+        sprites[6].y == 3 * 0x1a0 + 0xa90);
+    drawn_texts = 0u;
+    hook(0x000b20b0u, (const uint32_t[]){0x00210000u, 0u}, 2u);
+    expect("held back only while drawing", drawn_texts == 1u && texts[0].y == 3 * 0x1a0 + 0xae0);
+    game_rows = false;
+
     /* Selecting an added entry brightens its label and bars. */
-    *recomp_memory(POSITION, 1u) = 4u;
+    *recomp_memory(POSITION, 1u) = 3u;
     drawn_texts = drawn_sprites = 0u;
     draw();
     expect("selected label", texts[0].colour == 0xffffffffu);
@@ -256,8 +296,13 @@ int main(void)
         *recomp_memory_u16(texts[0].text) == 'T' && game_help == 0u);
     *recomp_memory(POSITION, 1u) = 2u;
     drawn_texts = 0u;
-    hook(0x000b7840u, help_args, 2u);
-    expect("game help", drawn_texts == 0u && game_help == 1u);
+    const uint32_t row_two[2] = {2u, PAGE};
+    hook(0x000b7840u, row_two, 2u);
+    expect("game help", drawn_texts == 0u && game_help == 1u && game_help_row == 2u);
+    *recomp_memory(POSITION, 1u) = 5u;
+    const uint32_t row_five[2] = {5u, PAGE};
+    hook(0x000b7840u, row_five, 2u);
+    expect("quit help", game_help == 2u && game_help_row == 3u);
 
     /* The pause menu's own visuals, which QUICK SETTINGS reuses. */
     drawn_sprites = 0u;
@@ -294,7 +339,7 @@ int main(void)
     expect("hud back", hud_draws == hud_before + 1u);
 
     /* A confirm on PHOTO MODE closes the menu and takes photo mode up. */
-    *recomp_memory(POSITION, 1u) = 4u;
+    *recomp_memory(POSITION, 1u) = 3u;
     press(0x110u);
     const unsigned before = updates;
     update();
@@ -308,7 +353,7 @@ int main(void)
 
     /* A confirm on QUICK SETTINGS opens the page and stays paused. */
     wr32(CONTINUE, 0u);
-    *recomp_memory(POSITION, 1u) = 5u;
+    *recomp_memory(POSITION, 1u) = 4u;
     press(0x110u);
     update();
     release();
@@ -325,7 +370,7 @@ int main(void)
 
     /* A QUICK SETTINGS that cannot open stays silent and leaves the menu as it was. */
     release();
-    *recomp_memory(POSITION, 1u) = 5u;
+    *recomp_memory(POSITION, 1u) = 4u;
     quick_can_open = false;
     sound_count = 0u;
     press(0x110u);
@@ -367,20 +412,20 @@ int main(void)
     /* The free camera turns off and on while the menu is up (QUICK SETTINGS):
        PHOTO MODE goes and comes back, and the cursor stays on QUICK SETTINGS. */
     begin();
-    *recomp_memory(POSITION, 1u) = 5u;
+    *recomp_memory(POSITION, 1u) = 4u;
     photo_available = false;
     update();
-    expect("photo dropped", rd8(COUNT) == 5u && rd8(rd32(LIST_POINTER) + 4u) == 0x0eu &&
-        rd8(rd32(LIST_POINTER) + 5u) == 0xffu && rd8(POSITION) == 4u);
+    expect("photo dropped", rd8(COUNT) == 5u && rd8(rd32(LIST_POINTER) + 3u) == 0x0eu &&
+        rd8(rd32(LIST_POINTER) + 4u) == 3u && rd8(rd32(LIST_POINTER) + 5u) == 0xffu && rd8(POSITION) == 3u);
     photo_available = true;
     update();
-    expect("photo back", rd8(COUNT) == 6u && rd8(rd32(LIST_POINTER) + 4u) == 0x0du &&
-        rd8(rd32(LIST_POINTER) + 5u) == 0x0eu && rd8(POSITION) == 5u);
+    expect("photo back", rd8(COUNT) == 6u && rd8(rd32(LIST_POINTER) + 3u) == 0x0du &&
+        rd8(rd32(LIST_POINTER) + 4u) == 0x0eu && rd8(POSITION) == 4u);
     drawn_texts = 0u;
     photo_available = false;
     update();
     draw();
-    expect("one row drawn", drawn_texts == 1u && texts[0].y == 4 * 0x1a0 + 0xae0);
+    expect("one row drawn", drawn_texts == 1u && texts[0].y == 3 * 0x1a0 + 0xae0);
     photo_available = true;
     update();
 
