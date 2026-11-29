@@ -537,6 +537,17 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(len(add(C_AT, B, 0.6)), 2)
         self.assertIn(frozenset((B, C)), self.server.met)
 
+        # A lobby idle past PAIR_SECONDS: the members' heartbeats keep their host
+        # pairs, so a fresh pair between them still finds the membership.
+        del self.server.live_pairs[frozenset((B, C))]
+        later = 0.6
+        while later < mm.PAIR_SECONDS + 20.0:
+            later += 5.0
+            for sender, xuid in ((A_AT, A), (B_AT, B), (C_AT, C)):
+                self.join(sender, xuid, kid, later)
+            self.server.sweep(later)
+        self.assertEqual(len(add(B_AT, C, later)), 2)
+
         # The host ending the session ends the membership: a fresh pair needs it again.
         del self.server.live_pairs[frozenset((B, C))]
         self.done(self.one(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), kid)), A_AT, 1.0,
@@ -582,7 +593,7 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(self.server.live_pairs_at(router), 3)  # the cap: the host pairs fill it
             for first, second in ((B, C), (B, d), (C, d)):
                 self.assertEqual(len(add(members[first][0], second, 0.3)), 2)
-            self.assertEqual(self.server.live_pairs_at(router), 6)
+            self.assertEqual(self.server.live_pairs_at(router), 3)  # member pairs do not count
 
     def test_a_repeated_connect_does_not_extend_a_meeting(self):
         self.online()

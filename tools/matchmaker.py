@@ -713,6 +713,10 @@ class Matchmaker:
         account.endpoint, account.nonce, account.seen = sender, nonce, now
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
+        session = self.sessions.get(kid) if state & PRESENCE_SESSION else None
+        pair = session and self.live_pairs.get(frozenset((account.xuid, session.host.xuid)))
+        if pair is not None:
+            pair.used = now  # a member's heartbeat keeps its pair with the host, which membership needs
         self.by_endpoint[sender] = account
         return logged(HRESULT_OK, account.ina, account.gamertag)
 
@@ -858,7 +862,7 @@ class Matchmaker:
         if key not in self.live_pairs and not sibling and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
             return []
         if fresh:
-            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), sender[0])
+            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
         if hosting:
             pair.used = now  # a CONNECT to a player who still hosts keeps the pair; one-sided repeats do not
         if pair.met is None:

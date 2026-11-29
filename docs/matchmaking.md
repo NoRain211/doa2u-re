@@ -344,8 +344,8 @@ endpoint and the pair's token, whichever side asks first, and then punch or
 relay; a punch carries that token instead of the socket's nonce, which stays
 with the server. The side that receives an LPEER it did not ask for CONNECTs
 back, so both sides have asked. The pairing is by the two XUIDs, lasts 10
-minutes past its last relayed packet or CONNECT to a player who still hosts,
-and an address may open at most 16 (pairs others opened with its players do
+minutes past its last relayed packet, CONNECT to a player who still hosts,
+or heartbeat whose presence names the host's live session, and an address may open at most 16 (pairs others opened with its players do
 not count, nor do pairs between members of one session, so a lobby behind one
 router does not fill it); `--relay-only` zeroes both endpoints and sets the
 relay flag. Two lobby members who answer each other are a full pair, so a
