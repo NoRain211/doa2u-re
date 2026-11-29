@@ -249,6 +249,13 @@ def program_manifest(generated):
     return hashlib.sha256(manifest.encode("utf-8")).hexdigest(), ebp
 
 
+def write_receipt(path, receipt):
+    """Replace the receipt whole, so run_game.py never reads half of one."""
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    os.replace(partial, path)
+
+
 def reusable_program(receipt_path, generated, recipe, validated):
     """The receipt, when its program comes from this exact recipe and is unchanged:
     lifting again would write the same files and takes minutes. Otherwise None."""
@@ -396,7 +403,9 @@ def on_steamos():
         return False
 
 
-def build(build_only=False, lift_only=False, iso=None, disassemble=False, extractor=None):
+def build(build_only=False, lift_only=False, iso=None, disassemble=False, extractor=None, update=False):
+    # An ISO build and run_game.py's rebuild after an update pin Capstone and check the validated program.
+    checked = iso is not None or update
     windows = sys.platform == "win32"
     if windows and (ROOT / "tools/cmake/bin").is_dir():  # the Windows release ZIP carries CMake
         os.environ["PATH"] = os.pathsep.join([str(ROOT / "tools/cmake/bin"), os.environ.get("PATH", "")])
@@ -410,7 +419,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
         raise ValueError("SteamOS cannot build the game itself. Run ./build_steamdeck.sh with the ISO,"
                          " or choose BUILD in ./launcher.sh; see docs/building.md")
     # Check the tools before extracting, so a missing one stops before the long ISO import.
-    if iso is not None:
+    if checked:
         if shutil.which("cmake") is None:
             raise ValueError("Install CMake 3.20 or newer and add it to PATH")
         if not windows and shutil.which("ninja") is None:
@@ -438,6 +447,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                                 f"pillow>={PILLOW}"]):
                 print("Could not install Pillow, so the dedication card will be skipped. Check the pip error above;"
                       " a new Python version may have no prebuilt Pillow yet.")
+    if iso is not None:
         import_disc(iso, extractor)
     # Fetch the compiler before the long lift, so a failed download stops early.
     compiler = llvm_mingw(ROOT) if windows and not lift_only else None
@@ -465,7 +475,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
     if not (build_only or lift_only or disassemble):
         merge_functions(functions)
         recipe = program_recipe()
-        reuse = reusable_program(receipt_path, generated, recipe, iso is not None)
+        reuse = reusable_program(receipt_path, generated, recipe, checked)
         if reuse:
             print("The generated program already matches this executable and lifter; skipping the lift.", flush=True)
     lift = [] if build_only or reuse else ["xbe-parser", "disasm", "lift"] if disassemble else ["lift"]
@@ -499,10 +509,10 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                     "--output-dir", work / "metadata"], logs / "lift.log", LIFTER)
         use_windows_newlines(generated)
         manifest, ebp = program_manifest(generated)
-        if iso is not None and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
+        if checked and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
             raise ValueError(f"Generated program {manifest} differs from the validated {PROGRAM_SHA256}")
         receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
-        receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        write_receipt(receipt_path, receipt)
     if lift_only:
         return
     build_dir = runner_path().parent
@@ -543,7 +553,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
         receipt["vulkan_runner_sha256"] = sha256(runner_path(vulkan=True))
     # run_game.py builds again when an update changes the release ZIP's VERSION.
     receipt["version"] = installed_version()
-    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    write_receipt(receipt_path, receipt)
     precompile_shaders(logs)
     if iso is not None and not build_only:
         drop_owned_extraction()
@@ -580,10 +590,12 @@ def main():
     modes.add_argument("--lift-only", action="store_true", help="Generate without building the runner")
     modes.add_argument("--disassemble", action="store_true",
                        help="Rewrite tools/doa2u/functions from a fresh disassembly, then build")
+    modes.add_argument("--update", action="store_true",
+                       help="Rebuild from private/play-disc after an update, checked like an ISO build")
     parser.add_argument("--extractor", help="extract-xiso to use instead of the one on PATH")
     args = parser.parse_args()
     try:
-        build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor)
+        build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

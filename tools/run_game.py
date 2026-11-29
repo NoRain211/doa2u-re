@@ -136,16 +136,35 @@ def rebuild_after_update(receipt_path):
     release whose VERSION differs from the build's is built again, from the disc in
     private/play-disc, before it plays. A source checkout has no VERSION and rebuilds by hand."""
     version = installed_version(ROOT)
-    if version is None or json.loads(receipt_path.read_text(encoding="utf-8")).get("version") == version:
+
+    def current():
+        return version is None or json.loads(receipt_path.read_text(encoding="utf-8")).get("version") == version
+
+    if current():
         return
-    print(f"Updated to {version}: building the game again before it starts. This takes a few minutes.",
-          flush=True)
-    # SteamOS has no compiler; its script builds in the container that made the first build.
-    command = ([str(ROOT / "build_steamdeck.sh")] if on_steamos()
-               else [sys.executable, str(ROOT / "tools/build_game.py")])
-    if subprocess.call(command, cwd=ROOT):
-        raise ValueError(f"The build after the update to {version} failed. Choose BUILD in the launcher"
-                         " with your Disc 2 ISO; if that fails too, report its last line")
+    # A second start waits for the first one's build instead of building over it; the OS frees the lock on exit.
+    with open(receipt_path.with_name("rebuild.lock"), "w") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # gives up after 10 s
+                    break
+                except OSError:
+                    pass
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if current():
+            return
+        print(f"Updated to {version}: building the game again before it starts. This takes a few minutes.",
+              flush=True)
+        # SteamOS has no compiler; its script builds in the container that made the first build.
+        command = ([str(ROOT / "build_steamdeck.sh")] if on_steamos()
+                   else [sys.executable, str(ROOT / "tools/build_game.py")])
+        if subprocess.call(command + ["--update"], cwd=ROOT):
+            raise ValueError(f"The build after the update to {version} failed. Choose BUILD in the launcher"
+                             " with your Disc 2 ISO; if that fails too, report its last line")
 
 
 def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), analog_polls=(),

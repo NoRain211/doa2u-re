@@ -424,7 +424,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 call.assert_not_called()
                 (root / "VERSION").write_text("0.6.0\n")
                 rebuild_after_update(receipt_path)
-                self.assertEqual(call.call_args.args[0][-1], str(root / "tools/build_game.py"))
+                # --update pins Capstone and checks the validated program, as an ISO build does.
+                self.assertEqual(call.call_args.args[0][-2:], [str(root / "tools/build_game.py"), "--update"])
                 call.return_value = 1
                 with self.assertRaisesRegex(ValueError, "update to 0.6.0 failed"):
                     rebuild_after_update(receipt_path)

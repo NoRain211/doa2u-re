@@ -42,6 +42,16 @@ class BuildTests(unittest.TestCase):
             build(iso=Path("disc.iso"))
         imported.assert_not_called()
 
+    def test_rebuild_after_an_update_pins_capstone_without_importing(self):
+        with patch("build_game.sys.platform", "linux"), patch("build_game.import_disc") as imported, \
+                patch("build_game.ROOT", "Downloads/DOA2U"), patch("build_game.on_steamos", return_value=False), \
+                patch("build_game.shutil.which", return_value="/usr/bin/tool"), \
+                patch.dict("sys.modules", {"capstone": None}), \
+                patch("build_game.importlib.util.find_spec", return_value=None), \
+                self.assertRaisesRegex(ValueError, "has no pip"):
+            build(update=True)
+        imported.assert_not_called()
+
     def test_steamos_build_stops_before_import_and_names_the_container_script(self):
         with patch("build_game.sys.platform", "linux"), patch("build_game.import_disc") as imported, \
                 patch("build_game.ROOT", "Downloads/DOA2U"), patch("build_game.on_steamos", return_value=True), \
