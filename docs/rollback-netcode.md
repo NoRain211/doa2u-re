@@ -315,11 +315,13 @@ round trip, from a pad's first send until the other side says it holds it;
 pads first sent before the other side was heard are not counted, so a slow
 start-up does not inflate it. The delay is half the round trip in frames,
 rounded up, plus one, less the two frames a rerun hides within a 60 Hz frame
-on the development machine, at most 4: 0 up to 33 ms, 1 up to 66 ms, 2 up
-to 100 ms. The pads added at that frame repeat the one just read. Since
-every pad is sent by its frame, the two sides need not agree.
-`RECOMP_ROLLBACK_DELAY` fixes the delay instead, up to 8. The log names the
-delay and the round trip it came from.
+on the development machine, at most 4: 0 up to 33 ms, 1 from 34 to 66 ms, 2
+from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. The pads
+added at that frame repeat the one just read. Since every pad is sent by its
+frame, the two sides need not agree. `RECOMP_ROLLBACK_DELAY` fixes the delay
+instead: a plain decimal number is used up to 8, and a larger one takes 8;
+anything else, including a negative value, keeps the adaptive delay. The log
+names the delay and the round trip it came from.
 
 Two runners on one machine, each in its own hardlinked play folder, started
 at swap 3000 and stopped at frame 900 with every pad confirmed. The lossy

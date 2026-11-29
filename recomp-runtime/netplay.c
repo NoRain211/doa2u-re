@@ -3,6 +3,7 @@
 #endif
 #include "netplay.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -347,6 +348,18 @@ uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage)
     return frames;
 }
 
+uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interval)
+{
+    /* A quarter frame rounded up, so the step never rounds to zero and
+       frames * SLEW steps always clear frames * interval ticks. */
+    const uint64_t chunk =
+        (interval + RECOMP_NETPLAY_SLEW_FRAMES - 1u) / RECOMP_NETPLAY_SLEW_FRAMES;
+    *slew += (uint64_t)wait * interval;
+    const uint64_t step = *slew < chunk ? *slew : chunk;
+    *slew -= step;
+    return step;
+}
+
 uint32_t recomp_netplay_input_delay(uint32_t rtt_ms)
 {
     /* At input delay 2 on a 100 ms round trip both sides kept 60 Hz, and at 0
@@ -360,6 +373,20 @@ uint32_t recomp_netplay_input_delay(uint32_t rtt_ms)
     const uint32_t predicted = (rtt_ms * 60u + 1999u) / 2000u + 1u;
     if (predicted <= HIDDEN) return 0u;
     return predicted - HIDDEN > MOST ? MOST : predicted - HIDDEN;
+}
+
+bool recomp_netplay_parse_delay(const char *text, uint32_t *delay)
+{
+    /* strtoul alone reads "abc" as 0 and "-1" as a wrapped, huge value, so
+       only a plain decimal number counts. The caller keeps the adaptive delay
+       for anything else. */
+    if (text == NULL || text[0] < '0' || text[0] > '9') return false;
+    errno = 0;
+    char *end = NULL;
+    const unsigned long value = strtoul(text, &end, 10);
+    if (errno != 0 || end == NULL || *end != '\0') return false;
+    *delay = value > RECOMP_ROLLBACK_WINDOW ? RECOMP_ROLLBACK_WINDOW : (uint32_t)value;
+    return true;
 }
 
 void recomp_netplay_add_check(RecompNetplay *net, uint32_t frame, uint64_t hash)

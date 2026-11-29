@@ -59,7 +59,7 @@ struct RollbackRun {
     std::uint32_t rollbacks = 0u, replayed = 0u, waited = 0u, saves = 0u;
     std::uint32_t wait = 0u, paced = UINT32_MAX; // frame sync's next wait; last frame paced
     std::chrono::steady_clock::time_point next_frame{};
-    std::chrono::steady_clock::duration slew{}; // frame sync's wait not yet added to the grid
+    std::uint64_t slew = 0u; // frame sync's wait not yet added to the grid, in ns
     // Live: frames this side's pads run after they are read (chooseDelay), once chosen.
     std::uint32_t delay = 0u;
     bool delayChosen = false;
@@ -528,7 +528,7 @@ static void startLiveSession(std::uint32_t swap)
     rollback.checkFrame = 0u;
     rollback.checkHash = 0u;
     rollback.wait = 0u;
-    rollback.slew = {};
+    rollback.slew = 0u;
     rollback.delay = 0u;
     rollback.delayChosen = false;
     // A later match counts its frames from 0 again, so the last session's packets must not
@@ -554,16 +554,16 @@ static void startLiveSession(std::uint32_t swap)
 static void scheduleFrame()
 {
     using namespace std::chrono;
-    constexpr steady_clock::duration interval = nanoseconds(1000000000 / 60);
+    // The grid's interval, and the nanosecond ticks the spread wait counts in.
+    constexpr std::uint64_t interval_ns = 1000000000u / 60u;
+    constexpr steady_clock::duration interval = nanoseconds(interval_ns);
     const steady_clock::time_point now = steady_clock::now();
     // Late frames may catch up by the two the presenter queues.
     rollback.next_frame = std::max(rollback.next_frame + interval, now - 2 * interval);
     // A wait is spread over the next frames, so it never shows as a held frame.
-    rollback.slew += rollback.wait * interval;
+    const std::uint64_t step = recomp_netplay_slew_step(&rollback.slew, rollback.wait, interval_ns);
     rollback.wait = 0u;
-    const steady_clock::duration step = std::min(rollback.slew, interval / RECOMP_NETPLAY_SLEW_FRAMES);
-    if (step != steady_clock::duration::zero()) rollback.next_frame = std::max(rollback.next_frame, now) + step;
-    rollback.slew -= step;
+    if (step != 0u) rollback.next_frame = std::max(rollback.next_frame, now) + nanoseconds(step);
 }
 
 /* Live: this side's pads run delay frames after they are read, so they reach
@@ -574,12 +574,12 @@ static void scheduleFrame()
 static void chooseDelay()
 {
     rollback.delayChosen = true;
-    if (const char *text = std::getenv("RECOMP_ROLLBACK_DELAY"); text != nullptr && *text != '\0') {
-        const unsigned long delay = std::strtoul(text, nullptr, 10);
-        rollback.delay = delay > RECOMP_ROLLBACK_WINDOW ? RECOMP_ROLLBACK_WINDOW : static_cast<std::uint32_t>(delay);
-    } else {
-        rollback.delay = rollback.net.rtt_known ? recomp_netplay_input_delay(rollback.net.rtt_ms) : 0u;
-    }
+    std::uint32_t delay = rollback.net.rtt_known ? recomp_netplay_input_delay(rollback.net.rtt_ms) : 0u;
+    // A malformed or negative value keeps the adaptive delay rather than
+    // becoming zero or the cap.
+    if (const char *text = std::getenv("RECOMP_ROLLBACK_DELAY"); text != nullptr)
+        (void)recomp_netplay_parse_delay(text, &delay);
+    rollback.delay = delay;
     std::fprintf(stderr, "recomp netplay: input delay %u frames from frame %u (round trip %u ms)\n",
         rollback.delay, rollback.session.frame, rollback.net.rtt_ms);
 }
