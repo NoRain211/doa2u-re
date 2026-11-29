@@ -1146,26 +1146,7 @@ void countDrawTexture(const RecompD3dPresenterDrawCommand &draw, bool sampled)
     }
 }
 
-/* Swaps in a texture's xBRZ copy once the upscaler has drawn it. The copy keeps
-   a mip chain, so art drawn smaller than it stays smooth. */
-void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
-{
-    std::vector<uint8_t> larger;
-    if (!presenter->upscaler.take(entry.upscale_job, larger)) return;
-    entry.upscale_job = 0u;
-    const uint32_t width = entry.width * entry.scale, height = entry.height * entry.scale;
-    SDL_GPUTexture *texture = larger.empty() ? nullptr : createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
-        SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
-        width, height, 1u, mipLevels(width, height));
-    if (texture == nullptr) return;
-    if (!uploadTexture(presenter, texture, larger.data(), static_cast<uint32_t>(larger.size()), 0u, width, height)) {
-        SDL_ReleaseGPUTexture(presenter->device, texture);
-        return;
-    }
-    SDL_GenerateMipmapsForGPUTexture(commandBuffer(presenter), texture);
-    retireTexture(presenter, entry.texture);  // queued draws still sample the plain one
-    entry.texture = texture;
-}
+#include "d3d_upscale_sdl.h"
 
 /* 2D draws (pretransformed vertices: menus, fonts, the HUD) may take a copy
    of their texture redrawn larger by texture_upscale.cpp; only 32-bit
