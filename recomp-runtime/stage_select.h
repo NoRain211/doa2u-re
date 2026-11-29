@@ -16,6 +16,9 @@ RecompFunction recomp_stage_select_lookup_manual(uint32_t guest_address);
 /* The row the current list gives a stage id, or 0xff when it is not listed.
    Mirrors stage_select_build_rows before it writes the rows. */
 uint8_t recomp_stage_select_row_for_stage(uint8_t stage);
+/* Before the grid opens on a remembered stage: a Miyama variant is what
+   Miyama's row shows, which stage_select_build_rows keeps. */
+void recomp_stage_select_show_stage(uint8_t stage);
 /* Called with the stage id a confirmed row commits (not for Random's 0xff). */
 typedef void (*RecompStageConfirmHook)(uint8_t stage);
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook);

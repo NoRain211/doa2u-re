@@ -175,6 +175,13 @@ static int test_stage_select(void)
 static int test_miyama_variants(void)
 {
     const char *failed = NULL;
+    /* A remembered variant set before the grid opens is the one its row shows. */
+    recomp_stage_select_show_stage(64u);
+    call_cdecl(0x001354a0u, 2u, 0u);
+    if (kernel_page[1] != 64u || kernel_page[2] != 64u || kernel_page[3] != 64u) failed = "remembered variant";
+    recomp_stage_select_show_stage(3u); /* not Miyama: the row keeps its variant */
+    if (failed == NULL && kernel_page[1] != 64u) failed = "other stage leaves Miyama";
+    kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
     call_cdecl(0x001354a0u, 2u, 0u);
     stage_cursor = 21u; /* the Miyama row */
     pad_slots[3u * 8u] = 1u; /* slot 3 reads pad 1 */

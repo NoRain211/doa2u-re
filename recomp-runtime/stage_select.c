@@ -112,6 +112,13 @@ uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
     return 0xffu;
 }
 
+void recomp_stage_select_show_stage(uint8_t stage)
+{
+    if (!miyama_stage(stage)) return;
+    uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
+    miyama[1] = miyama[2] = miyama[3] = stage;
+}
+
 static RecompStageConfirmHook confirm_hook;
 
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook)

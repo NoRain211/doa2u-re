@@ -120,6 +120,8 @@ void sub_00123760(void)
 /* stage_select.c's row lookup, standing in for the game's list: stage 3 is
    row 5, anything else is not listed. */
 extern "C" uint8_t recomp_stage_select_row_for_stage(uint8_t stage) { return stage == 3u ? 5u : 0xffu; }
+unsigned shownStage = 0xffffu;
+extern "C" void recomp_stage_select_show_stage(uint8_t stage) { shownStage = stage; }
 RecompStageConfirmHook stageConfirmHook;
 extern "C" void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook) { stageConfirmHook = hook; }
 
@@ -319,6 +321,7 @@ bool test_stage()
     writePicks(path, "{\"stage\":3}");
     recomp_select_memory_install(path.string().c_str(), false);
     check(openStageGrid(2u) == 5u, "stage opens on its row");
+    check(shownStage == 3u, "its row shows the remembered variant");
     check(recomp_runtime.registers.esp == STACK + 4u, "open pops only the return address");
     /* A stage outside the list keeps the game's default row. */
     recomp_select_memory_note_stage(40u);

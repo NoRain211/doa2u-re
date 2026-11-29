@@ -302,6 +302,7 @@ void stage_open_grid()
         const uint8_t remembered = recomp_stage_select_row_for_stage(static_cast<uint8_t>(stage));
         if (remembered != 0xffu) {
             row = remembered;
+            recomp_stage_select_show_stage(static_cast<uint8_t>(stage));
             note("stage select starts on row %u for stage %u", row, stage);
         }
     }

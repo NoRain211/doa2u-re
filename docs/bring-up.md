@@ -889,7 +889,8 @@ pad confirms its character and the list opens (`select_state_choose_character`,
 unlocked group count is checked first, so an earned-only profile never
 preselects a locked costume. Every offline mode that opens Character Select
 is covered; the code does not look at the game mode. Stage Select's grid open (`0x1357a0`) takes the remembered
-stage's row instead of the caller's default, and `stage_select_confirm_input`
+stage's row instead of the caller's default (a Miyama variant also becomes the
+variant that row shows), and `stage_select_confirm_input`
 records the confirmed stage. The picks live in `private/last-picks.json`, not
 `launcher.json`, because the launchers rewrite that file with only their own
 keys. Every hook stands down while `frontend_online_select_enabled`
