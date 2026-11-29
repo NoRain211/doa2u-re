@@ -152,10 +152,14 @@ static unsigned game_language(void)
     return kernel_call_lifted(sub_000212E0, NULL, 0u) & 0xffu;
 }
 
+/* game_sfx_play_ex (0xfe450) takes the id and a second value it passes to the
+   voice; the pause menu's own sounds pass 0 (EBX, zeroed at 0xdb416), as
+   game_sfx_play (0xfed70) does. Leaving it out played whatever the stack held,
+   about 13 dB louder than the game's menu sounds. */
 void recomp_fight_menu_sound(unsigned id)
 {
-    const uint32_t argument = id;
-    kernel_call_lifted(sub_000FE450, &argument, 1u);
+    const uint32_t arguments[2] = {id, 0u};
+    kernel_call_lifted(sub_000FE450, arguments, 2u);
 }
 
 /* The buttons pressed this frame on the pad of whoever paused, which is the
