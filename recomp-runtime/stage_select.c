@@ -23,7 +23,9 @@
    it showed a black void in game. The same pair of presses steps The Aerial
    Gardens (15, day, and 1, night) and The Great Opera (10, on fire, and 11,
    calm) through their alternate stage ids, and toggles The White Storm's storm
-   flag (0x6fe9d0, the value its own X confirm sets). The Koku An snowman that
+   flag (0x6fe9d0, the value its own X confirm sets). These steps are offline
+   only: the other grid gets a stage id only when the cursor changes row, and
+   the storm flag cannot travel at all. The Koku An snowman that
    sometimes appears on The White Storm is a random stage object, not a game
    variant, so it stays random. */
 enum {
@@ -113,6 +115,14 @@ static const uint8_t *stage_alt_ids(uint8_t id, unsigned *count)
 
 static uint8_t guest_byte(uint32_t address) { return *recomp_memory(address, 1u); }
 
+/* frontend_online_select_enabled (0xcfa20). Offline modes also set game mode
+   5, so the mode alone does not mark a Live match. */
+static bool frontend_online_select_enabled(void)
+{
+    return *recomp_memory_u32(FRONTEND_SELECTED_MODE) == FRONTEND_ONLINE_MODE &&
+        guest_byte(ONLINE_SELECT_FLAG) != 0u;
+}
+
 /* The storm choice is a flag, not a stage id, so it persists in the kernel page
    like Miyama's entry. */
 static void white_storm_apply(void)
@@ -129,14 +139,6 @@ static void white_storm_step(void)
     white_storm_apply();
 }
 
-static uint32_t stage_entry(uint8_t entry)
-{
-    if (entry == MIYAMA_ENTRY) return MIYAMA_ENTRY_ADDRESS;
-    if (entry == AERIAL_ENTRY) return AERIAL_ENTRY_ADDRESS;
-    if (entry == OPERA_ENTRY) return OPERA_ENTRY_ADDRESS;
-    return STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE;
-}
-
 /* Keep the alt rows' ids in the kernel page, which rollback restores, instead
    of writing the game's stage table. */
 static void stage_alt_entry_init(uint8_t entry, uint32_t address)
@@ -148,6 +150,34 @@ static void stage_alt_entry_init(uint8_t entry, uint32_t address)
     const uint8_t *ids = stage_alt_ids(dst[1], &count);
     for (unsigned i = 0u; ids != NULL && i < count; ++i)
         if (saved == ids[i]) dst[1] = dst[2] = dst[3] = saved;
+}
+
+/* True once the copy holds this row's variant ids; a zeroed copy does not. */
+static bool stage_alt_entry_seeded(uint8_t entry, uint32_t address)
+{
+    const uint8_t *copy = recomp_memory(address, STAGE_ENTRY_SIZE);
+    if (copy[1] != copy[2] || copy[1] != copy[3]) return false;
+    unsigned count = 0u;
+    const uint8_t *ids = stage_alt_ids(guest_byte(STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE + 1u), &count);
+    for (unsigned i = 0u; ids != NULL && i < count; ++i)
+        if (copy[1] == ids[i]) return true;
+    return false;
+}
+
+/* Seed the copy on first use, so a lookup before the grid opens (a remembered
+   stage restored at boot) reads the retail row instead of a zeroed one. */
+static uint32_t stage_alt_entry(uint8_t entry)
+{
+    const uint32_t address = entry == AERIAL_ENTRY ? AERIAL_ENTRY_ADDRESS : OPERA_ENTRY_ADDRESS;
+    if (!stage_alt_entry_seeded(entry, address)) stage_alt_entry_init(entry, address);
+    return address;
+}
+
+static uint32_t stage_entry(uint8_t entry)
+{
+    if (entry == MIYAMA_ENTRY) return MIYAMA_ENTRY_ADDRESS;
+    if (entry == AERIAL_ENTRY || entry == OPERA_ENTRY) return stage_alt_entry(entry);
+    return STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE;
 }
 
 static uint8_t stage_row_entry(uint32_t row)
@@ -167,9 +197,7 @@ static void stage_select_build_rows(void)
     uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
     uint8_t row = 0u;
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
-    /* frontend_online_select_enabled (0xcfa20); offline modes also set game mode 5 */
-    const bool online = *recomp_memory_u32(FRONTEND_SELECTED_MODE) == FRONTEND_ONLINE_MODE &&
-        guest_byte(ONLINE_SELECT_FLAG) != 0u;
+    const bool online = frontend_online_select_enabled();
     if (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && online)) {
         uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
         const uint8_t selected = miyama[1];
@@ -241,24 +269,27 @@ static void stage_select_find_stage(void)
    only way to reach the other three, and X does nothing. The Aerial Gardens and
    Great Opera rows step their stage id the same way, and The White Storm row
    toggles the storm flag its own X confirm uses (the Koku An snowman is a
-   random object, not a game variant, so it is not a step). Every other row,
-   press and frame is the game's own handler, whose hidden Y and Left trigger
-   picks below 64 stay. */
+   random object, not a game variant, so it is not a step). All of these steps
+   are offline only: the pad block at 0x87d268 holds local pads, and a peer's
+   grid takes a stage id only when the cursor changes row, so a stepped variant
+   would never reach it. Every other row, press and frame is the game's own
+   handler, whose hidden Y and Left trigger picks below 64 stay. */
 static void stage_select_confirm_input(void)
 {
     const uint32_t pad_slot = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     const uint32_t entry = stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR)));
     const uint8_t shown = guest_byte(entry + 1u);
     const bool white_storm = shown == STAGE_WHITE_STORM;
+    const bool online = frontend_online_select_enabled();
     const uint8_t pad = guest_byte(STAGE_PAD_SLOTS + pad_slot * 8u);
     const uint32_t pressed = *recomp_memory_u32(STAGE_PAD_PRESSED + pad * STAGE_PAD_STRIDE);
     /* X stays the game's own storm pick; A and Start keep the Up/Down choice. */
-    const bool white_storm_x = white_storm && (pressed & STAGE_PAD_X) != 0u;
+    const bool white_storm_x = !online && white_storm && (pressed & STAGE_PAD_X) != 0u;
     /* A second player's grid still runs after the first confirms; keep the chosen id. */
     const bool confirming = (guest_byte(STAGE_CONFIRMING) | guest_byte(STAGE_CONFIRMING + 1u)) != 0u;
     const bool up = (pressed & (STAGE_PAD_UP | STAGE_PAD_STICK_UP)) != 0u;
     const bool down = (pressed & (STAGE_PAD_DOWN | STAGE_PAD_STICK_DOWN)) != 0u;
-    if (!confirming && (up || down)) {
+    if (!online && !confirming && (up || down)) {
         unsigned count = 0u;
         const uint8_t *ids = stage_alt_ids(shown, &count);
         uint8_t id = shown;
