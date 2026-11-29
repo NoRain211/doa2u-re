@@ -3,6 +3,8 @@
 #include "d3d8_adapter.h"
 #include "fiber_adapter.h"
 #include "free_camera.h"
+#include "free_camera_input.h"
+#include "free_camera_object.h"
 #include "input_host_win32.h"
 #include "input_pulse_source.h"
 #include "overlay_text.h"
@@ -21,21 +23,20 @@
    free_camera.c, shared with the DOA3 and DOAXBV ports; this file is DOA2U's
    side of it, with their controls.
 
-   DOA2U keeps five camera objects of 0xCE0 bytes from 0x00805F70. The game's
-   camera logic sets the eye at +0x00, the target at +0x10, the vertical field
-   of view at +0x30 and the roll at +0x34 (both in radians), and keeps a
-   working copy of them at +0xA8 (eye), +0xB8 (target), +0xD8 (field of view)
-   and +0xDC (roll). Each frame the camera task (0x0003E490) builds one with
-   0x000399D0 from the working copy of the object in ESI: it writes the view
-   and projection matrices at +0x150 and +0x190 that the frame's draws use,
-   rolled by +0xDC. The same layout and build as DOA3's, compiled with SSE.
+   DOA2U keeps five camera objects of 0xCE0 bytes from 0x00805F70; their
+   layout and the free camera's writes to them are free_camera_object.c. The
+   game's camera logic sets the eye, target, vertical field of view and roll,
+   and keeps a working copy that the camera task (0x0003E490) builds with
+   0x000399D0 into the frame's view and projection matrices (+0x150, +0x190),
+   rolled by its +0xDC. The same layout and build as DOA3's, compiled with SSE.
 
    Every direct call in the lifted program asks recomp_lookup_manual first, so
    this file wraps that build without changing the generated program: the
    wrapper puts the free camera's eye, target, field of view and roll in both
-   places for that build and leaves them there, so
-   the game also culls for the free camera. When the camera is put away the
-   game's camera logic takes the object over again.
+   places for that build and leaves them there, so the game also culls for the
+   free camera. An object the camera leaves, by giving it back or by moving to
+   the next one, is given back level, since the game never wrote a roll there;
+   the game's camera logic then takes it over again.
 
    The free camera flies the first object built after it is taken up, again
    whenever the one it flies stops being built, and C or the X button moves
@@ -61,17 +62,9 @@
    are sampled here. */
 enum {
     CAMERA_BUILD = 0x000399D0u,
-    CAMERA_FIRST = 0x00805F70u,
-    CAMERA_STRIDE = 0x0CE0u,
-    CAMERA_COUNT = 5u,
-    CAMERA_EYE = 0x00u,
-    CAMERA_TARGET = 0x10u,
-    CAMERA_FOV = 0x30u,
-    CAMERA_ROLL = 0x34u,
-    BUILD_EYE = 0xA8u,
-    BUILD_TARGET = 0xB8u,
-    BUILD_FOV = 0xD8u,
-    BUILD_ROLL = 0xDCu,
+    CAMERA_FIRST = RECOMP_FREE_CAMERA_OBJECT_FIRST,
+    CAMERA_STRIDE = RECOMP_FREE_CAMERA_OBJECT_STRIDE,
+    CAMERA_COUNT = RECOMP_FREE_CAMERA_OBJECT_COUNT,
     XBOX_DPAD_UP = 0x0001u,
     XBOX_DPAD_DOWN = 0x0002u,
     XBOX_DPAD_LEFT = 0x0004u,
@@ -115,7 +108,8 @@ static struct {
     bool online;              /* this run has Live or a synctest */
     bool active, started;
     bool toggle_held, freeze_held, overlay_held, cycle_held, reset_held, aim_held, step_held, shot_held;
-    bool shoulder_held, shoulder_rolled; /* the left shoulder's hold, and its right stick use */
+    /* The left shoulder's hold, and its right stick use during that hold. */
+    RecompFreeCameraShoulder shoulder;
     bool r3_held;             /* the right stick's click, last sample */
     uint64_t step_since;
     uint32_t object;          /* the camera object flown, 0 for the next built */
@@ -237,8 +231,9 @@ static double seconds_now(void)
 static void set_active(bool active)
 {
     state.active = active;
-    state.started = false;
-    state.object = 0;
+    /* An object the camera leaves is given back level, whatever the reason:
+       giving the camera back or DOA ONLINE taking it away. */
+    recomp_free_camera_flight_leave(&state.object, &state.started, 0u);
     state.aim_fighter = -1;
     /* A frozen scene keeps building the camera while it flies. */
     recomp_scene_freeze_keep(active ? CAMERA_TASK_FUNCTION : 0u);
@@ -340,6 +335,20 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     if ((toggle_keys && !state.toggle_held) || r3_press) set_active(!state.active);
     state.toggle_held = toggle_keys;
 
+    /* The keys and the d-pad the camera reads itself, gathered before the pad
+       goes back to the game below: they do nothing while it is away. */
+    const RecompFreeCameraKeys keys = {
+        .active = state.active,
+        .dpad_up = (g->buttons & XBOX_DPAD_UP) != 0u,
+        .dpad_down = (g->buttons & XBOX_DPAD_DOWN) != 0u,
+        .zoom_in = KEY(Z),
+        .zoom_out = KEY(X),
+        .roll_right = KEY(RIGHT_BRACKET),
+        .roll_left = KEY(LEFT_BRACKET),
+    };
+    float zoom, roll;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+
     /* P pauses anywhere; START only while flying, since the game pauses with it. */
     const bool freeze = KEY(P) || (state.active && (g->buttons & XBOX_START));
     if (freeze && !state.freeze_held) {
@@ -358,14 +367,8 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     state.overlay_held = hide_key;
     const float roll_stick = state.active ? stick(g->thumb_rx) : 0.0f;
     const bool shoulder = state.active && pressed(g, RECOMP_INPUT_ANALOG_WHITE);
-    if (shoulder) {
-        if (roll_stick != 0.0f) state.shoulder_rolled = true;
-    } else {
-        if (state.shoulder_held && !state.shoulder_rolled && state.active)
-            recomp_scene_freeze_set_overlay_hidden(!recomp_scene_freeze_overlay_hidden());
-        state.shoulder_rolled = false;
-    }
-    state.shoulder_held = shoulder;
+    if (recomp_free_camera_shoulder(&state.shoulder, state.active, shoulder, roll_stick))
+        recomp_scene_freeze_set_overlay_hidden(!recomp_scene_freeze_overlay_hidden());
 
     /* A step press moves one frame; held, it steps every frame after a while. */
     const bool step = (state.active || paused) && (KEY(PERIOD) || (state.active && pressed(g, RECOMP_INPUT_ANALOG_BLACK)));
@@ -422,14 +425,8 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     if (KEY(LEFT)) c.look[0] -= 1.0f;
     if (KEY(UP)) c.look[1] += 1.0f;
     if (KEY(DOWN)) c.look[1] -= 1.0f;
-    if (KEY(Z)) c.zoom += 1.0f;
-    if (KEY(X)) c.zoom -= 1.0f;
-    /* The d-pad's up / down too; the arrow keys press it but are left out
-       above, so they only pitch. */
-    if (g->buttons & XBOX_DPAD_UP) c.zoom += 1.0f;
-    if (g->buttons & XBOX_DPAD_DOWN) c.zoom -= 1.0f;
-    if (KEY(RIGHT_BRACKET)) c.roll += 1.0f;
-    if (KEY(LEFT_BRACKET)) c.roll -= 1.0f;
+    c.zoom = zoom;
+    c.roll += roll;
     c.fast |= KEY(SHIFT);
     c.slow |= KEY(CONTROL);
 #undef KEY
@@ -455,24 +452,12 @@ static void frozen_frame(uint32_t frame)
     hint_panel();
 }
 
-static void store(uint32_t object, const float eye[3], const float target[3], float fov)
-{
-    recomp_guest_store(object + CAMERA_EYE, eye, 12);
-    recomp_guest_store(object + CAMERA_TARGET, target, 12);
-    recomp_guest_store(object + CAMERA_FOV, &fov, 4);
-    recomp_guest_store(object + CAMERA_ROLL, &state.camera.roll, 4);
-    recomp_guest_store(object + BUILD_EYE, eye, 12);
-    recomp_guest_store(object + BUILD_TARGET, target, 12);
-    recomp_guest_store(object + BUILD_FOV, &fov, 4);
-    recomp_guest_store(object + BUILD_ROLL, &state.camera.roll, 4);
-}
-
 static bool begin_from(uint32_t object)
 {
     float eye[3], target[3], fov;
-    recomp_guest_load(eye, object + CAMERA_EYE, 12);
-    recomp_guest_load(target, object + CAMERA_TARGET, 12);
-    recomp_guest_load(&fov, object + CAMERA_FOV, 4);
+    recomp_guest_load(eye, object + RECOMP_FREE_CAMERA_OBJECT_EYE, 12);
+    recomp_guest_load(target, object + RECOMP_FREE_CAMERA_OBJECT_TARGET, 12);
+    recomp_guest_load(&fov, object + RECOMP_FREE_CAMERA_OBJECT_FOV, 4);
     if (!recomp_free_camera_begin(&state.camera, eye, target, fov)) return false;
     state.camera.speed *= SPEED_SCALE;
     state.home = state.camera;
@@ -530,8 +515,7 @@ static void camera_build(void)
         if (frame != state.built_frame) {
             /* The one flown was not built in the last frame that built any: take the next one built. */
             if (state.started && !(state.built_now & (1u << ((state.object - CAMERA_FIRST) / CAMERA_STRIDE)))) {
-                state.started = false;
-                state.object = 0;
+                recomp_free_camera_flight_leave(&state.object, &state.started, 0u);
             }
             state.built_last = state.built_now;
             state.built_now = 0;
@@ -542,7 +526,7 @@ static void camera_build(void)
     if (state.active && ours && state.started && state.cycle_pending && object == state.object) {
         state.cycle_pending = false;
         const uint32_t next = next_built(object);
-        if (next != object) { state.started = false; state.object = next; }
+        if (next != object) recomp_free_camera_flight_leave(&state.object, &state.started, next);
     }
     if (state.active && ours && (state.object == 0u || state.object == object)) {
         if (!state.started) begin_from(object);
@@ -563,7 +547,8 @@ static void camera_build(void)
             state.controls.turn[0] = state.controls.turn[1] = 0.0f;
             float target[3];
             recomp_free_camera_target(&state.camera, target);
-            store(object, state.camera.position, target, state.camera.fov);
+            recomp_free_camera_object_store(object, state.camera.position, target,
+                state.camera.fov, state.camera.roll);
             if (!recomp_scene_freeze_active()) hint_panel();
         }
     }

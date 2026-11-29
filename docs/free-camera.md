@@ -77,10 +77,15 @@ generated program or its hash. With the camera allowed, the wrapper puts the
 free camera's eye, target, field of view and roll in both places (the roll
 at +0x34 and +0xDC), then runs the lifted build (`sub_000399D0`). The game
 then builds its matrices, and culls, for the free camera. The direction a
-positive roll tips the picture was not checked in a run. When the camera is
-given back, the game's camera logic takes the object over again. The flying
-itself is `recomp-runtime/free_camera.c`, shared with the DOA3 and DOAXBV
-ports and tested by `free_camera_test.c`.
+positive roll tips the picture was not checked in a run. An object the camera
+leaves, by giving the camera back or by moving to the next one, gets a level
+roll back in both places: the game's camera logic never wrote one, so the free
+camera's would otherwise tilt the picture the game's own build draws. When the
+camera is given back, the game's camera logic takes the object over again. The
+flying itself is `recomp-runtime/free_camera.c`, shared with the DOA3 and
+DOAXBV ports; the game's camera objects are `free_camera_object.c` and what
+the pad and keys ask for is `free_camera_input.c`. `free_camera_test.c` tests
+all three.
 
 The free camera flies the first camera object built after it is taken up; in
 fights that is the main view. It takes the next one built whenever the one it

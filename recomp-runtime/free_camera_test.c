@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "free_camera.h"
+#include "free_camera_input.h"
+#include "free_camera_object.h"
+#include "runtime.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,6 +21,41 @@ static void check(bool condition, const char *what)
 static bool near(float a, float b)
 {
     return fabsf(a - b) < 1e-4f;
+}
+
+/* The game's five camera objects, at their guest addresses: the test's memory
+   where the runtime keeps the guest's. */
+static uint8_t camera_objects[RECOMP_FREE_CAMERA_OBJECT_COUNT * RECOMP_FREE_CAMERA_OBJECT_STRIDE];
+
+static uint8_t *object_bytes(uint32_t address, size_t size)
+{
+    const size_t offset = address >= RECOMP_FREE_CAMERA_OBJECT_FIRST
+        ? address - RECOMP_FREE_CAMERA_OBJECT_FIRST : sizeof camera_objects;
+    if (offset + size > sizeof camera_objects) {
+        fprintf(stderr, "free camera test failed: a guest access outside the camera objects\n");
+        ++failures;
+        return camera_objects;
+    }
+    return camera_objects + offset;
+}
+
+void recomp_guest_store(uint32_t destination, const void *source, size_t size)
+{
+    if (size == 0u) return;
+    memcpy(object_bytes(destination, size), source, size);
+}
+
+void recomp_guest_load(void *destination, uint32_t source, size_t size)
+{
+    if (size == 0u) return;
+    memcpy(destination, object_bytes(source, size), size);
+}
+
+static float object_float(uint32_t address)
+{
+    float value = 0.0f;
+    recomp_guest_load(&value, address, sizeof value);
+    return value;
 }
 
 int main(void)
@@ -118,6 +156,115 @@ int main(void)
     const float above[3] = {1.0f, 12.0f, 3.0f};
     check(recomp_free_camera_begin(&camera, eye, above, 0.8f), "begin looking straight up");
     check(camera.pitch < 1.5708f, "a vertical view is clamped below straight up");
+
+    /* The game's camera objects: the free camera writes its roll into the
+       object and into the copy the build reads, and gives an object it leaves
+       back level, since the game never wrote a roll there. */
+    const uint32_t first_object = RECOMP_FREE_CAMERA_OBJECT_FIRST + 2u * RECOMP_FREE_CAMERA_OBJECT_STRIDE;
+    const uint32_t next_object = RECOMP_FREE_CAMERA_OBJECT_FIRST + RECOMP_FREE_CAMERA_OBJECT_STRIDE;
+    recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 0.7f);
+    check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_EYE), 1.0f) &&
+        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_EYE), 1.0f),
+        "the store writes the eye to both places");
+    check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_FOV), 0.8f) &&
+        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_FOV), 0.8f),
+        "the store writes the field of view to both places");
+    check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.7f) &&
+        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.7f),
+        "the roll goes into both the object and the build copy");
+
+    /* Flies the first object, then moves to the next built. */
+    uint32_t flown = first_object;
+    bool flying = true;
+    recomp_free_camera_flight_leave(&flown, &flying, next_object);
+    check(flown == next_object && !flying, "a switch takes the next object");
+    check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.0f) &&
+        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.0f),
+        "a switch levels the object it leaves behind");
+    check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_EYE), 1.0f),
+        "leaving an object keeps what the game put in it");
+
+    recomp_free_camera_object_store(next_object, eye, ahead, 0.8f, -0.4f);
+    check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), -0.4f) &&
+        near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), -0.4f),
+        "the roll keeps its sign in both places");
+
+    /* Giving the camera back. */
+    flown = next_object;
+    flying = true;
+    recomp_free_camera_flight_leave(&flown, &flying, 0u);
+    check(flown == 0u && !flying, "giving the camera back forgets the object");
+    check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.0f) &&
+        near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.0f),
+        "giving the camera back levels the object it flew");
+
+    recomp_free_camera_object_store(next_object, eye, ahead, 0.8f, 0.5f);
+    recomp_free_camera_flight_leave(&flown, &flying, next_object);
+    check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.5f),
+        "an object the camera did not fly keeps its roll");
+
+    /* The input the camera reads itself. */
+    RecompFreeCameraKeys keys;
+    float zoom = 0.0f, roll = 0.0f;
+    memset(&keys, 0, sizeof keys);
+    keys.active = true;
+    keys.zoom_in = true;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+    check(near(zoom, 1.0f) && near(roll, 0.0f), "Z narrows the field of view");
+    keys.zoom_in = false;
+    keys.zoom_out = true;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+    check(near(zoom, -1.0f), "X widens it");
+    keys.zoom_out = false;
+    keys.dpad_up = true;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+    check(near(zoom, 1.0f), "the d-pad's up zooms in");
+    keys.dpad_up = false;
+    keys.dpad_down = true;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+    check(near(zoom, -1.0f), "the d-pad's down zooms out");
+    keys.dpad_down = false;
+    keys.roll_right = true;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+    check(near(roll, 1.0f) && near(zoom, 0.0f), "] rolls one way");
+    keys.roll_right = false;
+    keys.roll_left = true;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+    check(near(roll, -1.0f), "[ rolls the other way");
+
+    /* Nothing while the camera is away: the pad is the game's then. */
+    memset(&keys, 0, sizeof keys);
+    keys.dpad_up = keys.dpad_down = keys.zoom_in = keys.zoom_out = true;
+    keys.roll_left = keys.roll_right = true;
+    zoom = roll = 9.0f;
+    recomp_free_camera_keys(&keys, &zoom, &roll);
+    check(near(zoom, 0.0f) && near(roll, 0.0f),
+        "the d-pad and the field of view and roll keys do nothing while the camera is away");
+
+    /* The left shoulder: a tap hides, a hold that rolled hides nothing, and a
+       hold cut short by leaving the camera hides nothing either. */
+    RecompFreeCameraShoulder shoulder;
+    memset(&shoulder, 0, sizeof shoulder);
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+        "a shoulder press hides nothing yet");
+    check(recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+        "a shoulder tap hides on release");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+        "the next hold starts level");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.6f),
+        "rolling with the stick hides nothing");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+        "centring the stick after a roll hides nothing");
+    check(!recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+        "a shoulder that rolled hides nothing on release");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+        "a hold after a rolled one starts level");
+    check(recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+        "the tap after a rolled hold hides again");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+        "a hold before leaving the camera");
+    check(!recomp_free_camera_shoulder(&shoulder, false, false, 0.0f),
+        "leaving the camera hides nothing");
 
     if (failures == 0) printf("free camera test passed\n");
     return failures == 0 ? 0 : 1;
