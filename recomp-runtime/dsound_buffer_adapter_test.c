@@ -676,6 +676,10 @@ static void test_mix_categories(void)
     sfx_record(1, 0, 0, 0);
     write32(MUSIC_PLAYERS + MUSIC_STRIDE + 0xc, 0);
     CHECK(output_category() == RECOMP_AUDIO_EFFECTS);
+    /* Stopped players have no ADXT: whatever low guest memory holds does not tag the buffer. */
+    write32(0xc, CHAIN + 0x800u); write32(CHAIN + 0x850u, CHAIN + 0x900u); write32(CHAIN + 0x908u, handle);
+    CHECK(output_category() == RECOMP_AUDIO_EFFECTS);
+    write32(0xc, 0); write32(CHAIN + 0x850u, 0); write32(CHAIN + 0x908u, 0);
     CHECK(CALL(0x363641, handle) == 0);
     clear_owners();
 }

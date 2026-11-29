@@ -229,8 +229,10 @@ static int player_category(uint32_t handle)
     for (unsigned c = 0u; c < 2u; ++c) {
         for (uint32_t i = 0u; i < PLAYER_COUNT; ++i) {
             const uint32_t object = classes[c].base + i * classes[c].stride;
-            const uint32_t stream = guest_pointer(guest_pointer(object + PLAYER_ADXT) + ADXT_STREAM);
-            const uint32_t port = guest_pointer(stream + STREAM_PORT);
+            /* A stopped player has no ADXT; stop there rather than read low guest memory. */
+            const uint32_t adxt = guest_pointer(object + PLAYER_ADXT);
+            const uint32_t stream = adxt ? guest_pointer(adxt + ADXT_STREAM) : 0u;
+            const uint32_t port = stream ? guest_pointer(stream + STREAM_PORT) : 0u;
             if (port && read32(port + PORT_BUFFER) == handle) return (int)classes[c].category;
         }
     }

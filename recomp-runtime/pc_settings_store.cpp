@@ -93,7 +93,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     // A missing or unknown mode is borderless, as the launchers default.
     const std::string display = text(entries, "displayMode", "borderless");
     choices[RECOMP_PC_DISPLAY_MODE] = display == "windowed" ? 0u : display == "fullscreen" ? 2u : 1u;
-    // Ten 10% steps; a missing or out-of-range volume keeps the game's loudness.
+    // Ten 10% steps; a missing volume keeps the game's loudness, and an out-of-range one
+    // clamps to 0-10 as the launcher reads it.
     const auto volume_step = [&entries](const char *key) {
         const int value = integer(entries, key, 10);
         return static_cast<std::uint8_t>(value < 0 ? 0 : value > 10 ? 10 : value);
