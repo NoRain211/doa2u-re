@@ -279,7 +279,7 @@ static void make_layout(void)
 
 /* The pause menu's drawing, as QUICK SETTINGS asks for it. */
 static int chosen_x;
-static unsigned plates, chosen_plates, titles, title_width, descriptions, left_texts, centred_texts;
+static unsigned plates, chosen_plates, titles, title_width, descriptions, left_texts, centred_texts, right_texts;
 static void quick_plate(int x, int y, int width, bool selected)
 {
     (void)y; (void)width;
@@ -288,10 +288,12 @@ static void quick_plate(int x, int y, int width, bool selected)
     if (selected) chosen_x = x;
 }
 static void quick_title(int x, int y, int width, uint32_t text) { (void)x; (void)y; (void)text; ++titles; title_width = (unsigned)width; }
-static void quick_text(uint32_t text, int x, int y, bool bright, bool left)
+static int right_x_max;
+static void quick_text(uint32_t text, int x, int y, bool bright, unsigned align)
 {
-    (void)text; (void)x; (void)y; (void)bright;
-    left ? ++left_texts : ++centred_texts;
+    (void)text; (void)y; (void)bright;
+    if (align == 2u) { ++right_texts; if (x > right_x_max) right_x_max = x; }
+    else align == 0u ? ++left_texts : ++centred_texts;
 }
 static void quick_description(uint32_t text) { (void)text; ++descriptions; }
 static uint32_t quick_buttons_value, last_sound;
@@ -651,11 +653,11 @@ int main(void)
     wr16(0x008783b8u, 640u);
     expect("quick opens", recomp_pc_settings_quick_open() && recomp_pc_settings_quick_active());
     quick_press(0x4u);   /* Left does nothing on the categories */
-    plates = chosen_plates = titles = descriptions = left_texts = centred_texts = 0u;
+    plates = chosen_plates = titles = descriptions = left_texts = centred_texts = right_texts = 0u;
     recomp_pc_settings_quick_draw();
     const int category_x = chosen_x;
     expect("left stays on the categories", chosen_plates == 1u && plates == 5u + 6u && titles == 1u &&
-        title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 5u + 6u &&
+        title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 5u && right_texts == 6u &&
         sounds == 0u);
     quick_press(0x2u);   /* Down: the next category, drawn with its four settings */
     plates = 0u;
@@ -668,9 +670,11 @@ int main(void)
     expect("up wraps", sounds == 3u && plates == 5u + 2u);
     quick_press(0x2u);   /* the first category again */
     plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
+    right_x_max = 0;
     quick_press(0x8u);   /* Right goes in */
     recomp_pc_settings_quick_draw();
     expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 5u + 6u && descriptions == 1u);
+    expect("values end inside the plate", right_x_max == chosen_x + 0x17c0 - 0x100);
     const unsigned mode = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
     changed_setting = 99u;
     quick_press(0x8u);   /* Right again steps the row's value */

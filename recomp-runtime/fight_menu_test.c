@@ -321,10 +321,12 @@ int main(void)
     expect("title text", drawn_texts == 1u && texts[0].x == 100 + 0xb0 && texts[0].y == 0x930 &&
         texts[0].flags == 0x10011100u);
     drawn_texts = 0u;
-    recomp_fight_menu_text(0x1234u, 300, 400, true, false);
-    recomp_fight_menu_text(0x1234u, 300, 400, false, true);
-    expect("centred and left text", drawn_texts == 2u && texts[0].flags == 0x10029101u &&
-        texts[0].colour == 0xffffffffu && texts[1].flags == 0x10029100u && texts[1].colour == 0xff7f7f7fu);
+    recomp_fight_menu_text(0x1234u, 300, 400, true, RECOMP_FIGHT_TEXT_CENTRE);
+    recomp_fight_menu_text(0x1234u, 300, 400, false, RECOMP_FIGHT_TEXT_LEFT);
+    recomp_fight_menu_text(0x1234u, 300, 400, false, RECOMP_FIGHT_TEXT_RIGHT);
+    expect("centred, left and right text", drawn_texts == 3u && texts[0].flags == 0x10029101u &&
+        texts[0].colour == 0xffffffffu && texts[1].flags == 0x10029100u && texts[1].colour == 0xff7f7f7fu &&
+        texts[2].flags == 0x10029102u);
     drawn_texts = 0u;
     recomp_fight_menu_description(0x5678u);
     expect("description", drawn_texts == 1u && texts[0].y == 0x1aa0);

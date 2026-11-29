@@ -69,7 +69,7 @@ typedef struct RecompPcSettingsHost {
        undrawn, as model tests do. */
     void (*draw_plate)(int x, int y, int width, bool selected);
     void (*draw_title)(int x, int y, int width, uint32_t text);
-    void (*draw_text)(uint32_t text, int x, int y, bool bright, bool left);
+    void (*draw_text)(uint32_t text, int x, int y, bool bright, unsigned align); /* 0 left, 1 centre, 2 right */
     void (*draw_description)(uint32_t text);
     /* QUICK SETTINGS' input: the pause menu's buttons pressed this frame on
        the pausing player's pad (hold-repeat included), and a game sound by id.

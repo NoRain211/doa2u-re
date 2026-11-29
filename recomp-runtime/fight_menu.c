@@ -389,9 +389,10 @@ void recomp_fight_menu_plate(int x, int y, int width, bool selected)
     plate(x, y, width, first, second, BAR_FLAGS, BAR_FLAGS);
 }
 
-/* A row of the pause menu's text, centred at x, or starting at x when left
-   (the title's flags without the centring bit). */
-void recomp_fight_menu_text(uint32_t string, int x, int y, bool bright, bool left)
+/* A row of the pause menu's text, centred at x, starting at x, or ending at
+   x: ui_draw_text (0xb20b0) aligns by the flags' bits 0-1, 1 centre and 2
+   right, and squeezes text wider than TEXT_WIDTH to fit. */
+void recomp_fight_menu_text(uint32_t string, int x, int y, bool bright, unsigned align)
 {
     const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
     FightText desc;
@@ -402,7 +403,7 @@ void recomp_fight_menu_text(uint32_t string, int x, int y, bool bright, bool lef
     desc.x = (int16_t)x;
     desc.y = (int16_t)y;
     desc.colour = bright ? 0xffffffffu : 0xff7f7f7fu;
-    desc.flags = left ? TEXT_FLAGS & ~1u : TEXT_FLAGS;
+    desc.flags = (TEXT_FLAGS & ~3u) | (align & 3u);
     desc.width = TEXT_WIDTH;
     desc.indent = 0x40u;
     desc.height = 0x30u;
@@ -466,7 +467,7 @@ static void draw_row(unsigned position, uint32_t string)
     const int y = (int)position * ROW_Y;
     const bool selected = position == *recomp_memory(PAUSE_POSITION, 1u);
     recomp_fight_menu_plate(x - 0x750, y + ROW_BAR_Y, 0xE70, selected);
-    recomp_fight_menu_text(string, x, y + ROW_TEXT_Y, selected, false);
+    recomp_fight_menu_text(string, x, y + ROW_TEXT_Y, selected, RECOMP_FIGHT_TEXT_CENTRE);
 }
 
 /* 0xb7840: the description beside the list. The game has none for the

@@ -514,8 +514,7 @@ void recomp_pc_settings_quick_draw(void)
         TEXT_Y = 0xae0,
         TITLE_Y = 0x8f0,      /* the PAUSED plate */
         LEFT_TEXT = 0x640,    /* the category plate's middle */
-        RIGHT_LABEL = 0x100,   /* a label starts 16 px in */
-        RIGHT_VALUE = 0x1400,
+        RIGHT_LABEL = 0x100,   /* a label starts 16 px in, and a value ends 16 px before the edge */
     };
     if (!quick) return;
     if (host.draw_plate == NULL || host.draw_title == NULL || host.draw_text == NULL ||
@@ -536,7 +535,7 @@ void recomp_pc_settings_quick_draw(void)
         host.draw_plate(left_x, BAR_Y + (int)row * ROW_H, CAT_W, chosen);
         const uint32_t label = text_for(MSG_CATEGORIES + row);
         if (label != 0u)
-            host.draw_text(label, left_x + LEFT_TEXT, TEXT_Y + (int)row * ROW_H, row == category, false);
+            host.draw_text(label, left_x + LEFT_TEXT, TEXT_Y + (int)row * ROW_H, row == category, 1u);
     }
     drawing_categories = false;
     const unsigned rows = page_rows();
@@ -548,12 +547,12 @@ void recomp_pc_settings_quick_draw(void)
         if (setting < 0) continue;
         const uint32_t label = text_for(MSG_ROWS + (unsigned)setting);
         if (label != 0u)
-            host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, true);
+            host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
         const uint16_t choice = u16(values + 2u * (unsigned)setting);
         const uint32_t value = text_for(value_message((unsigned)setting) +
             (choice < CHOICES[setting] ? choice : 0u));
         if (value != 0u)
-            host.draw_text(value, right_x + RIGHT_VALUE, TEXT_Y + (int)row * ROW_H, chosen, false);
+            host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
     }
     drawing_pc = false;
 

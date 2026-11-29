@@ -56,11 +56,12 @@ void recomp_fight_menu_sound(unsigned id);
    Coordinates are its 1/16 pixels (26 px rows). recomp_fight_menu_plate draws
    a row's plate, in the player's colours when selected; title draws the
    PAUSED-style plate and header; text draws a row's label in its font and
-   colour, centred at x or starting there when left; description draws the
-   bottom line. */
+   colour, aligned to x as the game's text flags' bits 0-1 align it
+   (RECOMP_FIGHT_TEXT_*); description draws the bottom line. */
+enum { RECOMP_FIGHT_TEXT_LEFT = 0u, RECOMP_FIGHT_TEXT_CENTRE = 1u, RECOMP_FIGHT_TEXT_RIGHT = 2u };
 void recomp_fight_menu_plate(int x, int y, int width, bool selected);
 void recomp_fight_menu_title(int x, int y, int width, uint32_t text);
-void recomp_fight_menu_text(uint32_t text, int x, int y, bool bright, bool left);
+void recomp_fight_menu_text(uint32_t text, int x, int y, bool bright, unsigned align);
 void recomp_fight_menu_description(uint32_t text);
 RecompFunction recomp_fight_menu_lookup_manual(uint32_t guest_address);
 
