@@ -85,10 +85,19 @@ void sub_0011BCA0(void) { ret(back_pressed); }
 void sub_0011BDA0(void) { ret(confirm_pressed); }
 void sub_0011B9F0(void)
 {
-    const uint32_t value = arg(1u), count = arg(2u);
-    wr16(value, (uint16_t)((rd16(value) + count + (unsigned)step_delta) % count));
+    /* As 0x11b9f0: wrap through count choices, or stop at 0 and count. */
+    const uint32_t value = arg(1u), count = arg(2u), wrap = arg(3u);
+    const int next = (int)rd16(value) + step_delta;
+    wr16(value, (uint16_t)(wrap ? (uint32_t)(next + (int)count) % count
+                                : (uint32_t)(next < 0 ? 0 : next > (int)count ? (int)count : next)));
     ret(0u);
 }
+/* The game's volume setters and its profile's Music, S.E. and Voice bytes. */
+enum { PROFILE_POINTER = 0x0087cfa8u, PROFILE = 0x00340000u };
+static uint32_t volume_set[3] = {999u, 999u, 999u};
+void sub_000FD5D0(void) { volume_set[0] = arg(1u); ret(0u); }
+void sub_000FE8B0(void) { volume_set[1] = arg(1u); ret(0u); }
+void sub_000FE900(void) { volume_set[2] = arg(1u); ret(0u); }
 void sub_0011CF20(void) { ret(7u); }
 static unsigned scene_leaves;
 void sub_00134950(void) { ++scene_leaves; ret(0u); }
@@ -285,6 +294,10 @@ int main(void)
     const RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     const RecompButtonConfigHost rebind = {host_bound, host_listen, host_listening, host_reset, host_rebind_closed};
     recomp_runner_assets_reset();
+    wr32(PROFILE_POINTER, PROFILE);
+    *recomp_memory(PROFILE + 0x1au, 1u) = 80u;
+    *recomp_memory(PROFILE + 0x1bu, 1u) = 70u;
+    *recomp_memory(PROFILE + 0x1cu, 1u) = 100u;
     recomp_pc_settings_install(&host, choices);
     recomp_button_config_install(&rebind);
     /* The layout: Display's 6 row records, 6 value records, then the end word. */
@@ -305,16 +318,14 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_FRAME_RATE) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u && recomp_pc_settings_choices(RECOMP_PC_AO) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
-        recomp_pc_settings_choices(RECOMP_PC_MASTER_VOLUME) == 11u &&
-        recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 11u &&
-        recomp_pc_settings_choices(RECOMP_PC_VOICE_VOLUME) == 11u &&
-        recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 11u &&
+        recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 101u &&
+        recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&
+        recomp_pc_settings_choices(RECOMP_PC_VOICE_VOLUME) == 101u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DEDICATION) && recomp_pc_settings_applies_now(RECOMP_PC_FIGHT_HUD) &&
-        recomp_pc_settings_applies_now(RECOMP_PC_MASTER_VOLUME) && recomp_pc_settings_applies_now(RECOMP_PC_MUSIC_VOLUME) &&
-        recomp_pc_settings_applies_now(RECOMP_PC_VOICE_VOLUME) && recomp_pc_settings_applies_now(RECOMP_PC_EFFECTS_VOLUME) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_MUSIC_VOLUME) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_VOLUME) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -439,6 +450,40 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
 
+    /* Audio: the output, the game's own Music, S.E. and Voice volumes, read
+       from its profile, and hit voices. Right steps Music at once. */
+    nav_delta = -1;
+    hook(0x0011cfc0u, none, 2u); /* up to Audio */
+    nav_delta = 0;
+    confirm_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    confirm_pressed = 0u;
+    hook(draw, &context, 1u);
+    expect("audio values", value_count == 5u && ascii(values[0]) == 'S' &&
+        ascii(values[1]) == '8' && rd16(values[1] + 2u) == '0' && ascii(values[2]) == '7' &&
+        ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q');
+    nav_delta = 1; step_delta = 1; /* down to Music, then right */
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0; step_delta = 0;
+    expect("music volume change", changed_setting == RECOMP_PC_MUSIC_VOLUME && changed_choice == 81u &&
+        *recomp_memory(PROFILE + 0x1au, 1u) == 81u && volume_set[0] == 81u && volume_set[1] == 999u);
+    *recomp_memory(PROFILE + 0x1bu, 1u) = 42u; /* the game's own page moved S.E. */
+    hook(draw, &context, 1u);
+    expect("volumes follow the game", ascii(values[1]) == '8' && rd16(values[1] + 2u) == '1' &&
+        ascii(values[2]) == '4' && rd16(values[2] + 2u) == '2');
+    changed_setting = 99u;
+    nav_delta = 2; step_delta = 1; /* down to Voice, already at 100 */
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0; step_delta = 0;
+    expect("volume stops at 100", changed_setting == 99u && *recomp_memory(PROFILE + 0x1cu, 1u) == 100u &&
+        volume_set[2] == 999u);
+    back_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u); /* back to the categories, on Audio */
+    back_pressed = 0u;
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u); /* and down to Gameplay again */
+    nav_delta = 0;
+
     /* German: categories, settings and the last setting's values. */
     language = 3u;
     nav_delta = -3; /* up to Display */
@@ -457,31 +502,9 @@ int main(void)
     hook(draw, &context, 1u);
     expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 2u && ascii(label_lists[1][0]) == 'L' &&
         ascii(label_lists[1][1]) == 'F' && ascii(values[1]) == 'D' && layout_walked == 4u); /* Life Bar, Fight HUD Damage */
-    /* Audio holds the output, the four volume rows and hit voices; right steps Master at once. */
-    nav_delta = -2;
-    hook(0x0011cfc0u, none, 2u);
-    nav_delta = 0;
-    confirm_pressed = 1u;
-    hook(0x0011cfc0u, none, 2u);
-    confirm_pressed = 0u;
-    label_calls = 0u;
-    hook(draw, &context, 1u);
-    expect("audio rows", label_list_counts[1] == 6u && ascii(label_lists[1][0]) == 'A' &&
-        ascii(label_lists[1][1]) == 'M' && ascii(label_lists[1][4]) == 'E' && ascii(label_lists[1][5]) == 'H');
-    expect("audio values", value_count == 6u && ascii(values[0]) == 'S' && ascii(values[1]) == '0' &&
-        ascii(values[4]) == '0' && ascii(values[5]) == 'Q'); /* Stereo, 0, 0, Quiet */
-    nav_delta = 1; step_delta = 1; /* down from Audio Output to Master, then right */
-    hook(0x0011cfc0u, none, 2u);
-    nav_delta = 0; step_delta = 0;
-    expect("master volume change", changed_setting == RECOMP_PC_MASTER_VOLUME && changed_choice == 1u);
-    hook(draw, &context, 1u);
-    expect("volume stepped", ascii(values[1]) == '1');
-    back_pressed = 1u;
-    hook(0x0011cfc0u, none, 2u);
-    back_pressed = 0u;
     expect("leave draw", rd32(0x0067afa0u + 4u * 19u) != draw);
     hook(rd32(0x0067af50u + 4u * 19u), &context, 1u);
-    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 12u * 28u) == 0u);
+    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 4u * 28u) == 0u);
 
     /* Back on the categories leaves Options for the main menu and saves. */
     const unsigned pc_left_before = left_options;
@@ -636,7 +659,7 @@ int main(void)
     expect("no options list while leaving", left_options == leaving);
     hook(0x0011afd0u, none, 0u);
     expect("options init clears jukebox", options_inits == 2u);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 6u); /* Audio, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 2u); /* HUD, the category it left on */
     return fails == 0 ? 0 : 1;
 }
 

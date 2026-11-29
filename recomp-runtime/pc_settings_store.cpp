@@ -93,16 +93,6 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     // A missing or unknown mode is borderless, as the launchers default.
     const std::string display = text(entries, "displayMode", "borderless");
     choices[RECOMP_PC_DISPLAY_MODE] = display == "windowed" ? 0u : display == "fullscreen" ? 2u : 1u;
-    // Ten 10% steps; a missing volume keeps the game's loudness, and an out-of-range one
-    // clamps to 0-10 as the launcher reads it.
-    const auto volume_step = [&entries](const char *key) {
-        const int value = integer(entries, key, 10);
-        return static_cast<std::uint8_t>(value < 0 ? 0 : value > 10 ? 10 : value);
-    };
-    choices[RECOMP_PC_MASTER_VOLUME] = volume_step("masterVolume");
-    choices[RECOMP_PC_MUSIC_VOLUME] = volume_step("musicVolume");
-    choices[RECOMP_PC_VOICE_VOLUME] = volume_step("voiceVolume");
-    choices[RECOMP_PC_EFFECTS_VOLUME] = volume_step("effectsVolume");
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -190,13 +180,6 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     static const char *const DISPLAY_MODES[3] = {"windowed", "borderless", "fullscreen"};
     put(&entries, "displayMode", std::string("\"") +
         DISPLAY_MODES[choices[RECOMP_PC_DISPLAY_MODE] % 3u] + "\"");
-    const auto put_volume = [&entries](const char *key, std::uint8_t choice) {
-        put(&entries, key, std::to_string(choice > 10u ? 10u : choice));
-    };
-    put_volume("masterVolume", choices[RECOMP_PC_MASTER_VOLUME]);
-    put_volume("musicVolume", choices[RECOMP_PC_MUSIC_VOLUME]);
-    put_volume("voiceVolume", choices[RECOMP_PC_VOICE_VOLUME]);
-    put_volume("effectsVolume", choices[RECOMP_PC_EFFECTS_VOLUME]);
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

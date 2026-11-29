@@ -8,7 +8,6 @@
 #include "guest_snapshot.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
-#include "audio_mix.h"
 #include "combo_hud.h"
 #include "hit_voice.h"
 #include "jukebox.h"
@@ -163,10 +162,6 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
         break;
     case RECOMP_PC_HIT_VOICES: if (!pcHudLocked) recomp_hit_voice_set_choice(choice); break;
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
-    case RECOMP_PC_MASTER_VOLUME: recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_MASTER, choice); break;
-    case RECOMP_PC_MUSIC_VOLUME: recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_MUSIC, choice); break;
-    case RECOMP_PC_VOICE_VOLUME: recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_VOICE, choice); break;
-    case RECOMP_PC_EFFECTS_VOLUME: recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_EFFECTS, choice); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
@@ -273,10 +268,6 @@ static void installPcSettings(bool online)
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;
         choices[RECOMP_PC_FREE_CAMERA] = recomp_free_camera_enabled() ? 1u : 0u;
     }
-    recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_MASTER, choices[RECOMP_PC_MASTER_VOLUME]);
-    recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_MUSIC, choices[RECOMP_PC_MUSIC_VOLUME]);
-    recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_VOICE, choices[RECOMP_PC_VOICE_VOLUME]);
-    recomp_audio_mix_set_row(RECOMP_AUDIO_VOLUME_EFFECTS, choices[RECOMP_PC_EFFECTS_VOLUME]);
     recomp_combo_hud_set_life_bar_colour(choices[RECOMP_PC_LIFE_BAR], recomp_pc_settings_custom_life_bar(launcherSettings));
     recomp_hit_voice_set_choice(choices[RECOMP_PC_HIT_VOICES]);
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);

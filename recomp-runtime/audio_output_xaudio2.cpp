@@ -1,5 +1,4 @@
 #include "audio_output.h"
-#include "audio_mix.h"
 #include "audio_capture_xapo.h"
 #include "audio_xtalk_xapo.h"
 
@@ -529,7 +528,8 @@ extern "C" void recomp_audio_output_submit(
         }
     }
 
-    volume_hundredth_db = recomp_audio_mix_adjust(slot, volume_hundredth_db); /* clamps to [-10000, 0] */
+    if (volume_hundredth_db < -10000) volume_hundredth_db = -10000;
+    if (volume_hundredth_db > 0) volume_hundredth_db = 0;
     const float gain = volume_hundredth_db == -10000 ? 0.0f :
         std::pow(10.0f, volume_hundredth_db / 2000.0f);
     HRESULT error = voice.source->SetVolume(gain);

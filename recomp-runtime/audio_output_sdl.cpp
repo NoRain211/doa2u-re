@@ -11,7 +11,6 @@
    post-mix callback runs the reverb (audio_reverb.h) over the summed wet
    signal, as the submix does. */
 #include "audio_matrix_ramp.h"
-#include "audio_mix.h"
 #include "audio_output.h"
 #include "audio_reverb.h"
 #include "dsound_hrtf.h"
@@ -541,7 +540,8 @@ extern "C" void recomp_audio_output_submit(
         voice.level_ms = kPrerollMs;
     }
 
-    volume_hundredth_db = recomp_audio_mix_adjust(slot, volume_hundredth_db); /* clamps to [-10000, 0] */
+    if (volume_hundredth_db < -10000) volume_hundredth_db = -10000;
+    if (volume_hundredth_db > 0) volume_hundredth_db = 0;
     const float gain = volume_hundredth_db == -10000 ? 0.0f :
         std::pow(10.0f, volume_hundredth_db / 2000.0f);
 

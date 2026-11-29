@@ -52,16 +52,13 @@ int main()
         c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u &&
         c[RECOMP_PC_SCREEN] == 1u && c[RECOMP_PC_RENDERER] == 0u && c[RECOMP_PC_INTRO] == 0u &&
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
-        c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_FRAME_RATE] == 0u && c[RECOMP_PC_DISPLAY_MODE] == 1u &&
-        c[RECOMP_PC_MASTER_VOLUME] == 10u && c[RECOMP_PC_MUSIC_VOLUME] == 10u &&
-        c[RECOMP_PC_VOICE_VOLUME] == 10u && c[RECOMP_PC_EFFECTS_VOLUME] == 10u);
+        c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_FRAME_RATE] == 0u && c[RECOMP_PC_DISPLAY_MODE] == 1u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":8,\"smaa\":false,\"sharpen\":\"medium\",\"widescreen\":true,\"screen\":\"2560:1080\","
         "\"vulkan\":true,\"vrr\":false,\"frameRate\":\"display\",\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
         "\"freeCamera\":true,\"randomCpuCostumes\":true,\"dedicationCard\":false,\"checkUpdates\":true,"
         "\"ambientOcclusion\":true,\"comboHud\":false,"
-        "\"masterVolume\":4,\"musicVolume\":0,\"voiceVolume\":7,\"effectsVolume\":10,"
         "\"game_source\":\"D:\\\\Games\\\\doa2.iso\",\"window\":{\"x\":1,\"y\":[2,3]}}");
     expect("read", recomp_pc_settings_read(path, store, c));
     expect("values", c[RECOMP_PC_RESOLUTION] == 4u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 0u &&
@@ -70,9 +67,7 @@ int main()
         c[RECOMP_PC_FRAME_RATE] == 1u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
-        c[RECOMP_PC_FIGHT_HUD] == 0u && /* an older file's comboHud Off */
-        c[RECOMP_PC_MASTER_VOLUME] == 4u && c[RECOMP_PC_MUSIC_VOLUME] == 0u &&
-        c[RECOMP_PC_VOICE_VOLUME] == 7u && c[RECOMP_PC_EFFECTS_VOLUME] == 10u);
+        c[RECOMP_PC_FIGHT_HUD] == 0u); /* an older file's comboHud Off */
 
     // Saving with 21:9 still chosen keeps that shape and every other key.
     c[RECOMP_PC_MSAA] = 0u;
@@ -127,25 +122,6 @@ int main()
         expect("display mode name", read(path).find(names[i]) != std::string::npos);
         expect("display mode read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == i);
     }
-    // Volume rows save as integer steps and clamp what they read.
-    c[RECOMP_PC_MASTER_VOLUME] = 3u;
-    c[RECOMP_PC_MUSIC_VOLUME] = 10u;
-    c[RECOMP_PC_VOICE_VOLUME] = 0u;
-    c[RECOMP_PC_EFFECTS_VOLUME] = 6u;
-    recomp_pc_settings_write(path, store, c);
-    saved = read(path);
-    expect("volumes saved", saved.find("\"masterVolume\":3") != std::string::npos &&
-        saved.find("\"musicVolume\":10") != std::string::npos &&
-        saved.find("\"voiceVolume\":0") != std::string::npos &&
-        saved.find("\"effectsVolume\":6") != std::string::npos);
-    expect("volumes read", recomp_pc_settings_read(path, store, again) &&
-        again[RECOMP_PC_MASTER_VOLUME] == 3u && again[RECOMP_PC_MUSIC_VOLUME] == 10u &&
-        again[RECOMP_PC_VOICE_VOLUME] == 0u && again[RECOMP_PC_EFFECTS_VOLUME] == 6u);
-    write(path, "{\"masterVolume\":99,\"musicVolume\":-2,\"voiceVolume\":\"loud\"}");
-    expect("volumes clamped", recomp_pc_settings_read(path, store, again) &&
-        again[RECOMP_PC_MASTER_VOLUME] == 10u && again[RECOMP_PC_MUSIC_VOLUME] == 0u &&
-        again[RECOMP_PC_VOICE_VOLUME] == 10u && again[RECOMP_PC_EFFECTS_VOLUME] == 10u);
-
     // Sharpening saves by name; a missing or unknown one is off.
     write(path, "{\"sharpen\":\"bogus\"}");
     expect("unknown sharpen", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SHARPEN] == 0u);

@@ -963,14 +963,19 @@ shows English), in message numbers from `0x7000`.
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in
 `RECOMP_LAUNCHER_SETTINGS`), keeping every key they do not own; Unlocks,
-Dedication, the life bar, the fight HUD, hit voices, the KO replay, the four
-volume rows and the display mode apply at once, as do CPU Costumes and the
-Free Camera offline (both are off while logged on to DOA ONLINE), and the
-others at the next launch. The Audio category's **Master**, **Music**,
-**Voice** and **Effects** volumes are ten 10% steps applied to the host mix
-over the game's own Options, Audio settings (Music Volume, S.E. Volume and
-Voice Volume), which stay in force; full is the game's loudness without the
-rows, and 0 mutes that row's sources.
+Dedication, the life bar, the fight HUD, hit voices, the KO replay, the three
+volume rows and the display mode apply at once, as do CPU Costumes and the Free
+Camera offline (both are off while logged on to DOA ONLINE), and the others at
+the next launch. The Audio category's **Music Volume**, **S.E. Volume** and
+**Voice Volume** are the game's own Options > Sound volumes, not launcher
+settings: 0 to 100 bytes in the profile (`g_profile_data` `+0x1a`, `+0x1b`,
+`+0x1c`) that the page reads as it draws and, as the game's page
+(`frontend_options_sound_update`, `0x11bfc0`) does, steps by 1 without
+wrapping and applies through the game's setters (`0xfd5d0`, `0xfe8b0`,
+`0xfe900`). The profile saves them: the game writes it at every match's start
+and end, and leaving the page writes it too. The game already applies them to
+its sound effects, voices and music, the Jukebox's tracks included, since they
+play through its own music stream.
 
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and
@@ -1027,36 +1032,6 @@ internal hardware voices while preserving visible reference results. The
 shared XAudio2 backend owns copied PCM storage. Explicit mute keeps timing
 available; host/device failures cannot report native readiness. Shutdown
 requires the COM initialization owner thread.
-
-PC SETTINGS' Audio rows meet the host mix in `audio_mix.c`: both backends add
-Master and the output slot's category to each submission's hundredths-of-a-dB
-volume, clamped to the backends' [-10000, 0]. `dsound_buffer_adapter.c` tags a
-5849 buffer's slot with its owner's category before every submission, so a
-table the game fills in after Play or a reused channel record cannot leave a
-stale tag. The owners, in order:
-
-- The game's SFX channel (`game_sfx_start_voice`): the record at `0x00bacd04`,
-  40 records of `0x78` bytes, holds the public buffer handle at `+0`, the
-  `0x00df3350` gain table at `+0x60` and the category `game_sfx_id_category`
-  returned at `+0x59`. `0x15` and `0x24` are Music, `0x16`-`0x19` Voice and the
-  rest S.E., which is Effects.
-- An ADX player's port: CRI's output buffers are all 44.1 kHz 16-bit, so
-  format cannot tell music from voice, and the owner decides. The voice class
-  is two objects at `0x008bb740` (AFS partition 4, `0x76240` bytes each) and
-  the music class two at `0x009a7bc0` (partition 3, `0x76260` each), the
-  element sizes the static constructors `0x341050` and `0x341080` pass. An
-  object's ADXT reaches the buffer through `+0xC`, `+0xC`, `+0x50`, `+8`
-  (`adxt_get_dsound_buffer`).
-- Anything else, such as an ADX port no player points at yet, is Effects.
-  It is not guessed from its format, and the buffer logs `source=unowned`.
-
-The movie slot, the two hit voice slots and the Jukebox slot are tagged
-Voice, Voice and Music, so a movie's music and effects follow Voice too. The
-game's own Options, Audio volumes still scale its sounds; these rows scale on
-top and default to full. The runner logs `recomp audio: gain category=...
-offset_db=...` for each slot's first submission after a row changes, and
-each `buffer slot=` line names the source that tagged it. `dsound_buffer_adapter_test.c`
-drives each path against fake guest memory.
 
 The buffer adapter binds the 5849 descriptor and public handle layout to
 the independent cursor model, PCM/Xbox ADPCM decoding and native output.
