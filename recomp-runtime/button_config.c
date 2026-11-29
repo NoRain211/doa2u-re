@@ -306,10 +306,17 @@ static unsigned item_device(unsigned item)
     return NO_DEVICE;
 }
 
+/* The plates' device; a pad unplugged while its plates show falls back to the shared set. */
+static unsigned live_chosen(void)
+{
+    if (chosen != 0u && chosen != RECOMP_REBIND_ALL && !pad_on(chosen - 1u)) chosen = RECOMP_REBIND_ALL;
+    return chosen;
+}
+
 /* The device the game's screen shows: the plates' own, or the list's cursor's. */
 static unsigned shown_device(void)
 {
-    return u16(PAGE) == PLATE_PAGE ? chosen : item_device(list_top + u16(CURSORS + 2u * DEVICE_DEPTH));
+    return u16(PAGE) == PLATE_PAGE ? live_chosen() : item_device(list_top + u16(CURSORS + 2u * DEVICE_DEPTH));
 }
 
 /* A device's label on a list row, as guest text: the keyboard, All Controllers, a
@@ -403,8 +410,8 @@ static void config_update(void)
             set_u16(PAGE, DEVICE_PAGE);
         } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) {
             const unsigned row = u16(cursor);
-            if (row == DEFAULT_ROW) host.reset(chosen);
-            else host.listen(plate_binding(row), chosen);
+            if (row == DEFAULT_ROW) host.reset(live_chosen());
+            else host.listen(plate_binding(row), live_chosen());
         }
     }
     kernel_return_caller_cleanup(1u);
@@ -467,7 +474,7 @@ static void list_sprite(void)
     }
     if (label) {
         const unsigned row = u16(PAGE) == PLATE_PAGE ? 0u : id - SPRITE_TYPE_A;
-        const unsigned device = u16(PAGE) == PLATE_PAGE ? chosen : item_device(list_top + row);
+        const unsigned device = u16(PAGE) == PLATE_PAGE ? live_chosen() : item_device(list_top + row);
         if (device != NO_DEVICE) /* a row past the last item stays blank */
             draw_text(device_label(device, row), LIST_X, LIST_Y + LIST_STEP * row, kernel_arg(5u), kernel_arg(6u), 1u);
     }

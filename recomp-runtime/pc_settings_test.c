@@ -652,6 +652,12 @@ int main(void)
     nav_delta = 0; confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
     expect("default", reset_device == 1u && rebinds == 2u);
+    /* Its pad unplugged while the plates show: they turn to the shared set, not a dead port. */
+    const char *const unplugged = pad_names[0];
+    pad_names[0] = NULL;
+    hook(0x0011d480u, &config, 1u);
+    expect("unplugged plates use the shared set", reset_device == RECOMP_REBIND_ALL && rebinds == 2u);
+    pad_names[0] = unplugged;
     /* B steps back to the devices, then out of the scene; leaving saves once. */
     confirm_pressed = 0u; back_pressed = 1u;
     const unsigned leaves = scene_leaves;

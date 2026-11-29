@@ -162,7 +162,7 @@ static int pad_sets(void)
           recomp_rebind_name(RECOMP_INPUT_BIND_START, 1u) == NULL); /* no pad on port 0 here */
     /* Default on All Controllers gives the shared set the built-in defaults; a model's own set stays. */
     recomp_rebind_reset(RECOMP_REBIND_ALL);
-    RecompInputGamepad idle;
+    RecompInputGamepad idle = {0};
     recomp_rebind_filter(0u, &idle);
     CHECK(recomp_input_host_bound(RECOMP_INPUT_BIND_START, true) == pad_source("Start") &&
           recomp_input_host_bound(RECOMP_INPUT_BIND_B, true) == pad_source("B") &&
