@@ -141,10 +141,14 @@ void recomp_jukebox_toast_reset(void)
 /* Cuts to the first keep characters and marks the cut. */
 static void cut_to(char *out, size_t size, const char *text, unsigned keep)
 {
+    if (size < 4u) { /* no room for the "..." mark */
+        if (size != 0u) out[0] = '\0';
+        return;
+    }
     const char *end = text;
     for (unsigned i = 0u; i < keep && *end != '\0'; ++i) recomp_utf8_next(&end);
     size_t bytes = (size_t)(end - text);
-    if (bytes + 4u > size) bytes = size > 4u ? size - 4u : 0u;
+    if (bytes + 4u > size) bytes = size - 4u;
     memcpy(out, text, bytes);
     memcpy(out + bytes, "...", 4u);
 }
