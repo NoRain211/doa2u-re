@@ -1192,6 +1192,27 @@ int main(void)
             recomp_live_transport_qos_results(0u, qos, 1u, &qos_done) == 1u &&
             qos[0].state == RECOMP_LIVE_QOS_FALLBACK && qos[0].rtt_med_ms == 50u && qos_done);
     }
+    /* Its LPEER arriving after the start pairs it: losing it then is no reply. */
+    {
+        const uint32_t late_ina = 0x0a000062u;
+        RecompLiveQosEntry qos[1];
+        bool qos_done = false;
+        check("a send claims a slot for a late introduction", recomp_live_transport_guest_send(late_ina, port_1000,
+            (const uint8_t *)"hi", 2u) == 2);
+        check("qos starts before the introduction", recomp_live_transport_qos_start(0u, &late_ina, 1u));
+        memset(&intro, 0, sizeof intro);
+        intro.virtual_ina = late_ina;
+        intro.public_address = htonl(INADDR_LOOPBACK);
+        intro.public_port = htons(9u); /* nobody answers its punches */
+        memcpy(intro.token, PAIR_TOKEN, sizeof intro.token);
+        recomp_live_transport_peer(&intro);
+        recomp_live_transport_pump(netplay_now_ms());
+        recomp_live_transport_forget(late_ina);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a peer introduced after the start, then lost, is a no-reply entry",
+            recomp_live_transport_qos_results(0u, qos, 1u, &qos_done) == 1u &&
+            qos[0].state == RECOMP_LIVE_QOS_NO_REPLY && qos_done);
+    }
 
     /* A datagram that fails the token check is not the peer being alive: the
        stalest peer, not the one an impostor named, is what a full table gives

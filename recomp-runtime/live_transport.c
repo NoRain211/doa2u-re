@@ -816,6 +816,7 @@ static void qos_tick(uint64_t now)
                     qos_finish(entry, entry->paired ? RECOMP_LIVE_QOS_NO_REPLY : RECOMP_LIVE_QOS_FALLBACK);
                     continue;
                 }
+                if (peer->introduced) entry->paired = true; /* its LPEER may arrive after the start */
                 if (entry->path_ms == 0u) entry->path_ms = now + LIVE_QOS_PATH_MS;
                 if (path) {
                     entry->started = true;
