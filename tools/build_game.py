@@ -437,6 +437,10 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                                  " Run ./build_game.sh, which sets up private/venv, or install pip")
             subprocess.check_call([sys.executable, "-m", "pip", "install", *missing])
             if "capstone" in sys.modules:
+                if update:
+                    # run_game.py's rebuild cannot be asked to run again: build in a fresh Python, which
+                    # imports the new Capstone. Not os.execv: on Windows the caller would see this exit at once.
+                    raise SystemExit(subprocess.call([sys.executable, *sys.argv]))
                 raise ValueError(f"Updated Capstone to {CAPSTONE}; run the build again")
         try:
             import PIL  # noqa: F401

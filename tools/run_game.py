@@ -145,13 +145,19 @@ def rebuild_after_update(receipt_path):
     # A second start waits for the first one's build instead of building over it; the OS frees the lock on exit.
     with open(receipt_path.with_name("rebuild.lock"), "w") as lock:
         if sys.platform == "win32":
+            import errno
             import msvcrt
+            waiting = False
             while True:
                 try:
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # gives up after 10 s
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # tries for about 10 s, then raises
                     break
-                except OSError:
-                    pass
+                except OSError as error:
+                    if error.errno not in (errno.EDEADLOCK, errno.EACCES):  # not the other start's lock
+                        raise
+                    if not waiting:
+                        print("Another start is building the game; waiting for it to finish.", flush=True)
+                        waiting = True
         else:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
