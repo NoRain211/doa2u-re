@@ -234,8 +234,7 @@ int main(void)
 
     /* Nothing while the camera is away: the pad is the game's then. */
     memset(&keys, 0, sizeof keys);
-    keys.dpad_up = keys.dpad_down = keys.zoom_in = keys.zoom_out = true;
-    keys.roll_left = keys.roll_right = true;
+    keys.dpad_up = keys.zoom_in = keys.roll_right = true;
     zoom = roll = 9.0f;
     recomp_free_camera_keys(&keys, &zoom, &roll);
     check(near(zoom, 0.0f) && near(roll, 0.0f),
