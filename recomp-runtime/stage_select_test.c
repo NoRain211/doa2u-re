@@ -370,11 +370,15 @@ static int test_stage_alts_offline_only(void)
     *recomp_memory_u32(0x87d298u) = 0x1u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
         kernel_page[0x40] != 0u || white_storm_storm != 0u)) failed = "online storm";
-    kernel_page[0x40] = 1u;
+    kernel_page[0x40] = 1u; /* a storm saved offline does not override the game's online pick */
     white_storm_storm = 1u;
     *recomp_memory_u32(0x87d298u) = 0x2u;
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
-        kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "online storm down";
+        kernel_page[0x40] != 1u || white_storm_storm != 0u)) failed = "online storm down";
+    kernel_page[0x40] = 0u;
+    *recomp_memory_u32(0x87d298u) = 0x400u; /* X stays the game's storm pick online */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 0u || white_storm_storm != 1u)) failed = "online storm X";
     stage_cursor = 21u; /* Miyama's row still steps online, as before */
     kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
     *recomp_memory_u32(0x87d298u) = 0x1u;

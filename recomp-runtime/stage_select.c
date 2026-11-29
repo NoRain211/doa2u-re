@@ -324,7 +324,7 @@ static void stage_select_confirm_input(void)
        row's Up/Down choice for A/Start, and make X's storm pick the choice. */
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
-    if (white_storm) white_storm_apply();
+    if (white_storm && !online) white_storm_apply(); /* online the game's own pick stands */
     kernel_return(0u, confirmed);
 }
 
