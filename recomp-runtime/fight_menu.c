@@ -490,7 +490,7 @@ static void menu_help_line(void)
         }
     }
     /* The game picks its description by row: QUIT's is its own last row. */
-    if (moved() && (int)position == quit_position)
+    if (moved() && *recomp_memory(PAUSE_STATE, 1u) == 0u && (int)position == quit_position)
         *recomp_memory_u32(recomp_runtime.registers.esp + 4u) = base - 1u;
     sub_000B7840();
 }

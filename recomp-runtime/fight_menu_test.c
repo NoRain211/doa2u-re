@@ -303,6 +303,10 @@ int main(void)
     const uint32_t row_five[2] = {5u, PAGE};
     hook(0x000b7840u, row_five, 2u);
     expect("quit help", game_help == 2u && game_help_row == 3u);
+    *recomp_memory(STATE, 1u) = 1u; /* a confirm prompt: the game's row stands */
+    hook(0x000b7840u, row_five, 2u);
+    expect("quit help in the list only", game_help == 3u && game_help_row == 5u);
+    *recomp_memory(STATE, 1u) = 0u;
 
     /* The pause menu's own visuals, which QUICK SETTINGS reuses. */
     drawn_sprites = 0u;

@@ -425,7 +425,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     float dx, dy;
     const bool dragging = recomp_input_host_mouse_drag(&dx, &dy);
     if (!state.active) {
-        if (state.photo_b_held && !pressed(&raw, RECOMP_INPUT_ANALOG_B)) state.photo_b_held = false;
+        if (state.photo_b_held && raw.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u) state.photo_b_held = false; /* fully up */
         if (state.photo_b_held) raw.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
         *g = raw;
         return;

@@ -101,6 +101,8 @@ static void photo_tests(void)
     sample(0xffu, 0u);
     check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u,
         "a Back still held after the leave stays from the pause menu");
+    sample(0x10u, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u, "a Back easing off stays from the pause menu too");
     sample(0u, 0u);
     sample(0xffu, 0u);
     check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu, "a fresh Back reaches the game");
