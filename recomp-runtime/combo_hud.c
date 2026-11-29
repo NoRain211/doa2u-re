@@ -445,7 +445,7 @@ static void sprite_draw(void)
 
 /* Sparring's frame data, read from the game's own state:
    - the move id, 0x87ae62 + 0x94 side (u16), set by fighter_move_start
-     (0x10cce0);
+     (0x10cce0, cdecl (move, side, x): the side is the word at esp+8);
    - the move's own frame record: character data section 0x14, 12 bytes per
      move id, whose first three words are the startup, active and recovery
      frames (FUN_001098c0 loads them into 0x87d490..);
@@ -454,7 +454,7 @@ static void sprite_draw(void)
      here, 8-13 hit reactions and knockdowns, 0x10 a menu motion);
    - the damage counter, 0x87ae56 + 0x94 side, which rises on a contact (a
      hit or a guard) and marks the frame the hitbox met the other fighter.
-   fighter_hit_frame_process (0x107170) runs once per frame: its three call
+   fighter_hit_frame_process (0x107170, cdecl, no arguments read here) runs once per frame: its three call
    sites are three modes of the one battle task loop, which yields once per
    pass, and the stage hazards it also handles are inside that pass. Only a
    synctest or rollback replay runs frames twice, and frame data is off there.
