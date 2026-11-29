@@ -63,13 +63,28 @@ RecompTextureUpscaler::~RecompTextureUpscaler()
     if (thread_.joinable()) thread_.join();
 }
 
+void RecompTextureUpscaler::trimDone()
+{
+    // Oldest first; a dropped copy is kept as an empty result, so take() still
+    // reports it finished and its art stays at its own size.
+    for (auto it = done_.begin(); done_bytes_ > done_cap_ && it != done_.end(); ++it) {
+        done_bytes_ -= it->second.size();
+        std::vector<uint8_t>().swap(it->second);
+    }
+}
+
 void RecompTextureUpscaler::finish(Job &job, unsigned threads)
 {
     std::vector<uint8_t> larger;
     if (!recomp_texture_upscale(job.bgra.data(), job.width, job.height, job.factor, larger, threads) ||
         larger.size() != job.bgra.size() * job.factor * job.factor) larger.clear();
+    if (hook_ != nullptr) hook_(hook_context_);
     std::lock_guard<std::mutex> guard(lock_);
-    if (running_ == job.id) done_[job.id] = std::move(larger);
+    if (running_ == job.id) {
+        done_bytes_ += larger.size();
+        done_[job.id] = std::move(larger);
+        trimDone();
+    }
     running_ = 0u;
 }
 
@@ -102,6 +117,7 @@ bool RecompTextureUpscaler::take(uint64_t job, std::vector<uint8_t> &out)
     std::lock_guard<std::mutex> guard(lock_);
     const auto found = done_.find(job);
     if (found == done_.end()) return false;
+    done_bytes_ -= found->second.size();
     out = std::move(found->second);
     done_.erase(found);
     return true;
@@ -113,7 +129,11 @@ void RecompTextureUpscaler::cancel(uint64_t job)
     {
         std::lock_guard<std::mutex> guard(lock_);
         if (running_ == job) running_ = 0u;
-        done_.erase(job);
+        const auto found = done_.find(job);
+        if (found != done_.end()) {
+            done_bytes_ -= found->second.size();
+            done_.erase(found);
+        }
         for (auto it = queue_.begin(); it != queue_.end(); ++it) {
             if (it->id == job) {
                 queue_.erase(it);
@@ -128,6 +148,12 @@ void RecompTextureUpscaler::wait()
 {
     std::unique_lock<std::mutex> guard(lock_);
     idle_.wait(guard, [this] { return queue_.empty() && running_ == 0u; });
+}
+
+void RecompTextureUpscaler::setTestHook(void (*hook)(void *), void *context)
+{
+    hook_ = hook;
+    hook_context_ = context;
 }
 
 void RecompTextureUpscaler::run()

@@ -2,14 +2,33 @@
 #include "texture_upscale.h"
 #include "xbrz.h"
 
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 static int failures;
 static void expect(const char *what, bool ok)
 {
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); ++failures; }
+}
+
+/* Holds the upscaler's thread after it has scaled a job and before it publishes
+   the pixels, until the test lets it go. */
+struct PublishGate {
+    std::mutex lock;
+    std::condition_variable cv;
+    bool reached = false, go = false;
+};
+
+static void holdPublish(void *context)
+{
+    PublishGate &gate = *static_cast<PublishGate *>(context);
+    std::unique_lock<std::mutex> guard(gate.lock);
+    gate.reached = true;
+    gate.cv.notify_all();
+    gate.cv.wait(guard, [&gate] { return gate.go; });
 }
 
 int main()
@@ -71,6 +90,52 @@ int main()
         upscaler.cancel(first);
         // Jobs still queued when the upscaler goes are dropped.
         for (int i = 0; i < 4; ++i) upscaler.submit(noise, w, h, 3u);
+    }
+
+    /* Finished copies past the cap drop the oldest, which is taken as empty:
+       its art stays at its own size instead of holding memory for the
+       presenter's life. Taking one frees room for the next. */
+    {
+        const size_t copy = single.size() * 4u;
+        RecompTextureUpscaler upscaler(copy * 2u);
+        uint64_t jobs[3];
+        std::vector<uint8_t> larger;
+        for (uint64_t &job : jobs) {
+            job = upscaler.submit(noise, w, h, 3u);
+            upscaler.wait();
+        }
+        expect("done cap drops the oldest", upscaler.take(jobs[0], larger) && larger.empty());
+        expect("done cap keeps the newer", upscaler.take(jobs[1], larger) && larger.size() == copy &&
+            upscaler.take(jobs[2], larger) && larger.size() == copy);
+        const uint64_t after = upscaler.submit(noise, w, h, 3u);
+        upscaler.wait();
+        expect("done cap leaves room after a take", upscaler.take(after, larger) && larger.size() == copy);
+    }
+
+    /* A cancel that lands after the worker has scaled a job but before it
+       publishes the result drops that result: the stale pixels are never
+       taken, and the job queued behind it still runs. */
+    {
+        RecompTextureUpscaler upscaler;
+        PublishGate gate;
+        upscaler.setTestHook(holdPublish, &gate);
+        const uint64_t stale = upscaler.submit(noise, w, h, 3u);
+        {
+            std::unique_lock<std::mutex> guard(gate.lock);
+            gate.cv.wait(guard, [&gate] { return gate.reached; });
+        }
+        upscaler.cancel(stale);
+        const uint64_t next = upscaler.submit(noise, w, h, 3u);
+        {
+            std::lock_guard<std::mutex> guard(gate.lock);
+            gate.go = true;
+        }
+        gate.cv.notify_all();
+        upscaler.wait();
+        std::vector<uint8_t> larger;
+        expect("cancel mid-upscale drops the result", !upscaler.take(stale, larger));
+        expect("cancel mid-upscale runs the next", upscaler.take(next, larger) &&
+            larger.size() == single.size() * 4u);
     }
 
     if (failures == 0) std::printf("texture upscale: all tests passed\n");
