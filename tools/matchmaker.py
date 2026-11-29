@@ -837,7 +837,7 @@ class Matchmaker:
         """True when both accounts are in one live session and each has a live pair with its host.
 
         The game's presence names the session it is in: XOnlineNotificationSetState's
-        in-session bit and XNKID (0x2a1340, from online_update each frame), the key
+        in-session bit and XNKID (0x2a1340, on logon and on each join), the key
         online_session_join sets on every join, which the client's heartbeat carries.
         A lobby's members then send to each other directly: the two fighters exchange
         lockstep and input, and a spectator subscribes to a fighter's state stream,

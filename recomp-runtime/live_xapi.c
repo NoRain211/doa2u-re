@@ -668,9 +668,16 @@ static void live_logon_users_query(void) { kernel_return(0u, live_logon_users); 
 
 static void live_service_info(void) { kernel_return(2u, 0u); }
 
+static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8]);
+
 static void live_task_continue(void)
 {
     live_pump_detached();
+    /* The game sets its presence (0x2a1340) only on logon and its own joins, so a
+       host's table fills after its last call; this per-frame poll reports joiners. */
+    const RecompLiveBackend *backend = live_backend();
+    if (live_notification_valid && backend != NULL && backend->members != NULL)
+        report_members(backend, live_notification_state, live_notification_kid);
     LiveTask *task = live_task_find(kernel_arg(1));
     if (task == NULL) {
         kernel_return(1u, LIVE_E_INVALIDARG);

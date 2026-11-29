@@ -509,10 +509,12 @@ int main(void)
         members_kid[0] == 0x44u && members_kid[7] == 0x55u);
     call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
     check("unchanged session players are not reported", members_calls == 1u);
+    /* A host's game sets no presence when a player joins it: the per-frame
+       XOnlineTaskContinue poll finds the joiner. */
     poke32(0x00f099ecu, 3u);
     set_session_player(2u, 0x0009000000f60718ull);
-    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
-    check("a joiner is reported", members_calls == 2u && members_count == 3u &&
+    call1(thunk_task_continue, 0x12345678u);
+    check("a joiner is reported without a presence call", members_calls == 2u && members_count == 3u &&
         members_seen[2] == 0x0009000000f60718ull);
     poke32(0x00f099ecu, 9u); /* past the 8 slots: only those are read */
     call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
