@@ -272,8 +272,11 @@ static void stage_select_find_stage(void)
    random object, not a game variant, so it is not a step). The three new rows
    step offline only: the pad block at 0x87d268 holds local pads, and a peer's
    grid takes a stage id only when the cursor changes row, so a stepped variant
-   would never reach it. Miyama's row keeps stepping online as before. Every other row, press and frame is the game's own
-   handler, whose hidden Y and Left trigger picks below 64 stay. */
+   would never reach it. Miyama's row still steps online, as it did before
+   these rows, though for the same reason its step does not reach the other
+   player either; the new rows are kept from adding more of that. Every other
+   row, press and frame is the game's own handler, whose hidden Y and Left
+   trigger picks below 64 stay. */
 static void stage_select_confirm_input(void)
 {
     const uint32_t pad_slot = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
