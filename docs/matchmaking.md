@@ -408,7 +408,8 @@ an admin page (`live_ranking_page_update` `0x2b7110`) read every row of 35 to
 and uploaded the totals as its own row. The server builds that row itself on
 every `LEADERS` ask for one of these boards: XUID 0, rank 1, stats 0..29 as
 32-bit sums of every account's row on the matching source board (each row
-adds at most 65,535 per stat, so one account cannot swamp the page; the sums
+adds at most 65,535 per stat, so one account cannot pin a total at its limit,
+though rows are client-written and one can still outweigh honest ones; the sums
 are kept until that board is written), stat 30 the
 packed date and -2 the decimal `YYYYMMDDhhmmss` time, both in UTC, as
 `live_ranking_page_upload_own_row` (`0x2b6140`) wrote them. The game writes

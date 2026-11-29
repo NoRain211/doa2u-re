@@ -134,7 +134,9 @@ RECORD_BOARDS = frozenset({7, 8} | set(range(15, 31)))
 # 0x2b7110), so the server builds that row itself on each read.
 SUMMED_BOARDS = {31: 35, 32: 36, 33: 37, 34: 38, 39: 43, 40: 44, 41: 45, 42: 46}
 SUMMED_STATS = 30  # 0..14 the times each character was picked, 15..29 its wins
-SUMMED_ROW_CAP = 0xFFFF  # one row's count at most, so one account cannot swamp every player's totals
+# One row's count at most, so one account cannot pin a total at 0x7FFFFFFF. Rows are
+# client-written counters, so an account can still outweigh honest rows up to this cap.
+SUMMED_ROW_CAP = 0xFFFF
 STAT_DATE = 30  # the summed row's date, packed as (year<<16 | month<<8 | day)<<32 | hour<<16 | minute
 STAT_RATING = 0xFFFE  # -2, XONLINE_STAT_RATING: the score a board ranks by (ranking_write_stats_board 0x297e60)
 STAT_READ_BODY = struct.Struct(">IIB")  # request, board, count
