@@ -2,8 +2,9 @@
 /* The SDL_GPU presenter's scRGB present, included inside its anonymous
    namespace after the helpers it reuses.
 
-   On a window with Windows HDR on, NVIDIA's Vulkan driver shows an 8-bit SDR
-   swapchain about 1.7x too bright, where Direct3D 11 and 12 show the same
+   On a window with Windows HDR on, NVIDIA's Vulkan driver composites an 8-bit
+   SDR swapchain unreliably (Windows Graphics Capture: 0.41x of Direct3D 11 in
+   one run, brighter in another), where Direct3D 11 and 12 show the same
    picture right. The compositor takes an scRGB swapchain right, so the
    window then gets the finished picture as linear light times the window's
    SDR white level, as SDL's own renderer scales SDR content. The picture and
@@ -99,7 +100,9 @@ bool hdrActive(const RecompD3dPresenter *presenter)
 }
 
 // The 8-bit image the window's picture and overlay are drawn on, at the swapchain's size.
-SDL_GPUTexture *hdrImage(RecompD3dPresenter *presenter, uint32_t width, uint32_t height)
+// Without one, the acquired swapchain image is cleared to black so the frame is defined.
+SDL_GPUTexture *hdrImage(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands,
+    SDL_GPUTexture *swapchain, uint32_t width, uint32_t height)
 {
     if (presenter->hdr.image != nullptr && presenter->hdr.image_width == width && presenter->hdr.image_height == height)
         return presenter->hdr.image;
@@ -108,6 +111,17 @@ SDL_GPUTexture *hdrImage(RecompD3dPresenter *presenter, uint32_t width, uint32_t
         SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height);
     presenter->hdr.image_width = width;
     presenter->hdr.image_height = height;
+    if (presenter->hdr.image == nullptr) {
+        static bool logged = false;
+        if (!logged) std::fprintf(stderr, "recomp d3d presenter: scRGB window image failed: %s\n", SDL_GetError());
+        logged = true;
+        SDL_GPUColorTargetInfo target{};
+        target.texture = swapchain;
+        target.load_op = SDL_GPU_LOADOP_CLEAR;
+        target.store_op = SDL_GPU_STOREOP_STORE;
+        target.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target, 1, nullptr));
+    }
     return presenter->hdr.image;
 }
 

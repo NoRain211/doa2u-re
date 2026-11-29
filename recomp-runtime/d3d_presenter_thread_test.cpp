@@ -4938,6 +4938,29 @@ static bool testDxilShaders()
 }
 #endif
 
+#ifndef RECOMP_TEST_D3D11
+/* Only Vulkan needs the scRGB present, and RECOMP_D3D_HDR=0 keeps every window SDR. */
+static bool testHdrAllowed()
+{
+    bool passed = true;
+    for (const bool off : {false, true}) {
+        _putenv_s("RECOMP_D3D_HDR", off ? "0" : "");
+        RecompD3dPresenter *presenter = nullptr;
+        passed &= expect("create hdr", d3d_backend_create(&config, &presenter));
+        if (presenter == nullptr) continue;
+        const bool expected = !off && !recomp_shader_dxil_requested();
+        if (d3d_backend_hdr_allowed(presenter) != expected) {
+            std::fprintf(stderr, "FAIL scRGB allowed with RECOMP_D3D_HDR=%s\n", off ? "0" : "unset");
+            passed = false;
+        }
+        passed &= expect("destroy hdr", d3d_backend_destroy(&presenter));
+    }
+    _putenv_s("RECOMP_D3D_HDR", "");
+    if (passed) std::puts("PASS scRGB only on Vulkan and off with RECOMP_D3D_HDR=0");
+    return passed;
+}
+#endif
+
 int main()
 {
 #if defined(_WIN32) && !defined(RECOMP_TEST_D3D11)
@@ -4981,7 +5004,7 @@ int main()
         !testCard() ||
         !testScaledMsaaDepthBias() || !testProgramMaxSlt() ||
 #ifndef RECOMP_TEST_D3D11
-        !testBootProgramShaders(false) || !testBootProgramShaders(true) ||
+        !testBootProgramShaders(false) || !testBootProgramShaders(true) || !testHdrAllowed() ||
 #endif
         !testProgramLitSge() ||
         !testStageBump() ||

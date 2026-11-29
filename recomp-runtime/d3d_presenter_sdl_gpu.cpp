@@ -3148,7 +3148,7 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
             y = (static_cast<int>(swap_height) - height) / 2;
         }
         SDL_GPUTexture *window_image = swapchain;
-        if (hdrActive(presenter) && !(window_image = hdrImage(presenter, swap_width, swap_height))) return;
+        if (hdrActive(presenter) && !(window_image = hdrImage(presenter, commands, swapchain, swap_width, swap_height))) return;
         SDL_GPUBlitInfo blit{};
         blit.source = presentSource(presenter, commands, shown,
             static_cast<uint32_t>(width), static_cast<uint32_t>(height));

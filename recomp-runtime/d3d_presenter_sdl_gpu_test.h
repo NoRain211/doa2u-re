@@ -15,3 +15,8 @@ void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
 {
     if (presenter->precompile.joinable()) presenter->precompile.join();
 }
+
+bool d3d_backend_hdr_allowed(const RecompD3dPresenter *presenter)
+{
+    return presenter->hdr.allowed;
+}
