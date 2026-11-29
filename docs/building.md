@@ -182,8 +182,9 @@ git submodule update --init --recursive
 ./build_game.sh
 ```
 
-On Steam Deck, run the last line in the build container instead:
-`distrobox enter doa2u-build -- ./build_game.sh`.
+On Steam Deck, run the last line in the build container instead (the PATH
+finds the distrobox `build_steamdeck.sh` installed in `~/.local`):
+`PATH="$HOME/.local/bin:$PATH" distrobox enter doa2u-build -- ./build_game.sh`.
 
 The build lifts again only when the update changed the lifter or the function
 list. Without the ISO it does not install the pinned Capstone or check that
