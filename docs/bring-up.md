@@ -894,7 +894,7 @@ variant that row shows), and `stage_select_confirm_input`
 records the confirmed stage. The picks live in `private/last-picks.json`, not
 `launcher.json`, because the launchers rewrite that file with only their own
 keys. Every hook stands down while `frontend_online_select_enabled`
-(`0x134550`) is true, and the runner turns the feature off for rollback and
+(`0x134550`, an identical copy of the `0xcfa20` above) is true, and the runner turns the feature off for rollback and
 SyncTest sessions, so Live selection and fight state keep the game's own
 values.
 

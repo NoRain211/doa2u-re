@@ -32,14 +32,16 @@
    stage goes through stage_select_confirm_input (0x1357f0, stage_select.c).
 
    Live selection uses the same records through the online select states, so
-   every hook stands down while frontend_online_select_enabled (0x134550) is
-   true, keeping Live and rollback on the game's own state. A remembered
-   character or costume the profile has not unlocked is not applied. */
+   every hook stands down while frontend_online_select_enabled (0x134550; the
+   game has an identical copy at 0xcfa20) is true, keeping Live and rollback on
+   the game's own state. A remembered character or costume the profile has not
+   unlocked is not applied. */
 enum {
     SELECT_RECORD_BASE = 0x00df56b0u,
     SELECT_RECORD_STRIDE = 0x40u,
     SELECT_RECORD_COUNT = 4u,
     SELECT_RECORD_CHARACTER = 0x12u,
+    SELECT_RECORD_GROUPS = SELECT_RECORD_CHARACTER, /* a costume group per cursor, before the fields */
     SELECT_RECORD_COSTUME = 0x13u,
     SELECT_RECORD_CURSOR = 0x14u,
     SELECT_RECORD_SIDE = 0x18u,
@@ -227,7 +229,7 @@ void player_reset()
     uint32_t character = static_cast<uint32_t>(picks[pad].character);
     uint32_t cursor = call_byte(sub_0011E360, &character, 1u);
     uint32_t onGrid = call_byte(sub_0011E250, &cursor, 1u);
-    if (onGrid != character || cursor >= SELECT_RECORD_STRIDE) {
+    if (onGrid != character || cursor >= SELECT_RECORD_GROUPS) {
         note("pad %d keeps the default: character %u is not on the grid", pad, character);
         kernel_return(1u, 0u);
         return;
@@ -259,7 +261,7 @@ void confirm_character()
         const uint8_t character = guest_byte(record + SELECT_RECORD_CHARACTER);
         const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
         const uint8_t side = guest_byte(record + SELECT_RECORD_SIDE);
-        if (character <= MAX_CHARACTER && cursor <= MAX_CHARACTER && side < SELECT_RECORD_COUNT &&
+        if (character <= MAX_CHARACTER && cursor < SELECT_RECORD_GROUPS && side < SELECT_RECORD_COUNT &&
             guest_byte(SIDE_IN_USE + side) != 0u)
             remember(static_cast<unsigned>(slot), character, guest_byte(record + cursor));
     }
@@ -285,7 +287,7 @@ void state_character()
         restorePending[pad] = false;
         const uint8_t character = guest_byte(record + SELECT_RECORD_CHARACTER);
         const uint8_t cursor = guest_byte(record + SELECT_RECORD_CURSOR);
-        if (picks[pad].character == character && cursor < SELECT_RECORD_STRIDE) {
+        if (picks[pad].character == character && cursor < SELECT_RECORD_GROUPS) {
             apply_costume(record, static_cast<unsigned>(pad), character, cursor);
             note("pad %d costume list starts on group %d", pad, picks[pad].costume);
         }

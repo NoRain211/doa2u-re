@@ -284,6 +284,14 @@ bool test_remembers_confirmation()
     freshRecords();
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 7u, "random slot ignored");
+    /* A cursor past the costume group array (it ends at the character field) is not trusted. */
+    nextCharacter = 6u;
+    nextCursor = 0x12u;
+    confirmPad(1u);
+    recomp_select_memory_install(path.string().c_str(), false);
+    freshRecords();
+    resetPad(1u, 0xffu);
+    check(record(1u)[0x12] == 7u, "cursor past the groups ignored");
     std::filesystem::remove(path);
     return failures == 0;
 }
