@@ -138,6 +138,8 @@ int main(void)
     call(0x000c6690u);
     expect("again", setup_calls == 0u && *b(PLAYERS) == 1u && *b(HUMAN + 0x94u + 1u) == 7u &&
         *b(HUMAN + 0x94u + 2u) == 2u && *b(HUMAN + 1u) == 3u);
+    expect("again returns as the setup would", recomp_runtime.registers.esp == STACK + 4u);
+    recomp_runtime.registers.esp = STACK;
 
     /* CHARACTER: the select runs as Sparring again. */
     call(0x00138e10u);

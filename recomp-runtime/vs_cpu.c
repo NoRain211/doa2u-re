@@ -145,6 +145,8 @@ static void one_human_setup(void)
         *byte_at(PLAYERS) = 1u;
         for (uint32_t side = 0u; side < 2u; ++side)
             for (uint32_t i = 0u; i < 2u; ++i) *pick_at(side, i) = picks[side][i];
+        /* 0xc6690 is cdecl with a plain RET: pop the return address it would have. */
+        kernel_return_caller_cleanup(recomp_runtime.registers.eax);
         return;
     }
     sub_000C6690();
