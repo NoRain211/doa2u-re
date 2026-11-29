@@ -470,6 +470,13 @@ static void test_assignments(const char *base)
         CHECK(toasts == 1u);
         CHECK(entry_byte(overlay, at) == 'Q');
         CHECK(toasts == 2u);
+        /* A track index past the album (a half-written assignment) names nothing. */
+        const int kept = targets[0].track;
+        targets[0].track = (int)albums[doa3].count;
+        (void)entry_byte(overlay, second_at);
+        (void)entry_byte(overlay, at);
+        CHECK(toasts == 2u);
+        targets[0].track = kept;
         toasts = 1u;
         /* Going online mid-run, the open archive plays the entry's own track,
            and going offline again brings the assignment back. */

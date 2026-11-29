@@ -953,13 +953,21 @@ static const RecompModSource *entry_start(const char *key, unsigned index, const
     (void)wanted;
     if (strcmp(key, BGM) != 0) return NULL;
     const Target *named = NULL;
+    int album = -1, track = -1;
     for (unsigned i = 0u; i < target_count && named == NULL; ++i) {
         const Target *target = &targets[i];
-        if (target->entry >= 0 && (unsigned)target->entry == index && target->album >= 0) named = target;
+        /* This runs on the read worker while the guest thread may be storing a
+           new album and track one at a time: read each once and range-check both. */
+        const int a = target->album, t = target->track;
+        if (target->entry >= 0 && (unsigned)target->entry == index && a >= 0 && (unsigned)a < album_count &&
+            t >= 0 && (unsigned)t < albums[a].count) {
+            named = target;
+            album = a;
+            track = t;
+        }
     }
     /* The same music again (a loop or a reopened stream) is no new track:
        no second toast. */
-    const int album = named != NULL ? named->album : -1, track = named != NULL ? named->track : -1;
     const bool again = (int)index == last_start.entry && album == last_start.album && track == last_start.track;
     last_start.entry = (int)index;
     last_start.album = album;
