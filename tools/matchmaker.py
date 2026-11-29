@@ -826,7 +826,9 @@ class Matchmaker:
         lockstep and input, and a spectator subscribes to a fighter's state stream,
         and the host may not be fighting. Pairing with a host is not membership, so
         a stranger who only CONNECTed the host, or a member of the host's other
-        session, does not qualify.
+        session, does not qualify. The presence is the client's word, though: the
+        server never sees a join, so an account that CONNECTs the host and names
+        its XNKID (SEARCH lists it while a slot is open) passes, as it could join.
         """
         if not first.state & second.state & PRESENCE_SESSION or first.kid != second.kid:
             return False
