@@ -467,8 +467,9 @@ static void list_sprite(void)
     }
     if (label) {
         const unsigned row = u16(PAGE) == PLATE_PAGE ? 0u : id - SPRITE_TYPE_A;
-        draw_text(device_label(u16(PAGE) == PLATE_PAGE ? chosen : item_device(list_top + row), row), LIST_X, LIST_Y + LIST_STEP * row,
-            kernel_arg(5u), kernel_arg(6u), 1u);
+        const unsigned device = u16(PAGE) == PLATE_PAGE ? chosen : item_device(list_top + row);
+        if (device != NO_DEVICE) /* a row past the last item stays blank */
+            draw_text(device_label(device, row), LIST_X, LIST_Y + LIST_STEP * row, kernel_arg(5u), kernel_arg(6u), 1u);
     }
     kernel_return_caller_cleanup(0u);
 }

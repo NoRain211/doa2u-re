@@ -620,6 +620,11 @@ int main(void)
     wr16(CURSORS + 6u, 4u);
     hook(0x0011d480u, &config, 1u);
     expect("cursor kept in range", rd16(CURSORS + 6u) == 3u && rd16(DEPTH) == 3u);
+    /* Four items in five rows: the fifth row is blank, not a dash. */
+    text_count = 0u;
+    hook(0x00096720u, &config, 1u);
+    expect("empty row blank", text_count == 6u && strcmp(texts[3].s, "Controller") == 0 &&
+        strcmp(texts[4].s, "-") != 0);
     pad_names[3] = "DualSense Wireless ControllerÃ©";
     /* A pad's own item opens its plates; A on a plate listens on that device. */
     wr16(CURSORS + 6u, 2u);
