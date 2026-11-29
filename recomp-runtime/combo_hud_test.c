@@ -677,7 +677,13 @@ int main(void)
     expect("frame data hook reads the game's record", recomp_combo_hud_frame_data(0u)->valid &&
         recomp_combo_hud_frame_data(0u)->startup == 11u && recomp_combo_hud_frame_data(0u)->active == 3u &&
         recomp_combo_hud_frame_data(0u)->recovery == 17u);
-    put_u16(FRAME_MOVE_ID, 0xffffu);                             /* 0xffff * 12 past the table's 0x400 bytes */
+    /* A Live session in between drops what was tracked: its clock stopped. */
+    recomp_combo_hud_set_frame_data_online(true);
+    recomp_combo_hud_set_frame_data_online(false);
+    expect("going online drops the tracked move", recomp_combo_hud_frame_data(0u)->valid == false);
+    recomp_combo_hud_lookup_manual(MOVE_START)();
+    recomp_combo_hud_lookup_manual(HIT_PASS)();
+    put_u16(FRAME_MOVE_ID, 0xffffu);                            /* 0xffff * 12 past the table's 0x400 bytes */
     put_u32(FRAME_SECTIONS + 0x14u * 4u, 0x03fffff0u);          /* and a table at the end of RAM */
     recomp_combo_hud_lookup_manual(HIT_PASS)();
     expect("frame data record past guest RAM reads as none", recomp_combo_hud_frame_data(0u)->startup == 0u);

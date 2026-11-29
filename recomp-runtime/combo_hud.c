@@ -855,22 +855,27 @@ const RecompFrameDataMove *recomp_combo_hud_frame_data(unsigned side)
     return side < 2u ? &frame_move[side] : NULL;
 }
 
+static void frame_data_reset(void)
+{
+    memset(frame_track, 0, sizeof frame_track);
+    memset(frame_move, 0, sizeof frame_move);
+    frame_watch = (FrameWatch){0};
+    frame_damage_known = false;
+    frame_started = 0u;
+    frame_last_move[0] = frame_last_move[1] = 0u;
+}
+
 void recomp_combo_hud_set_frame_data(bool on)
 {
-    if (!on) {
-        memset(frame_track, 0, sizeof frame_track);
-        memset(frame_move, 0, sizeof frame_move);
-        frame_watch = (FrameWatch){0};
-        frame_damage_known = false;
-        frame_started = 0u;
-        frame_last_move[0] = frame_last_move[1] = 0u;
-    }
+    if (!on) frame_data_reset();
     frame_data_on = on;
     frame_data_sync();
 }
 
 void recomp_combo_hud_set_frame_data_online(bool online)
 {
+    /* The clock stops online, so nothing tracked before the switch is good after it. */
+    if (online != frame_data_online) frame_data_reset();
     frame_data_online = online;
     frame_data_sync();
 }
