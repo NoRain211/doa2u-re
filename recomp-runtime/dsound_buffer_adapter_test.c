@@ -532,12 +532,33 @@ static void test_real_clock_output(void)
     CHECK(CALL(0x3648da, handle, 0, 600, OUTPUT, OUTPUT + 4, OUTPUT + 8, OUTPUT + 12, 1) == 0);
     CHECK(CALL(0x36363c, handle, DATA, 600, 0, 0) == 0);
     /* 300 ms of real time pass while guest time stays put: every 10 ms keeps
-       playing, up to the fill, instead of stopping after the first 50 ms. */
+       playing, up to the 300 ms lead bound, instead of stopping after the
+       first 50 ms. */
     for (uint32_t i = 0; i < 30; ++i) {
         wall += 10; recomp_dsound_buffers_pump();
         CHECK(output_calls == i + 1u && output.bytes == 20);
     }
     /* Past the last Lock there is nothing left to play until the game fills again. */
+    calls = output_calls;
+    wall += 10; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
+    CHECK(CALL(0x363641, handle) == 0);
+
+    /* A fill deeper than the lead bound stops at the bound: output may run at
+       most 300 ms ahead of the guest's play cursor, so a stall that outlasts
+       it waits for the cursor instead of carrying the picture's sound a whole
+       fill ahead. */
+    fixture(1, 1, 0);
+    handle = create();
+    for (uint16_t i = 0; i < 2000; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 4000) == 0 && CALL(0x364802, handle, 0, 0, 1) == 0);
+    recomp_dsound_buffers_pump();
+    /* The game fills 600 ms ahead of the cursor, twice the bound. */
+    CHECK(CALL(0x3648da, handle, 0, 1200, OUTPUT, OUTPUT + 4, OUTPUT + 8, OUTPUT + 12, 1) == 0);
+    CHECK(CALL(0x36363c, handle, DATA, 1200, 0, 0) == 0);
+    for (uint32_t i = 0; i < 30; ++i) {
+        wall += 10; recomp_dsound_buffers_pump();
+        CHECK(output_calls == i + 1u && output.bytes == 20);
+    }
     calls = output_calls;
     wall += 10; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
     CHECK(CALL(0x363641, handle) == 0);
