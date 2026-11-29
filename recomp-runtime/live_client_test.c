@@ -527,11 +527,19 @@ static void feed_body(uint8_t kind, const uint8_t *body, size_t size)
 
 /* The matchmaker's side of a logon: a NONCE for the CHALLENGE the client sent
    last, which makes it send its LOGON, then that LOGON's LOGGED. */
+/* The last CHALLENGE's request id: a heartbeat's MEMBERS goes out after it. */
+static uint32_t challenge_id(void)
+{
+    for (unsigned i = captured_count; i-- > 0u;)
+        if (captured[i][5] == LIVE_CHALLENGE) return read32be(captured[i] + MATCH_ASKED);
+    return 0u;
+}
+
 static void answer_logon(bool registered, uint32_t hresult, uint32_t virtual_ina)
 {
     uint8_t nonce[21], logged[28];
     if (captured_count == 0u) return;
-    const uint32_t id = read32be(captured[captured_count - 1u] + MATCH_ASKED);
+    const uint32_t id = challenge_id();
     memset(nonce, 0x5a, sizeof nonce);
     put32be(nonce, id);
     nonce[4] = registered ? 1u : 0u;
@@ -606,33 +614,37 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     check("the logon answer names the player", done(request) && local_ina == 0x0a010009u);
     backend->release(backend->self, request);
     /* 5 s on, the heartbeat is a logon of its own: its CHALLENGE goes again
-       until the NONCE comes, and its LOGON answers that nonce. */
+       until the NONCE comes, and its LOGON answers that nonce. MEMBERS goes
+       with every heartbeat, empty outside a session, so a lost one is said again. */
     captured_count = 0u;
     recomp_live_client_tick(6000u);
-    check("a heartbeat asks for a challenge", captured_count == 1u && captured[0][5] == LIVE_CHALLENGE);
+    check("a heartbeat asks for a challenge", captured_count == 2u && captured[0][5] == LIVE_CHALLENGE);
+    check("and says its empty MEMBERS", captured[1][5] == LIVE_MEMBERS &&
+        captured_size[1] == MATCH_ASKED + 4u + 9u && captured[1][MATCH_ASKED + 12u] == 0u);
     recomp_live_client_tick(6500u);
-    check("and again while no nonce came", captured_count == 2u && captured[1][5] == LIVE_CHALLENGE &&
-        read32be(captured[1] + MATCH_ASKED) == read32be(captured[0] + MATCH_ASKED));
+    check("and again while no nonce came", captured_count == 3u && captured[2][5] == LIVE_CHALLENGE &&
+        read32be(captured[2] + MATCH_ASKED) == read32be(captured[0] + MATCH_ASKED));
     answer_logon(true, 0u, 0x0a01000au);
     uint8_t message[16u + 1u + 12u + 96u], answer[RECOMP_LIVE_HMAC_BYTES];
     memset(message, 0x5a, 16u); /* answer_logon's nonce */
     message[16] = LIVE_LOGON;
-    memcpy(message + 17u, captured[2] + MATCH_ASKED, 12u);        /* request id, XUID */
-    memcpy(message + 29u, captured[2] + MATCH_ASKED + 44u, 96u); /* everything after the answer */
-    check("a heartbeat answers the nonce with its key", captured_count == 3u && captured[2][5] == LIVE_LOGON &&
-        captured_size[2] == MATCH_ASKED + 140u && recomp_live_hmac(copy.key, message, sizeof message, answer) &&
-        memcmp(captured[2] + MATCH_ASKED + 12u, answer, sizeof answer) == 0);
+    memcpy(message + 17u, captured[3] + MATCH_ASKED, 12u);        /* request id, XUID */
+    memcpy(message + 29u, captured[3] + MATCH_ASKED + 44u, 96u); /* everything after the answer */
+    check("a heartbeat answers the nonce with its key", captured_count == 4u && captured[3][5] == LIVE_LOGON &&
+        captured_size[3] == MATCH_ASKED + 140u && recomp_live_hmac(copy.key, message, sizeof message, answer) &&
+        memcmp(captured[3] + MATCH_ASKED + 12u, answer, sizeof answer) == 0);
     check("a heartbeat answer is adopted", local_ina == 0x0a01000au);
     /* A NONCE said again finds the heartbeat done, and nothing more goes out until the next one. */
     uint8_t nonce[21];
     memset(nonce, 0x5a, sizeof nonce);
-    memcpy(nonce, captured[2] + MATCH_ASKED, 4u);
+    memcpy(nonce, captured[3] + MATCH_ASKED, 4u);
     captured_count = 0u;
     feed_body(LIVE_NONCE, nonce, sizeof nonce);
     recomp_live_client_tick(7000u);
     check("an answered heartbeat is over", captured_count == 0u);
     recomp_live_client_tick(11000u);
-    check("the next heartbeat is 5 s on", captured_count == 1u && captured[0][5] == LIVE_CHALLENGE);
+    check("the next heartbeat is 5 s on", captured_count == 2u && captured[0][5] == LIVE_CHALLENGE &&
+        captured[1][5] == LIVE_MEMBERS);
     const unsigned before = forget_calls;
     backend->logoff(backend->self);
     check("a logoff forgets every peer", forget_calls == before + 1u && forget_ina == 0u);
@@ -975,7 +987,7 @@ static void answer_challenge(bool registered)
 {
     uint8_t nonce[21];
     memset(nonce, 0x5a, sizeof nonce);
-    memcpy(nonce, captured[captured_count - 1u] + MATCH_ASKED, 4u);
+    put32be(nonce, challenge_id());
     nonce[4] = registered ? 1u : 0u;
     feed_body(LIVE_NONCE, nonce, sizeof nonce);
 }
@@ -1030,7 +1042,7 @@ static void checkDowngradeGuard(const RecompLiveIdentity *identity)
     const unsigned before = forget_calls;
     captured_count = 0u;
     recomp_live_client_tick(6000u);
-    check("the guarded heartbeat asks for a challenge", captured_count == 1u && captured[0][5] == LIVE_CHALLENGE);
+    check("the guarded heartbeat asks for a challenge", captured_count == 2u && captured[0][5] == LIVE_CHALLENGE);
     answer_challenge(false);
     recomp_live_client_tick(6500u);
     check("a heartbeat withholds the proof", captured_kind(LIVE_LOGON) == 0u);

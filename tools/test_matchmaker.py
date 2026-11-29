@@ -1523,18 +1523,24 @@ class VectorClient:
         packet = packet[:mm.ASKED - mm.TOKEN] + self.cookie + packet[mm.ASKED:]
         return packet, self.hear(packet, now)
 
-    def logon(self, xuid, proof, now, state=0, kid=NO_KID):
+    def logon(self, xuid, proof, now, state=0, kid=NO_KID, heartbeat=False):
         """A whole logon, as live_client.c does it: CHALLENGE, again with the cookie when the
-        server asks, then LOGON under the same request id. Returns the packets and the answers."""
+        server asks, then LOGON under the same request id. Returns the packets and the answers.
+        A heartbeat's CHALLENGE is followed at once by MEMBERS, empty for a player in no session."""
         packet, answers = self.send(mm.CHALLENGE, mm.CHALLENGE_BODY.pack(0, xuid)[4:], now)
         requests = [packet]
+        challenge = self.request
+        if heartbeat:
+            members, heard = self.send(mm.MEMBERS, mm.MEMBERS_BODY.pack(0, NO_KID, 0)[4:], now)
+            assert heard == []
+            requests.append(members)
         if [answer[5] for answer in answers] == [mm.COOKIE]:  # the first ask, with no cookie
             packet, again = self.retry(packet, now)
             requests.append(packet)
             answers = answers + again
         assert answers[-1][5] == mm.NONCE
         _, known, nonce = mm.NONCE_BODY.unpack(answers[-1][mm.ASKED - mm.TOKEN:])
-        body = logon_body(self.request, xuid, proof, self.digest, TITLE, state, kid, self.tag,
+        body = logon_body(challenge, xuid, proof, self.digest, TITLE, state, kid, self.tag,
                           nonce if known else None)
         packet = mm.header(mm.LOGON) + self.nonce + self.cookie + body
         requests.append(packet)
@@ -1613,8 +1619,8 @@ def live_vectors():
         steps.append(entry)
         return answers
 
-    def step_logon(call, now, **presence):
-        requests, answers = a.logon(me, bytes.fromhex(identity["proof"]), now, **presence)
+    def step_logon(call, now, heartbeat=False, **presence):
+        requests, answers = a.logon(me, bytes.fromhex(identity["proof"]), now, heartbeat=heartbeat, **presence)
         entry = {"call": call, "kind": mm.LOGON, "requests": [packet.hex() for packet in requests],
                  "answers": [answer.hex() for answer in answers]}
         if presence:
@@ -1638,7 +1644,7 @@ def live_vectors():
          kid=kid_a.hex(), slots=[2, 6, 0, 0], attrs="33")
     now += 0.25
     # The heartbeat: the account is there now, so the LOGON answers the nonce with its key.
-    answers = step_logon("presence", now, state=0x13, kid=kid_a)
+    answers = step_logon("presence", now, heartbeat=True, state=0x13, kid=kid_a)
     assert [answer[5] for answer in answers] == [mm.NONCE, mm.LOGGED]
     assert answers[0][mm.ASKED - mm.TOKEN + 4] == 1
     now += 0.25

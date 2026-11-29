@@ -1418,7 +1418,7 @@ void recomp_live_client_tick(uint64_t now_ms)
     live.now_ms = now_ms;
     const bool beat = live.logged_on && (live.heartbeat_due || now_ms - live.heartbeat_ms >= LIVE_HEARTBEAT_MS);
     if (beat) send_heartbeat();
-    if (live.logged_on && (live.members_due || (beat && live.member_count != 0u))) send_members();
+    if (live.logged_on && (live.members_due || beat)) send_members(); /* an empty list too, so leaving survives a loss */
     for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
         LiveRequestState *slot = &live.requests[i];
         if (slot->id == 0u || slot->status != RECOMP_LIVE_PENDING) continue;
