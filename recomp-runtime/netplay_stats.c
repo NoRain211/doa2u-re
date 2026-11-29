@@ -35,6 +35,11 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
         meter->session = sample->session;
     }
     if (meter->window_ms == 0.0) meter->window_ms = now_ms;
+    /* Roll the second over first, so a rewind on its first frame counts in the new one. */
+    if (now_ms - meter->window_ms >= 1000.0) {
+        meter->most = 0u;
+        meter->window_ms = now_ms;
+    }
     if (sample->rewinds != meter->seen) {
         meter->seen = sample->rewinds;
         meter->last = sample->rewound;
@@ -43,11 +48,6 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
     if (sample->window != 0u && sample->blocked_ms >= RECOMP_NETPLAY_STATS_STALL_MS) {
         meter->stall_ms = now_ms;
         meter->stall_seen = true;
-    }
-    if (now_ms - meter->window_ms >= 1000.0) {
-        /* A new second: the deepest rollback of the last one is no longer counted. */
-        meter->most = 0u;
-        meter->window_ms = now_ms;
     }
     if (sample->ping_known && !sample->loopback)
         snprintf(meter->line[0], sizeof meter->line[0], "PING %3u MS", sample->ping_ms);

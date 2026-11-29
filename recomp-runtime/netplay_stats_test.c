@@ -108,6 +108,15 @@ int main(void)
     recomp_netplay_stats_frame(&meter, &s, 1400.0);
     const char *const quiet[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 2/0", "NET TEST"};
     lines_are(&meter, quiet);
+    {
+        /* A rewind on the frame that starts the next second counts in that second. */
+        RecompNetplayStatsMeter edge = meter;
+        RecompNetplayStatsSample at_edge = s;
+        at_edge.rewinds = 5u;
+        at_edge.rewound = 3u;
+        recomp_netplay_stats_frame(&edge, &at_edge, 2400.0);
+        expect("a rewind on the second's first frame stays in its most", edge.most == 3u);
+    }
 
     /* A live session: the measured pad round trip and the window in use. */
     s.loopback = false;
