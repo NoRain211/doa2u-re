@@ -880,7 +880,9 @@ bool recomp_live_transport_qos_start(unsigned slot, const uint32_t *virtual_inas
     for (unsigned i = 0u; i < count; ++i) {
         request->peers[i].virtual_ina = virtual_inas[i];
         request->peers[i].state = RECOMP_LIVE_QOS_PENDING;
-        request->peers[i].paired = virtual_inas[i] != 0u && peer_find(virtual_inas[i]) != NULL;
+        /* A slot claimed only because the game sent to it has not paired yet. */
+        const LivePeer *known = virtual_inas[i] != 0u ? peer_find(virtual_inas[i]) : NULL;
+        request->peers[i].paired = known != NULL && known->introduced;
     }
     return true;
 }

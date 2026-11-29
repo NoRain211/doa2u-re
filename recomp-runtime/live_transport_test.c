@@ -1177,6 +1177,21 @@ int main(void)
             recomp_live_transport_qos_results(0u, qos, 1u, &qos_done) == 1u &&
             qos[0].state == RECOMP_LIVE_QOS_NO_REPLY && qos[0].rtt_med_ms == 0xffffu && qos_done);
     }
+    /* A slot the game only sent to, still waiting for its LPEER, never paired:
+       losing it keeps the shipped 50 ms. */
+    {
+        const uint32_t asked_ina = 0x0a000061u;
+        RecompLiveQosEntry qos[1];
+        bool qos_done = false;
+        check("a send claims a slot", recomp_live_transport_guest_send(asked_ina, port_1000,
+            (const uint8_t *)"hi", 2u) == 2);
+        check("qos starts on a send-only slot", recomp_live_transport_qos_start(0u, &asked_ina, 1u));
+        recomp_live_transport_forget(asked_ina);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a send-only slot that goes keeps the shipped 50 ms",
+            recomp_live_transport_qos_results(0u, qos, 1u, &qos_done) == 1u &&
+            qos[0].state == RECOMP_LIVE_QOS_FALLBACK && qos[0].rtt_med_ms == 50u && qos_done);
+    }
 
     /* A datagram that fails the token check is not the peer being alive: the
        stalest peer, not the one an impostor named, is what a full table gives
