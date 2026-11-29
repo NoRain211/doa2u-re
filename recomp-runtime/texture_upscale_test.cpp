@@ -92,26 +92,6 @@ int main()
         for (int i = 0; i < 4; ++i) upscaler.submit(noise, w, h, 3u);
     }
 
-    /* Finished copies past the cap drop the oldest, which is taken as empty:
-       its art stays at its own size instead of holding memory for the
-       presenter's life. Taking one frees room for the next. */
-    {
-        const size_t copy = single.size() * 4u;
-        RecompTextureUpscaler upscaler(copy * 2u);
-        uint64_t jobs[3];
-        std::vector<uint8_t> larger;
-        for (uint64_t &job : jobs) {
-            job = upscaler.submit(noise, w, h, 3u);
-            upscaler.wait();
-        }
-        expect("done cap drops the oldest", upscaler.take(jobs[0], larger) && larger.empty());
-        expect("done cap keeps the newer", upscaler.take(jobs[1], larger) && larger.size() == copy &&
-            upscaler.take(jobs[2], larger) && larger.size() == copy);
-        const uint64_t after = upscaler.submit(noise, w, h, 3u);
-        upscaler.wait();
-        expect("done cap leaves room after a take", upscaler.take(after, larger) && larger.size() == copy);
-    }
-
     /* A cancel that lands after the worker has scaled a job but before it
        publishes the result drops that result: the stale pixels are never
        taken, and the job queued behind it still runs. */

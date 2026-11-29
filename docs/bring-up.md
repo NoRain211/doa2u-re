@@ -350,8 +350,6 @@ disagrees with that storage keeps level 0 alone. Mipped 2D art keeps the
 guest's levels and is not upscaled: only single-level art gets the larger copy.
 That copy is drawn on the presenter's upscaler thread (`texture_upscale.h`);
 the plain texture is sampled until a later draw of the same art swaps it in.
-Copies nobody has taken keep at most 64 MiB, dropping the oldest, so a piece
-drawn once does not hold its copy for the session.
 Pixel-shader creation, deletion, binding and
 constants retain the 5849 layout; native custom shading supports the sister
 presenter's four-tap filter in its doubled and identity-scale variants, with
