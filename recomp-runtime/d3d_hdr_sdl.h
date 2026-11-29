@@ -120,7 +120,7 @@ SDL_GPUTexture *hdrImage(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *co
         target.load_op = SDL_GPU_LOADOP_CLEAR;
         target.store_op = SDL_GPU_STOREOP_STORE;
         target.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
-        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &target, 1, nullptr));
+        if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr)) SDL_EndGPURenderPass(pass);
     }
     return presenter->hdr.image;
 }
