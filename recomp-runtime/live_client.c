@@ -34,6 +34,8 @@ enum {
     LIVE_STAT_ITEM_BYTES = 11u,
     LIVE_STAT_READ_BYTES = MATCH_ASKED + 4u + 4u + 1u,
     LIVE_LEADERS_BYTES = MATCH_ASKED + 4u + 4u + 8u + 4u + 1u,
+    LIVE_MEMBERS_BYTES = MATCH_ASKED + 4u + 8u + 1u, /* then 8 bytes per XUID */
+    LIVE_MAX_MEMBERS = 8u,                           /* g_session_players' slots */
     LIVE_GROUP_BYTES = LIVE_FRIEND_OP_BYTES,
 
     /* Answer body sizes, after the header and nonce. */
@@ -150,6 +152,11 @@ typedef struct LiveClient {
     bool heartbeat_due;
     uint32_t presence;
     uint8_t presence_kid[8];
+    /* The game's session players, which a host reports in MEMBERS. */
+    uint64_t members[LIVE_MAX_MEMBERS];
+    uint32_t member_count;
+    uint8_t members_kid[8];
+    bool members_due;
     LiveRequestState requests[LIVE_REQUEST_SLOTS];
     uint32_t next_id;
     /* The pairings this side asked for and whose LPEER has not come. */
@@ -493,6 +500,22 @@ static bool build_logon(uint8_t packet[LIVE_LOGON_BYTES], uint32_t id, bool regi
     memcpy(message + LIVE_NONCE_BYTES + 1u + LIVE_LOGON_ANSWER - MATCH_ASKED, packet + ANSWERED,
         LIVE_LOGON_BYTES - ANSWERED);
     return recomp_live_hmac(live.identity.key, message, sizeof message, packet + LIVE_LOGON_ANSWER);
+}
+
+/* MEMBERS is not a request the guest waits on: it goes on a change and with
+   every heartbeat, so a lost one is said again within 5 s, and nothing answers
+   it. Only the session's host is listened to. */
+static void send_members(void)
+{
+    uint8_t packet[LIVE_MEMBERS_BYTES + LIVE_MAX_MEMBERS * 8u];
+    const size_t size = LIVE_MEMBERS_BYTES + live.member_count * 8u;
+    uint8_t *at = begin_request(LIVE_MEMBERS, next_request_id(), packet, sizeof packet, size);
+    if (at == NULL) return;
+    memcpy(at, live.members_kid, 8u);
+    at[8] = (uint8_t)live.member_count;
+    for (uint32_t i = 0u; i < live.member_count; ++i) put64be(at + 9u + 8u * i, live.members[i]);
+    send_packet(packet, size);
+    live.members_due = false;
 }
 
 /* A heartbeat is a whole logon, so no LOGON goes out that the matchmaker did
@@ -1266,6 +1289,18 @@ static void client_presence(void *self, uint32_t state, const uint8_t kid[8])
     live.heartbeat_due = true;
 }
 
+static void client_members(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count)
+{
+    (void)self;
+    if (count > LIVE_MAX_MEMBERS) count = LIVE_MAX_MEMBERS;
+    if (count != 0u && (kid == NULL || xuids == NULL)) count = 0u;
+    if (kid != NULL) memcpy(live.members_kid, kid, 8u);
+    else memset(live.members_kid, 0, 8u);
+    if (count != 0u) memcpy(live.members, xuids, count * sizeof xuids[0]);
+    live.member_count = count;
+    live.members_due = true;
+}
+
 static RecompLiveRequest client_mutelist(void *self)
 {
     uint8_t packet[LIVE_QUERY_BYTES];
@@ -1381,8 +1416,9 @@ void recomp_live_client_tick(uint64_t now_ms)
 {
     if (!live.attached) return;
     live.now_ms = now_ms;
-    if (live.logged_on && (live.heartbeat_due || now_ms - live.heartbeat_ms >= LIVE_HEARTBEAT_MS))
-        send_heartbeat();
+    const bool beat = live.logged_on && (live.heartbeat_due || now_ms - live.heartbeat_ms >= LIVE_HEARTBEAT_MS);
+    if (beat) send_heartbeat();
+    if (live.logged_on && (live.members_due || (beat && live.member_count != 0u))) send_members();
     for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
         LiveRequestState *slot = &live.requests[i];
         if (slot->id == 0u || slot->status != RECOMP_LIVE_PENDING) continue;
@@ -1485,6 +1521,7 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
     live.backend.answer_invite = client_answer_invite;
     live.backend.accepted_invite = client_accepted_invite;
     live.backend.presence = client_presence;
+    live.backend.members = client_members;
     live.backend.mutelist = client_mutelist;
     live.backend.mutes = client_mutes;
     live.backend.feedback = client_feedback;

@@ -507,6 +507,11 @@ class LiveTest(unittest.TestCase):
         """A member's heartbeat after joining: the game's presence names the session (0x2a1340)."""
         self.logon(sender, xuid, proof=proof, now=now, state=mm.PRESENCE_SESSION | 3, kid=kid)
 
+    def members(self, kid, xuids, now, sender=A_AT):
+        """The host's MEMBERS: the players its game's session table holds (g_session_players)."""
+        body = mm.MEMBERS_BODY.pack(self.next_request(), kid, len(xuids)) + struct.pack(f">{len(xuids)}Q", *xuids)
+        self.assertEqual(self.send(live(mm.MEMBERS, body), sender, now), [])
+
     def connector(self, xuids):
         """CONNECT from a sender to a player by XUID."""
         ina = {xuid: struct.unpack(">I", self.server.accounts[xuid].ina)[0] for xuid in xuids}
@@ -518,17 +523,29 @@ class LiveTest(unittest.TestCase):
         kid = self.put(now=0.0)[2]  # A hosts the lobby
         add = self.connector((A, B, C))
 
-        # B joins: its presence names the session, it asks the host and A answers.
+        # B joins: its presence names the session, it asks the host and A answers,
+        # and the host's game lists it.
         self.join(B_AT, B, kid, 0.0)
         self.assertEqual(len(add(B_AT, A, 0.0)), 2)
         self.assertEqual(len(add(A_AT, B, 0.1)), 2)
+        self.members(kid, [A, B], 0.1)
         # C CONNECTs the host but is not in the session: pairing with a host is
         # not membership, so neither may learn the other's address.
         self.assertEqual(len(add(C_AT, A, 0.2)), 2)
         self.assertEqual(add(C_AT, B, 0.25), [])
         self.assertEqual(add(B_AT, C, 0.25), [])
-        # C joins too.
-        self.join(C_AT, C, kid, 0.3)
+        # Nor is naming the session in its own presence: the host's game has not let C in.
+        self.join(C_AT, C, kid, 0.26)
+        self.assertEqual(add(C_AT, B, 0.27), [])
+        self.assertEqual(add(B_AT, C, 0.27), [])
+        # A list from anyone but the host is not taken.
+        self.members(kid, [A, B, C], 0.28, sender=B_AT)
+        self.assertEqual(add(C_AT, B, 0.29), [])
+        # A list longer than the game's 8 slots, or cut short, is malformed.
+        self.assertFalse(mm.live_members_ok(mm.MEMBERS_BODY.pack(1, kid, 9) + bytes(72)))
+        self.assertFalse(mm.live_members_ok(mm.MEMBERS_BODY.pack(1, kid, 2) + bytes(8)))
+        # C joins: the host's game lists it.
+        self.members(kid, [A, B, C], 0.3)
 
         # B and C are now both members: they may pair, though neither hosts, and
         # the pair becomes a full one when C answers.
@@ -560,8 +577,9 @@ class LiveTest(unittest.TestCase):
         add = self.connector((A, B, C))
         self.join(B_AT, B, kid, 0.0)
         self.assertEqual(len(add(B_AT, A, 0.0)), 2)
-        # C names the session in its presence but never CONNECTed its host.
+        # C is in the host's list but never CONNECTed its host.
         self.join(C_AT, C, kid, 0.1)
+        self.members(kid, [A, B, C], 0.1)
         self.assertEqual(add(C_AT, B, 0.2), [])
 
     def test_members_of_a_hosts_two_sessions_are_not_siblings(self):
@@ -572,6 +590,8 @@ class LiveTest(unittest.TestCase):
         add = self.connector((A, B, C))
         self.join(B_AT, B, first, 0.0)
         self.join(C_AT, C, second, 0.0)
+        self.members(first, [A, B], 0.0)
+        self.members(second, [A, C], 0.0)
         self.assertEqual(len(add(B_AT, A, 0.1)), 2)
         self.assertEqual(len(add(C_AT, A, 0.1)), 2)
         self.assertEqual(add(B_AT, C, 0.2), [])
@@ -590,6 +610,7 @@ class LiveTest(unittest.TestCase):
             for xuid, (sender, proof) in members.items():
                 self.join(sender, xuid, kid, 0.1, proof)
                 self.assertEqual(len(add(sender, A, 0.2)), 2)
+            self.members(kid, [A, *members], 0.2)
             self.assertEqual(self.server.live_pairs_at(router), 3)  # the cap: the host pairs fill it
             for first, second in ((B, C), (B, d), (C, d)):
                 self.assertEqual(len(add(members[first][0], second, 0.3)), 2)
@@ -1620,6 +1641,11 @@ def live_vectors():
     answers = step_logon("presence", now, state=0x13, kid=kid_a)
     assert [answer[5] for answer in answers] == [mm.NONCE, mm.LOGGED]
     assert answers[0][mm.ASKED - mm.TOKEN + 4] == 1
+    now += 0.25
+    # The host names who its game let in; nothing answers.
+    assert step("members", mm.MEMBERS, mm.MEMBERS_BODY.pack(0, kid_a, 2)[4:] + struct.pack(">2Q", me, C), now,
+                kid=kid_a.hex(), xuids=[me, C]) == []
+    assert server.sessions[kid_a].members == {me, C}
     now += 0.25
     step("search", mm.SEARCH, mm.SEARCH_BODY.pack(0, 0, 0)[4:], now, procedure=0, filters="")
     now += 0.25

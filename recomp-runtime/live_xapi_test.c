@@ -47,7 +47,7 @@ enum {
     LEADER_STATS = 0x6b00,
     DEST = 0x6c00,
     GROUP7_LEADER_STATS = 0x7000, /* 62 row entries of 16 bytes */
-    GUEST_BYTES = 0x800000,
+    GUEST_BYTES = 0x1000000, /* past g_session_players (0xf096f8) */
     HEAP_START = 0x600000,
     PROFILE_XUID = 0x007ef8e0u + 0xabe8u,
 };
@@ -369,6 +369,26 @@ static void counting_presence(void *self, uint32_t state, const uint8_t kid[8])
         presence_inner->presence(self, state, kid);
 }
 
+/* The session players the shim reports, from the game's own table. */
+static unsigned members_calls;
+static uint32_t members_count;
+static uint64_t members_seen[8];
+static uint8_t members_kid[8];
+
+static void counting_members(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count)
+{
+    (void)self;
+    ++members_calls;
+    members_count = count;
+    memcpy(members_kid, kid, 8u);
+    if (count != 0u) memcpy(members_seen, xuids, count * sizeof xuids[0]);
+}
+
+static void set_session_player(uint32_t slot, uint64_t xuid)
+{
+    memcpy(&guest[0x00f096f8u + slot * 0x5eu + 0x24u], &xuid, sizeof xuid);
+}
+
 /* The 27 attribute specs XOnlineMatchSearchResultsLen is called with
    (0x7bfd00): 3 integers, 9 wide strings of 34, 5 integers, the blob of 8,
    one integer and 8 more wide strings. */
@@ -398,6 +418,7 @@ int main(void)
     presence_inner = recomp_live_backend_local();
     presence_backend = *presence_inner;
     presence_backend.presence = counting_presence;
+    presence_backend.members = counting_members;
     recomp_live_backend_set(&presence_backend);
 
     /* Transport addresses forward to the transport seam; the rest do not. */
@@ -475,6 +496,31 @@ int main(void)
     check("repeated session state is not reported", call(thunk_notification,
         (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u) == 0u &&
         presence_calls == 2u);
+
+    /* The session's players go to the backend as the game's table holds them,
+       on a change only: a host's own list is what the matchmaker trusts. */
+    members_calls = 0u;
+    poke32(0x00f099ecu, 2u);
+    set_session_player(0u, 0x0009000000a1b2c2ull);
+    set_session_player(1u, 0x0009000000c3d4e5ull);
+    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
+    check("session players are reported", members_calls == 1u && members_count == 2u &&
+        members_seen[0] == 0x0009000000a1b2c2ull && members_seen[1] == 0x0009000000c3d4e5ull &&
+        members_kid[0] == 0x44u && members_kid[7] == 0x55u);
+    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
+    check("unchanged session players are not reported", members_calls == 1u);
+    poke32(0x00f099ecu, 3u);
+    set_session_player(2u, 0x0009000000f60718ull);
+    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
+    check("a joiner is reported", members_calls == 2u && members_count == 3u &&
+        members_seen[2] == 0x0009000000f60718ull);
+    poke32(0x00f099ecu, 9u); /* past the 8 slots: only those are read */
+    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
+    check("the count is capped at the table", members_count <= 8u);
+    call(thunk_notification, (const uint32_t[]){0u, 1u, 0u, 0u, 2u, 0u}, 6u);
+    check("leaving the session reports no players", members_count == 0u);
+    poke32(0x00f099ecu, 0u);
+    memset(&guest[0x00f096f8u], 0, 8u * 0x5eu);
 
     /* The retail notification context must be refused, or friends invites
        switch to the library internals and create retail task objects this

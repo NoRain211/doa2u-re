@@ -106,7 +106,7 @@ void recomp_live_transport_forget(uint32_t virtual_ina)
 
 /* tools/live_vectors.json: one step per exchange the Python server generated,
    which covers every kind the client sends or reads. */
-enum { VECTOR_STEPS = 26u };
+enum { VECTOR_STEPS = 27u };
 
 typedef struct Step {
     char call[24];
@@ -436,6 +436,9 @@ static void runStep(Step *step, uint64_t now)
     } else if (!strcmp(call, "presence")) {
         backend->presence(backend->self, step->state, step->kid);
         recomp_live_client_tick(now + 1u); /* the heartbeat goes out at once */
+    } else if (!strcmp(call, "members")) {
+        backend->members(backend->self, step->kid, step->xuids, step->xuid_count);
+        recomp_live_client_tick(now + 1u); /* MEMBERS goes out at once */
     } else if (!strcmp(call, "mutes")) {
         request = backend->mutelist(backend->self);
     } else if (!strcmp(call, "feedback")) {
@@ -459,7 +462,7 @@ static void runStep(Step *step, uint64_t now)
         check("connect introduces the player", intro_count == 1u && last_intro.virtual_ina == (uint32_t)step->ina);
         return;
     }
-    if (strcmp(call, "presence") == 0) return; /* its heartbeats are not requests the game polls */
+    if (strcmp(call, "presence") == 0 || strcmp(call, "members") == 0) return; /* not requests the game polls */
     if (strcmp(call, "push") == 0) return;
     check(call, done(request));
     if (!strcmp(call, "logon")) {
