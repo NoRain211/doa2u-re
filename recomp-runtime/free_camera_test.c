@@ -67,13 +67,14 @@ static void build(void)
 {
     recomp_free_camera_lookup_manual(0x000399D0u)();
 }
-/* One pad and keyboard sample, as the input host makes it. */
+/* One pad and keyboard sample, as the input host makes it; game_pad is what
+   the game is handed. */
+static RecompInputGamepad game_pad;
 static void sample(uint8_t back, uint16_t clicks)
 {
-    RecompInputGamepad pad;
-    memset(&pad, 0, sizeof pad);
-    pad.analog_buttons[RECOMP_INPUT_ANALOG_B] = back;
-    capture_hook(0u, &pad, clicks);
+    memset(&game_pad, 0, sizeof game_pad);
+    game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] = back;
+    capture_hook(0u, &game_pad, clicks);
 }
 
 /* Photo mode: the pause menu's entry, F1, the right stick's click, Back,
@@ -97,6 +98,13 @@ static void photo_tests(void)
     build();
     check(!recomp_free_camera_photo_active() && !frozen && !hidden && kept == 0u && exits == 1u,
         "Back leaves, thaws, shows the HUD and brings the pause menu back");
+    sample(0xffu, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u,
+        "a Back still held after the leave stays from the pause menu");
+    sample(0u, 0u);
+    sample(0xffu, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu, "a fresh Back reaches the game");
+    sample(0u, 0u);
     build();
     check(exits == 1u, "the pause menu comes back once");
 

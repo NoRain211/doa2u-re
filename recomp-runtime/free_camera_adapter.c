@@ -113,6 +113,9 @@ static struct {
     /* Photo mode: the camera taken, the scene frozen, the HUD hidden, and a
        help strip the saved shot leaves out. Back or Escape leaves it. */
     bool photo, photo_from_pause, photo_leave;
+    /* B left photo mode and is still down: the game must not see it pressed,
+       or the pause menu that comes back would take it as Back. */
+    bool photo_b_held;
     uint64_t step_since;
     uint32_t object;          /* the camera object flown, 0 for the next built */
     double stepped_seconds;   /* when the camera last stepped */
@@ -389,6 +392,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
 
     /* Photo mode leaves with Back (B) or Escape, and gives the camera back. */
     if (state.photo && (KEY(ESCAPE) || pressed(g, RECOMP_INPUT_ANALOG_B))) state.photo_leave = true;
+    if (state.photo && pressed(g, RECOMP_INPUT_ANALOG_B)) state.photo_b_held = true;
 
     /* P pauses anywhere; START only while flying, since the game pauses with it. */
     const bool freeze = KEY(P) || (state.active && (g->buttons & XBOX_START));
@@ -420,7 +424,12 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     /* Sampled while the camera is away too, so a drag never spans it. */
     float dx, dy;
     const bool dragging = recomp_input_host_mouse_drag(&dx, &dy);
-    if (!state.active) { *g = raw; return; }
+    if (!state.active) {
+        if (state.photo_b_held && !pressed(&raw, RECOMP_INPUT_ANALOG_B)) state.photo_b_held = false;
+        if (state.photo_b_held) raw.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+        *g = raw;
+        return;
+    }
 
     const bool cycle = KEY(C) || pressed(g, RECOMP_INPUT_ANALOG_X);
     if (cycle && !state.cycle_held) state.cycle_pending = true;
