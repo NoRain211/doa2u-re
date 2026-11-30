@@ -4,7 +4,8 @@
    other draw into the main target (a 2D layer or a blended 3D effect), so
    what is drawn after it keeps the pixels the game wrote. In a fight that is
    the stage's blended layer, so the fighters drawn after it keep the game's
-   own shading. The occlusion pass reconstructs view
+   own shading. A lit draw (the directional light the fighters use) does not
+   start the scene, so a frame of only lit 3D gets no occlusion. The occlusion pass reconstructs view
    space from the main depth buffer and the projection the scene drew with,
    sums a normal-oriented hemisphere over a rotated 12-tap disk, and the blur
    pass keeps it to surfaces at the same depth. The result multiplies the main
