@@ -520,9 +520,9 @@ static void converted(const char *wav, bool loop_whole, char *out, size_t out_si
 /* ---- Archives ----------------------------------------------------------------- */
 
 /* The entry a mod file names: an index (10, 10.adx, 10_title.wav) or the
-   entry's full name. A .wav or a name without an extension names the entries
-   of that name with any extension; entries can share a name (a.xpr and
-   a.cat). */
+   entry's full name. A name without an extension names the entries of that
+   name with any extension; a .wav names only an .adx entry of that name.
+   Entries can share a name (a.xpr and a.cat). */
 static bool names_entry(const char *token, unsigned index, const char *entry_name)
 {
     char *end;
@@ -535,8 +535,10 @@ static bool names_entry(const char *token, unsigned index, const char *entry_nam
     lower(b);
     char *dot = strrchr(a, '.');
     if (dot != NULL && strcmp(dot, ".wav") != 0) return strcmp(a, b) == 0;
+    const bool wav = dot != NULL;
     if (dot != NULL) *dot = '\0';
     dot = strrchr(b, '.');
+    if (wav && dot != NULL && strcmp(dot, ".adx") != 0) return false;
     if (dot != NULL) *dot = '\0';
     return strcmp(a, b) == 0;
 }

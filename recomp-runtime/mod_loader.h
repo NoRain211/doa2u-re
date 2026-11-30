@@ -18,9 +18,10 @@ extern "C" {
      mods/<mod>/DOA2/bgm.afs/<entry>       one entry of an AFS archive, by its
                                            full name in the archive (<name>.adx,
                                            <name>.xpr) or its index (10, 10.adx,
-                                           10_anything); a .wav or a name with
-                                           no extension matches the entries
-                                           of that name with any extension
+                                           10_anything); a name with no
+                                           extension matches the entries of
+                                           that name with any extension, and
+                                           a .wav only an .adx of that name
      mods/<mod>/mod.ini                    optional: name=, author=, version=
 
    An entry given as a .wav (8- to 32-bit PCM, mono or stereo, any rate) is

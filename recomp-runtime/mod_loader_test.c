@@ -218,7 +218,8 @@ static void read_all(const RecompModOverlay *overlay, uint8_t *data, uint64_t si
 }
 
 /* Costume archives pair entries of one stem (a.xpr, a.cat): a mod file
-   with an extension other than .wav replaces only the entry of its full name. */
+   with an extension other than .wav replaces only the entry of its full name,
+   and a .wav names no entry that is not an .adx. */
 static void test_same_stem_entries(const char *root)
 {
     static uint8_t afs[3 * 2048];
@@ -234,8 +235,8 @@ static void test_same_stem_entries(const char *root)
     put32(afs + 8 + 8 * 2, 3u * 2048u - 2u * 48u);
     put32(afs + 12 + 8 * 2, 2u * 48u);
     for (unsigned i = 0u; i < 2u; ++i) strcpy((char *)afs + 3u * 2048u - 2u * 48u + 48 * i, n[i]);
-    static const char *const sets[2][2] = {{"a.xpr", NULL}, {"A.XPR", "a.cat"}};
-    for (unsigned s = 0u; s < 2u; ++s) {
+    static const char *const sets[3][2] = {{"a.xpr", NULL}, {"A.XPR", "a.cat"}, {"a.wav", NULL}};
+    for (unsigned s = 0u; s < 3u; ++s) {
         char disc[512], mods[512], path[512], archive[512];
         snprintf(disc, sizeof disc, "%s/stem-disc-%u", root, s);
         snprintf(mods, sizeof mods, "%s/stem-mods-%u", root, s);
@@ -253,8 +254,10 @@ static void test_same_stem_entries(const char *root)
             snprintf(path, sizeof path, "%s/m/doa2/datahdd2.afs/%s", mods, sets[s][1]);
             write_file(path, "CAT", 3u);
         }
-        CHECK(recomp_mod_loader_install(mods, disc));
+        const bool installed = recomp_mod_loader_install(mods, disc);
+        CHECK(installed || s == 2u); /* a .wav that names no entry leaves nothing to serve */
         const RecompModOverlay *overlay = recomp_mod_overlay("doa2/datahdd2.afs", sizeof afs);
+        if (s == 2u) { CHECK(overlay == NULL); recomp_mod_loader_shutdown(); continue; }
         CHECK(overlay != NULL);
         if (overlay == NULL) { recomp_mod_loader_shutdown(); continue; }
         base_file = fopen(archive, "rb");
