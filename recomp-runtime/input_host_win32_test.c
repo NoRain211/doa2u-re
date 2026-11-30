@@ -250,8 +250,10 @@ int main(int argc, char **argv)
     CHECK(recomp_input_host_sample(0u, &pad));
     CHECK(!recomp_input_host_sample(1u, &pad));
     CHECK(recomp_input_host_pad_connected(0u) && !recomp_input_host_pad_connected(1u));
-    CHECK(strcmp(recomp_input_host_pad_name(0u), "First Pad") == 0 && recomp_input_host_pad_name(1u) == NULL);
-    CHECK(recomp_input_host_pad_name(RECOMP_INPUT_PORT_COUNT) == NULL);
+    char name[RECOMP_INPUT_PAD_NAME_MAX];
+    CHECK(recomp_input_host_pad_name(0u, name) && strcmp(name, "First Pad") == 0);
+    CHECK(!recomp_input_host_pad_name(1u, name) && name[0] == '\0');
+    CHECK(!recomp_input_host_pad_name(RECOMP_INPUT_PORT_COUNT, name));
     char id[RECOMP_INPUT_PAD_ID_MAX];
     CHECK(recomp_input_host_pad_id(0u, id) && strcmp(id, "045e:028e") == 0 && !recomp_input_host_pad_id(1u, id));
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, true);
@@ -403,7 +405,7 @@ int main(int argc, char **argv)
     CHECK(pad.buttons == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
     CHECK(pad.thumb_ly == 0 && pad.analog_buttons[RECOMP_INPUT_ANALOG_RTRIG] == 0u);
     CHECK(!recomp_input_host_pad_connected(0u) && recomp_input_host_pad_connected(1u));
-    CHECK(recomp_input_host_pad_name(0u) == NULL && strcmp(recomp_input_host_pad_name(1u), "Second Pad") == 0);
+    CHECK(!recomp_input_host_pad_name(0u, name) && recomp_input_host_pad_name(1u, name) && strcmp(name, "Second Pad") == 0);
     CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x00a0u);
 
     SDL_CloseJoystick(second);

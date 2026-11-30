@@ -962,7 +962,7 @@ shows English), in message numbers from `0x7000`.
 
 The last category, Controllers, has four read-only rows, one per player port:
 their labels (`P1` to `P4`) and values (the host's name for the pad on that
-port, `recomp_input_host_pad_name`) are written into a guest buffer as the
+port, `recomp_input_host_pad_name`, a copy kept under the bindings lock) are written into a guest buffer as the
 page draws, and the buffer is cleared as the draw ends, so a host's controllers
 never rest in guest memory and rollback and SyncTest see none of them. A name
 is cut to what the game's font and the value column take

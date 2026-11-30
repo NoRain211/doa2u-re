@@ -181,7 +181,13 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     }
 }
 
-static const char *pcPadName(unsigned port, void *) { return recomp_input_host_pad_name(port); }
+// The menus keep the pointer for a draw; each thread has its own copy.
+static const char *hostPadName(unsigned port)
+{
+    static thread_local char names[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_NAME_MAX];
+    return port < RECOMP_INPUT_PORT_COUNT && recomp_input_host_pad_name(port, names[port]) ? names[port] : nullptr;
+}
+static const char *pcPadName(unsigned port, void *) { return hostPadName(port); }
 
 static void pcSettingsClosed(void *)
 {
@@ -280,7 +286,7 @@ static void installPcSettings(bool online)
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_listen, recomp_rebind_listening,
-        recomp_rebind_reset, recomp_rebind_save, recomp_input_host_pad_name};
+        recomp_rebind_reset, recomp_rebind_save, hostPadName};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();

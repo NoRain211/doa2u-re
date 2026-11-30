@@ -148,6 +148,8 @@ enum { PAD_SETS = 16 };
 static struct { char id[RECOMP_INPUT_PAD_ID_MAX]; int source[RECOMP_INPUT_BIND_COUNT]; } pad_sets[PAD_SETS];
 static unsigned pad_set_count;
 static char pad_ids[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_ID_MAX];
+/* SDL frees its name string with the pad, so the menus get this copy. */
+static char pad_names[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_NAME_MAX];
 static bool test_unplugged(void);
 
 const char *recomp_input_host_source_name(bool pad, int source)
@@ -402,10 +404,11 @@ static void pad_identity(SDL_Gamepad *pad, SDL_JoystickID joystick, char id[RECO
     snprintf(id, RECOMP_INPUT_PAD_ID_MAX, "guid:%s", guid);
 }
 
-static void set_pad_id(uint32_t port, const char *id)
+static void set_pad_id(uint32_t port, const char *id, const char *name)
 {
     lock_bindings();
     strcpy(pad_ids[port], id);
+    snprintf(pad_names[port], RECOMP_INPUT_PAD_NAME_MAX, "%s", name);
     unlock_bindings();
 }
 
@@ -428,7 +431,7 @@ static void update_pads(void)
         if (pads[port] != NULL && !SDL_GamepadConnected(pads[port])) {
             SDL_CloseGamepad(pads[port]);
             pads[port] = NULL;
-            set_pad_id(port, "");
+            set_pad_id(port, "", "");
         }
     }
     int count = 0;
@@ -448,9 +451,10 @@ static void update_pads(void)
             if (pads[free_port] != NULL) {
                 char pad_id[RECOMP_INPUT_PAD_ID_MAX];
                 pad_identity(pads[free_port], ids[i], pad_id);
-                set_pad_id(free_port, pad_id);
+                const char *name = SDL_GetGamepadName(pads[free_port]);
+                set_pad_id(free_port, pad_id, name != NULL ? name : "");
                 fprintf(stderr, "recomp input: gamepad '%s' (%s) on port=%u\n",
-                    SDL_GetGamepadName(pads[free_port]), pad_id, (unsigned)free_port);
+                    name != NULL ? name : "", pad_id, (unsigned)free_port);
             }
         }
     }
@@ -616,10 +620,15 @@ bool recomp_input_host_pad_connected(uint32_t port)
     return pads[port] != NULL;
 }
 
-const char *recomp_input_host_pad_name(uint32_t port)
+bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_INPUT_PAD_NAME_MAX])
 {
-    if (port >= RECOMP_INPUT_PORT_COUNT || (port == 0u && test_unplugged())) return NULL;
-    return pads[port] != NULL ? SDL_GetGamepadName(pads[port]) : NULL;
+    name[0] = '\0';
+    if (port >= RECOMP_INPUT_PORT_COUNT || (port == 0u && test_unplugged())) return false;
+    lock_bindings();
+    const bool present = pad_ids[port][0] != '\0';
+    strcpy(name, present ? pad_names[port] : "");
+    unlock_bindings();
+    return present;
 }
 
 int recomp_input_host_take_press(bool pad)

@@ -14,10 +14,11 @@ bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad);
    RECOMP_TEST_UNPLUG=<file> stands in a pad on port 0 that is unplugged while
    the file exists. */
 bool recomp_input_host_pad_connected(uint32_t port);
-/* The host's name for the pad on a port as of the last sample (SDL's, as the
-   system reports it), or NULL for none. It stays valid until the pad is
-   removed; copy it to keep it. */
-const char *recomp_input_host_pad_name(uint32_t port);
+/* Copies the host's name for the pad on a port as of the last sample (SDL's,
+   as the system reports it; cut to fit) into name. False, leaving name empty,
+   for no pad. Safe from any thread. */
+enum { RECOMP_INPUT_PAD_NAME_MAX = 64 };
+bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_INPUT_PAD_NAME_MAX]);
 /* Sees every finished sample (pad and keyboard) and may change it: the free
    camera reads its controls here and hands the game a still pad. While it is
    set the right stick's click never reaches the game; stick_clicks holds it
