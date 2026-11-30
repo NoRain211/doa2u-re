@@ -152,13 +152,8 @@ void clearMotion(RecompD3dPresenter *presenter)
 {
     if (presenter->motion_texture == nullptr) return;
     flushSegment(presenter);
-    SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
-    if (commands == nullptr) return;
-    SDL_GPUColorTargetInfo target{};
-    target.texture = presenter->motion_texture;
-    target.load_op = SDL_GPU_LOADOP_CLEAR;
-    target.store_op = SDL_GPU_STOREOP_STORE;
-    if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr)) SDL_EndGPURenderPass(pass);
+    const SDL_FColor zero{};
+    clearTexture(presenter, presenter->motion_texture, &zero, nullptr, nullptr, nullptr);
 }
 
 /* A 3D draw into the main target and its depth, outside a visibility test:
