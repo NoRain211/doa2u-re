@@ -217,7 +217,7 @@ static void read_all(const RecompModOverlay *overlay, uint8_t *data, uint64_t si
     }
 }
 
-/* Costume archives pair entries of one stem (kas00.xpr, kas00.cat): a mod file
+/* Costume archives pair entries of one stem (a.xpr, a.cat): a mod file
    with an extension other than .wav replaces only the entry of its full name. */
 static void test_same_stem_entries(const char *root)
 {

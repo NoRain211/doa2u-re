@@ -521,8 +521,8 @@ static void converted(const char *wav, bool loop_whole, char *out, size_t out_si
 
 /* The entry a mod file names: an index (10, 10.adx, 10_title.wav) or the
    entry's full name. A .wav or a name without an extension names the entries
-   of that name with any extension; entries can share a name (kas00.xpr and
-   kas00.cat). */
+   of that name with any extension; entries can share a name (a.xpr and
+   a.cat). */
 static bool names_entry(const char *token, unsigned index, const char *entry_name)
 {
     char *end;

@@ -17,7 +17,7 @@ extern "C" {
      mods/<mod>/DOA2/<file>.sfd            the whole file
      mods/<mod>/DOA2/bgm.afs/<entry>       one entry of an AFS archive, by its
                                            full name in the archive (<name>.adx,
-                                           kas00.xpr) or its index (10, 10.adx,
+                                           <name>.xpr) or its index (10, 10.adx,
                                            10_anything); a .wav or a name with
                                            no extension matches the entries
                                            of that name with any extension
