@@ -25,7 +25,8 @@
    reads the main depth, removes the jitter, unprojects with this frame's camera
    and projects with last frame's. The result is an R16G16_FLOAT target at the
    main target's size, in host pixels from the current to the previous position
-   (the DLSS convention). A frame without a camera, or the first one, is zero.
+   (the DLSS convention). A frame without a camera, or the first one, is zero,
+   and so is the target after a frame with no scene draw.
    Objects that move on their own are not captured yet: they get the camera's
    motion. */
 #ifndef DOA2U_RECOMP_D3D_MOTION_H

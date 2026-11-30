@@ -170,6 +170,14 @@ bool runMotion(RecompD3dPresenter *presenter)
     return true;
 }
 
+/* A frame with no scene draw has no motion: zero what the last scene frame left. */
+void clearMotion(RecompD3dPresenter *presenter)
+{
+    if (presenter->motion_target == nullptr) return;
+    const float zero[4] = {};
+    presenter->context->ClearRenderTargetView(presenter->motion_target, zero);
+}
+
 /* A 3D draw into the main target and its depth, outside a visibility test:
    the scene, including its blended effects, which an upscaler resolves too. */
 bool motionJitters(const RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,

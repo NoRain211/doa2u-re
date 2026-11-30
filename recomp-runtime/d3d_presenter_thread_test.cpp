@@ -3730,10 +3730,11 @@ static bool testAmbientOcclusion(bool live)
     return passed;
 }
 
-/* With RECOMP_D3D_JITTER, three frames of a plane at depth 3: the first has no
+/* With RECOMP_D3D_JITTER, four frames of a plane at depth 3: the first has no
    history, so no motion; the second keeps the camera, so none either although
    its jitter differs; the third moves the camera 0.3 right, which moves the
-   plane 16 pixels left, so each pixel's previous position is 16 pixels right.
+   plane 16 pixels left, so each pixel's previous position is 16 pixels right;
+   the fourth draws no scene, so its vectors are zero again.
    The jitter moves the picture too: the plane's left edge projects to
    x = 159.6, so pixel 159 is uncovered in the first frame (phase 1, no x
    offset) and covered in the second (phase 2, 0.25 px left). */
@@ -3787,7 +3788,7 @@ static bool testMotionVectors(bool msaa)
         ok &= expect("motion present", d3d_backend_submit(presenter, &present));
         return ok;
     };
-    const auto run = [&](const char *path, const char *at, float (&vectors)[3][2]) {
+    const auto run = [&](const char *path, const char *at, float (&vectors)[4][2]) {
         _putenv_s("RECOMP_D3D_JITTER", "1");
         _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
         _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", at);
@@ -3795,8 +3796,17 @@ static bool testMotionVectors(bool msaa)
         d3d_backend_set_quality(1.0f, msaa ? 4u : 1u, false, 0.0f, false);
         RecompD3dPresenter *presenter = nullptr;
         bool ok = expect("create motion", d3d_backend_create(&config, &presenter));
-        for (uint32_t frame = 0u; ok && frame < 3u; ++frame) {
-            ok &= drawFrame(presenter, frame == 2u ? 0.3f : 0.0f, frame + 1u);
+        for (uint32_t frame = 0u; ok && frame < 4u; ++frame) {
+            if (frame == 3u) {
+                // No scene draw, as a menu: the last scene frame's vectors must not stay.
+                auto clear = clearCommand();
+                RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+                present.data.present = {5, frame + 1u};
+                ok &= expect("menu clear", d3d_backend_submit(presenter, &clear)) &&
+                    expect("menu present", d3d_backend_submit(presenter, &present));
+            } else {
+                ok &= drawFrame(presenter, frame == 2u ? 0.3f : 0.0f, frame + 1u);
+            }
             if (!d3d_backend_motion_probe(presenter, 160u, 120u, vectors[frame])) {
                 std::fprintf(stderr, "FAIL motion probe frame %u\n", frame);
                 ok = false;
@@ -3806,7 +3816,7 @@ static bool testMotionVectors(bool msaa)
         return ok;
     };
     if (msaa) _putenv_s("RECOMP_D3D_MSAA", "4");
-    float first[3][2]{}, second[3][2]{};
+    float first[4][2]{}, second[4][2]{};
     bool passed = run(first_path, "1", first) && run(second_path, "2", second);
     if (msaa) _putenv_s("RECOMP_D3D_MSAA", "");
     d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
@@ -3814,7 +3824,7 @@ static bool testMotionVectors(bool msaa)
         return std::fabs(v[0] - x) < 0.05f && std::fabs(v[1] - y) < 0.05f;
     };
     passed &= first[0][0] == 0.0f && first[0][1] == 0.0f;
-    passed &= close(first[1], 0.0f, 0.0f) && close(first[2], 16.0f, 0.0f);
+    passed &= close(first[1], 0.0f, 0.0f) && close(first[2], 16.0f, 0.0f) && close(first[3], 0.0f, 0.0f);
     // A frame dump's green at x, y: 24-bit rows, bottom-up, after the 54-byte headers.
     const auto green = [](const char *path, unsigned x, unsigned y) {
         unsigned char bgr[3]{};
@@ -3838,9 +3848,9 @@ static bool testMotionVectors(bool msaa)
     DeleteFileA(first_path);
     DeleteFileA(second_path);
     std::fprintf(passed ? stdout : stderr,
-        "%s motion vectors msaa=%d first %.3f,%.3f still %.3f,%.3f moved %.3f,%.3f edge %02x->%02x inside %02x/%02x\n",
+        "%s motion vectors msaa=%d first %.3f,%.3f still %.3f,%.3f moved %.3f,%.3f menu %.3f,%.3f edge %02x->%02x inside %02x/%02x\n",
         passed ? "PASS" : "FAIL", msaa ? 1 : 0, first[0][0], first[0][1], first[1][0], first[1][1],
-        first[2][0], first[2][1], edge_one, edge_two, inside_one, inside_two);
+        first[2][0], first[2][1], first[3][0], first[3][1], edge_one, edge_two, inside_one, inside_two);
     return passed;
 }
 

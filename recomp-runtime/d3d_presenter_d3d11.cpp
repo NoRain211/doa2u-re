@@ -443,6 +443,7 @@ bool runAo(RecompD3dPresenter *presenter);
 void motionDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);
 bool runMotion(RecompD3dPresenter *presenter);
+void clearMotion(RecompD3dPresenter *presenter);
 bool motionJitters(const RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);
 
@@ -4714,6 +4715,7 @@ RecompD3dPresenterError submitPresent(
     if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
     presenter->ao_scene = presenter->ao_done = false;
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
+    if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
     // This frame's camera is the next one's previous; a frame without one breaks the history.
     presenter->motion_previous = presenter->motion_camera;
