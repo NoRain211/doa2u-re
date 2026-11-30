@@ -14,6 +14,7 @@
 #include "d3d_cas.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
+#include "d3d_motion.h"
 #include "d3d_sdl_gpu_state.h"
 #include "d3d_shader_compiler.h"
 #include "d3d_texture_model.h"
@@ -424,6 +425,19 @@ struct RecompD3dPresenter {
     bool ao_copy_failed = false;
     uint32_t ao_width = 0u, ao_height = 0u;
     SDL_GPUSampleCount ao_samples = SDL_GPU_SAMPLECOUNT_1;  // the apply pipeline's
+    /* RECOMP_D3D_MOTION_VECTORS, _JITTER and _MOTION_DEBUG (d3d_motion.h).
+       With MSAA they read ambient occlusion's depth copy. */
+    RecompMotionSettings motion;
+    bool motion_scene = false;  // this frame drew a scene draw into the main target
+    bool motion_done = false;   // the frame's vectors are written
+    uint32_t motion_frame = 0u;  // presents so far, the jitter phase
+    float motion_jitter[2]{};    // this frame's, in host pixels
+    RecompMotionCamera motion_camera{}, motion_previous{};
+    SDL_GPUGraphicsPipeline *motion_pipeline = nullptr;
+    SDL_GPUGraphicsPipeline *motion_debug_pipeline = nullptr;
+    SDL_GPUTexture *motion_texture = nullptr;  // R16G16_FLOAT at the main size
+    uint32_t motion_width = 0u, motion_height = 0u;
+    SDL_GPUSampleCount motion_samples = SDL_GPU_SAMPLECOUNT_1;  // the debug pipeline's
     SDL_GPUGraphicsPipeline *smaa_pipelines[3]{};  // edges, weights, blend
     SDL_GPUTexture *smaa_textures[5]{};  // edges, area, search, weights, output
     SDL_GPUGraphicsPipeline *gamma_pipeline = nullptr;
@@ -652,6 +666,13 @@ SDL_GPUTexture *aoDepthCopy(RecompD3dPresenter *presenter, SDL_GPUTexture *color
 bool aoDepthCopySource(std::string &hlsl);
 void dropAoCopy(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth);
 void aoPrecompile(RecompD3dPresenter *presenter);
+/* d3d_motion_sdl.h: records the camera, and writes the vectors at the first 2D draw. */
+void releaseMotion(RecompD3dPresenter *presenter);
+void motionDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout);
+bool runMotion(RecompD3dPresenter *presenter);
+bool motionJitters(const RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout);
 void clearTexture(RecompD3dPresenter *presenter, SDL_GPUTexture *color, const SDL_FColor *clear_color,
     SDL_GPUTexture *depth, const float *clear_depth, const uint8_t *clear_stencil);
 
@@ -1033,6 +1054,7 @@ RecompD3dPresenterError submitCopyMainColor(RecompD3dPresenter *presenter, const
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     // The snapshot keeps what the frame shows, so the scene is occluded first.
     if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
+    if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     RecompD3dPresenterTarget target{};
     target.offscreen = true;
     target.no_depth = true;
@@ -1938,7 +1960,11 @@ RecompD3dPresenterError submitClear(RecompD3dPresenter *presenter, const RecompD
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
     // A main-target clear starts the frame's scene again.
-    if (clear.clear_color && !clear.target.offscreen) presenter->ao_scene = presenter->ao_done = false;
+    if (clear.clear_color && !clear.target.offscreen) {
+        presenter->ao_scene = presenter->ao_done = false;
+        presenter->motion_scene = presenter->motion_done = false;
+        presenter->motion_camera = {};
+    }
     BoundTarget bound;
     const RecompD3dPresenterError error = bindTarget(presenter, clear.target, bound);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
@@ -2205,6 +2231,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     }
     // Before the layer this draw starts, so ambient occlusion cannot touch it.
     aoDrawBoundary(presenter, draw, layout);
+    motionDrawBoundary(presenter, draw, layout);
     SDL_GPUPrimitiveType primitive;
     switch (draw.primitive_type) {
     case 2u:
@@ -2371,6 +2398,10 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     target_state.viewport[5] = 1.0f;
     target_state.scale_x = bound.scale_x;
     target_state.scale_y = bound.scale_y;
+    if (motionJitters(presenter, draw, layout)) {
+        target_state.jitter[0] = presenter->motion_jitter[0];
+        target_state.jitter[1] = presenter->motion_jitter[1];
+    }
     float constants[kRecompD3dDrawConstantFloats];
     if (!recomp_d3d_draw_constants(draw, layout, target_state, texture != nullptr, scaled_bias, constants)) {
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
@@ -3029,6 +3060,7 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
 }
 
 #include "d3d_ao_sdl.h"
+#include "d3d_motion_sdl.h"
 
 /* Blits the picture to the window's acquired image in the game's aspect and
    draws the overlay over it. */
@@ -3080,6 +3112,11 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
        before the resolve and the output read the picture. */
     if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
     presenter->ao_scene = presenter->ao_done = false;
+    if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
+    presenter->motion_scene = presenter->motion_done = false;
+    presenter->motion_previous = presenter->motion_camera;
+    presenter->motion_camera = {};
+    if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
     resolveMain(presenter);
     SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
     if (commands == nullptr) {
@@ -3236,6 +3273,7 @@ void releasePresenter(RecompD3dPresenter *presenter)
     if (presenter->gamma_pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->gamma_pipeline);
     releaseAo(presenter);
     releaseAoCopy(presenter);
+    releaseMotion(presenter);
     for (SDL_GPUGraphicsPipeline *pipeline : presenter->smaa_pipelines) {
         if (pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, pipeline);
     }
@@ -3410,8 +3448,9 @@ void applyQuality(RecompD3dPresenter *presenter)
     const float scale = std::isfinite(want.scale) ? std::clamp(want.scale, 1.0f, 8.0f) : 1.0f;
     const SDL_GPUSampleCount msaa = supportedSamples(presenter->device, presenter->depth_format,
         std::clamp(want.msaa, 1u, 32u));
-    // The copy belongs to one main target and is drawn only while AO and MSAA are on.
-    if (!presenter->ao || scale != presenter->scale || msaa != presenter->msaa) {
+    /* The copy belongs to one main target and is drawn only while MSAA and
+       AO or motion vectors are on. */
+    if ((!presenter->ao && !presenter->motion.vectors) || scale != presenter->scale || msaa != presenter->msaa) {
         flushSegment(presenter);
         releaseAoCopy(presenter);
     }
@@ -3458,7 +3497,7 @@ void applyQuality(RecompD3dPresenter *presenter)
     presenter->main_resolve = resolve;
     presenter->main_depth = depth;
     presenter->main_resolved = true;
-    if (presenter->ao && presenter->msaa_count > 1u) aoPrecompile(presenter);
+    if ((presenter->ao || presenter->motion.vectors) && presenter->msaa_count > 1u) aoPrecompile(presenter);
 
     // Main-sized and scaled render targets, as bindTarget sizes them.
     for (RenderTargetEntry &entry : presenter->render_targets) {
@@ -3500,6 +3539,8 @@ void applyQuality(RecompD3dPresenter *presenter)
         *texture = nullptr;
     }
     releaseAo(presenter);
+    releaseMotion(presenter);
+    presenter->motion_previous = {};  // its viewport is in the old target's pixels
     if (presenter->gamma_pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->gamma_pipeline);
     presenter->gamma_pipeline = nullptr;
     if (presenter->gamma_enabled && !ensureGammaPass(presenter)) presenter->gamma_enabled = false;
@@ -3615,6 +3656,12 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
     created->smaa = envFlag("RECOMP_D3D_SMAA");
     created->sharpen = recomp_cas_env_sharpness();
     created->ao = recomp_ao_env_enabled();
+    created->motion = recomp_motion_env();
+    if (created->motion.jitter) recomp_motion_jitter(0u, created->motion_jitter);
+    if (created->motion.vectors) {
+        std::fprintf(stderr, "recomp d3d presenter: motion vectors on jitter=%d debug=%d\n",
+            created->motion.jitter ? 1 : 0, created->motion.debug ? 1 : 0);
+    }
     if (const char *scale = std::getenv("RECOMP_D3D_SCALE")) {
         const float value = static_cast<float>(std::atof(scale));
         if (std::isfinite(value)) created->scale = std::clamp(value, 1.0f, 8.0f);
@@ -3695,7 +3742,7 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         fit.width, fit.height);
     try {
         created->precompile = std::thread(precompileDrawShaders, created, created->scale != 1.0f, created->msaa_count,
-            created->ao && created->msaa_count > 1u);
+            (created->ao || created->motion.vectors) && created->msaa_count > 1u);
     } catch (const std::system_error &) {
         // Shaders then compile on first use.
     }

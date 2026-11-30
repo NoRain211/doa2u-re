@@ -161,6 +161,9 @@ typedef struct RecompD3dPresenterDrawCommand {
     /* The guest projection these were composed with, for ambient occlusion's
        view-space reconstruction; zeros when the draw carries none. */
     float projection[16];
+    /* View times projection of a fixed-function draw, the camera that motion
+       vectors reproject with (d3d_motion.h); zeros for other draws. */
+    float view_projection[16];
     /* Guest viewport for transformed draws: X, Y, width, height in target
        pixels, then MinZ, MaxZ. Zero width keeps the whole target. */
     float viewport[6];

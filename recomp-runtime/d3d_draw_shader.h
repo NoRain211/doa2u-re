@@ -19,9 +19,11 @@
    the extra reflection world-view/normal transforms (96), and the stage-2
    texture matrix and flags (20), then scaled receiver depth bias (4), then the
    projected stage 1-3 matrices, count and slots (56), then table fog (8),
-   then the 2D texcoord clamp (4, last: recomp_d3d_draw_uv_clamp). */
-constexpr uint32_t kRecompD3dDrawConstantFloats = 140u + 192u * 4u + 512u + 4u + 56u + 8u + 4u;
-constexpr uint32_t kRecompD3dDrawUvClamp = kRecompD3dDrawConstantFloats - 4u;
+   then the 2D texcoord clamp (4: recomp_d3d_draw_uv_clamp), then the scene
+   jitter (4, last: d3d_motion.h). */
+constexpr uint32_t kRecompD3dDrawConstantFloats = 140u + 192u * 4u + 512u + 4u + 56u + 8u + 4u + 4u;
+constexpr uint32_t kRecompD3dDrawUvClamp = kRecompD3dDrawConstantFloats - 8u;
+constexpr uint32_t kRecompD3dDrawJitter = kRecompD3dDrawConstantFloats - 4u;
 
 /* One fixed-function shader compiled at boot. output is the SDL_GPU presenter's
    DrawOutput: 0 shaded, 1 an occlusion count. depth_bias is the scaled
@@ -69,6 +71,8 @@ struct RecompD3dDrawTargetState {
     float viewport[6];
     /* Host pixels per guest pixel of the bound target. */
     float scale_x, scale_y;
+    /* Sub-pixel jitter in host pixels for a 3D scene draw (d3d_motion.h), or zero. */
+    float jitter[2];
 };
 
 /* Fills the draw shader's constant buffer (kRecompD3dDrawConstantFloats).

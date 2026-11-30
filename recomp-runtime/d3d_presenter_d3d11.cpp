@@ -4,6 +4,7 @@
 #include "d3d_cas.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
+#include "d3d_motion.h"
 #include "d3d_vblank.h"
 #include "input_keyboard_win32.h"
 #include "overlay_d3d11.h"
@@ -325,6 +326,24 @@ struct RecompD3dPresenter {
     ID3D11ShaderResourceView *ao_view[2]{};
     uint32_t ao_width = 0u, ao_height = 0u;
     uint32_t ao_samples = 0u;  // main depth samples the occlusion shaders were built for
+    /* RECOMP_D3D_MOTION_VECTORS, _JITTER and _MOTION_DEBUG (d3d_motion.h). */
+    RecompMotionSettings motion;
+    bool motion_scene = false;  // this frame drew a scene draw into the main target
+    bool motion_done = false;   // the frame's vectors are written
+    uint32_t motion_frame = 0u;  // presents so far, the jitter phase
+    float motion_jitter[2]{};    // this frame's, in host pixels
+    RecompMotionCamera motion_camera{}, motion_previous{};
+    ID3D11Texture2D *motion_texture = nullptr;  // R16G16_FLOAT at the main size
+    ID3D11RenderTargetView *motion_target = nullptr;
+    ID3D11ShaderResourceView *motion_view = nullptr;
+    ID3D11VertexShader *motion_vertex_shader = nullptr;
+    ID3D11PixelShader *motion_pixel = nullptr;
+    ID3D11PixelShader *motion_debug_pixel = nullptr;
+    ID3D11Buffer *motion_buffer = nullptr;
+    ID3D11RasterizerState *motion_raster = nullptr;
+    ID3D11BlendState *motion_blend = nullptr;
+    ID3D11DepthStencilState *motion_depth_state = nullptr;
+    uint32_t motion_width = 0u, motion_height = 0u, motion_samples = 0u;
     ID3D11Texture2D *back_buffer_copy = nullptr;
     ID3D11ShaderResourceView *back_buffer_sample = nullptr;
     ID3D11Texture2D *previous_frame = nullptr;
@@ -420,6 +439,12 @@ static bool immediate_present;
 void aoDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);
 bool runAo(RecompD3dPresenter *presenter);
+/* d3d_motion.h: records the camera, and writes the vectors at the first 2D draw. */
+void motionDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout);
+bool runMotion(RecompD3dPresenter *presenter);
+bool motionJitters(const RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout);
 
 /* PC Settings' quality, set from the game thread and applied by the
    presenter after a present (applyQuality). */
@@ -796,6 +821,21 @@ void releaseAo(RecompD3dPresenter *presenter)
     presenter->ao_width = presenter->ao_height = presenter->ao_samples = 0u;
 }
 
+void releaseMotion(RecompD3dPresenter *presenter)
+{
+    releaseCom(presenter->motion_texture);
+    releaseCom(presenter->motion_target);
+    releaseCom(presenter->motion_view);
+    releaseCom(presenter->motion_vertex_shader);
+    releaseCom(presenter->motion_pixel);
+    releaseCom(presenter->motion_debug_pixel);
+    releaseCom(presenter->motion_buffer);
+    releaseCom(presenter->motion_raster);
+    releaseCom(presenter->motion_blend);
+    releaseCom(presenter->motion_depth_state);
+    presenter->motion_width = presenter->motion_height = presenter->motion_samples = 0u;
+}
+
 void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
 {
     releaseCom(presenter->visibility_active);
@@ -820,6 +860,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false)
     releaseCom(presenter->gamma_buffer);
     releaseSmaa(presenter);
     releaseAo(presenter);
+    releaseMotion(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
     releaseCom(presenter->draw_constant_buffer);
@@ -1643,6 +1684,7 @@ RecompD3dPresenterError submitCopyMainColor(
     }
     // The snapshot keeps what the frame shows, so the scene is occluded first.
     if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
+    if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     RecompD3dPresenterTarget target{};
     target.offscreen = true;
     target.no_depth = true;
@@ -1670,7 +1712,11 @@ RecompD3dPresenterError submitClear(
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
     // A main-target clear starts the frame's scene again.
-    if (clear.clear_color && !clear.target.offscreen) presenter->ao_scene = presenter->ao_done = false;
+    if (clear.clear_color && !clear.target.offscreen) {
+        presenter->ao_scene = presenter->ao_done = false;
+        presenter->motion_scene = presenter->motion_done = false;
+        presenter->motion_camera = {};
+    }
 
     ID3D11RenderTargetView *color_view;
     ID3D11DepthStencilView *depth_view;
@@ -3135,7 +3181,10 @@ RecompD3dPresenterError submitDraw(
 
     // Before the layer this draw starts, so ambient occlusion cannot touch it.
     // A coverage probe writes nothing and runs inside an occlusion query.
-    if (!coverage_only) aoDrawBoundary(presenter, draw, layout);
+    if (!coverage_only) {
+        aoDrawBoundary(presenter, draw, layout);
+        motionDrawBoundary(presenter, draw, layout);
+    }
 
     D3D11_PRIMITIVE_TOPOLOGY topology;
     switch (draw.primitive_type) {
@@ -3381,6 +3430,10 @@ RecompD3dPresenterError submitDraw(
         }
         target.scale_x = presenter->target_scale_x;
         target.scale_y = presenter->target_scale_y;
+        if (motionJitters(presenter, draw, layout)) {
+            target.jitter[0] = presenter->motion_jitter[0];
+            target.jitter[1] = presenter->motion_jitter[1];
+        }
         if (!recomp_d3d_draw_constants(draw, layout, target, texture_view != nullptr,
                 pipeline->scaled_depth_bias, draw_constants)) {
             return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
@@ -4105,6 +4158,8 @@ void aoDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawC
     }
 }
 
+#include "d3d_motion_d3d11.h"
+
 /* SMAA 1x (iryoku/smaa, ultra preset) on the final resolved image. */
 bool createSmaa(RecompD3dPresenter *presenter)
 {
@@ -4504,6 +4559,8 @@ void applyQuality(RecompD3dPresenter *presenter)
         }
         releaseSmaa(presenter);
         releaseAo(presenter);  // it pairs with the rebuilt depth
+        releaseMotion(presenter);
+        presenter->motion_previous = {};  // its viewport is in the old target's pixels
         presenter->quality_applied = want.generation;
     }
     releaseCom(picture);
@@ -4656,6 +4713,12 @@ RecompD3dPresenterError submitPresent(
        before the output reads the picture. */
     if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
     presenter->ao_scene = presenter->ao_done = false;
+    if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
+    presenter->motion_scene = presenter->motion_done = false;
+    // This frame's camera is the next one's previous; a frame without one breaks the history.
+    presenter->motion_previous = presenter->motion_camera;
+    presenter->motion_camera = {};
+    if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
     if (!renderOutput(presenter, drawn ? presenter->vrr_target_view : presenter->present_target_view)) {
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
@@ -4909,6 +4972,12 @@ RecompD3dPresenterError d3d_backend_create(
     created->smaa = smaa != nullptr && std::strcmp(smaa, "0") != 0;
     created->sharpen = recomp_cas_env_sharpness();
     created->ao = recomp_ao_env_enabled();
+    created->motion = recomp_motion_env();
+    if (created->motion.jitter) recomp_motion_jitter(0u, created->motion_jitter);
+    if (created->motion.vectors) {
+        std::fprintf(stderr, "recomp d3d presenter: motion vectors on jitter=%d debug=%d\n",
+            created->motion.jitter ? 1 : 0, created->motion.debug ? 1 : 0);
+    }
     /* VRR shows each frame when it is presented, so any VRR display paces 60 Hz
        evenly. DXGI cannot tell whether VRR is active; without it this tears. */
     const char *vrr = std::getenv("RECOMP_D3D_VRR");
@@ -5223,6 +5292,33 @@ RecompD3dPresenterError d3d_backend_release_memory(
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
 {
     if (presenter->precompile.joinable()) presenter->precompile.join();
+}
+
+bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2])
+{
+    if (presenter == nullptr || presenter->motion_texture == nullptr ||
+        x >= presenter->motion_width || y >= presenter->motion_height) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = 1u;
+    desc.Format = DXGI_FORMAT_R16G16_FLOAT;
+    desc.SampleDesc.Count = 1u;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D *staging = nullptr;
+    if (FAILED(presenter->device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+    const D3D11_BOX box = {x, y, 0u, x + 1u, y + 1u, 1u};
+    presenter->context->CopySubresourceRegion(staging, 0u, 0u, 0u, 0u, presenter->motion_texture, 0u, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const bool read = SUCCEEDED(presenter->context->Map(staging, 0u, D3D11_MAP_READ, 0u, &mapped));
+    if (read) {
+        uint16_t halves[2];
+        std::memcpy(halves, mapped.pData, sizeof halves);
+        vector[0] = recomp_motion_half(halves[0]);
+        vector[1] = recomp_motion_half(halves[1]);
+        presenter->context->Unmap(staging, 0u);
+    }
+    releaseCom(staging);
+    return read;
 }
 
 RecompD3dPresenterError d3d_backend_destroy(
