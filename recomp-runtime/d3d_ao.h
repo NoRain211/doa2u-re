@@ -2,7 +2,9 @@
 /* Screen-space ambient occlusion, opt-in as RECOMP_D3D_AO. Both presenters
    run it once per frame after the depth-written 3D scene, before the first
    other draw into the main target (a 2D layer or a blended 3D effect), so
-   what is drawn after it keeps the pixels the game wrote. The occlusion pass reconstructs view
+   what is drawn after it keeps the pixels the game wrote. In a fight that is
+   the stage's blended layer, so the fighters drawn after it keep the game's
+   own shading. The occlusion pass reconstructs view
    space from the main depth buffer and the projection the scene drew with,
    sums a normal-oriented hemisphere over a rotated 12-tap disk, and the blur
    pass keeps it to surfaces at the same depth. The result multiplies the main

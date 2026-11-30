@@ -3568,21 +3568,25 @@ static unsigned framePixel(const std::vector<unsigned char> &pixels, unsigned x,
 }
 
 /* Ambient occlusion darkens the crease where a wall meets the floor and leaves
-   an open floor, the wall's flat middle and a later 2D draw alone. With live,
+   an open floor, the wall's flat middle, a fighter drawn after the stage's
+   blended layer and a later 2D draw alone. With live,
    a quality request turns it off by the third frame. */
 static bool testAmbientOcclusion(bool live)
 {
-    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH];
+    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], lit_path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "ao", 0, on_path) ||
         !GetTempFileNameA(folder, "ao", 0, off_path) ||
-        !GetTempFileNameA(folder, "ao", 0, msaa_path)) return false;
+        !GetTempFileNameA(folder, "ao", 0, msaa_path) ||
+        !GetTempFileNameA(folder, "ao", 0, lit_path)) return false;
+    bool lit = false;  // the floor and wall lit, as a character on its own: no scene
     // A floor and a wall at a right angle, then a pretransformed white band.
-    const auto drawScene = [](RecompD3dPresenter *presenter) {
+    const auto drawScene = [&lit](RecompD3dPresenter *presenter) {
         struct Vertex { float x, y, z; uint32_t color; };
         const Vertex floor[] = {{-4,-1,2,~0u}, {4,-1,2,~0u}, {4,-1,6,~0u}, {-4,-1,6,~0u}};
         const uint16_t floor_indices[] = {0,1,2, 0,2,3};
         const Vertex wall[] = {{-2,-1,3,~0u}, {2,-1,3,~0u}, {2,0.6f,3,~0u}, {-2,0.6f,3,~0u}};
         const uint16_t wall_indices[] = {0,1,2, 0,2,3};
+        const Vertex fighter[] = {{2.8f,-1,4,~0u}, {3.6f,-1,4,~0u}, {3.6f,0.6f,4,~0u}, {2.8f,0.6f,4,~0u}};
         const auto triangle = [](const void *vertices, size_t stride, const uint16_t *indices) {
             RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
             auto &draw = command.data.draw;
@@ -3614,8 +3618,21 @@ static bool testAmbientOcclusion(bool live)
         bool ok = expect("ao clear", d3d_backend_submit(presenter, &clear));
         auto floorDraw = triangle(floor, sizeof floor[0], floor_indices);
         auto wallDraw = triangle(wall, sizeof wall[0], wall_indices);
+        auto fighterDraw = triangle(fighter, sizeof fighter[0], wall_indices);
+        for (auto *draw : {&floorDraw.data.draw, &wallDraw.data.draw, &fighterDraw.data.draw}) {
+            draw->directional.enabled = lit;
+            const float white[] = {1, 1, 1, 0}, material[] = {1, 1, 1, 1};
+            std::memcpy(draw->directional.ambient_emissive, white, sizeof white);
+            std::memcpy(draw->directional.material_diffuse, material, sizeof material);
+        }
         ok &= expect("ao floor", d3d_backend_submit(presenter, &floorDraw));
         ok &= expect("ao wall", d3d_backend_submit(presenter, &wallDraw));
+        /* The stage's blended layer writes no depth and ends the scene; a
+           fighter standing on the floor after it keeps the game's shading. */
+        auto decal = floorDraw;
+        decal.data.draw.depth.depth_write_enable = false;
+        ok &= expect("ao decal", d3d_backend_submit(presenter, &decal));
+        ok &= expect("ao fighter", d3d_backend_submit(presenter, &fighterDraw));
         // A coverage probe after the scene must not run occlusion inside its query.
         auto probe = triangle(floor, sizeof floor[0], floor_indices).data.draw;
         probe.transform[0] = 0.0f;
@@ -3663,6 +3680,9 @@ static bool testAmbientOcclusion(bool live)
         _putenv_s("RECOMP_D3D_MSAA", "4");
         passed &= run(msaa_path, "1", "1", false);
         _putenv_s("RECOMP_D3D_MSAA", "");
+        lit = true;
+        passed &= run(lit_path, "1", "1", false);
+        lit = false;
     }
     std::vector<unsigned char> off, on;
     passed &= readFrame(off_path, off) && readFrame(on_path, on);
@@ -3673,7 +3693,7 @@ static bool testAmbientOcclusion(bool live)
     const unsigned flat_off = at(off, 160, 120), flat_on = at(on, 160, 120);
     const unsigned floor_off = at(off, 280, 175), floor_on = at(on, 280, 175);
     const unsigned band_off = at(off, 160, 50), band_on = at(on, 160, 50);
-    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u;
+    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u;
     const auto close = [](unsigned a, unsigned b) { return a + 2u >= b && a <= b + 2u; };
     if (live) {
         // A quality request turns it off by the third frame: back to baseline.
@@ -3682,6 +3702,12 @@ static bool testAmbientOcclusion(bool live)
     } else {
         passed &= crease_on + 8u < crease_off;  // the crease darkens
         passed &= close(flat_on, flat_off) && close(floor_on, floor_off);  // open surfaces stay
+        // The fighter's foot on the floor, rows 143..150 at x 288, stays as drawn.
+        for (unsigned y = 143u; y <= 150u; ++y) passed &= close(at(on, 288, y), at(off, 288, y));
+        std::vector<unsigned char> lit_frame;
+        passed &= readFrame(lit_path, lit_frame);
+        crease_lit = at(lit_frame, 160, 157);
+        passed &= close(crease_lit, crease_off);  // a lit scene alone takes none
         passed &= band_on == band_off && band_off > 200u;  // the later 2D layer is untouched
         std::vector<unsigned char> msaa;
         passed &= readFrame(msaa_path, msaa);
@@ -3696,10 +3722,11 @@ static bool testAmbientOcclusion(bool live)
     DeleteFileA(on_path);
     DeleteFileA(off_path);
     DeleteFileA(msaa_path);
+    DeleteFileA(lit_path);
     std::fprintf(passed ? stdout : stderr,
-        "%s ambient occlusion live=%d crease %u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u\n",
+        "%s ambient occlusion live=%d crease %u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u lit %u\n",
         passed ? "PASS" : "FAIL", live, crease_off, crease_on, flat_off, flat_on, floor_off, floor_on,
-        band_off, band_on, crease_msaa, flat_msaa, floor_msaa);
+        band_off, band_on, crease_msaa, flat_msaa, floor_msaa, crease_lit);
     return passed;
 }
 
