@@ -27,6 +27,18 @@ static bool SDLCALL record_rumble(void *userdata, Uint16 low, Uint16 high)
     return true;
 }
 
+/* Another thread gets no input and cannot rumble, but reads the copied names. */
+static int SDLCALL other_thread(void *unused)
+{
+    (void)unused;
+    RecompInputGamepad pad;
+    char name[RECOMP_INPUT_PAD_NAME_MAX];
+    recomp_input_host_set_vibration(1u, 0x1111u, 0x2222u);
+    return !recomp_input_host_sample(1u, &pad) && recomp_input_host_take_press_on(1u) < 0 &&
+        recomp_input_host_pad_connected(1u) && recomp_input_host_pad_name(1u, name) &&
+        strcmp(name, "Second Pad") == 0 && rumbled[1] == 0u;
+}
+
 static SDL_Joystick *attach(uintptr_t index, SDL_JoystickID *id)
 {
     SDL_VirtualJoystickDesc desc;
@@ -342,6 +354,12 @@ int main(int argc, char **argv)
     CHECK(rumbled[1] == 0x12345678u && rumbled[0] == 0u);
     recomp_input_host_stop_vibration();
     CHECK(rumbled[1] == 0u);
+    SDL_Thread *thread = SDL_CreateThread(other_thread, "other", NULL);
+    int other_ok = 0;
+    CHECK(thread != NULL);
+    SDL_WaitThread(thread, &other_ok);
+    CHECK(other_ok);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x00a0u); /* the owner still samples */
 
     /* Each pad uses its model's set, or the shared one. West is X on both pads;
        the second pad's model (a DualSense) gives it to A, and the first's model

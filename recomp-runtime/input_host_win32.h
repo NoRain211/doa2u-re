@@ -9,10 +9,12 @@
 extern "C" {
 #endif
 
+/* The first thread to sample owns the host pads: only it samples, rumbles or
+   takes presses. Another thread's calls get no input (false, -1, no rumble). */
 bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad);
-/* True while a host gamepad holds the port, as of the last sample. For tests,
-   RECOMP_TEST_UNPLUG=<file> stands in a pad on port 0 that is unplugged while
-   the file exists. */
+/* True while a host gamepad holds the port, as of the last sample. Safe from
+   any thread. For tests, RECOMP_TEST_UNPLUG=<file> stands in a pad on port 0
+   that is unplugged while the file exists. */
 bool recomp_input_host_pad_connected(uint32_t port);
 /* Copies the host's name for the pad on a port as of the last sample (SDL's,
    as the system reports it; cut to fit) into name. False, leaving name empty,

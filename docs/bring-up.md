@@ -964,7 +964,9 @@ The last category, Controllers, has four read-only rows, one per player port:
 their labels (`P1` to `P4`) and values (the host's name for the pad on that
 port, `recomp_input_host_pad_name`, a copy kept under the bindings lock) are written into a guest buffer as the
 page draws, and the buffer is cleared as the draw ends, so a host's controllers
-never rest in guest memory and rollback and SyncTest see none of them. A name
+never rest in guest memory and rollback and SyncTest see none of them. The
+game's thread owns the host pads (it samples first; another thread gets no
+input), and it draws the page too, so the pad set cannot change during a draw. A name
 is cut to what the game's font and the value column take
 (`controller_names.c`); a port with no pad reads Keyboard (port 0) or None,
 and a pad with no usable name reads Controller. The value draw gets no cursor
