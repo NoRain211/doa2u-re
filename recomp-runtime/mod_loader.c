@@ -538,7 +538,7 @@ static bool names_entry(const char *token, unsigned index, const char *entry_nam
     const bool wav = dot != NULL;
     if (dot != NULL) *dot = '\0';
     dot = strrchr(b, '.');
-    if (wav && dot != NULL && strcmp(dot, ".adx") != 0) return false;
+    if (wav && (dot == NULL || strcmp(dot, ".adx") != 0)) return false;
     if (dot != NULL) *dot = '\0';
     return strcmp(a, b) == 0;
 }
