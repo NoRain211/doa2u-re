@@ -414,8 +414,7 @@ class LauncherForm : Form
         importRow = new Row { Label = "Import Disc", Info = "Choose or drop your Dead or Alive 3 or 4 ISO to add its music; DOA4 adds the hit voices too", Action = "import" };
         pages = new[] {
             new Page { Name = "GAME", Info = BuildStatus(), Rows = new[] { new Row { Label = "Start Game", Info = "Saves these settings and starts the game", Action = "play" }, chooseGame, buildRow } },
-            new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, screen shape, renderer, VRR and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, screen, renderer, vrr, intro) },
-            new Page { Name = "EFFECTS", Info = "Optional changes to the original look", Rows = PageRows(lighting) },
+            new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, lighting, screen shape, renderer, VRR and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, intro) },
             new Page { Name = "AUDIO", Info = "Choose the output, import DOA4 hit voices from your ISO, or edit your clips",
                 Rows = PageRows(surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; your existing clip selections are kept", Action = "voices" },

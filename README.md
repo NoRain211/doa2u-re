@@ -222,7 +222,7 @@ keeps running.
 | Direct3D 12 renderer on Windows | New, chosen in the launcher; SDL_GPU's presenter tests pass on one NVIDIA GPU; not yet played through; MSAA stops at 8x |
 | CAS sharpening | New, chosen in the launcher or PC SETTINGS; seen on the title screen on Direct3D 11 and Vulkan, and the presenter tests pass on Direct3D 12 too; not yet played through or tried on Metal |
 | Ambient occlusion | New and off by default, chosen in the launcher or PC SETTINGS; darkens creases and contact areas of the 3D scene only, never the HUD, menus or effects drawn after it. Seen in the attract demo on Direct3D 11, and the presenter tests pass on Vulkan and Direct3D 12 too; not yet played through or tried on Metal |
-| Per-pixel lighting | New and off by default (**Lighting: Per-pixel** in the launcher's **EFFECTS** page or PC SETTINGS); changes the authentic look; presenter tests pass on Direct3D 11 and Vulkan; not yet played through or tried on Metal |
+| Per-pixel lighting | New and off by default (**Lighting: Per-pixel** in the launcher's **VIDEO** page or PC SETTINGS); changes the authentic look; presenter tests pass on Direct3D 11 and Vulkan; not yet played through or tried on Metal |
 | Audio, including 3D voices and reverb | Working |
 | Intro and story movies | Play; the launcher can skip the intro ones |
 | Xbox and other SDL3 controllers, keyboard | Working; keyboard drives player 1 |
@@ -260,9 +260,8 @@ SHA-256 check.
    **GAME** page); the build starts at once. Wait for **Build complete**
    (about 10 minutes). The build stops unless it reproduces the exact program
    the developers tested.
-3. Pick resolution, MSAA, SMAA, sharpening, widescreen, the renderer, VRR
-   and the intro skip on **VIDEO**, optional per-pixel lighting on
-   **EFFECTS**, stereo or 5.1 on **AUDIO** and
+3. Pick resolution, MSAA, SMAA, sharpening, optional per-pixel lighting, widescreen, the renderer, VRR
+   and the intro skip on **VIDEO**, stereo or 5.1 on **AUDIO** and
    **Earn** on **GAMEPLAY** to leave unlocks to play, then choose **Start Game** on the
    **GAME** page. A controller, the keyboard or the mouse all work. Your
    choices are remembered, and `DOA2U.exe` plays with them later.
