@@ -83,7 +83,7 @@ void aoPrecompile(RecompD3dPresenter *presenter)
     presenter->precompile_stop = false;
     try {
         presenter->precompile = std::thread(precompileDrawShaders, presenter, presenter->scale != 1.0f,
-            presenter->msaa_count, presenter->fg_k != 0u, true);
+            presenter->msaa_count, true);
     } catch (const std::system_error &) {
         // They then compile on first use.
     }
