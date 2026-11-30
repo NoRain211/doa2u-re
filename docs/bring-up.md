@@ -239,7 +239,8 @@ filtering, and that turns anisotropy off. Scaling the depthless effect targets
 guest texel apart. The fighters' shadows have no such target: each is a small
 hull blended onto the main target with a per-character 128x128 A8R8G8B8
 texture, so the render scale already reaches it and the game's own soft edge is
-all there is. Bloom looks the same as at 480. Above-60 fps
+all there is. The stage floor mirror's 512x256 target is not a shadow: it has its own
+depth and scales with the render scale. Bloom looks the same as at 480. Above-60 fps
 rendering and SDL_GPU parity (MSAA above 8x) are separate work.
 
 Textures aliasing either embedded frame-buffer surface use host-rendered
@@ -260,7 +261,7 @@ no mapping leaves the field at its Xbox D3D8 default and is logged once as
 Polygon offset now survives the simple-state model, captured draw and native
 rasterizer. The 5849 `ZBias(1)` receiver state is slope `-0.25`, D24 units
 `-1`, with fill offset enabled; resetting it restores zero bias. The reflection
-and projected-shadow receivers both use this state to separate their polygons
+and floor-mirror receivers both use this state to separate their polygons
 from the floor. Active nonfinite parameters or fractional/out-of-range constant
 units stop explicitly. Disabled offset does not consume those parameters.
 The native rasterizer uses the [D3D11 depth-bias equation](https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-output-merger-stage-depth-bias)
@@ -539,10 +540,13 @@ presenter's stage-0 texture select with an optional stage-1 alpha mask. As the
 through. Stage-0 ALPHAKILL uses the same sampled-zero-alpha rejection as fixed
 draws, before vertex or texture-factor alpha multiplication. Stage-1 ALPHAKILL
 remains guarded. Other declarations, combiners and pixel shaders stop explicitly.
-The projected character shadow uses program 0x7af4d0 (created by FUN_00279b30)
-with a position/normal declaration and no texcoord stream, drawn as FVF 0x012.
-FUN_0027a430 renders the shadow into a linear 512x256 A8R8G8B8 target.
-FUN_0027a760 then projects that target onto the stage. The program writes
+The stage floor mirror's projection uses program 0x7af4d0 (created by
+FUN_00279b30) with a position/normal declaration and no texcoord stream, drawn
+as FVF 0x012. `floor_mirror_begin_render` (0x27a430) renders the mirrored stage
+into a linear A8R8G8B8 target that `floor_mirror_create_targets` (0x279b60)
+sizes per stage, 512x256 for the default and stage 03. `floor_mirror_project_to_floor`
+(0x27a760) then projects that target onto the floor. It is not the fighters'
+shadow. The program writes
 oT0 = (s, t, r, max(q, 0)) through MAC MAX and SLT, and the presenter
 divides s and t by q per pixel in texel units. Stage 0 has color
 SELECTARG1(TEXTURE) and alpha MODULATE(TEXTURE, TFACTOR), with the factor's
@@ -626,8 +630,8 @@ to single-sample textures before effects sample them. Smaller offscreen targets
 keep one sample. Those with their own depth, such as water reflections, scale
 by the render scale; depthless filter chains such as bloom and heat haze keep
 their guest size, because their taps sit one guest texel apart. The fighters'
-shadows are not among them: a fight frame draws no offscreen pass for them, and
-each is a small hull, alpha-blended onto the main target through a
+shadows are not among them: the floor mirror's offscreen pass (0x27a430) renders
+the stage, not the fighters' shadows, and each shadow is a small hull, alpha-blended onto the main target through a
 per-character 128x128 A8R8G8B8 texture, with depth write off. Custom depth
 follows the matching color size. The 64 MiB offscreen budget counts guest storage, preserving scene
 capacity across resolution and AA settings. Host color storage and resolve
