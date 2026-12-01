@@ -207,6 +207,15 @@ static class Pad
     [StructLayout(LayoutKind.Sequential)]
     struct State { public uint Packet; public ushort Buttons; public byte LT, RT; public short LX, LY, RX, RY; }
     [DllImport("xinput1_4.dll")] static extern int XInputGetState(int user, out State state);
+    public static bool Connected()
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            State s;
+            if (XInputGetState(i, out s) == 0) return true;
+        }
+        return false;
+    }
     // Buttons of every connected controller, with the left stick folded into the D-pad bits.
     public static int Buttons()
     {
@@ -223,6 +232,56 @@ static class Pad
             all |= b;
         }
         return all;
+    }
+}
+
+// PlayStation pads through SDL3, whose DLL the release puts beside this launcher.
+static class SdlPad
+{
+    // SDL_INIT_GAMEPAD, and SDL_GamepadType's PS3, PS4 and PS5 values (SDL_gamepad.h).
+    const uint InitGamepad = 0x2000;
+    const int TypePs3 = 4, TypePs4 = 5, TypePs5 = 6;
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool SDL_Init(uint flags);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr SDL_GetGamepads(out int count);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern int SDL_GetGamepadTypeForID(int instanceId);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern void SDL_free(IntPtr memory);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern void SDL_UpdateGamepads();
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32: SDL3.dll and what it imports come
+    // from this launcher's folder and System32, never the current directory or PATH. The imports above
+    // then resolve to this module; a missing or wrong-architecture DLL just keeps the Xbox labels.
+    static readonly bool Loaded = LoadLibraryEx(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SDL3.dll"),
+        IntPtr.Zero, 0x00000100 | 0x00000800) != IntPtr.Zero;
+    static bool started;
+    // True when any connected gamepad is a PlayStation one. A wrapper that maps it for XInput adds a virtual
+    // Xbox pad beside it, so "every pad" would miss the usual setup; an Xbox pad next to an idle DualSense
+    // shows PlayStation names, which is the cost.
+    public static bool PlayStation()
+    {
+        if (!Loaded) return false;
+        if (!started) started = SDL_Init(InitGamepad);
+        if (!started) return false;
+        SDL_UpdateGamepads(); // no event loop here, so this is what notices hotplugged pads
+        int count;
+        IntPtr ids = SDL_GetGamepads(out count);
+        if (ids == IntPtr.Zero) return false;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int type = SDL_GetGamepadTypeForID(Marshal.ReadInt32(ids, i * sizeof(int)));
+                if (type == TypePs3 || type == TypePs4 || type == TypePs5) return true;
+            }
+            return false;
+        }
+        finally { SDL_free(ids); }
     }
 }
 
@@ -314,6 +373,15 @@ class LauncherForm : Form
     readonly Timer padTimer = new Timer { Interval = 50 };
     int padHeld;
     DateTime padRepeat = DateTime.MaxValue;
+    // The top bar's prompts show a PlayStation pad's glyphs; SDL is asked at most once a second.
+    bool playstationPad;
+    DateTime padTypeChecked = DateTime.MinValue;
+    // The prompts' art from assets\glyphs\playstation beside the launcher, as the game and the
+    // SDL launcher use it; a missing file keeps that prompt spelled out.
+    readonly Image crossGlyph = Glyph("playstation_button_color_cross");
+    readonly Image circleGlyph = Glyph("playstation_button_color_circle");
+    readonly Image l1Glyph = Glyph("playstation_trigger_l1");
+    readonly Image r1Glyph = Glyph("playstation_trigger_r1");
     Point? drag;
     RectangleF[] tabs, values;
     RectangleF discord;
@@ -358,6 +426,18 @@ class LauncherForm : Form
     readonly StringFormat wrap = new StringFormat { Trimming = StringTrimming.EllipsisWord, FormatFlags = StringFormatFlags.LineLimit };
 
     static int Nearest(int h) { return Math.Max(0, Heights.Count(x => x <= h) - 1); }
+    // One prompt glyph, read at run time so the art never enters the exe; null when it is missing.
+    static Image Glyph(string name)
+    {
+        try
+        {
+            // GDI+ reads a stream-backed image lazily, so copy it before the file closes.
+            using (FileStream file = File.OpenRead(Path.Combine(Game.Root, "assets", "glyphs", "playstation", name + ".png")))
+            using (Image image = Image.FromStream(file))
+                return new Bitmap(image);
+        }
+        catch (Exception) { return null; }
+    }
     static Row Choice(string label, string info, string[] names, bool second, int fallback)
     {
         return new Row { Label = label, Info = info, Names = names, Index = second ? 1 : 0, Default = fallback };
@@ -413,7 +493,7 @@ class LauncherForm : Form
         updateRow = new Row { Label = "Update", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check At Start", "Looks for a newer release when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1);
         var buildRow = new Row { Label = "Build", Info = "Lifts and compiles the game from your ISO; takes about 10 minutes", Action = "build" };
-        importRow = new Row { Label = "Import Disc", Info = "Choose or drop your Dead or Alive 3 or 4 ISO to add its music; DOA4 adds the hit voices too", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Info = "Choose or drop your Dead or Alive 3, 4 or Xtreme Beach Volleyball ISO to add its music; DOA4 adds the hit voices too", Action = "import" };
         pages = new[] {
             new Page { Name = "GAME", Info = BuildStatus(), Rows = new[] { new Row { Label = "Start Game", Info = "Saves these settings and starts the game", Action = "play" }, chooseGame, buildRow } },
             new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, lighting, screen shape, renderer, VRR and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, intro) },
@@ -459,16 +539,16 @@ class LauncherForm : Form
     }
     string BuildStatus()
     {
-        return built ? "Built. Build again after an update" : "Not built yet: choose or drop your Disc 2 ISO";
+        return built ? (Updater.Available ? "Built. Updates build again when the game starts" : "Built. Source checkouts rebuild manually") : "Not built yet: choose or drop your Disc 2 ISO";
     }
 
     // The albums tools\import_soundtrack.py has put in jukebox\ for the game's Jukebox.
     static string JukeboxStatus()
     {
-        var albums = new[] { "doa3", "doa4" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
-            .Select(a => a.ToUpperInvariant()).ToArray();
+        var albums = new[] { "doa3", "doa4", "doaxbv" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
+            .Select(a => a == "doaxbv" ? "DOAX" : a.ToUpperInvariant()).ToArray();
         return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import another disc to add it"
-            : "The Jukebox plays DOA2U's music; import your own DOA3 or DOA4 disc to add its soundtrack";
+            : "The Jukebox plays DOA2U's music; import your own DOA3, DOA4 or DOAX disc to add its soundtrack";
     }
 
     string UpdateStatus()
@@ -512,7 +592,7 @@ class LauncherForm : Form
         updateRow.Info = pages[UpdatePage].Info = UpdateStatus();
         if (error == null && installed && version != null)
         {
-            MessageBox.Show("Updated to " + version + ". The launcher restarts; choose Build again to apply it to the game.", Game.Title);
+            MessageBox.Show("Updated to " + version + ". The launcher restarts; the game builds again when it starts, which takes a few minutes.", Game.Title);
             Process.Start(Path.Combine(Game.Root, "Launcher.exe"));
             Close();
             return;
@@ -629,6 +709,19 @@ class LauncherForm : Form
         catch (Win32Exception) { notice = "No browser opened; visit " + DiscordUrl; }
     }
 
+    // A launcher without SDL3.dll, or an SDL3 old enough to lack these calls, keeps the Xbox names. So does a
+    // PlayStation pad with no XInput wrapper (Steam Input, DS4Windows): the launcher reads only XInput, so
+    // its buttons would not answer the prompts.
+    bool PlayStationPad()
+    {
+        if (DateTime.UtcNow - padTypeChecked < TimeSpan.FromSeconds(1)) return playstationPad;
+        padTypeChecked = DateTime.UtcNow;
+        try { playstationPad = SdlPad.PlayStation() && Pad.Connected(); }
+        catch (DllNotFoundException) { playstationPad = false; }
+        catch (EntryPointNotFoundException) { playstationPad = false; }
+        return playstationPad;
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
@@ -675,16 +768,41 @@ class LauncherForm : Form
         }
         discord = DrawDiscordBadge(g, cx - 12, TopH / 2f);
         float x = discord.X - 16;
-        foreach (var hint in new[] { new[] { "B", "BACK" }, new[] { "A", "SELECT" }, new[] { "", "CHANGE" }, new[] { "LB/RB", "PAGE" } })
+        // A PlayStation pad shows Cross, Circle and L1/R1 art; without the files the names stay.
+        bool ps = PlayStationPad();
+        bool shoulders = ps && l1Glyph != null && r1Glyph != null;
+        string[] labels = { "BACK", "SELECT", "CHANGE", "PAGE" };
+        string[] names = { ps ? "CIRCLE" : "B", ps ? "CROSS" : "A", "", ps ? "L1/R1" : "LB/RB" };
+        Image[] firstGlyphs = { ps ? circleGlyph : null, ps ? crossGlyph : null, null, shoulders ? l1Glyph : null };
+        Image[] secondGlyphs = { null, null, null, shoulders ? r1Glyph : null };
+        for (int i = 0; i < labels.Length; i++)
         {
-            float textW = g.MeasureString(hint[1], smallFont).Width;
+            float textW = g.MeasureString(labels[i], smallFont).Width;
             x -= textW;
-            g.DrawString(hint[1], smallFont, new SolidBrush(muted), new RectangleF(x, 0, textW + 4, TopH), near);
-            float w = hint[0] == "" ? 26 : hint[0].Length > 1 ? g.MeasureString(hint[0], smallFont).Width + 8 : 20;
-            x -= w + 6;
-            g.FillPath(new SolidBrush(Rgb(242, 227, 207)), Pill(x, TopH / 2 - 10, w, 20));
-            if (hint[0] == "") { Arrow(g, x + 11, TopH / 2, -1, 0, dark); Arrow(g, x + 15, TopH / 2, 1, 0, dark); }
-            else g.DrawString(hint[0], smallFont, new SolidBrush(dark), new RectangleF(x, TopH / 2 - 10, w, 20), center);
+            g.DrawString(labels[i], smallFont, new SolidBrush(muted), new RectangleF(x, 0, textW + 4, TopH), near);
+            x -= 6;
+            if (names[i] == "")
+            {
+                x -= 26;
+                g.FillPath(new SolidBrush(Rgb(242, 227, 207)), Pill(x, TopH / 2 - 10, 26, 20));
+                Arrow(g, x + 11, TopH / 2, -1, 0, dark);
+                Arrow(g, x + 15, TopH / 2, 1, 0, dark);
+            }
+            else if (firstGlyphs[i] != null)
+            {
+                float w = secondGlyphs[i] == null ? 26 : 44;
+                x -= w;
+                g.FillPath(new SolidBrush(Rgb(242, 227, 207)), Pill(x, TopH / 2 - 10, w, 20));
+                g.DrawImage(firstGlyphs[i], x + 5, TopH / 2 - 8, 16, 16);
+                if (secondGlyphs[i] != null) g.DrawImage(secondGlyphs[i], x + 23, TopH / 2 - 8, 16, 16);
+            }
+            else
+            {
+                float w = names[i].Length > 1 ? g.MeasureString(names[i], smallFont).Width + 8 : 20;
+                x -= w;
+                g.FillPath(new SolidBrush(Rgb(242, 227, 207)), Pill(x, TopH / 2 - 10, w, 20));
+                g.DrawString(names[i], smallFont, new SolidBrush(dark), new RectangleF(x, TopH / 2 - 10, w, 20), center);
+            }
             x -= 16;
         }
 
@@ -774,15 +892,15 @@ class LauncherForm : Form
         timer.Start();
     }
 
-    // A DOA3 disc gives the Jukebox its music; a DOA4 disc its music, then the fighters' hit voices.
+    // A DOA3, DOAXBV or DOA4 disc gives the Jukebox its music; DOA4 then the fighters' hit voices.
     void ImportDisc(string iso, string game = null)
     {
         if (game == null) { DetectDiscAsync(iso, result => ImportDisc(iso, result)); return; }
-        if (game != "doa3" && game != "doa4") { notice = "Choose a Dead or Alive 3 or 4 disc to import."; return; }
+        if (game != "doa3" && game != "doa4" && game != "doaxbv") { notice = "Choose a Dead or Alive 3, 4 or Xtreme Beach Volleyball disc to import."; return; }
         StartImport(iso, false, game == "doa4");
     }
 
-    // Imports a DOA3 or DOA4 disc's music into jukebox\, as a build runs.
+    // Imports a DOA3, DOAXBV or DOA4 disc's music into jukebox\, as a build runs.
     void StartImport(string iso, bool voices = false, bool thenVoices = false)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
@@ -800,7 +918,7 @@ class LauncherForm : Form
         timer.Start();
     }
 
-    // doa2u, doa3, doa4 or unknown, from the disc's files.
+    // doa2u, doa3, doa4, doaxbv or unknown, from the disc's files.
     static string DetectDisc(string iso)
     {
         if (Game.Python == null) return "unknown";
@@ -947,7 +1065,7 @@ class LauncherForm : Form
             else if (r.Action == "build") StartBuild();
             else if (r.Action == "import")
             {
-                using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3 or Dead or Alive 4 ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
+                using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, Dead or Alive 4 or Xtreme Beach Volleyball ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
                     if (dialog.ShowDialog() == DialogResult.OK) ImportDisc(dialog.FileName);
             }
             else if (r.Action == "voices")
@@ -1031,7 +1149,7 @@ class LauncherForm : Form
         if (path == null) return;
         DetectDiscAsync(path, delegate(string game)
         {
-            if (game == "doa3" || game == "doa4") ImportDisc(path, game);
+            if (game == "doa3" || game == "doa4" || game == "doaxbv") ImportDisc(path, game);
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
             else UseDisc(path);
         });
@@ -1046,6 +1164,8 @@ class LauncherForm : Form
     {
         // Only while the launcher has focus, so a controller used elsewhere during a build is ignored.
         if (ActiveForm != this) return;
+        bool playstation = playstationPad;
+        if (PlayStationPad() != playstation) Invalidate(); // a hotplugged pad changes the prompt labels
         int buttons = Pad.Buttons();
         DateTime now = DateTime.Now;
         int held = padHeld;

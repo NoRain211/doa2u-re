@@ -7,6 +7,7 @@
 #include "combo_hud.h"
 #include "hold_feedback.h"
 #include "story_roster.h"
+#include "vs_cpu.h"
 #include "hit_voice.h"
 #include "ko_replay.h"
 #include "cpu_costume.h"
@@ -24,6 +25,7 @@
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
 #include "stage_select.h"
+#include "select_memory.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "runner_assets.h"
@@ -265,6 +267,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Character Select starts on each pad's last pick; Stage Select on its last stage. */
+    if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
     /* The combo counter, critical bar and life bar colour (combo_hud.c). */
     if (function == NULL) function = recomp_combo_hud_lookup_manual(guest_address);
     /* The game-font HUD text module's flush hook (game_hud_text.c). */
@@ -285,5 +289,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_runner_assets_lookup_manual(guest_address);
     /* Hitomi and Bayman among story mode's random opponents (story_roster.c). */
     if (function == NULL) function = recomp_story_roster_lookup_manual(guest_address);
+    /* Versus against the CPU with one controller (vs_cpu.c). */
+    if (function == NULL) function = recomp_vs_cpu_lookup_manual(guest_address);
     return function;
 }

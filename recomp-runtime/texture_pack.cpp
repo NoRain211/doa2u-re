@@ -441,6 +441,8 @@ bool readPng(const fs::path &path, RecompTexturePackImage &image)
     }
     const uint32_t width = static_cast<uint32_t>(bgra->w), height = static_cast<uint32_t>(bgra->h);
     if (width == 0u || height == 0u || width > kMaxSide || height > kMaxSide) {
+        std::fprintf(stderr, "recomp texture pack: %s: %ux%u is empty or over %u pixels a side\n",
+            name.c_str(), width, height, static_cast<unsigned>(kMaxSide));
         SDL_DestroySurface(bgra);
         return false;
     }
@@ -563,6 +565,11 @@ State &state()
 
 }  // namespace
 
+bool recomp_texture_pack_read_png(const std::string &path, RecompTexturePackImage &out)
+{
+    return readPng(fs::u8path(path), out);
+}
+
 void recomp_texture_pack_configure(const std::string &textures_folder)
 {
     State &s = state();
@@ -652,7 +659,7 @@ bool recomp_texture_pack_find(uint64_t key, RecompTexturePackImage &out)
     if (!ok) {
         std::lock_guard<std::mutex> lock(s.lock);
         if (s.failed.insert(key).second) {
-            std::fprintf(stderr, "recomp texture pack: %s did not load; using the guest texture\n",
+            std::fprintf(stderr, "recomp texture pack: %s did not load; the pack skips it this session\n",
                 pathText(path).c_str());
         }
         return false;
@@ -673,7 +680,7 @@ void recomp_texture_pack_reject(uint64_t key)
     State &s = state();
     std::lock_guard<std::mutex> lock(s.lock);
     if (s.failed.insert(key).second) {
-        std::fprintf(stderr, "recomp texture pack: %016llx did not upload; using the guest texture\n",
+        std::fprintf(stderr, "recomp texture pack: %016llx did not upload; the pack skips it this session\n",
             static_cast<unsigned long long>(key));
     }
 }
