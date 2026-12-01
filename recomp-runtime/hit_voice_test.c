@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #else
@@ -205,11 +206,16 @@ int main(void)
     put16(ring + 0x18, 0u);
     recomp_hit_voice_frame();
     /* Scaled to 18, but a 40 base damage move: heavy, so it grunts at once. */
+    struct timespec before, after;
+    timespec_get(&before, TIME_UTC);
     hit(1u, 200u, 40u, 18u);
+    timespec_get(&after, TIME_UTC);
     /* The first send is the 4000-frame lead plus what played since the grunt
-       started, a frame per ~21 us; up to 100 ms (4800 frames) of stall passes. */
+       started, 48 frames a millisecond: at most the time hit() took, plus one. */
+    const double took_ms = (double)(after.tv_sec - before.tv_sec) * 1000.0 +
+        (double)(after.tv_nsec - before.tv_nsec) / 1e6;
     expect("heavy base grunts", submits[1] >= 1u && first_bytes >= 4000u * 2u &&
-        first_bytes <= (4000u + 4800u) * 2u && resets[1] == 0u);
+        first_bytes <= (4000u + (unsigned)(took_ms * 48.0) + 1u) * 2u && resets[1] == 0u);
     for (unsigned i = 0u; i < 20u; ++i) hit(1u, 200u, 40u, 18u);
     expect("gap holds", resets[1] == 0u);
     recomp_hit_voice_advance_clock(800.0);
