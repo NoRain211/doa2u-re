@@ -14,14 +14,12 @@
    cache one fills the other hits. build returns false to stop early. */
 template <typename Build>
 bool recomp_d3d_for_each_boot_shader(const RecompD3dPresenterConfig *config, bool scaled,
-    uint32_t samples, bool framegen, Build &&build)
+    uint32_t samples, Build &&build)
 {
     for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders) {
         /* Only a scaled target draws the receiver depth bias, and with MSAA the
-           shader is built for the sample count. Output 1 counts occlusion; 2 to
-           4 shade frame generation's HUD mask and exist only with it. */
+           shader is built for the sample count. Output 1 counts occlusion. */
         if (boot.depth_bias && !scaled) continue;
-        if (boot.output > 1u && !framegen) continue;
         const RecompD3dDrawShaderKey key{boot.fvf, 0u, nullptr, false, boot.depth_bias,
             boot.depth_bias && samples > 1u, boot.projected_stages};
         if (!build(key, boot.output)) return false;

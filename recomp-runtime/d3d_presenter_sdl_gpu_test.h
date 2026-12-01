@@ -20,3 +20,36 @@ bool d3d_backend_hdr_allowed(const RecompD3dPresenter *presenter)
 {
     return presenter->hdr.allowed;
 }
+
+bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2])
+{
+    if (presenter == nullptr || presenter->motion_texture == nullptr ||
+        x >= presenter->motion_width || y >= presenter->motion_height) return false;
+    SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, 4u, 0};
+    SDL_GPUTransferBuffer *download = SDL_CreateGPUTransferBuffer(presenter->device, &info);
+    if (download == nullptr) return false;
+    flushSegment(presenter);
+    SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
+    if (SDL_GPUCopyPass *pass = SDL_BeginGPUCopyPass(commands)) {
+        const SDL_GPUTextureRegion region{presenter->motion_texture, 0u, 0u, x, y, 0u, 1u, 1u, 1u};
+        const SDL_GPUTextureTransferInfo destination{download, 0u, 0u, 0u};
+        SDL_DownloadFromGPUTexture(pass, &region, &destination);
+        SDL_EndGPUCopyPass(pass);
+    }
+    bool read = false;
+    SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+    presenter->command_buffer = nullptr;
+    if (fence != nullptr) {
+        SDL_WaitForGPUFences(presenter->device, true, &fence, 1u);
+        SDL_ReleaseGPUFence(presenter->device, fence);
+        if (const auto *halves = static_cast<const uint16_t *>(
+                SDL_MapGPUTransferBuffer(presenter->device, download, false))) {
+            vector[0] = recomp_motion_half(halves[0]);
+            vector[1] = recomp_motion_half(halves[1]);
+            SDL_UnmapGPUTransferBuffer(presenter->device, download);
+            read = true;
+        }
+    }
+    SDL_ReleaseGPUTransferBuffer(presenter->device, download);
+    return read;
+}
