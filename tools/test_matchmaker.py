@@ -100,7 +100,7 @@ def search_filters(*slots):
     """The seven records OptiMatch packs, one per search slot; None is the wildcard
     the game writes for a dialog's "any", a number the value it sends otherwise."""
     assert len(slots) == mm.SEARCH_FILTER_COUNT
-    return b"".join(struct.pack("<4I", mm.SEARCH_ANY_ID, 0, 0xFFFFFFFF, 0x7FFFFFFF) if value is None
+    return b"".join(struct.pack("<4I", mm.SEARCH_ANY_ID, 0, 0, 0) if value is None
                     else struct.pack("<4I", 0, 0, value, 0) for value in slots)
 
 
@@ -486,6 +486,11 @@ class LiveTest(unittest.TestCase):
         matched = self.search(B_AT, now=10.0, procedure=1, filters=search_filters(3, 2, 1, 19, 0, 1, 3))
         self.assertEqual([(row[4][0], row[3]) for row in matched], [(narrow, 1)])  # the total counts the matches
         self.assertEqual(self.optimatch(3, 4, 0, 19, 0, 2, None), [wide])
+
+    def test_optimatch_compares_the_whole_eight_byte_attribute(self):
+        self.online()
+        self.put(now=0.0, attrs=attributes(first=2 | 1 << 32))  # not the 2 it asks for
+        self.assertEqual(self.optimatch(3, 2, None, 19, 0, None, None), [])
 
     def test_a_session_that_states_no_voice_or_language_takes_any(self):
         self.online()

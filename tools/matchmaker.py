@@ -325,7 +325,7 @@ def integer_attribute(attributes, offset):
     """One integer attribute of a session's blob, or None when the blob does not carry it."""
     if offset + 8 > len(attributes):
         return None
-    return struct.unpack_from("<I", attributes, offset)[0]
+    return struct.unpack_from("<Q", attributes, offset)[0]
 
 
 def search_matches(attributes, wanted):
