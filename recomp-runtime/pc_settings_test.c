@@ -301,7 +301,7 @@ int main(void)
     expect("choices kept", recomp_pc_settings_choice(RECOMP_PC_SCREEN) == 4u &&
         recomp_pc_settings_choice(RECOMP_PC_INTRO) == 1u && recomp_pc_settings_choice(RECOMP_PC_SHARPEN) == 0u &&
         recomp_pc_settings_choice(RECOMP_PC_AO) == 0u);
-    expect("choice counts", recomp_pc_settings_choices(RECOMP_PC_MSAA) == 6u &&
+    expect("choice counts", recomp_pc_settings_choices(RECOMP_PC_MSAA) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u && recomp_pc_settings_choices(RECOMP_PC_AO) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_LIGHTING) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&

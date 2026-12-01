@@ -46,16 +46,16 @@ int main()
     store.ultrawideShape = "3440:1440";
     std::uint8_t c[RECOMP_PC_SETTING_COUNT];
 
-    // No file: the launchers' defaults (the display's height, 32x, SMAA on, 16:9, Everything).
+    // No file: the launchers' defaults (the display's height, 8x, SMAA on, 16:9, Everything).
     expect("missing file", !recomp_pc_settings_read(path, store, c));
-    expect("defaults", c[RECOMP_PC_RESOLUTION] == 3u && c[RECOMP_PC_MSAA] == 5u && c[RECOMP_PC_SMAA] == 1u &&
+    expect("defaults", c[RECOMP_PC_RESOLUTION] == 3u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 1u &&
         c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u && c[RECOMP_PC_LIGHTING] == 0u &&
         c[RECOMP_PC_SCREEN] == 1u && c[RECOMP_PC_RENDERER] == 0u && c[RECOMP_PC_INTRO] == 0u &&
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
         c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u);
 
     // A launcher's file, with keys the page does not own.
-    write(path, "{\"height\":2160,\"msaa\":8,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
+    write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
         "\"vulkan\":true,\"vrr\":false,\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
         "\"freeCamera\":true,\"randomCpuCostumes\":true,\"dedicationCard\":false,\"checkUpdates\":true,"
         "\"ambientOcclusion\":true,\"comboHud\":false,"
@@ -66,7 +66,9 @@ int main()
         c[RECOMP_PC_SCREEN] == 3u && c[RECOMP_PC_RENDERER] == 1u && c[RECOMP_PC_VRR] == 0u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
-        c[RECOMP_PC_FIGHT_HUD] == 0u); /* an older file's comboHud Off */
+        c[RECOMP_PC_FIGHT_HUD] == 0u); /* an older file's 32x and comboHud Off */
+    expect("32x saves as 8x", recomp_pc_settings_write(path, store, c) &&
+        read(path).find("\"msaa\":8") != std::string::npos);
 
     // Saving with 21:9 still chosen keeps that shape and every other key.
     c[RECOMP_PC_MSAA] = 0u;

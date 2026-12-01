@@ -862,7 +862,7 @@ int main(int argc, char **argv)
     const int nearest = static_cast<int>(std::upper_bound(std::begin(kHeights), std::end(kHeights),
         settings.height) - std::begin(kHeights)) - 1;
     launcher.choice[RESOLUTION] = std::max(0, nearest);
-    // Windows saves up to 32x; SDL_GPU stops at 8x.
+    // Launchers before the 8x cap saved up to 32x.
     launcher.choice[MSAA] = static_cast<int>(std::upper_bound(std::begin(kSamples), std::end(kSamples),
         std::max(settings.msaa, 1)) - std::begin(kSamples)) - 1;
     launcher.choice[SMAA] = settings.smaa ? 1 : 0;
@@ -887,9 +887,9 @@ int main(int argc, char **argv)
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
     }
     launcher.row = launcher.built ? kPlayRow : kDiscRow;
-    // A plain exit keeps an untouched 16x/32x MSAA or 21:9 shape; play saves what the rows show.
+    // A plain exit keeps an untouched 21:9 shape; play saves what the rows show.
     const Settings loaded = settings;
-    const int shown_msaa = launcher.choice[MSAA], shown_screen = launcher.choice[WIDESCREEN];
+    const int shown_screen = launcher.choice[WIDESCREEN];
 
     int result = -1;
     int held_dx = 0, held_dy = 0;
@@ -1026,10 +1026,7 @@ int main(int argc, char **argv)
         settings.dedication = launcher.choice[DEDICATION] == 0;
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
         settings.game_source = launcher.game_source;
-        if (result != 0) {
-            if (launcher.choice[MSAA] == shown_msaa) settings.msaa = loaded.msaa;
-            if (launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
-        }
+        if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
         if (!saveSettings(settings_path, settings)) {
             std::fprintf(stderr, "launcher: cannot write %s\n", settings_path.c_str());
             if (result == 0) result = 1;

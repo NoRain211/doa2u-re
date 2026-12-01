@@ -44,7 +44,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             build_launchers(root)
             self.assertTrue((root / "DOA2U.exe").is_file())
             (root / "private").mkdir()
-            for last, expected in ((True, dict(resolution=2160, msaa=32, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True,
+            for last, expected in ((True, dict(resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
                                                 d3d12=True, free_camera=True, random_cpu_costumes=True)),
                                    (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False,
@@ -145,13 +145,13 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 os.environ.pop("RECOMP_SHADER_CACHE", None)
                 execute.return_value = runner(0, [f"open {Path.home() / 'doa2u'}\n"])
                 for height in (480, 720, 1080, 1440, 2160):
-                    self.assertEqual(run(None, widescreen=True, msaa=32, smaa=True, sharpen="low", ao=False,
+                    self.assertEqual(run(None, widescreen=True, msaa=8, smaa=True, sharpen="low", ao=False,
                                          resolution=height, lighting="per-pixel"), 0)
                     env = execute.call_args.kwargs["env"]
                     self.assertEqual([env[name] for name in (
                         "RECOMP_D3D_WIDESCREEN", "RECOMP_D3D_MSAA", "RECOMP_D3D_SMAA",
                         "RECOMP_D3D_SHARPEN", "RECOMP_D3D_AO", "RECOMP_D3D_LIGHTING")],
-                        ["1", "32", "1", "0.3", "0", "per-pixel"])
+                        ["1", "8", "1", "0.3", "0", "per-pixel"])
                     self.assertEqual(float(env["RECOMP_D3D_SCALE"]), height / 480)
                 self.assertIsNone(execute.return_value.wait.call_args.kwargs["timeout"])
                 self.assertEqual(execute.call_args.args[0], [
@@ -265,6 +265,9 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     "sharpen": "medium", "ao": True, "lighting": "per-pixel", "dump_textures": "dds",
                     "widescreen": True, "vrr": True, "skip_intro": True, "surround": True, "unlock_all": False,
                     "free_camera": True, "random_cpu_costumes": True})
+                # A launcher before the 8x cap could save 32x.
+                settings.write_text(json.dumps({"msaa": 32}), encoding="utf-8")
+                self.assertEqual(saved_settings(), {"msaa": 8})
                 settings.write_text(json.dumps({"vulkan": True, "d3d12": True}), encoding="utf-8")
                 self.assertEqual(saved_settings(), {"vulkan": True, "d3d12": True})
                 # An older PC SETTINGS page wrote only "vulkan", so Direct3D 11 there can leave d3d12 behind.
@@ -300,7 +303,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 run(1, polls)
 
     def test_rejects_invalid_msaa_before_reading_inputs(self):
-        for samples in (0, -1, 3, 64):
+        for samples in (0, -1, 3, 16, 32, 64):
             with self.assertRaisesRegex(ValueError, "MSAA"):
                 run(1, msaa=samples)
 

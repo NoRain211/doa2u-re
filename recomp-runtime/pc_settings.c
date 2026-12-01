@@ -139,7 +139,7 @@ typedef struct Language {
 /* The labels of RECOMP_PC_HEIGHTS, RECOMP_PC_SAMPLES, RECOMP_PC_SHARPNESS and
    RECOMP_PC_SCREENS. */
 #define RESOLUTIONS u"480p", u"720p", u"1080p", u"1440p", u"4K"
-#define SAMPLES(off) off, u"2x", u"4x", u"8x", u"16x", u"32x"
+#define SAMPLES(off) off, u"2x", u"4x", u"8x"
 #define SHARPEN(off, low, medium, high) off, low, medium, high
 #define SHAPES(wide) u"4:3", u"16:9", u"16:10", wide, u"32:9"
 #define RENDERERS u"Direct3D 11", u"Vulkan", u"Direct3D 12"
@@ -245,7 +245,7 @@ static const Language *language_text(unsigned language)
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
    one after another, then the help lines, the categories and their help. */
 enum {
-    VALUE_COUNT = 5 + 6 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3, /* CHOICES' sum */
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3, /* CHOICES' sum */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_HELP = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORIES = MSG_HELP + HELPS, MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
     MSG_COUNT = MSG_CATEGORY_HELP + CATEGORIES
