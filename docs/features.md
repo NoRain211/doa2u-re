@@ -218,7 +218,7 @@ playing.
 | Every character and costume | Unlocked by default (the launcher's **Earn** option leaves them to play); profiles save only what was earned |
 | Native 16:9 widescreen, 16:10, 21:9 and 32:9, up to 4K, MSAA up to 8x, SMAA Ultra | Working, chosen in the launcher; 32:9 tried only in the attract demo and Story character select, on Direct3D 11 and Vulkan |
 | Vulkan renderer on Windows | Working, chosen in the launcher; not yet tested on AMD |
-| Vulkan on a Windows HDR display | Presents through an scRGB swapchain at the window's SDR white level, which composes like Direct3D 11 and 12; checked with Windows Graphics Capture on one NVIDIA GPU with HDR on only. `RECOMP_D3D_HDR=0` turns it off |
+| Vulkan on a Windows HDR display | Presents through an scRGB swapchain at the window's SDR white level, which composes like Direct3D 11 and 12; working on one NVIDIA GPU with HDR on, checked with Windows Graphics Capture; HDR off, switching HDR while playing, moving between displays, AMD and Intel, and Linux HDR not yet tested. `RECOMP_D3D_HDR=0` turns it off |
 | Direct3D 12 renderer on Windows | New, chosen in the launcher; SDL_GPU's presenter tests pass on one NVIDIA GPU; not yet played through |
 | CAS sharpening | New, chosen in the launcher or PC SETTINGS; seen on the title screen on Direct3D 11 and Vulkan, and the presenter tests pass on Direct3D 12 too; not yet played through or tried on Metal |
 | Ambient occlusion | New and off by default, chosen in the launcher or PC SETTINGS; darkens creases and contact areas of the 3D scene only, never the HUD, menus or effects drawn after it. Seen in the attract demo on Direct3D 11, and the presenter tests pass on Vulkan and Direct3D 12 too; not yet played through or tried on Metal |

@@ -287,10 +287,12 @@ verified 720x480 linear BGRA8/D24S8 mode and two caller-provided color headers
 plus depth. It validates their storage before creating the host device and
 publishes the static guest device only after host creation succeeds.
 
-On a Windows window with HDR on, the SDL_GPU presenter's Vulkan driver presents
+On a window with HDR on, the SDL_GPU presenter's Vulkan driver presents
 through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain (`d3d_hdr_sdl.h`); the
-other drivers, and Vulkan on an SDR window, keep the `SDR` one. The picture,
-overlay, frame generation and every earlier pass still draw to an 8-bit image
+other drivers, and Vulkan on an SDR window, keep the `SDR` one. The gate is
+the driver and the window's HDR state, not the OS, so a Linux Vulkan window
+that reports HDR switches too (untested). The picture,
+overlay and every earlier pass still draw to an 8-bit image
 (`HdrPresent::image`, at the swapchain's size); a last pass decodes it from
 sRGB and multiplies by the window's SDR white level
 (`SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT`, as SDL's own renderer scales SDR

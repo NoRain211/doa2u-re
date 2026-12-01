@@ -32,6 +32,8 @@ unsigned precompileHdr(const std::vector<RecompShaderTarget> &targets)
             RecompCompiledShader shader;
             std::string error;
             if (recomp_shader_compile(kHdrShader, vertex ? "vs_main" : "ps_main", vertex, target, {}, shader, error)) ++compiled;
+            else std::fprintf(stderr, "recomp d3d presenter: scRGB shader %s failed: %s\n",
+                vertex ? "vs_main" : "ps_main", error.c_str());
         }
     }
     return compiled;
@@ -60,11 +62,9 @@ bool createHdrPipeline(RecompD3dPresenter *presenter)
     return presenter->hdr.pipeline != nullptr;
 }
 
-/* Follows the window's HDR state: at startup, and when SDL reports it changed
-   (HDR switched, the SDR brightness slider moved, or another display). */
-void updateHdr(RecompD3dPresenter *presenter)
+// Switches the swapchain between SDR and scRGB to match the window's HDR state.
+void switchHdr(RecompD3dPresenter *presenter)
 {
-    presenter->hdr.changed = false;
     if (!presenter->hdr.allowed) return;
     const SDL_PropertiesID properties = SDL_GetWindowProperties(presenter->window);
     presenter->hdr.white = SDL_GetFloatProperty(properties, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f);
@@ -82,6 +82,21 @@ void updateHdr(RecompD3dPresenter *presenter)
     } else {
         std::fprintf(stderr, "recomp d3d presenter: swapchain composition failed: %s\n", SDL_GetError());
     }
+}
+
+/* Follows the window's HDR state: at startup, and when SDL reports it changed
+   (HDR switched, the SDR brightness slider moved, or another display). */
+void updateHdr(RecompD3dPresenter *presenter)
+{
+    presenter->hdr.changed = false;
+    switchHdr(presenter);
+    if (presenter->hdr.composition != SDL_GPU_SWAPCHAINCOMPOSITION_SDR) return;
+    // Another display's SDR swapchain may use another format; the window image and overlay follow it.
+    const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(presenter->device, presenter->window);
+    if (format == presenter->hdr.window_format) return;
+    if (presenter->hdr.image != nullptr) SDL_ReleaseGPUTexture(presenter->device, presenter->hdr.image);
+    presenter->hdr.image = nullptr;
+    presenter->hdr.window_format = format;
 }
 
 // After the presenter's resources exist: the Vulkan driver is the only one that needs the scRGB present.
