@@ -109,17 +109,17 @@ extern void sub_000978E0(void);
 
 #define COUNT(list) (sizeof (list) / sizeof (list)[0])
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
-    COUNT(RECOMP_PC_SHARPNESS), 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u};
+    COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u};
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
-    [RECOMP_PC_HIT_VOICES] = true, [RECOMP_PC_KO_REPLAY] = true,
+    [RECOMP_PC_HIT_VOICES] = true, [RECOMP_PC_KO_REPLAY] = true, [RECOMP_PC_LIGHTING] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
 static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
     {RECOMP_PC_DISPLAY_MODE, RECOMP_PC_RESOLUTION, RECOMP_PC_SCREEN, RECOMP_PC_RENDERER, RECOMP_PC_VRR,
      -1},
-    {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_AO, -1, -1},
+    {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_AO, RECOMP_PC_LIGHTING, -1},
     {RECOMP_PC_AUDIO, RECOMP_PC_HIT_VOICES, -1, -1, -1, -1},
     {RECOMP_PC_UNLOCKS, RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_KO_REPLAY, RECOMP_PC_INTRO,
      RECOMP_PC_DEDICATION},
@@ -146,10 +146,10 @@ typedef struct Language {
 
 /* English, French, German, Italian and Spanish; Japanese shows English. */
 static const Language LANGUAGES[5] = {
-    {{u"Resolution", u"MSAA", u"SMAA", u"Sharpening", u"Ambient Occlusion", u"Screen", u"Renderer", u"VRR", u"Audio Output",
+    {{u"Resolution", u"MSAA", u"SMAA", u"Sharpening", u"Ambient Occlusion", u"Lighting", u"Screen", u"Renderer", u"VRR", u"Audio Output",
       u"Intro Movies", u"Unlocks", u"CPU Costumes", u"Free Camera", u"Dedication",
       u"Life Bar", u"Fight HUD", u"Hit Voices", u"KO Replay", u"Display Mode"},
-     {{RESOLUTIONS}, {SAMPLES(u"Off")}, {u"Off", u"On"}, {SHARPEN(u"Off", u"Low", u"Medium", u"High")}, {u"Off", u"On"},
+     {{RESOLUTIONS}, {SAMPLES(u"Off")}, {u"Off", u"On"}, {SHARPEN(u"Off", u"Low", u"Medium", u"High")}, {u"Off", u"On"}, {u"Original", u"Per-pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Off", u"On"}, {u"Stereo", u"5.1 Surround"}, {u"Play", u"Skip"}, {u"Everything", u"Earn"},
       {u"Default", u"Random"}, {u"Off", u"On"}, {u"Show", u"Hide"},
@@ -160,14 +160,14 @@ static const Language LANGUAGES[5] = {
       u"Takes effect when you leave DOA ONLINE."},
      {u"Display", u"Graphics", u"Audio", u"Gameplay", u"HUD"},
      {u"Display mode, resolution, screen shape and renderer.",
-      u"Anti-aliasing, sharpening and ambient occlusion.",
+      u"Anti-aliasing, sharpening, ambient occlusion and lighting.",
       u"Audio output and hit voices.",
       u"Unlocks, CPU costumes, free camera, KO replay, intro movies and dedication.",
       u"Life bar colour and fight HUD."}},
-    {{u"R\u00e9solution", u"MSAA", u"SMAA", u"Nettet\u00e9", u"Occlusion ambiante", u"\u00c9cran", u"Rendu", u"VRR", u"Sortie audio",
+    {{u"R\u00e9solution", u"MSAA", u"SMAA", u"Nettet\u00e9", u"Occlusion ambiante", u"\u00c9clairage", u"\u00c9cran", u"Rendu", u"VRR", u"Sortie audio",
       u"Vid\u00e9os d'intro", u"D\u00e9blocages", u"Costumes CPU", u"Cam\u00e9ra libre", u"D\u00e9dicace",
       u"Barre de vie", u"Affichage combat", u"Voix des coups", u"Replay K.O.", u"Mode d'affichage"},
-     {{RESOLUTIONS}, {SAMPLES(u"Non")}, {u"Non", u"Oui"}, {SHARPEN(u"Non", u"Faible", u"Moyenne", u"\u00c9lev\u00e9e")}, {u"Non", u"Oui"},
+     {{RESOLUTIONS}, {SAMPLES(u"Non")}, {u"Non", u"Oui"}, {SHARPEN(u"Non", u"Faible", u"Moyenne", u"\u00c9lev\u00e9e")}, {u"Non", u"Oui"}, {u"Original", u"Par pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Non", u"Oui"}, {u"St\u00e9r\u00e9o", u"5.1 Surround"}, {u"Lire", u"Passer"},
       {u"Tout", u"\u00c0 gagner"}, {u"Normaux", u"Al\u00e9atoires"}, {u"Non", u"Oui"}, {u"Afficher", u"Masquer"},
@@ -177,14 +177,14 @@ static const Language LANGUAGES[5] = {
       u"Pris en compte en quittant DOA ONLINE."},
      {u"Affichage", u"Graphismes", u"Audio", u"Jeu", u"Interface"},
      {u"Mode d'affichage, r\u00e9solution, format et rendu.",
-      u"Anticr\u00e9nelage, nettet\u00e9 et occlusion ambiante.",
+      u"Anticr\u00e9nelage, nettet\u00e9, occlusion ambiante et \u00e9clairage.",
       u"Sortie audio et voix des coups.",
       u"D\u00e9blocages, costumes CPU, cam\u00e9ra libre, replay K.O., intro et d\u00e9dicace.",
       u"Couleur de la barre de vie et affichage du combat."}},
-    {{u"Aufl\u00f6sung", u"MSAA", u"SMAA", u"Sch\u00e4rfe", u"Umgebungsverdeckung", u"Bildschirm", u"Renderer", u"VRR", u"Audioausgabe",
+    {{u"Aufl\u00f6sung", u"MSAA", u"SMAA", u"Sch\u00e4rfe", u"Umgebungsverdeckung", u"Beleuchtung", u"Bildschirm", u"Renderer", u"VRR", u"Audioausgabe",
       u"Intro-Videos", u"Freischaltungen", u"CPU-Kost\u00fcme", u"Freie Kamera", u"Widmung",
       u"Lebensleiste", u"Kampfanzeige", u"Treffer-Stimmen", u"K.O.-Wiederholung", u"Anzeigemodus"},
-     {{RESOLUTIONS}, {SAMPLES(u"Aus")}, {u"Aus", u"Ein"}, {SHARPEN(u"Aus", u"Niedrig", u"Mittel", u"Hoch")}, {u"Aus", u"Ein"},
+     {{RESOLUTIONS}, {SAMPLES(u"Aus")}, {u"Aus", u"Ein"}, {SHARPEN(u"Aus", u"Niedrig", u"Mittel", u"Hoch")}, {u"Aus", u"Ein"}, {u"Original", u"Pro Pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Aus", u"Ein"}, {u"Stereo", u"5.1 Surround"}, {u"Abspielen", u"\u00dcberspringen"},
       {u"Alles", u"Erspielen"}, {u"Standard", u"Zuf\u00e4llig"}, {u"Aus", u"Ein"}, {u"Anzeigen", u"Ausblenden"},
@@ -194,14 +194,14 @@ static const Language LANGUAGES[5] = {
       u"Wirkt beim Verlassen von DOA ONLINE."},
      {u"Anzeige", u"Grafik", u"Audio", u"Spiel", u"HUD"},
      {u"Anzeigemodus, Aufl\u00f6sung, Bildformat und Renderer.",
-      u"Kantengl\u00e4ttung, Sch\u00e4rfe und Umgebungsverdeckung.",
+      u"Kantengl\u00e4ttung, Sch\u00e4rfe, Umgebungsverdeckung und Beleuchtung.",
       u"Audioausgabe und Treffer-Stimmen.",
       u"Freischaltungen, CPU-Kost\u00fcme, freie Kamera, K.O.-Wiederholung, Intro und Widmung.",
       u"Farbe der Lebensleiste und Kampfanzeige."}},
-    {{u"Risoluzione", u"MSAA", u"SMAA", u"Nitidezza", u"Occlusione ambientale", u"Schermo", u"Renderer", u"VRR", u"Uscita audio",
+    {{u"Risoluzione", u"MSAA", u"SMAA", u"Nitidezza", u"Occlusione ambientale", u"Illuminazione", u"Schermo", u"Renderer", u"VRR", u"Uscita audio",
       u"Filmati iniziali", u"Sblocchi", u"Costumi CPU", u"Telecamera libera", u"Dedica",
       u"Barra vita", u"HUD combattimento", u"Voci dei colpi", u"Replay K.O.", u"Modalit\u00e0 schermo"},
-     {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ec"}, {SHARPEN(u"No", u"Bassa", u"Media", u"Alta")}, {u"No", u"S\u00ec"},
+     {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ec"}, {SHARPEN(u"No", u"Bassa", u"Media", u"Alta")}, {u"No", u"S\u00ec"}, {u"Originale", u"Per pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"No", u"S\u00ec"}, {u"Stereo", u"5.1 Surround"}, {u"Riproduci", u"Salta"},
       {u"Tutto", u"Da sbloccare"}, {u"Predefiniti", u"Casuali"}, {u"No", u"S\u00ec"}, {u"Mostra", u"Nascondi"},
@@ -212,14 +212,14 @@ static const Language LANGUAGES[5] = {
       u"Effettivo all'uscita da DOA ONLINE."},
      {u"Schermo", u"Grafica", u"Audio", u"Gioco", u"HUD"},
      {u"Modalit\u00e0 schermo, risoluzione, formato e renderer.",
-      u"Antialiasing, nitidezza e occlusione ambientale.",
+      u"Antialiasing, nitidezza, occlusione ambientale e illuminazione.",
       u"Uscita audio e voci dei colpi.",
       u"Sblocchi, costumi CPU, telecamera libera, replay K.O., filmati iniziali e dedica.",
       u"Colore della barra vita e HUD combattimento."}},
-    {{u"Resoluci\u00f3n", u"MSAA", u"SMAA", u"Nitidez", u"Oclusi\u00f3n ambiental", u"Pantalla", u"Renderizador", u"VRR", u"Salida de audio",
+    {{u"Resoluci\u00f3n", u"MSAA", u"SMAA", u"Nitidez", u"Oclusi\u00f3n ambiental", u"Iluminaci\u00f3n", u"Pantalla", u"Renderizador", u"VRR", u"Salida de audio",
       u"V\u00eddeos de inicio", u"Desbloqueos", u"Trajes CPU", u"C\u00e1mara libre", u"Dedicatoria",
       u"Barra de vida", u"HUD de combate", u"Voces de golpes", u"Repetici\u00f3n K.O.", u"Modo de pantalla"},
-     {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ed"}, {SHARPEN(u"No", u"Baja", u"Media", u"Alta")}, {u"No", u"S\u00ed"},
+     {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ed"}, {SHARPEN(u"No", u"Baja", u"Media", u"Alta")}, {u"No", u"S\u00ed"}, {u"Original", u"Por p\u00edxel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"No", u"S\u00ed"}, {u"Est\u00e9reo", u"5.1 Surround"}, {u"Reproducir", u"Saltar"},
       {u"Todo", u"Ganar"}, {u"Normales", u"Aleatorios"}, {u"No", u"S\u00ed"}, {u"Mostrar", u"Ocultar"},
@@ -230,7 +230,7 @@ static const Language LANGUAGES[5] = {
       u"Se aplica al salir de DOA ONLINE."},
      {u"Pantalla", u"Gr\u00e1ficos", u"Audio", u"Juego", u"HUD"},
      {u"Modo de pantalla, resoluci\u00f3n, formato y renderizador.",
-      u"Antialiasing, nitidez y oclusi\u00f3n ambiental.",
+      u"Antialiasing, nitidez, oclusi\u00f3n ambiental e iluminaci\u00f3n.",
       u"Salida de audio y voces de golpes.",
       u"Desbloqueos, trajes CPU, c\u00e1mara libre, repetici\u00f3n K.O., v\u00eddeos de inicio y dedicatoria.",
       u"Color de la barra de vida y HUD de combate."}},
@@ -245,7 +245,7 @@ static const Language *language_text(unsigned language)
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
    one after another, then the help lines, the categories and their help. */
 enum {
-    VALUE_COUNT = 5 + 6 + 2 + 4 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3, /* CHOICES' sum */
+    VALUE_COUNT = 5 + 6 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3, /* CHOICES' sum */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_HELP = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORIES = MSG_HELP + HELPS, MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
     MSG_COUNT = MSG_CATEGORY_HELP + CATEGORIES

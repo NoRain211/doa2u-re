@@ -217,7 +217,9 @@ multisampled depth; at feature level 10.0 it cannot, and AO stays off with MSAA.
 depth, so with MSAA the main target's draws also write their depth to an
 R32_FLOAT color target, which AO resolves and reads; silhouette edges then
 see the samples' average depth.
-Native GPU tests compare each mode
+`RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
+fixed-function lights in the pixel shader on the interpolated normal and world
+position; vertex programs keep their own lighting. Native GPU tests compare each mode
 against the same AA-disabled image and cover widescreen window/target size,
 scaled shared-depth offscreen rendering, resolve, gamma and resource release;
 a synthetic floor-and-wall frame checks that the crease darkens while an open

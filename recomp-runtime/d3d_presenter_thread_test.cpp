@@ -1082,6 +1082,8 @@ static bool testLighting()
     return passed;
 }
 
+#include "d3d_presenter_lighting_test.h"
+
 // mesh_uv: both blends read UV0 (coordinate mode 0), so stage 2 samples its red texel 0.
 static bool testReflectionStage2(bool alpha_kill = false, bool mesh_uv = false)
 {
@@ -4117,7 +4119,7 @@ int main()
         !testTicks() || !testFrameClockPacing() ||
         !testCapturedDraw() || !testMipSampler() || !testUncompressedMipChain() ||
         !testTextureBurst() || !testPointMinMagFilter() ||
-        !testLines() || !testLighting() ||
+        !testLines() || !testLighting() || !testPerPixelLighting() ||
         !testReflectionStage2() || !testReflectionStage2(true) || !testReflectionStage2(false, true) ||
         !testReflectionAddress(false) || !testReflectionAddress(true) || !testReflectionAddress(true, true) ||
         !testReflectionAddress(false, false, true) || !testReflectionAddress(true, false, false, true) ||

@@ -49,20 +49,20 @@ int main()
     // No file: the launchers' defaults (the display's height, 32x, SMAA on, 16:9, Everything).
     expect("missing file", !recomp_pc_settings_read(path, store, c));
     expect("defaults", c[RECOMP_PC_RESOLUTION] == 3u && c[RECOMP_PC_MSAA] == 5u && c[RECOMP_PC_SMAA] == 1u &&
-        c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u &&
+        c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u && c[RECOMP_PC_LIGHTING] == 0u &&
         c[RECOMP_PC_SCREEN] == 1u && c[RECOMP_PC_RENDERER] == 0u && c[RECOMP_PC_INTRO] == 0u &&
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
         c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u);
 
     // A launcher's file, with keys the page does not own.
-    write(path, "{\"height\":2160,\"msaa\":8,\"smaa\":false,\"sharpen\":\"medium\",\"widescreen\":true,\"screen\":\"2560:1080\","
+    write(path, "{\"height\":2160,\"msaa\":8,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
         "\"vulkan\":true,\"vrr\":false,\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
         "\"freeCamera\":true,\"randomCpuCostumes\":true,\"dedicationCard\":false,\"checkUpdates\":true,"
         "\"ambientOcclusion\":true,\"comboHud\":false,"
         "\"game_source\":\"D:\\\\Games\\\\doa2.iso\",\"window\":{\"x\":1,\"y\":[2,3]}}");
     expect("read", recomp_pc_settings_read(path, store, c));
     expect("values", c[RECOMP_PC_RESOLUTION] == 4u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 0u &&
-        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_AO] == 1u &&
+        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_AO] == 1u && c[RECOMP_PC_LIGHTING] == 1u &&
         c[RECOMP_PC_SCREEN] == 3u && c[RECOMP_PC_RENDERER] == 1u && c[RECOMP_PC_VRR] == 0u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
@@ -80,6 +80,7 @@ int main()
     expect("fight hud", saved.find("\"fightHud\":\"original\"") != std::string::npos);
     expect("sharpen saved", saved.find("\"sharpen\":\"medium\"") != std::string::npos);
     expect("occlusion saved", saved.find("\"ambientOcclusion\":true") != std::string::npos);
+    expect("lighting saved", saved.find("\"lighting\":\"per-pixel\"") != std::string::npos);
     expect("msaa off", saved.find("\"msaa\":1") != std::string::npos);
     expect("no temporary file", !std::filesystem::exists(path + ".tmp"));
     std::uint8_t again[RECOMP_PC_SETTING_COUNT];
@@ -110,8 +111,11 @@ int main()
         expect("display mode read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == i);
     }
     // Sharpening saves by name; a missing or unknown one is off.
-    write(path, "{\"sharpen\":\"bogus\"}");
+    write(path, "{\"sharpen\":\"bogus\",\"lighting\":\"bogus\"}");
     expect("unknown sharpen", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SHARPEN] == 0u);
+    expect("unknown lighting", again[RECOMP_PC_LIGHTING] == 0u);
+    recomp_pc_settings_write(path, store, again);
+    expect("lighting original", read(path).find("\"lighting\":\"original\"") != std::string::npos);
     for (std::uint8_t i = 0u; i < 4u; ++i) {
         again[RECOMP_PC_SHARPEN] = i;
         recomp_pc_settings_write(path, store, again);
