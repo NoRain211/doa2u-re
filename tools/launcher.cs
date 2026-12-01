@@ -251,7 +251,7 @@ static class SdlPad
     static readonly bool Loaded = LoadLibraryEx(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SDL3.dll"),
         IntPtr.Zero, 0x00000100 | 0x00000800) != IntPtr.Zero;
     static bool started;
-    // True when the first gamepad is a PlayStation one, as tools/launcher_sdl.cpp reads it.
+    // True when any connected gamepad is a PlayStation one.
     public static bool PlayStation()
     {
         if (!Loaded) return false;
@@ -263,8 +263,12 @@ static class SdlPad
         if (ids == IntPtr.Zero) return false;
         try
         {
-            int type = count > 0 ? SDL_GetGamepadTypeForID(Marshal.ReadInt32(ids)) : 0;
-            return type == TypePs3 || type == TypePs4 || type == TypePs5;
+            for (int i = 0; i < count; i++)
+            {
+                int type = SDL_GetGamepadTypeForID(Marshal.ReadInt32(ids, i * sizeof(int)));
+                if (type == TypePs3 || type == TypePs4 || type == TypePs5) return true;
+            }
+            return false;
         }
         finally { SDL_free(ids); }
     }
@@ -1144,6 +1148,8 @@ class LauncherForm : Form
     {
         // Only while the launcher has focus, so a controller used elsewhere during a build is ignored.
         if (ActiveForm != this) return;
+        bool playstation = playstationPad;
+        if (PlayStationPad() != playstation) Invalidate(); // a hotplugged pad changes the prompt labels
         int buttons = Pad.Buttons();
         DateTime now = DateTime.Now;
         int held = padHeld;

@@ -85,6 +85,7 @@ class ReleaseSelectionTest(unittest.TestCase):
         # The game menus and every launcher draw these; a dropped PNG loses the prompts.
         for platform in PLATFORM_FILES:
             self.assertTrue(shipped("assets/glyphs/playstation/playstation_button_color_cross.png", platform), platform)
+        self.assertTrue(git("ls-files", "assets/glyphs/playstation/playstation_button_color_cross.png"))
 
     def test_developer_notes_stay_out(self):
         for path in ("AGENTS.md", "CONTEXT.md", "README.md", "docs/bring-up.md", "tools/test_run_game.py"):
