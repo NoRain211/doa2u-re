@@ -287,6 +287,37 @@ verified 720x480 linear BGRA8/D24S8 mode and two caller-provided color headers
 plus depth. It validates their storage before creating the host device and
 publishes the static guest device only after host creation succeeds.
 
+On a window with HDR on, the SDL_GPU presenter's Vulkan driver presents
+through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain (`d3d_hdr_sdl.h`); the
+other drivers, and Vulkan on an SDR window, keep the `SDR` one. The gate is
+the driver and the window's HDR state, not the OS, so a Linux Vulkan window
+that reports HDR switches too (untested). The picture,
+overlay and every earlier pass still draw to an 8-bit image
+(`HdrPresent::image`, at the swapchain's size); a last pass decodes it from
+sRGB and multiplies by the window's SDR white level
+(`SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT`, as SDL's own renderer scales SDR
+content), so the window shows SDR content at the user's SDR brightness.
+Screenshots and frame dumps read the game's picture before this pass.
+`SDL_EVENT_WINDOW_HDR_STATE_CHANGED` and `SDL_EVENT_WINDOW_DISPLAY_CHANGED`
+re-read the state after the next present, so HDR toggled, the SDR brightness
+slider and a move to another display follow; `RECOMP_D3D_HDR=0` keeps the SDR
+swapchain. Why: measured with Windows Graphics Capture (the compositor's fp16
+scRGB for the window), NVIDIA's Vulkan SDR swapchain was composed unlike a
+Direct3D 11 or 12 window showing the same pixels, and not the same way twice:
+a flat sRGB 0.5 came out as scRGB 0.40 in one run against 0.96 for Direct3D 12,
+and the game's fight scene came out with a mean of 0.17 to 0.51 in the green channel
+against 0.43, with a brightest value of 1.9 in one run and 12.5 in another. `PrintWindow` also reads such a window differently (up
+to about 1.7x brighter than Direct3D 11). The scRGB swapchain composed
+the same as Direct3D 11 and 12 in every run (flat grays and the game's fight
+scene within 1%). Limits: only an HDR-on display with an NVIDIA driver was
+tried; the HDR-off, AMD and Linux or macOS paths are unchanged code but unseen.
+`PrintWindow` of a window on the scRGB swapchain reads about 1.8x brighter than
+Direct3D 11's, because it treats scRGB 1.0 as SDR white; compare windows with
+Graphics Capture, not `PrintWindow`. The overlay always draws on the 8-bit
+image, whichever swapchain shows it, and its pipeline is made again when that
+image's format changes (an SDR swapchain on another display may use another). The output is SDR content at SDR white, not HDR: there
+is no extra range.
+
 The device has 5849's embedded 24-byte surface headers and owner/binding
 references. Getters add references, Release preserves retained surfaces,
 and default Swap rotates Data/Lock fields while keeping header addresses
