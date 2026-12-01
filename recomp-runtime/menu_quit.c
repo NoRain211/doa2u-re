@@ -2,8 +2,8 @@
 #include "menu_quit.h"
 #include "kernel_abi.h"
 #include "quit_icon.h"
-#include "quit_prompt.h"
 #include "runner_assets.h"
+#include "stop_report.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -22,8 +22,7 @@
    Quit Game is one more position after the listed ones: the count grows by
    one, and the two readers answer for that position without touching the
    list, which may already be full. Its mode, 0x13, is one no entry uses and
-   the switch ignores, so the confirm sound opens the runner's quit prompt
-   (quit_prompt.c) instead, which takes the pads while it asks.
+   the switch ignores, so the confirm sound quits to the desktop at once.
 
    The Jukebox (jukebox.c), when the runner turns it on, is one more position
    before Quit Game with Options' mode (0xa): its confirm enters Options as
@@ -38,7 +37,6 @@ extern void sub_001343D0(void);
 extern void sub_001345C0(void);
 extern void sub_0013B850(void);
 extern void sub_000FED70(void);
-extern void sub_00135AE0(void);
 extern void sub_00127840(void);
 
 enum {
@@ -58,9 +56,10 @@ enum {
        plays the "not available" sound for anything but 2. Mode 0x13 is in
        that table, always 2, no entry's, and the switch does nothing for it. */
     QUIT_MODE = 0x13,
+    VERSUS_MODE = 5,
     OPTIONS_MODE = 0x0a,
     MENU_CONTEXT = 0x00df5698u,     /* +0x120: the carousel position */
-    SOUND_CONFIRM = 0x24, SOUND_CANCEL = 0x29,
+    SOUND_CONFIRM = 0x24,
     LABEL_LOG_W = 7, LABEL_LOG_H = 5, PICTURE_LOG = 7, /* 128x32 and 128x128 */
     LABEL_W = 1 << LABEL_LOG_W, LABEL_H = 1 << LABEL_LOG_H, WORD_H = 24,
 };
@@ -113,12 +112,12 @@ static const recomp_utf16 *const HELP[6] = {
 };
 
 static const recomp_utf16 *const JUKEBOX_HELP[6] = {
-    u"Listen to the music of DOA2U, and of DOA3 and DOA4 from your own discs.",
-    u"Listen to the music of DOA2U, and of DOA3 and DOA4 from your own discs.",
-    u"\u00c9couter la musique de DOA2U, et de DOA3 et DOA4 depuis vos disques.",
-    u"Die Musik von DOA2U h\u00f6ren, und die von DOA3 und DOA4 von deinen Discs.",
-    u"Ascolta la musica di DOA2U, e di DOA3 e DOA4 dai tuoi dischi.",
-    u"Escucha la m\u00fasica de DOA2U, y la de DOA3 y DOA4 de tus discos.",
+    u"Listen to the music of DOA2U, and of DOA3, DOA4 and DOAX from your own discs.",
+    u"Listen to the music of DOA2U, and of DOA3, DOA4 and DOAX from your own discs.",
+    u"\u00c9couter la musique de DOA2U, et de DOA3, DOA4 et DOAX depuis vos disques.",
+    u"Die Musik von DOA2U h\u00f6ren, und die von DOA3, DOA4 und DOAX von deinen Discs.",
+    u"Ascolta la musica di DOA2U, e di DOA3, DOA4 e DOAX dai tuoi dischi.",
+    u"Escucha la m\u00fasica de DOA2U, y la de DOA3, DOA4 y DOAX de tus discos.",
 };
 
 static const recomp_utf16 *const PC_HELP[6] = {
@@ -130,13 +129,23 @@ static const recomp_utf16 *const PC_HELP[6] = {
     u"Opciones de gr\u00e1ficos, audio y juego de este PC.",
 };
 
+/* Versus takes one controller too, against the CPU (vs_cpu.c), so its line
+   replaces the game's "You need at least two controllers." */
+static const recomp_utf16 *const VERSUS_HELP[6] = {
+    u"Fight a friend, or the CPU with one controller.",
+    u"Fight a friend, or the CPU with one controller.",
+    u"Affronter un ami, ou le CPU avec une seule manette.",
+    u"Gegen einen Freund k\u00e4mpfen, oder mit einem Controller gegen die CPU.",
+    u"Sfida un amico, o la CPU con un solo controller.",
+    u"Lucha contra un amigo, o contra la CPU con un solo mando.",
+};
+
 /* ---- State -------------------------------------------------------- */
 
 static uint32_t entry;           /* the 28-byte menu entry, in the runner's asset area */
 static int quit_position = -1;   /* the carousel position, once listed */
 static bool in_update, label_made;
 static bool confirming;          /* the carousel's own confirm is under way */
-static bool asking;              /* the quit prompt is open for Quit Game */
 
 static void (*jukebox_request)(void); /* NULL: no Jukebox entry */
 static uint32_t jukebox_entry;
@@ -346,7 +355,7 @@ static bool make_pc_label(void)
 void recomp_menu_quit_install(void)
 {
     quit_position = -1;
-    in_update = label_made = asking = false;
+    in_update = label_made = false;
     entry = recomp_runner_alloc(28u, 4u);
     const uint32_t ids[4] = {QUIT_MODE, recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_QUIT_LABEL),
         recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_QUIT_PICTURE),
@@ -372,6 +381,7 @@ void recomp_menu_quit_install(void)
         write_picture(pictures[i], i == 0u ? 1.0f : 0.75f, recomp_quit_icon_draw);
     }
     recomp_runner_text_set(RECOMP_RUNNER_TEXT_QUIT, HELP);
+    recomp_runner_text_set(RECOMP_RUNNER_TEXT_VERSUS, VERSUS_HELP);
 
     pc_entry = 0u;
     pc_position = -1;
@@ -497,6 +507,7 @@ static void menu_help(void)
 {
     const int position = clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u));
     if (kernel_arg(1u) == QUIT_MODE) kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_QUIT);
+    else if (kernel_arg(1u) == VERSUS_MODE) kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_VERSUS);
     else if (pc_position >= 0 && position == pc_position) kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_PC_MENU);
     else if (jukebox_position >= 0 && position == jukebox_position)
         kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_JUKEBOX);
@@ -513,15 +524,15 @@ static void carousel_leave(void)
     sub_00127840();
 }
 
-/* The confirm on Quit Game asks through the runner's quit prompt. */
+/* The confirm on Quit Game quits to the desktop. */
 static void play_sound(void)
 {
     const bool chosen = confirming && kernel_arg(1u) == SOUND_CONFIRM;
     if (chosen) confirming = false;
-    if (chosen && !asking && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE) {
-        asking = true;
-        recomp_quit_prompt_request();
-        fprintf(stderr, "recomp menu quit: asking\n");
+    if (chosen && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE &&
+        clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u)) == quit_position) {
+        fprintf(stderr, "recomp menu quit: quitting\n");
+        recomp_stop(0, "player-quit");
     }
     if (chosen && jukebox_request != NULL && jukebox_position >= 0 &&
         clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u)) == jukebox_position) {
@@ -536,21 +547,12 @@ static void play_sound(void)
     sub_000FED70();
 }
 
-/* The confirm started the carousel's leave (0x127840 with 2), as before any
-   new scene. Kept playing, the game's own transition cancel brings it back on
-   the same entry, with its help line; quitting, the runner stops. */
 static void menu_update(void)
 {
     in_update = true;
     confirming = false;
     sub_0013B850();
     in_update = confirming = false;
-    if (!asking || recomp_quit_prompt_open()) return;
-    const uint32_t eax = recomp_runtime.registers.eax, sound = SOUND_CANCEL;
-    asking = false;
-    kernel_call_lifted(sub_000FED70, &sound, 1u);
-    kernel_call_lifted(sub_00135AE0, NULL, 0u);
-    recomp_runtime.registers.eax = eax;
 }
 
 RecompFunction recomp_menu_quit_lookup_manual(uint32_t guest_address)
