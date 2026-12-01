@@ -179,6 +179,13 @@ static int read_socket(SOCKET handle, uint8_t *packet, size_t capacity, struct s
 static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8_t *packet, size_t size)
 {
     (void)sendto(handle, (const char *)packet, (int)size, 0, (const struct sockaddr *)to, sizeof *to);
+    /* macOS delivers loopback datagrams a moment later, and the transport's
+       pump reads without waiting, so let it land first. */
+#ifdef _WIN32
+    Sleep(2);
+#else
+    usleep(2000);
+#endif
 }
 
 /* The matchmaker's name lookup, made slow: 300 ms, then loopback or a failure.
