@@ -294,7 +294,8 @@ static std::uint32_t awaitFrontier(bool last)
             return target;
         }
         if (started) {
-            while (s.local_count <= s.frame + rollback.delay) {
+            // One pad is read per frame and queued for frame + delay.
+            if (recomp_rollback_local_due(&s, rollback.delay)) {
                 RecompInputGamepad pad = localPad(s.local_count);
                 // Live: the game asked to stop its lockstep, so the request rides this side's next pad.
                 if (rollback.mode == RollbackMode::Live && rollback.liveStopPending) {
@@ -568,8 +569,8 @@ static void scheduleFrame()
 
 /* Live: this side's pads run delay frames after they are read, so they reach
    the other side before it must predict them. Chosen once, when the window
-   first opens: the lockstep frames before it timed the round trip. The pads
-   added then repeat the one just read. Each side picks its own, since every
+   first opens: the lockstep frames before it timed the round trip. The slots
+   it opens are neutral pads. Each side picks its own, since every
    pad is sent by its frame. RECOMP_ROLLBACK_DELAY fixes it instead. */
 static void chooseDelay()
 {

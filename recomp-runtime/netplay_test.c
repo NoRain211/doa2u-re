@@ -179,6 +179,24 @@ int main(void)
         !recomp_netplay_parse_delay("99999999999999999999", &override) && override == 2u);
     check("delay override zero", recomp_netplay_parse_delay("0", &override) && override == 0u);
 
+    // The local pad is read once per frame; a larger delay opens neutral slots.
+    {
+        RecompRollbackSession d;
+        recomp_rollback_init(&d, 0u);
+        unsigned reads = 0u;
+        uint32_t delay = 0u;
+        for (uint32_t frame = 0u; frame < 6u; ++frame) {
+            if (frame == 3u) delay = 2u;
+            while (recomp_rollback_local_due(&d, delay)) {
+                recomp_rollback_add_local(&d, &(RecompInputGamepad){.buttons = (uint16_t)(100u + ++reads)});
+            }
+            if (frame == 3u)
+                check("delay opens neutral slots", d.local_count == 6u && d.local[4].buttons == 0u && d.local[5].buttons == 104u);
+            d.frame = frame + 1u;
+        }
+        check("one local read per frame", reads == 6u && d.local[2].buttons == 103u && d.local[3].buttons == 0u && d.local[7].buttons == 106u);
+    }
+
     // A peer frame is sampled once, however many packets repeat it.
     recomp_rollback_init(&a, 0u);
     memset(&net_a, 0, sizeof net_a);

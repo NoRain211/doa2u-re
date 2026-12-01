@@ -313,11 +313,13 @@ opens: its pads then run that many frames after they are read, and the other
 side predicts that many fewer. The lockstep frames before the window time the
 round trip, from a pad's first send until the other side says it holds it;
 pads first sent before the other side was heard are not counted, so a slow
-start-up does not inflate it. The delay is half the round trip in frames,
+start-up does not inflate it. If no such sample has arrived when the window
+opens, the adaptive delay is 0. Otherwise the delay is half the round trip in frames,
 rounded up, plus one, less the two frames a rerun hides within a 60 Hz frame
 on the development machine, at most 4: 0 up to 33 ms, 1 from 34 to 66 ms, 2
-from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. The pads
-added at that frame repeat the one just read. Since every pad is sent by its
+from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. One pad is
+read per frame and queued for the frame that many frames on; the slots the
+chosen delay opens at that frame are neutral pads. Since every pad is sent by its
 frame, the two sides need not agree. `RECOMP_ROLLBACK_DELAY` fixes the delay
 instead: a plain decimal number is used up to 8, and a larger one takes 8;
 anything else, including a negative value, keeps the adaptive delay. The log
