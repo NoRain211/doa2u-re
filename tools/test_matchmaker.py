@@ -1469,6 +1469,7 @@ class LiveTest(unittest.TestCase):
             rows = [{"board": 1, "xuid": A, "stats": [[70000, 2, 1]]},   # stat id past 16 bits
                     {"board": 1, "xuid": A, "stats": [[1, 300, 1]]},     # type past 8 bits
                     {"board": 1, "xuid": A, "stats": [[1, 2, 2 ** 70]]},  # value past 64 bits
+                    {"board": 1, "xuid": A, "stats": [[1, 4, 1]]},       # kind live_stat_write refuses
                     {"board": 2 ** 32, "xuid": A, "stats": [[1, 2, 1]]},
                     {"board": 1, "xuid": 2 ** 64, "stats": [[1, 2, 1]]},
                     {"board": 3, "xuid": B, "stats": [[1, 2, -5]]}]      # in range: kept
@@ -1479,7 +1480,7 @@ class LiveTest(unittest.TestCase):
             with contextlib.redirect_stderr(errors):
                 server = mm.Matchmaker(lambda: 1, store=path, random_bytes=self.random)
             self.assertEqual(server.stats, {(3, B): {1: (2, -5)}})
-            self.assertIn("skipped 5 malformed entries", errors.getvalue())
+            self.assertIn("skipped 6 malformed entries", errors.getvalue())
 
     def test_stored_xuids_and_titles_the_wire_cannot_carry_are_skipped(self):
         with tempfile.TemporaryDirectory() as folder:
