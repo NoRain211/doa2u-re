@@ -37,7 +37,7 @@ const char *const kDumps[] = {"off", "png", "dds"};
 const char *const kSharpenLabels[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
 const char *const kDumpLabels[] = {"OFF", "PNG", "DDS"};
 
-enum Item { RESOLUTION, MSAA, SMAA, SHARPEN, AO, WIDESCREEN, SURROUND, SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, UPDATE, CHECK_UPDATES, CHOOSE_ISO, BUILD, PLAY, ITEM_COUNT };
+enum Item { RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, SURROUND, SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, UPDATE, CHECK_UPDATES, CHOOSE_ISO, BUILD, PLAY, ITEM_COUNT };
 // One row per Item, in Item order: its label, how many values it steps through and what it does.
 struct Row { const char *label; int count; const char *info; };
 const Row kRows[] = {
@@ -46,6 +46,7 @@ const Row kRows[] = {
     {"SMAA", 2, "Smooths edges with SMAA Ultra after MSAA"},
     {"SHARPENING", static_cast<int>(std::size(kSharpens)), "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing"},
     {"AMBIENT OCCLUSION", 2, "Darkens creases and contact areas; off leaves the picture as the game drew it"},
+    {"LIGHTING", 2, "Lights characters and stages per pixel; changes the original look"},
     {"SCREEN", static_cast<int>(std::size(kScreens)), "Widescreen widens the game's camera; its 16:9 menus keep their shape"},
     {"OUTPUT", 2, "5.1 plays the game's own surround mix"},
     {"INTRO MOVIES", 2, "Skip goes straight to the title screen at boot"},
@@ -66,7 +67,8 @@ struct Page { const char *name, *info; std::vector<int> rows; };
 // Tab names are short: all five must fit the 320-pixel panel.
 const Page kPages[] = {
     {"GAME", "Starts the game, or builds it from your own Disc 2 ISO", {PLAY, CHOOSE_ISO, BUILD}},
-    {"VIDEO", "Sets resolution, anti-aliasing, sharpening, occlusion, screen shape and the intro movies", {RESOLUTION, MSAA, SMAA, SHARPEN, AO, WIDESCREEN, SKIP_INTRO}},
+    {"VIDEO", "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape and the intro movies",
+        {RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, SKIP_INTRO}},
     {"AUDIO", "Chooses stereo or the game's own 5.1 surround mix", {SURROUND}},
     {"GAMEPLAY", "Chooses unlocks, CPU costumes, free camera, dedication and texture dumps", {UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP}},
     {"UPDATE", "Checks GitHub for a newer release and installs it", {UPDATE, CHECK_UPDATES}},
@@ -82,6 +84,7 @@ struct Settings {
     bool smaa = true;
     std::string sharpen = "off"; // "off", "low", "medium" or "high"
     bool ao = false;
+    bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
     bool surround = false;
     bool skip_intro = false;
@@ -146,6 +149,8 @@ Settings loadSettings(const std::string &path)
     std::string sharpen;
     if (jsonText(text, "sharpen", sharpen)) settings.sharpen = sharpen;
     if (jsonValue(text, "ambientOcclusion", value)) settings.ao = value == "true";
+    std::string lighting;
+    if (jsonText(text, "lighting", lighting)) settings.per_pixel_lighting = lighting == "per-pixel";
     // Settings saved before 16:10 hold only a widescreen flag.
     if (jsonValue(text, "widescreen", value)) settings.screen = value == "true" ? "16:9" : "4:3";
     if (jsonValue(text, "screen", value) && value.size() > 2) settings.screen = value.substr(1, value.size() - 2);
@@ -226,7 +231,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
 {
     // The file is shared: the Windows launcher, the in-game PC SETTINGS page
     // and run_game.py read keys this launcher does not write (vulkan, vrr,
-    // frameRate, game_source, window...), so keep every entry it does not own.
+    // game_source, window...), so keep every entry it does not own.
     std::vector<std::pair<std::string, std::string>> entries;
     std::ifstream existing(path, std::ios::binary);
     if (existing.is_open()) {
@@ -251,6 +256,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("smaa", settings.smaa ? "true" : "false");
     put("sharpen", std::string("\"") + settings.sharpen + "\"");
     put("ambientOcclusion", settings.ao ? "true" : "false");
+    put("lighting", settings.per_pixel_lighting ? "\"per-pixel\"" : "\"original\"");
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
     put("screen", std::string("\"") + settings.screen + "\"");
     put("skipIntro", settings.skip_intro ? "true" : "false");
@@ -375,6 +381,7 @@ struct Launcher {
         case MSAA: return kSamples[choice[item]] == 1 ? "OFF" : std::to_string(kSamples[choice[item]]) + "X";
         case SHARPEN: return kSharpenLabels[choice[item]];
         case AO: return choice[item] ? "ON" : "OFF";
+        case LIGHTING: return choice[item] ? "PER-PIXEL" : "ORIGINAL";
         case WIDESCREEN: return kScreens[choice[item]];
         case SURROUND: return choice[item] ? "5.1" : "STEREO";
         case SKIP_INTRO: return choice[item] ? "SKIP" : "PLAY";
@@ -855,10 +862,11 @@ int main(int argc, char **argv)
     const int nearest = static_cast<int>(std::upper_bound(std::begin(kHeights), std::end(kHeights),
         settings.height) - std::begin(kHeights)) - 1;
     launcher.choice[RESOLUTION] = std::max(0, nearest);
-    // Windows saves up to 32x; SDL_GPU stops at 8x.
+    // Launchers before the 8x cap saved up to 32x.
     launcher.choice[MSAA] = static_cast<int>(std::upper_bound(std::begin(kSamples), std::end(kSamples),
         std::max(settings.msaa, 1)) - std::begin(kSamples)) - 1;
     launcher.choice[SMAA] = settings.smaa ? 1 : 0;
+    launcher.choice[LIGHTING] = settings.per_pixel_lighting ? 1 : 0;
     for (int i = 0; i < static_cast<int>(std::size(kSharpens)); ++i) {
         if (settings.sharpen == kSharpens[i]) launcher.choice[SHARPEN] = i;
     }
@@ -879,9 +887,9 @@ int main(int argc, char **argv)
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
     }
     launcher.row = launcher.built ? kPlayRow : kDiscRow;
-    // A plain exit keeps an untouched 16x/32x MSAA or 21:9 shape; play saves what the rows show.
+    // A plain exit keeps an untouched 21:9 shape; play saves what the rows show.
     const Settings loaded = settings;
-    const int shown_msaa = launcher.choice[MSAA], shown_screen = launcher.choice[WIDESCREEN];
+    const int shown_screen = launcher.choice[WIDESCREEN];
 
     int result = -1;
     int held_dx = 0, held_dy = 0;
@@ -1000,6 +1008,7 @@ int main(int argc, char **argv)
         settings.smaa = launcher.choice[SMAA] != 0;
         settings.sharpen = kSharpens[launcher.choice[SHARPEN]];
         settings.ao = launcher.choice[AO] != 0;
+        settings.per_pixel_lighting = launcher.choice[LIGHTING] != 0;
         settings.screen = kScreens[launcher.choice[WIDESCREEN]];
         if (launcher.choice[WIDESCREEN] == 3) {
             // The primary screen's own shape when it is a 21:9 display (wider than 16:9,
@@ -1017,10 +1026,7 @@ int main(int argc, char **argv)
         settings.dedication = launcher.choice[DEDICATION] == 0;
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
         settings.game_source = launcher.game_source;
-        if (result != 0) {
-            if (launcher.choice[MSAA] == shown_msaa) settings.msaa = loaded.msaa;
-            if (launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
-        }
+        if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
         if (!saveSettings(settings_path, settings)) {
             std::fprintf(stderr, "launcher: cannot write %s\n", settings_path.c_str());
             if (result == 0) result = 1;
