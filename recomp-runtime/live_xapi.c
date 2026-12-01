@@ -136,8 +136,10 @@ enum {
        context (0xf0a738 + i*0x2ee8 holds twelve 0x3e8-byte slots, then the
        count at +0x2ee4; online_stat_values_queue 0x297150), and the sign-in
        profile read asks for six boards (43, 9, 12, 13, 14, 11) in one
-       XOnlineStatRead. live_client.c keeps 48 request slots, enough for a full
-       write and a full read at once. */
+       XOnlineStatRead. live_client.c keeps 32 request slots: a full 12-record
+       write plus the six-board read takes 18 and leaves 14 for the friends
+       refresh and detached requests. Two tasks at this 16-request cap would
+       take all 32, so the cap bounds one task, not the pool. */
     LIVE_TASK_REQUESTS = 16,
     LIVE_DETACHED_REQUESTS = 8,
 };
@@ -1524,9 +1526,11 @@ static void live_stat_write(void)
         const RecompLiveRequest request = backend->stat_write(backend->self, board, xuid, stats, n);
         if (!live_task_add(task, request)) {
             /* Only a backend out of request slots gets here (live_client.c holds
-               48). Fail the call rather than upload some records and claim the
-               whole call succeeded; the request built for this record is not in
-               the task yet and would otherwise never be released. */
+               32), and the backend cannot be asked for its free slots first.
+               Records before this one may already have sent their first packet;
+               releasing them only stops their resends. Report the failure so
+               the game retries, and release this record's request, which is
+               not in the task yet. */
             if (request != 0u && backend->release != NULL) backend->release(backend->self, request);
             live_task_release(task);
             kernel_return(4u, LIVE_E_FAIL);
