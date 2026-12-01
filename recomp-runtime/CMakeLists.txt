@@ -300,7 +300,7 @@ add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
 add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
 add_executable(recomp_pc_settings_test pc_settings.c button_config.c runner_assets.c d3d_texture_model.c pc_settings_test.c)
 add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
-add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c quit_prompt.c runner_assets.c d3d_texture_model.c
+add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c runner_assets.c d3d_texture_model.c
     menu_quit_test.c)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
 add_executable(recomp_hit_voice_test hit_voice.c hit_voice_test.c)

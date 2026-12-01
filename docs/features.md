@@ -96,7 +96,7 @@ has the short version.
   own replays.
   Off while logged on to DOA ONLINE.
 - **Quit Game.** The main menu ends with a **QUIT GAME** entry, lettered and
-  drawn like the game's own, that asks before it closes the game.
+  drawn like the game's own, that closes the game at once.
 - **Jukebox.** A **JUKEBOX** entry before Quit Game, with its own picture,
   opens a page of the game's own Options menu with the game's music:
   DOA2U's own 50 tracks from the disc, and the soundtracks of Dead or Alive 3,
