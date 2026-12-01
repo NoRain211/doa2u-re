@@ -965,6 +965,23 @@ int main(void)
     check("a seventeen-record stat write is refused",
         call(thunk_stat_write, (const uint32_t[]){17u, UPLOAD_RECORDS, 0u, TASK_OUT}, 4u) == E_FAIL);
     check("and leaves no task", peek32(TASK_OUT) == 0xabcdef01u);
+    /* Nothing of it reached the backend: the twelve boards keep the earlier
+       write and the four a task could have held hold none of the refused values. */
+    bool refused_untouched = true;
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        set_stat_record(REQUEST, local_xuid, UPLOAD_BOARD + i, 1u, STAT_ENTRIES);
+        set_stat_entry(STAT_ENTRIES, 1u, 0u, 0);
+        if (call(thunk_stat_read, read_args, 4u) != 0u) {
+            refused_untouched = false;
+            break;
+        }
+        const uint32_t read = peek32(TASK_OUT);
+        refused_untouched = refused_untouched && wait_task(read) == TASK_SUCCESS &&
+            call(thunk_stat_read_result, (const uint32_t[]){read, 1u, REQUEST, 32u, TAG_OUT}, 5u) == 0u &&
+            peek64(STAT_ENTRIES + 8u) == (i < 12u ? 100 + (int64_t)i : 0);
+        close_task(read);
+    }
+    check("the refused call wrote no record", refused_untouched);
 
     set_stat_record(REQUEST, local_xuid, 7u, 62u, GROUP7_STATS);
     for (uint16_t id = 0u; id < 59u; ++id) set_stat_entry(GROUP7_STATS + id * 16u, id, 0u, 0);
