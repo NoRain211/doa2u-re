@@ -13,6 +13,7 @@ static uint8_t pad_slots[0x20];                    /* at 0x6e2264, 8 bytes per s
 static uint8_t stage_table[0x6e2500u - 0x6e22a0u]; /* list modes, row count and entries */
 static uint8_t pad_pressed[0x60];                  /* at 0x87d268, two pads */
 static uint8_t stage_tag_match;                    /* at 0x87d49d */
+static uint8_t game_mode;                          /* at 0x878392 */
 static uint8_t stage_cursor;                       /* at 0xdf57c4 */
 static uint8_t stage_confirming[2];               /* at 0xdf57ce */
 static uint8_t stage_rows[32];                     /* at 0xdf5f10 */
@@ -49,6 +50,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return &stage_table[address - 0x6e22a0u];
     if (address >= 0x87d268u && address + width <= 0x87d268u + sizeof pad_pressed) return &pad_pressed[address - 0x87d268u];
     if (address == 0x87d49du && width == 1u) return &stage_tag_match;
+    if (address == 0x878392u && width == 1u) return &game_mode;
     if (address == 0xdf57c4u && width == 1u) return &stage_cursor;
     if (address >= 0xdf57ceu && address + width <= 0xdf57ceu + sizeof stage_confirming)
         return &stage_confirming[address - 0xdf57ceu];
@@ -140,6 +142,9 @@ static int test_stage_select(void)
         stage_rows[20] != 20u || stage_rows[21] != 0x16u || stage_rows[22] != 0x15u) failed = "regular rows";
     else if (call_cdecl(0x00135510u, 21u, 0u) != 18u || call_cdecl(0x00135510u, 3u, 1u) != 33u ||
         call_cdecl(0x00135510u, 40u, 0u) != 0xffu) failed = "row stage"; /* past the end clamps to Random */
+    else if (recomp_stage_select_row_for_stage(30u) != 0u || recomp_stage_select_row_for_stage(50u) != 20u ||
+        recomp_stage_select_row_for_stage(18u) != 21u || recomp_stage_select_row_for_stage(0xffu) != 0xffu)
+        failed = "row for stage";
     else if (call_cdecl(0x00135410u, 21u, 0u) != XBOX_KERNEL_DATA_BASE + 0xc00u ||
         kernel_page[4] != 61u || kernel_page[5] != 0u || kernel_page[8] != 14u || kernel_page[9] != 0u ||
         kernel_page[12] != 36u || kernel_page[13] != 0u) failed = "Miyama entry";
@@ -157,12 +162,32 @@ static int test_stage_select(void)
         failed = "short list";
     stage_tag_match = 1u;
     if (failed == NULL && call_cdecl(0x001354a0u, 2u, 0u) != 6u) failed = "tag list";
+    else if (failed == NULL && (recomp_stage_select_row_for_stage(46u) != 0u ||
+        recomp_stage_select_row_for_stage(50u) != 4u || recomp_stage_select_row_for_stage(18u) != 0xffu))
+        failed = "tag row for stage";
     selected_mode = 0x12u; /* the online scenes, without a session */
     if (failed == NULL && call_cdecl(0x001354a0u, 2u, 0u) != 6u) failed = "tag list without a session";
     online_select_flag = 1u; /* Live Tag, and Team Battle passes list 1 untagged */
     if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 7u || stage_rows[4] != 20u ||
         stage_rows[5] != 0x16u || stage_rows[6] != 0x15u || call_cdecl(0x00135510u, 5u, 0u) != 18u))
         failed = "online tag list";
+    else if (failed == NULL && recomp_stage_select_row_for_stage(18u) != 5u) failed = "online tag Miyama row";
+    /* Team Battle opens the grid with list 1 and no tag flag (game mode 8): the
+       lookup must read the rows the builder makes for that list, with and
+       without Miyama. */
+    stage_tag_match = 0u;
+    game_mode = 8u;
+    online_select_flag = 0u;
+    selected_mode = 0u;
+    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 6u ||
+        recomp_stage_select_row_for_stage(50u) != 4u || recomp_stage_select_row_for_stage(18u) != 0xffu ||
+        stage_rows[recomp_stage_select_row_for_stage(46u)] != 16u ||
+        stage_rows[recomp_stage_select_row_for_stage(50u)] != 20u)) failed = "mode 8 list";
+    online_select_flag = 1u;
+    selected_mode = 0x12u;
+    if (failed == NULL && (call_cdecl(0x001354a0u, 1u, 0u) != 7u ||
+        recomp_stage_select_row_for_stage(18u) != 5u || stage_rows[5] != 0x16u)) failed = "online mode 8 list";
+    game_mode = 5u;
     stage_tag_match = 0u;
     modes[0] = 0u; modes[1] = 3u; /* list 0 stays unchanged online */
     if (failed == NULL && (call_cdecl(0x001354a0u, 0u, 0u) != 4u || stage_rows[3] != 0x15u))
@@ -182,6 +207,13 @@ static int test_stage_select(void)
 static int test_miyama_variants(void)
 {
     const char *failed = NULL;
+    /* A remembered variant set before the grid opens is the one its row shows. */
+    recomp_stage_select_show_stage(64u);
+    call_cdecl(0x001354a0u, 2u, 0u);
+    if (kernel_page[1] != 64u || kernel_page[2] != 64u || kernel_page[3] != 64u) failed = "remembered variant";
+    recomp_stage_select_show_stage(3u); /* not Miyama: the row keeps its variant */
+    if (failed == NULL && kernel_page[1] != 64u) failed = "other stage leaves Miyama";
+    kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
     call_cdecl(0x001354a0u, 2u, 0u);
     stage_cursor = 21u; /* the Miyama row */
     pad_slots[3u * 8u] = 1u; /* slot 3 reads pad 1 */

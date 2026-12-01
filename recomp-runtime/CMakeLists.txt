@@ -292,6 +292,8 @@ add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_
 add_test(NAME recomp-runtime-d3d8-adapter COMMAND recomp_d3d8_adapter_test)
 add_executable(recomp_stage_select_test stage_select.c stage_select_test.c)
 add_test(NAME recomp-runtime-stage-select COMMAND recomp_stage_select_test)
+add_executable(recomp_select_memory_test select_memory.cpp settings_file.cpp select_memory_test.cpp)
+add_test(NAME recomp-runtime-select-memory COMMAND recomp_select_memory_test)
 add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c)
 add_test(NAME recomp-runtime-unlock-profile COMMAND recomp_unlock_profile_test)
 add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
@@ -541,6 +543,10 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
+# The Live log's screen read (game_state.c) over a synthetic guest RAM.
+add_executable(recomp_game_state_test game_state.c game_state_test.c)
+add_test(NAME recomp-runtime-game-state COMMAND recomp_game_state_test)
+
 # One x87 transcendental implementation for every host (portable_math.h).
 add_library(recomp_portable_math STATIC
     musl_math/sin.c musl_math/cos.c musl_math/tan.c musl_math/__sin.c musl_math/__cos.c musl_math/__tan.c
@@ -673,7 +679,7 @@ if(WIN32 OR SDL3_FOUND)
     recomp_use_sdl3(recomp_perf_overlay_test)
     add_test(NAME recomp-runtime-perf-overlay COMMAND recomp_perf_overlay_test)
 endif()
-add_executable(recomp_free_camera_test free_camera.c free_camera_test.c)
+add_executable(recomp_free_camera_test free_camera.c free_camera_input.c free_camera_object.c free_camera_test.c)
 add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
 add_executable(recomp_quit_prompt_test quit_prompt.c quit_prompt_test.c)
 add_test(NAME recomp-runtime-quit-prompt COMMAND recomp_quit_prompt_test)
@@ -899,12 +905,13 @@ if(RECOMP_PROGRAM_DIR)
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
         game_hud_text.c
         hit_voice.c ko_replay.c
-        unlock_profile.c pc_settings.c button_config.c
+        unlock_profile.c pc_settings.c button_config.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c jukebox_import.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
         live_client.c live_identity.c live_bridge.cpp
-        free_camera.c free_camera_adapter.c scene_freeze.c scene_freeze_adapter.c quit_prompt.c
+        free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
+        scene_freeze.c scene_freeze_adapter.c quit_prompt.c
         host_diagnostics.cpp live_fight.c live_fight_rules.c)
     # Netplay pairs runners of one release (VERSION) or commit and one program,
     # whatever the host; a runner's own bytes differ by platform and compiler.
