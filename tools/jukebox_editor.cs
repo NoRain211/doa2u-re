@@ -422,7 +422,7 @@ class JukeboxEditor : Form
         string list = Path.Combine(jukebox, folder, "tracks.txt");
         if (!File.Exists(list)) return null;
         string lower = folder.ToLowerInvariant();
-        var album = new Album { Tab = lower == "doa3" ? "DOA3" : lower == "doa4" ? "DOA4" : lower == "doaxbv" ? "DOAXBV" : folder.ToUpperInvariant(), Folder = folder };
+        var album = new Album { Tab = lower == "doa3" ? "DOA3" : lower == "doa4" ? "DOA4" : lower == "doaxbv" ? "DOAXVB" : folder.ToUpperInvariant(), Folder = folder };
         album.Title = album.Tab;
         if (album.Tab.Length > 15) album.Tab = album.Tab.Substring(0, 15);
         foreach (string line in File.ReadAllLines(list, Encoding.UTF8))

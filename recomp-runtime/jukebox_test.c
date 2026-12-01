@@ -347,12 +347,12 @@ static void test_doa1u_table(const char *base)
     free(empty.tracks);
 }
 
-/* The folders the Launcher imports keep their tabs; doaxbv is the DOAXBV album.
+/* The folders the Launcher imports keep their tabs; doaxbv is the DOAXVB album.
    The build's doa2u-movies and three of the player's own still fit beside them. */
 static void test_known_albums(const char *base)
 {
     static const char *const FOLDERS[] = {"doa3", "doa4", "doaxbv", "doa2u-movies", "mine1", "mine2", "mine3"};
-    static const char *const TABS[] = {"DOA3", "DOA4", "DOAXBV", "DOA2U-MOVIES", "MINE1", "MINE2", "MINE3"};
+    static const char *const TABS[] = {"DOA3", "DOA4", "DOAXVB", "DOA2U-MOVIES", "MINE1", "MINE2", "MINE3"};
     static const char tracks[] = "a.adx\t-2\t-2\tA\n";
     enum { FOLDER_COUNT = sizeof FOLDERS / sizeof FOLDERS[0] };
     char path[512];

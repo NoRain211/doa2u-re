@@ -51,7 +51,7 @@ typedef struct Track {
 } Track;
 
 typedef struct Album {
-    char tab[16];               /* DOA2U, DOA3, DOA4, DOAXBV */
+    char tab[16];               /* DOA2U, DOA3, DOA4, DOAXVB */
     char title[NAME_SIZE];
     Track *tracks;
     unsigned count;
@@ -603,7 +603,7 @@ static void load_library(void)
     load_doa2u(&albums[album_count++]);
     load_doa1u(&albums[album_count++]);
     static const struct { const char *folder, *tab; } KNOWN[] = {
-        {"doa3", "DOA3"}, {"doa4", "DOA4"}, {"doaxbv", "DOAXBV"}};
+        {"doa3", "DOA3"}, {"doa4", "DOA4"}, {"doaxbv", "DOAXVB"}};
     for (size_t k = 0u; k < sizeof KNOWN / sizeof KNOWN[0]; ++k) {
         Album *album = &albums[album_count++];
         album->missing = "Import its disc in Launcher.exe";
@@ -1305,7 +1305,7 @@ const char *recomp_jukebox_help(unsigned row)
     if (page.note[0] != '\0') return page.note;
     const Album *album = &albums[page.album];
     switch (row) {
-    case ROW_ALBUM: return "Choose DOA2U's music, or DOA3's, DOA4's and DOAXBV's from your discs.";
+    case ROW_ALBUM: return "Choose DOA2U's music, or DOA3's, DOA4's and DOAXVB's from your discs.";
     case ROW_TRACK:
         if (album->count == 0u) return "Import this game's disc in Launcher.exe to add its music.";
         snprintf(help, sizeof help, "Track %u of %u. Press A to play or stop it.", page.track + 1u, album->count);
