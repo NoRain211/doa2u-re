@@ -815,9 +815,17 @@ void recomp_live_transport_nonce(uint8_t nonce[8])
     memcpy(nonce, live.net.match.nonce, RECOMP_NETPLAY_TOKEN_BYTES);
 }
 
-uintptr_t recomp_live_transport_socket(void)
+bool recomp_live_transport_wait_readable(unsigned milliseconds)
 {
-    return live.open ? live.net.socket : (uintptr_t)INVALID_SOCKET;
+    if (!live.open) return false;
+    const SOCKET handle = (SOCKET)live.net.socket;
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(handle, &readable);
+    struct timeval timeout;
+    timeout.tv_sec = (long)(milliseconds / 1000u);
+    timeout.tv_usec = (long)(milliseconds % 1000u) * 1000L;
+    return select((int)handle + 1, &readable, NULL, NULL, &timeout) > 0;
 }
 
 void recomp_live_transport_peer(const RecompLivePeerIntro *intro)

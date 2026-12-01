@@ -185,13 +185,7 @@ static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8
        sends in a row, and no portable call counts queued datagrams, so each
        send also gives its own datagram 2 ms: shortcut: timing, not proof;
        raise it if macOS CI drops a datagram sent right after another. */
-    const SOCKET live_socket = (SOCKET)recomp_live_transport_socket();
-    if (live_socket == INVALID_SOCKET) return;
-    fd_set readable;
-    FD_ZERO(&readable);
-    FD_SET(live_socket, &readable);
-    struct timeval timeout = {0, 100000};
-    (void)select((int)live_socket + 1, &readable, NULL, NULL, &timeout);
+    (void)recomp_live_transport_wait_readable(100u);
 #ifdef _WIN32
     Sleep(2);
 #else
