@@ -22,6 +22,7 @@
 #include "input_keyboard_win32.h"
 #include "overlay_sdl_gpu.h"
 #include "screenshot.h"
+#include "playstation_buttons.h"
 #include "texture_pack.h"
 #include "texture_upscale.h"
 #include "widescreen.h"
@@ -187,6 +188,7 @@ struct TextureEntry {
     uint8_t palette[kPaletteBytes]{};
     uint64_t fingerprint = 0u;
     uint32_t scale = 1u;  // texture_upscale.h: the 2D art's redrawn copy
+    uint64_t upscale_job = 0u;  // while that copy is drawn, texture is the plain one
     SDL_GPUTexture *texture = nullptr;
 };
 
@@ -396,6 +398,7 @@ struct RecompD3dPresenter {
     std::unordered_multimap<uint32_t, uint32_t> texture_index;
     uint32_t texture_count = 0u;
     uint32_t next_texture_slot = 0u;
+    RecompTextureUpscaler upscaler;
     // Textures replaced while queued draws still bind them; released after the next flush.
     std::vector<SDL_GPUTexture *> retired_textures;
 
@@ -688,6 +691,8 @@ void resolveMain(RecompD3dPresenter *presenter)
 
 void unindexTexture(RecompD3dPresenter *presenter, uint32_t slot)
 {
+    presenter->upscaler.cancel(presenter->textures[slot].upscale_job);
+    presenter->textures[slot].upscale_job = 0u;
     const auto range = presenter->texture_index.equal_range(presenter->textures[slot].data);
     for (auto it = range.first; it != range.second; ++it) {
         if (it->second == slot) {
@@ -1123,6 +1128,8 @@ void countDrawTexture(const RecompD3dPresenterDrawCommand &draw, bool sampled)
     }
 }
 
+#include "d3d_upscale_sdl.h"
+
 /* 2D draws (pretransformed vertices: menus, fonts, the HUD) may take a copy
    of their texture redrawn larger by texture_upscale.cpp; only 32-bit
    swizzled art qualifies (A8R8G8B8, P8 and A8 unpack to BGRA). */
@@ -1224,6 +1231,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
                 uploadTexture(presenter, entry.texture, packed.data(),
                     static_cast<uint32_t>(packed.size()), 0u, desc.width, desc.height);
             }
+            if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
             return entry.texture;
         }
     }
@@ -1236,7 +1244,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
 
     /* The key is only worth hashing when a pack can change the result. */
     uint64_t pack_key = 0u;
-    if ((recomp_texture_pack_replacing() || recomp_texture_pack_dumping()) &&
+    if ((recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
+            recomp_playstation_buttons_replacing()) &&
         !volume && !desc.linear && !desc.depth &&
         !desc.render_target && (!palettized || draw.palette_bytes != nullptr)) {
         const uint32_t level0 =
@@ -1246,6 +1255,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
                 draw.texture_bytes, level0, palettized ? draw.palette_bytes : nullptr);
     }
 
+    uint64_t upscale_job = 0u;
+    bool upscale_inline = false;
     const auto storeTexture = [&](SDL_GPUTexture *created) -> SDL_GPUTexture * {
         // ponytail: FIFO eviction; track recent use if upload churn is costly.
         const uint32_t slot = presenter->next_texture_slot;
@@ -1264,17 +1275,26 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         if (palettized) std::memcpy(entry.palette, draw.palette_bytes, kPaletteBytes);
         entry.fingerprint = fingerprint;
         entry.scale = scale;
+        entry.upscale_job = upscale_job;
         entry.texture = created;
         presenter->texture_index.emplace(desc.data, slot);
-        return created;
+        // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
+        if (upscale_inline && entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+        return entry.texture;
     };
 
     /* A replacement image wins over the guest copy and over xBRZ. A PNG gets
-       a generated host mip chain; a DDS keeps the levels it carries. */
-    if (pack_key != 0u) {
+       a generated host mip chain; a DDS keeps the levels it carries. A
+       PlayStation pad's built-in button art stands in when there is no pack
+       image, or when the pack image fails to upload. A dump
+       records the guest texture, so it skips the art. */
+    for (const bool from_pack : {true, false}) {
+        if (pack_key == 0u || (!from_pack && recomp_texture_pack_dumping())) break;
         RecompTexturePackImage replacement;
-        if (recomp_texture_pack_find(pack_key, replacement) && !replacement.levels.empty() &&
-            replacement.width != 0u && replacement.height != 0u) {
+        if (from_pack ? !recomp_texture_pack_find(pack_key, replacement)
+                      : !recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement))
+            continue;
+        if (!replacement.levels.empty() && replacement.width != 0u && replacement.height != 0u) {
             SDL_GPUTextureFormat replacement_format = SDL_GPU_TEXTUREFORMAT_INVALID;
             switch (replacement.format) {
             case RECOMP_TEXTURE_PACK_BGRA8: replacement_format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM; break;
@@ -1318,7 +1338,16 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
                     SDL_ReleaseGPUTexture(presenter->device, pack_texture);
                 }
             }
-            recomp_texture_pack_reject(pack_key);
+            if (from_pack) {
+                recomp_texture_pack_reject(pack_key);
+            } else {
+                static unsigned reported;
+                if (reported < 32u) {
+                    ++reported;
+                    std::fprintf(stderr, "recomp d3d presenter: PlayStation button art %016llx did not upload\n",
+                        static_cast<unsigned long long>(pack_key));
+                }
+            }
         }
     }
 
@@ -1379,28 +1408,11 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         if (!decodeLevel(0u, unpacked, level_width, level_height)) return nullptr;
     }
 
-    std::vector<uint8_t> upscaled;
-    const bool larger = levels == 1u && scale > 1u &&
-        unpacked.size() == static_cast<size_t>(desc.width) * desc.height * 4u &&
-        recomp_texture_upscale(unpacked.data(), desc.width, desc.height, scale, upscaled);
-    uint32_t larger_levels = 1u;
-    if (larger) {
-        while ((std::max(desc.width, desc.height) * scale >> larger_levels) != 0u) ++larger_levels;
-    }
-    // The larger copy keeps a mip chain, so art drawn smaller than it stays smooth.
-    SDL_GPUTexture *texture = larger
-        ? createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
-            SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
-            desc.width * scale, desc.height * scale, 1u, larger_levels)
-        : createTexture(presenter, volume ? SDL_GPU_TEXTURETYPE_3D : SDL_GPU_TEXTURETYPE_2D, format,
-            SDL_GPU_TEXTUREUSAGE_SAMPLER, desc.width, desc.height, volume ? desc.volume_depth : 1u, levels);
+    SDL_GPUTexture *texture = createTexture(presenter, volume ? SDL_GPU_TEXTURETYPE_3D : SDL_GPU_TEXTURETYPE_2D,
+        format, SDL_GPU_TEXTUREUSAGE_SAMPLER, desc.width, desc.height, volume ? desc.volume_depth : 1u, levels);
     if (texture == nullptr) return nullptr;
     bool uploaded = true;
-    if (larger) {
-        uploaded = uploadTexture(presenter, texture, upscaled.data(), static_cast<uint32_t>(upscaled.size()),
-            0u, desc.width * scale, desc.height * scale);
-        if (uploaded && larger_levels > 1u) SDL_GenerateMipmapsForGPUTexture(commandBuffer(presenter), texture);
-    } else if (compressed) {
+    if (compressed) {
         const uint32_t block_bytes = desc.format_byte == RECOMP_D3D_TEXTURE_FORMAT_DXT1 ? 8u : 16u;
         uint32_t width = desc.width, height = desc.height, offset = 0u;
         for (uint32_t level = 0u; level < levels && uploaded; ++level) {
@@ -1427,7 +1439,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         SDL_ReleaseGPUTexture(presenter->device, texture);
         return nullptr;
     }
-
+    if (levels == 1u && scale > 1u && unpacked.size() == static_cast<size_t>(desc.width) * desc.height * 4u)
+        upscale_job = presenter->upscaler.submit(std::move(unpacked), desc.width, desc.height, scale, &upscale_inline);
     return storeTexture(texture);
 }
 

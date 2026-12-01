@@ -296,9 +296,11 @@ add_executable(recomp_unlock_profile_test unlock_profile.c unlock_profile_test.c
 add_test(NAME recomp-runtime-unlock-profile COMMAND recomp_unlock_profile_test)
 add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
 add_test(NAME recomp-runtime-story-roster COMMAND recomp_story_roster_test)
+add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
+add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
 add_executable(recomp_pc_settings_test pc_settings.c button_config.c runner_assets.c d3d_texture_model.c pc_settings_test.c)
 add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
-add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c quit_prompt.c runner_assets.c d3d_texture_model.c
+add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c runner_assets.c d3d_texture_model.c
     menu_quit_test.c)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
 add_executable(recomp_hit_voice_test hit_voice.c hit_voice_test.c)
@@ -307,6 +309,8 @@ add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
 add_executable(recomp_combo_hud_test combo_hud.c combo_hud_test.c)
 add_test(NAME recomp-runtime-combo-hud COMMAND recomp_combo_hud_test)
+add_executable(recomp_game_hud_text_test game_hud_text.c game_hud_text_test.c)
+add_test(NAME recomp-runtime-game-hud-text COMMAND recomp_game_hud_text_test)
 if(NOT MSVC)
     target_link_libraries(recomp_combo_hud_test PRIVATE m)
 endif()
@@ -345,6 +349,7 @@ if(NOT MSVC)
     target_link_libraries(recomp_d3d8_draw_test PRIVATE m)
     target_link_libraries(recomp_d3d_light_test PRIVATE m)
     target_link_libraries(recomp_d3d_draw_shader_test PRIVATE m)
+    target_link_libraries(recomp_game_hud_text_test PRIVATE m)
 endif()
 
 add_executable(recomp_xbox_adpcm_test xbox_adpcm.c xbox_adpcm_test.c)
@@ -365,7 +370,13 @@ endif()
 # music for tools/import_soundtrack.py, into the game's ADX.
 add_executable(recomp_mod_loader_test mod_loader.c adx_encoder.c adx_decoder.c mod_loader_test.c)
 add_test(NAME recomp-runtime-mod-loader COMMAND recomp_mod_loader_test)
-add_executable(recomp_jukebox_test jukebox_test.c mod_loader.c adx_encoder.c adx_decoder.c)
+add_executable(recomp_jukebox_test jukebox_test.c mod_loader.c adx_encoder.c adx_decoder.c
+    input_host_win32.c input_keyboard_win32.c)
+# jukebox.c asks the input host what this pad calls its A button.
+recomp_use_sdl3(recomp_jukebox_test)
+if(WIN32)
+    target_link_libraries(recomp_jukebox_test PRIVATE user32)
+endif()
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
 add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
 if(NOT MSVC)
@@ -421,7 +432,7 @@ add_test(NAME recomp-runtime-input-pulses COMMAND recomp_input_pulse_source_test
 
 add_library(recomp_keyboard STATIC input_keyboard_win32.c)
 add_executable(recomp_input_host_test input_host_win32.c rebind.cpp settings_file.cpp input_host_win32_test.c)
-target_compile_definitions(recomp_input_host_test PRIVATE RECOMP_INPUT_TEST_FOCUSED)
+target_compile_definitions(recomp_input_host_test PRIVATE RECOMP_INPUT_TEST_FOCUSED RECOMP_INPUT_TEST_PAD_TYPE)
 target_link_libraries(recomp_input_host_test PRIVATE recomp_keyboard)
 recomp_use_sdl3(recomp_input_host_test)
 if(WIN32)
@@ -602,7 +613,7 @@ target_include_directories(recomp_texture_upscale_test PRIVATE "${_xbrz_dir}")
 add_test(NAME recomp-runtime-texture-upscale COMMAND recomp_texture_upscale_test)
 # Texture packs (texture_pack.cpp): edited images replace a guest texture and
 # RECOMP_TEXTURE_DUMP writes dumps, in the same names DOA2U-XBERecomp uses.
-add_library(recomp_texture_pack STATIC texture_pack.cpp)
+add_library(recomp_texture_pack STATIC texture_pack.cpp playstation_buttons.cpp)
 target_include_directories(recomp_texture_pack PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_texture_pack)
 if(WIN32)
@@ -616,6 +627,12 @@ if(WIN32 OR SDL3_FOUND)
     target_link_libraries(recomp_texture_pack_test PRIVATE recomp_texture_pack)
     recomp_use_sdl3(recomp_texture_pack_test)
     add_test(NAME recomp-runtime-texture-pack COMMAND recomp_texture_pack_test)
+    # The PlayStation button art and its private key mapping. The PNG reader
+    # needs the swizzle helper d3d_texture_model.c also holds.
+    add_executable(recomp_playstation_buttons_test playstation_buttons_test.cpp d3d_texture_model.c)
+    target_link_libraries(recomp_playstation_buttons_test PRIVATE recomp_texture_pack)
+    recomp_use_sdl3(recomp_playstation_buttons_test)
+    add_test(NAME recomp-runtime-playstation-buttons COMMAND recomp_playstation_buttons_test)
 endif()
 if(WIN32)
     # Tests tell the SDL_GPU presenter from the Direct3D 11 one.
@@ -880,10 +897,11 @@ if(RECOMP_PROGRAM_DIR)
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
+        game_hud_text.c
         hit_voice.c ko_replay.c
         unlock_profile.c pc_settings.c button_config.c
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c
-        story_roster.c
+        story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
         live_client.c live_identity.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c

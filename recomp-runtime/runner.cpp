@@ -9,6 +9,7 @@
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
 #include "combo_hud.h"
+#include "game_hud_text.h"
 #include "hit_voice.h"
 #include "jukebox.h"
 #include "mod_loader.h"
@@ -28,6 +29,7 @@
 #include "live_xapi.h"
 #include "netplay_session.h"
 #include "perf_overlay.h"
+#include "playstation_buttons.h"
 #include "rollback.h"
 #include "runner_load.h"
 #include "save_transaction.h"
@@ -116,6 +118,7 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
 
 static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
 {
+    recomp_playstation_buttons_set_active(recomp_input_host_playstation_pad());
     bool present = false;
     if (recomp_netplay_session_pad(port, gamepad, &present)) return present;
     if (port != 0u) {
@@ -247,6 +250,14 @@ static std::string textureFolder()
     return (std::filesystem::u8path(privateFolder()).parent_path() / "textures").u8string();
 }
 
+/* The PlayStation button art (playstation_buttons.h) the runtime ships, beside
+   private/ so the launchers find the same files. */
+static std::string glyphFolder()
+{
+    return (std::filesystem::u8path(privateFolder()).parent_path() / "assets" / "glyphs" / "playstation")
+        .u8string();
+}
+
 static void installPcSettings(bool online)
 {
     const char *path = std::getenv("RECOMP_LAUNCHER_SETTINGS");
@@ -278,8 +289,8 @@ static void installPcSettings(bool online)
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
-    const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_listen, recomp_rebind_listening,
-        recomp_rebind_reset, recomp_rebind_save};
+    const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
+        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();
@@ -740,6 +751,7 @@ int main(int argc, char **argv)
     recomp_disc_root_path = discRoot.c_str();
     static const std::string netplayDigest = installMods(discRoot);
     recomp_texture_pack_configure(textureFolder());
+    recomp_playstation_buttons_configure(textureFolder(), glyphFolder());
     recomp_netplay_session_init({discPath, netplayDigest.c_str(), &inputPulses, scriptedInputOnly, guestRam});
     recomp_netplay_session_start_live();
     bootGuest();
@@ -800,6 +812,7 @@ static void bootGuest()
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
     recomp_combo_hud_install();
+    recomp_game_hud_text_install();
     installPcSettings(online);
     setOnlineMode(online); /* before the Jukebox install, which applies the saved assignments */
     recomp_jukebox_install(online);
