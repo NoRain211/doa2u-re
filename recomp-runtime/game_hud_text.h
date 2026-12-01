@@ -155,7 +155,8 @@ void recomp_hud_text_remove_draw(RecompHudTextDrawFn draw);
 /* Width in 640x480 pixels of the run recomp_hud_text_draw would draw with the
    same tone and style (NULL: the defaults); -1 when the font is not loaded or
    the run cannot be drawn. LETTERS are measured by the game's own
-   ui_text_measure_width (0xaef60), DIGITS by their advances. Usable anywhere. */
+   ui_text_measure_width (0xaef60), DIGITS by their advances.
+   Usable anywhere: outside a draw callback it puts back what the engine wrote. */
 int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const RecompHudTextStyle *style);
 
 /* One line's height in 640x480 pixels at scale; -1 when the font is not
