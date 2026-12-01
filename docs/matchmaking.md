@@ -410,7 +410,7 @@ every `LEADERS` ask for one of these boards: XUID 0, rank 1, stats 0..29 as
 32-bit sums of every account's row on the matching source board (each row
 adds at most 65,535 per stat, so one account cannot pin a total at its limit,
 though rows are client-written and one can still outweigh honest ones; the sums
-are kept until that board is written), stat 30 the
+are kept until that board is written or an account holding a row is evicted), stat 30 the
 packed date and -2 the decimal `YYYYMMDDhhmmss` time, both in UTC, as
 `live_ranking_page_upload_own_row` (`0x2b6140`) wrote them. The game writes
 43 and one of 44 to 46 at each match's end

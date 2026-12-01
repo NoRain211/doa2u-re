@@ -852,6 +852,17 @@ class LiveTest(unittest.TestCase):
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, C, ((2, 1, 1 << 40),))), C_AT, 2.0)
         self.assertEqual(read(39)[1][2], (1, mm.SUMMED_ROW_CAP))
 
+    def test_every_usage_board_sums_its_own_source_board(self):
+        self.online()
+        for source, summed in ((35, 31), (36, 32), (37, 33), (38, 34), (43, 39), (44, 40), (45, 41), (46, 42)):
+            self.send(live(mm.STAT_WRITE, write_body(self.next_request(), source, A, ((0, 1, source),))), A_AT, 0.0)
+            (packet, _), = self.send(live(mm.LEADERS, leaders_body(self.next_request(), summed, A, 1, 10)), A_AT, 1.0)
+            first = mm.ASKED - mm.TOKEN + mm.STATROW_BODY.size
+            self.assertEqual(mm.STAT_ITEM.unpack_from(packet, first)[2], source, summed)
+        # A request with no row capacity gets the empty answer, not rank 1.
+        (packet, _), = self.send(live(mm.LEADERS, leaders_body(self.next_request(), 31, A, 1, 0)), A_AT, 1.0)
+        self.assertEqual(mm.STATROW_BODY.unpack_from(packet, mm.ASKED - mm.TOKEN)[3:5], (0, 0))
+
     def test_a_player_with_no_record_reads_as_no_data(self):
         self.online()
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, B, ((1, 1, 5),))), B_AT, 0.0)

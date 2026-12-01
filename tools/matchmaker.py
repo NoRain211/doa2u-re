@@ -1149,7 +1149,7 @@ class Matchmaker:
         req, board, pivot, first, count = LEADERS_BODY.unpack(body)
         if self.online_at(sender, now) is None:
             return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED)
-        if board in SUMMED_BOARDS:
+        if board in SUMMED_BOARDS and count:  # no row capacity gets the empty answer
             return [(header(STATROW) + nonce + self.summed_row(req, board, first), sender)]
         ranking, ranks = self.board_tally(board)
         if count and pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
