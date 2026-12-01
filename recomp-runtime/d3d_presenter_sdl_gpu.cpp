@@ -14,6 +14,7 @@
 #include "d3d_cas.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
+#include "d3d_hdr_state.h"
 #include "d3d_motion.h"
 #include "d3d_sdl_gpu_state.h"
 #include "d3d_shader_compiler.h"
@@ -365,6 +366,7 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *main_depth = nullptr;
     bool main_resolved = true;
     SDL_GPUTexture *present_texture = nullptr;  // main picture with mips, for a smaller window
+    HdrPresent hdr;
     SDL_GPUTexture *back_buffer_copy = nullptr;   // GetBackBuffer(0) snapshots
     SDL_GPUTexture *previous_frame = nullptr;     // GetBackBuffer(-1)
     bool copy_mips = false;
@@ -2833,6 +2835,8 @@ void pumpEvents(RecompD3dPresenter *presenter)
             recomp_input_keyboard_event(virtualKey(event.key.scancode), event.type == SDL_EVENT_KEY_DOWN);
         } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             recomp_input_keyboard_reset();
+        } else if (event.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED || event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) {
+            presenter->hdr.changed = true;
         } else if (event.type == SDL_EVENT_QUIT) {
             presenter->close_requested = true;
         } else if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
@@ -3074,6 +3078,7 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
 }
 
 #include "d3d_ao_sdl.h"
+#include "d3d_hdr_sdl.h"
 #include "d3d_motion_sdl.h"
 
 /* Blits the picture to the window's acquired image in the game's aspect and
@@ -3093,10 +3098,12 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
             height = static_cast<int>(swap_width / source_aspect + 0.5f);
             y = (static_cast<int>(swap_height) - height) / 2;
         }
+        SDL_GPUTexture *window_image = swapchain;
+        if (hdrActive(presenter) && !(window_image = hdrImage(presenter, commands, swapchain, swap_width, swap_height))) return;
         SDL_GPUBlitInfo blit{};
         blit.source = presentSource(presenter, commands, shown,
             static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-        blit.destination.texture = swapchain;
+        blit.destination.texture = window_image;
         blit.destination.x = static_cast<Uint32>(x);
         blit.destination.y = static_cast<Uint32>(y);
         blit.destination.w = static_cast<Uint32>(width);
@@ -3109,8 +3116,9 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
         // buffer, which the game reads back as its front buffer.
         RecompOverlayText overlay;
         recomp_overlay_take(&overlay);
-        recomp_overlay_sdl_gpu_draw(presenter->device, presenter->window, commands,
-            swapchain, swap_width, swap_height, &overlay);
+        recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
+            window_image, swap_width, swap_height, &overlay);
+        if (window_image != swapchain) hdrPresent(presenter, commands, window_image, swapchain);
     }
 }
 
@@ -3204,6 +3212,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     if (presenter->performance_counter) reportPerformance(presenter);
     applyQuality(presenter);
     applyDisplayMode(presenter);
+    if (presenter->hdr.changed) updateHdr(presenter);
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -3295,7 +3304,8 @@ void releasePresenter(RecompD3dPresenter *presenter)
     for (SDL_GPUTexture *texture : presenter->smaa_textures) {
         if (texture != nullptr) SDL_ReleaseGPUTexture(presenter->device, texture);
     }
-    for (SDL_GPUTexture *texture : {presenter->gamma_target, presenter->present_texture,
+    if (presenter->hdr.pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->hdr.pipeline);
+    for (SDL_GPUTexture *texture : {presenter->hdr.image, presenter->gamma_target, presenter->present_texture,
             presenter->back_buffer_copy, presenter->previous_frame, presenter->white_texture,
             presenter->white_volume, presenter->main_depth}) {
         if (texture != nullptr) SDL_ReleaseGPUTexture(presenter->device, texture);
@@ -3603,7 +3613,7 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
     if (!recomp_shader_compiler_available()) return 0u;
     // The Renderer setting's D3D 12 choice runs this runner on DXIL.
     if (recomp_shader_dxil_available()) targets.push_back(RecompShaderTarget::Dxil);
-    unsigned compiled = 0u;
+    unsigned compiled = precompileHdr(targets);
     for (const RecompShaderTarget target : targets)
     for (const bool scaled : {false, true}) {
         for (const uint32_t samples : {1u, 2u, 4u, 8u}) {
@@ -3741,17 +3751,18 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
     const bool want_vrr = vrr != nullptr && std::strcmp(vrr, "1") == 0;
     created->vrr = want_vrr && SDL_WindowSupportsGPUPresentMode(created->device, created->window,
         SDL_GPU_PRESENTMODE_IMMEDIATE);
-    if (!SDL_SetGPUSwapchainParameters(created->device, created->window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+    if (!SDL_SetGPUSwapchainParameters(created->device, created->window, created->hdr.composition,
             presentMode(created)) && created->vrr) {
         // The VRR pacing must not run on top of a blocking present.
         created->vrr = false;
-        if (!SDL_SetGPUSwapchainParameters(created->device, created->window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+        if (!SDL_SetGPUSwapchainParameters(created->device, created->window, created->hdr.composition,
                 presentMode(created))) {
             std::fprintf(stderr, "recomp d3d presenter: swapchain parameters failed: %s\n", SDL_GetError());
         }
     }
     if (want_vrr) std::fprintf(stderr, "recomp d3d presenter: vrr %s\n", created->vrr ? "on" : "unsupported");
     if (!createResources(created)) return fail("presenter resources");
+    startHdr(created);
     std::fprintf(stderr, "recomp d3d presenter: %s target=%ux%u msaa=%u window=%ux%u\n",
         SDL_GetGPUDeviceDriver(created->device), main_width, main_height, created->msaa_count,
         fit.width, fit.height);
@@ -4048,7 +4059,7 @@ void d3d_backend_set_immediate_present(bool enabled)
     immediate_present = enabled;
     RecompD3dPresenter *presenter = active_presenter;
     if (presenter == nullptr || presenter->window == nullptr) return;
-    SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+    SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, presenter->hdr.composition,
         presentMode(presenter));
 }
 

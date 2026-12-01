@@ -4078,6 +4078,10 @@ static bool testDxilShaders()
 }
 #endif
 
+#ifndef RECOMP_TEST_D3D11
+#include "d3d_presenter_hdr_test.h"
+#endif
+
 int main()
 {
 #if defined(_WIN32) && !defined(RECOMP_TEST_D3D11)
@@ -4121,7 +4125,7 @@ int main()
         !testCard() ||
         !testScaledMsaaDepthBias() || !testProgramMaxSlt() ||
 #ifndef RECOMP_TEST_D3D11
-        !testBootProgramShaders(false) || !testBootProgramShaders(true) ||
+        !testBootProgramShaders(false) || !testBootProgramShaders(true) || !testHdrAllowed() ||
 #endif
         !testProgramLitSge() ||
         !testStageBump() ||
