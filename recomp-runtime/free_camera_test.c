@@ -36,6 +36,8 @@ const char *recomp_input_host_source_name(bool pad, int source)
 }
 static bool keys[RECOMP_INPUT_HOST_KEY_COUNT];
 bool recomp_input_host_key(RecompInputHostKey key) { return keys[key]; }
+bool recomp_input_host_playstation_pad(void) { return false; }
+const char *recomp_input_host_binding_label(unsigned binding) { (void)binding; return NULL; }
 static bool connected[RECOMP_INPUT_PORT_COUNT] = {true, true, true, true};
 bool recomp_input_host_pad_connected(uint32_t port) { return connected[port]; }
 bool recomp_input_host_mouse_drag(float *dx, float *dy) { *dx = *dy = 0.0f; return false; }
