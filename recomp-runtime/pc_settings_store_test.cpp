@@ -46,28 +46,29 @@ int main()
     store.ultrawideShape = "3440:1440";
     std::uint8_t c[RECOMP_PC_SETTING_COUNT];
 
-    // No file: the launchers' defaults (the display's height, 32x, SMAA on, 16:9, Everything).
+    // No file: the launchers' defaults (the display's height, 8x, SMAA on, 16:9, Everything).
     expect("missing file", !recomp_pc_settings_read(path, store, c));
-    expect("defaults", c[RECOMP_PC_RESOLUTION] == 3u && c[RECOMP_PC_MSAA] == 5u && c[RECOMP_PC_SMAA] == 1u &&
-        c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u &&
+    expect("defaults", c[RECOMP_PC_RESOLUTION] == 3u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 1u &&
+        c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u && c[RECOMP_PC_LIGHTING] == 0u &&
         c[RECOMP_PC_SCREEN] == 1u && c[RECOMP_PC_RENDERER] == 0u && c[RECOMP_PC_INTRO] == 0u &&
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
-        c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_FRAME_RATE] == 0u && c[RECOMP_PC_DISPLAY_MODE] == 1u);
+        c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u);
 
     // A launcher's file, with keys the page does not own.
-    write(path, "{\"height\":2160,\"msaa\":8,\"smaa\":false,\"sharpen\":\"medium\",\"widescreen\":true,\"screen\":\"2560:1080\","
-        "\"vulkan\":true,\"vrr\":false,\"frameRate\":\"display\",\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
+    write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
+        "\"vulkan\":true,\"vrr\":false,\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
         "\"freeCamera\":true,\"randomCpuCostumes\":true,\"dedicationCard\":false,\"checkUpdates\":true,"
         "\"ambientOcclusion\":true,\"comboHud\":false,"
         "\"game_source\":\"D:\\\\Games\\\\doa2.iso\",\"window\":{\"x\":1,\"y\":[2,3]}}");
     expect("read", recomp_pc_settings_read(path, store, c));
     expect("values", c[RECOMP_PC_RESOLUTION] == 4u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 0u &&
-        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_AO] == 1u &&
+        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_AO] == 1u && c[RECOMP_PC_LIGHTING] == 1u &&
         c[RECOMP_PC_SCREEN] == 3u && c[RECOMP_PC_RENDERER] == 1u && c[RECOMP_PC_VRR] == 0u &&
-        c[RECOMP_PC_FRAME_RATE] == 1u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
-        c[RECOMP_PC_FIGHT_HUD] == 0u); /* an older file's comboHud Off */
+        c[RECOMP_PC_FIGHT_HUD] == 0u); /* an older file's 32x and comboHud Off */
+    expect("32x saves as 8x", recomp_pc_settings_write(path, store, c) &&
+        read(path).find("\"msaa\":8") != std::string::npos);
 
     // Saving with 21:9 still chosen keeps that shape and every other key.
     c[RECOMP_PC_MSAA] = 0u;
@@ -81,14 +82,13 @@ int main()
     expect("fight hud", saved.find("\"fightHud\":\"original\"") != std::string::npos);
     expect("sharpen saved", saved.find("\"sharpen\":\"medium\"") != std::string::npos);
     expect("occlusion saved", saved.find("\"ambientOcclusion\":true") != std::string::npos);
+    expect("lighting saved", saved.find("\"lighting\":\"per-pixel\"") != std::string::npos);
     expect("msaa off", saved.find("\"msaa\":1") != std::string::npos);
     expect("no temporary file", !std::filesystem::exists(path + ".tmp"));
-    expect("frame rate saved", saved.find("\"frameRate\":\"display\"") != std::string::npos);
     std::uint8_t again[RECOMP_PC_SETTING_COUNT];
     expect("round trip", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_MSAA] == 0u &&
         again[RECOMP_PC_SHARPEN] == 2u && again[RECOMP_PC_AO] == 1u &&
-        again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u &&
-        again[RECOMP_PC_FRAME_RATE] == 1u);
+        again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u);
 
     // A life bar colour saves by name and reads back.
     c[RECOMP_PC_LIFE_BAR] = 10u;
@@ -97,16 +97,6 @@ int main()
     expect("life bar read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_LIFE_BAR] == 10u);
     expect("custom colour default", recomp_pc_settings_custom_life_bar(path) == 0xffffffu);
 
-    // Frame rate round trips as original or display; any other value reads as original.
-    c[RECOMP_PC_FRAME_RATE] = 0u;
-    recomp_pc_settings_write(path, store, c);
-    expect("frame rate original", read(path).find("\"frameRate\":\"original\"") != std::string::npos);
-    expect("frame rate original read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FRAME_RATE] == 0u);
-    c[RECOMP_PC_FRAME_RATE] = 1u;
-    recomp_pc_settings_write(path, store, c);
-    expect("frame rate display read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FRAME_RATE] == 1u);
-    write(path, "{\"frameRate\":\"bogus\"}");
-    expect("unknown frame rate", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FRAME_RATE] == 0u);
     // Display mode names a window, borderless or exclusive fullscreen; anything else is borderless.
     write(path, "{\"displayMode\":\"windowed\"}");
     expect("windowed read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == 0u);
@@ -123,8 +113,11 @@ int main()
         expect("display mode read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == i);
     }
     // Sharpening saves by name; a missing or unknown one is off.
-    write(path, "{\"sharpen\":\"bogus\"}");
+    write(path, "{\"sharpen\":\"bogus\",\"lighting\":\"bogus\"}");
     expect("unknown sharpen", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SHARPEN] == 0u);
+    expect("unknown lighting", again[RECOMP_PC_LIGHTING] == 0u);
+    recomp_pc_settings_write(path, store, again);
+    expect("lighting original", read(path).find("\"lighting\":\"original\"") != std::string::npos);
     for (std::uint8_t i = 0u; i < 4u; ++i) {
         again[RECOMP_PC_SHARPEN] = i;
         recomp_pc_settings_write(path, store, again);
