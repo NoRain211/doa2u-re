@@ -170,7 +170,7 @@ static bool stage_alt_entry_seeded(uint8_t entry, uint32_t address)
 static uint32_t stage_alt_entry(uint8_t entry)
 {
     const uint32_t address = entry == AERIAL_ENTRY ? AERIAL_ENTRY_ADDRESS : OPERA_ENTRY_ADDRESS;
-    if (!stage_alt_entry_seeded(entry, address)) stage_alt_entry_init(entry, address, true);
+    if (!stage_alt_entry_seeded(entry, address)) stage_alt_entry_init(entry, address, !frontend_online_select_enabled());
     return address;
 }
 
