@@ -994,7 +994,7 @@ int main(void)
     /* A read of more boards than a task holds fails, and the request it had
        already started for the overflow board is released with the rest. */
     {
-        enum { BOARDS = 13 };
+        enum { BOARDS = 17 }; /* one past the 16 requests a task holds */
         for (unsigned i = 0u; i < BOARDS; ++i) {
             set_stat_record(MULTI_RECORDS + i * 0x18u, local_xuid, 50u + i, 1u, MULTI_ENTRIES + i * 0x20u);
             set_stat_entry(MULTI_ENTRIES + i * 0x20u, 1u, 0u, 0);
@@ -1004,7 +1004,7 @@ int main(void)
         leak_backend.release = leak_release;
         recomp_live_backend_set(&leak_backend);
         stat_reads_started = requests_released = 0u;
-        check("a read of thirteen boards fails", call(thunk_stat_read,
+        check("a read of seventeen boards fails", call(thunk_stat_read,
             (const uint32_t[]){BOARDS, MULTI_RECORDS, 0u, TASK_OUT}, 4u) != 0u);
         check("no request is left open", stat_reads_started == BOARDS && requests_released == BOARDS);
         recomp_live_backend_set(&presence_backend);
