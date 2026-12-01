@@ -2869,8 +2869,8 @@ ID3D11ShaderResourceView *lookupTexture(
        PlayStation pad's built-in button art stands in when no pack image does. */
     if (pack_key != 0u) {
         RecompTexturePackImage replacement;
-        if (!recomp_texture_pack_find(pack_key, replacement))
-            recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement);
+        const bool from_pack = recomp_texture_pack_find(pack_key, replacement);
+        if (!from_pack) recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement);
         if (!replacement.levels.empty() && replacement.width != 0u && replacement.height != 0u) {
             DXGI_FORMAT replacement_format = DXGI_FORMAT_UNKNOWN;
             switch (replacement.format) {
@@ -2919,7 +2919,9 @@ ID3D11ShaderResourceView *lookupTexture(
                     releaseCom(pack_view);
                 }
             }
-            recomp_texture_pack_reject(pack_key);
+            if (from_pack) recomp_texture_pack_reject(pack_key);
+            else std::fprintf(stderr, "recomp d3d presenter: PlayStation button art %016llx did not upload\n",
+                static_cast<unsigned long long>(pack_key));
         }
     }
 
