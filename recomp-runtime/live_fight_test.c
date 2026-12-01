@@ -63,6 +63,7 @@ static unsigned session_player;
 static uint32_t session_frame;
 static unsigned round_starts, stop_requests;
 static uint32_t started_opponent;
+static bool bones_clear_at_start;
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
@@ -76,6 +77,8 @@ void recomp_live_round_started(uint32_t opponent_ina)
 {
     ++round_starts;
     started_opponent = opponent_ina;
+    bones_clear_at_start = true;
+    for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear_at_start = bones_clear_at_start && bone_ram[i] == 0u;
 }
 void recomp_live_request_stop(void) { ++stop_requests; }
 
@@ -483,6 +486,7 @@ static void test_round_start(void)
     bool bones_clear = true;
     for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear = bones_clear && bone_ram[i] == 0u;
     CHECK(bones_clear);
+    CHECK(bones_clear_at_start);
     CHECK(bone_ram[0] == 0xa5u && bone_ram[0x2001] == 0xa5u);
 
     /* An aborted handshake starts nothing and leaves the bones. */

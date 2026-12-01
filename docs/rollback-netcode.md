@@ -373,8 +373,9 @@ failed on one word their last scenes left. Each match's round start
 matrices before the session's first save, so both sides start from the same
 bones and the bones the fight writes stay checked. The match load
 (`battle_start_fight`, `0xce050`) would be earlier, but the program reaches it
-by a direct tail call that the manual lookup never sees. The rest of what the demo leaves, each span where those runners'
-dumps differed, is left out of the hash; the bytes between them that the
+by a direct tail call that the manual lookup never sees. Only the spans where those two runners' dumps differed are
+left out of the hash; leftovers from scenes they did not watch may still
+fail the frame-30 check. The bytes between the spans that the
 fight reads stay in.
 
 Two scripted runners on one machine at input delay 0 played six live rounds
