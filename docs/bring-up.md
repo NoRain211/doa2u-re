@@ -875,15 +875,39 @@ black void in game, so it is left out of the cycle and X on the row does
 nothing. All four share label 61 and thumbnails 14 and 36, so only the preview
 changes. The entry's id bytes hold the pick, and it stays across visits to
 the screen. Random's `row_stage(row, 0)` and the confirm take the current
-variant; find-stage (`0x135580`), which only the online match scene uses,
-writes the peer's id back. Replays restore the stage id itself (`0x136bb0`),
-so any variant replays without a row. Played in game: the Up cycle, a fight
-on each variant, the X, Y and Left trigger picks, the kept variant and
-Random; 27 was the black void. Online play and the online match scene's
-restore were not tested. The variant is a stage id the game already syncs, the entry
-sits in the kernel page that rollback restores, and Up is read from the
-lockstepped per-player pad block, so both sides need this build, which
-netplay's build check already requires.
+variant. The pad block at `0x87d268` is filled from local pads only, and a
+peer's grid takes a stage id only when the cursor changes row (`0x1393b0`) or
+on the countdown, never another pad's Up or Down, so a step made online does
+not reach the other player. The row's id goes only to
+spectators: `0x293f00` sends it to session players 2 and up, a spectator
+(local slot -1) keeps player 1's at `0xf0a564`, and its scene
+(`frontend_offline_match_update`, find-stage's only caller) writes it back
+into the entry through find-stage (`0x135580`). Replays restore the stage id
+itself (`0x136bb0`), so any variant replays without a row. Played in game:
+the Up cycle, a fight on each variant, the X, Y and Left trigger picks, the
+kept variant and Random; 27 was the black void. Online play and the
+spectator scene's restore were not tested in game. The entry sits in the kernel
+page that rollback restores, so both sides need this build for the row to
+appear, which netplay's build check already requires.
+
+The same Up/Down pair on The Aerial Gardens row steps its id between 15
+(day) and 1 (night), and on The Great Opera row between 10 (on fire) and 11
+(calm). Those rows keep their ids in kernel-page copies at `0x03ff0c50` and
+`0x03ff0c68`, so the game's stage table is not written and rollback restores
+the pick; a copy is seeded from the retail table the first time anything reads
+it, so a lookup before the grid opens (a remembered stage restored at boot)
+still sees the row's retail ids. These rows step only offline (while
+`frontend_online_select_enabled` is false): the peer's per-player pad block
+holds local pads, and it takes a stage id only on a row change. The White Storm toggle is offline only
+too, and its flag cannot travel on the game's stage-id message (`0x293f00`)
+at all. That row toggles the flag at `0x6fe9d0`, the same u32 its own confirm
+sets from X; the choice lives at `0x03ff0c40`, and the game's A/Start confirm
+is re-applied afterward so it keeps the Up/Down choice instead of clearing it
+(X stays the game's storm pick). The Koku An snowman that sometimes appears
+on The White Storm is a random stage object, not a game variant the row can
+select, so it stays random. The alt ids, the White Storm flag and the
+offline-only block were exercised by the stage-select unit test; they were not
+played through in game.
 
 Modes that pick stages without Stage Select read fixed lists, so Miyama is
 added to those too. Time Attack (game mode 4) fills one stage per opponent
@@ -1057,11 +1081,16 @@ clock, which falls behind real time when frames run slow and jumps when the
 game waits. Host output there keeps its own place per buffer on the real
 clock, outside the rollback state: a one-shot plays on to its end, also
 after the guest's cursor has reached it, a ring
-runs up to 50 ms ahead into its last Lock, and output falls up to 100 ms
-behind the guest's cursor before it skips to it. Re-simulated frames neither
-play nor move that place, and the pump thread feeds only it. A timed ring that
-was muted or frozen for more than 100 ms starts again at the guest's cursor.
-Rings still gap when slow frames outrun the game's refills.
+plays on into its last Lock, at most 300 ms ahead of the guest's cursor, and
+output falls up to 100 ms behind it before it skips to it. Re-simulated frames
+neither play nor move that place, and the pump thread feeds only it. A timed
+ring that was muted or frozen for more than 100 ms starts again at the guest's
+cursor. Rings still gap when slow frames outrun the game's refills; a stall
+of up to 300 ms within that fill no longer leaves the host with nothing to
+play, which cut the announcer and music at round boundaries online. Longer
+stalls (CRI fills run 360-740 ms) still leave it with nothing. Output that reaches the 300 ms
+lead waits for the guest's cursor; only a guest jump past it, a new buffer
+generation, or a pump gap over 100 ms takes the lead back.
 Native endpoint consumption has an opt-in host test;
 synthetic API and backend tests remain suitable for public CI.
 
