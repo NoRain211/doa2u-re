@@ -468,7 +468,8 @@ the transport's socket: a request goes out again every 500 ms and fails after
 logged-on player logs on again that way every 5 s with its presence, a PUSH
 makes it ask for its friend list again, and while the game keeps its friends
 enumerate task open and polls it, the list is asked for again every 10 s, because the server
-reports a friend's presence and session only when asked. An LPEER becomes the
+reports a friend's presence and session only when asked. A refresh that fails keeps the last list and tries again
+in the next period; between queries the task re-reads the list each frame. An LPEER becomes the
 peer intro the transport punches with. A game datagram to a paired player goes
 out as a LIVE_RELAY that names that player's virtual address, and the server
 sends it on as RELAY. The transport owns the request's nonce and cookie and

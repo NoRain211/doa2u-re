@@ -697,11 +697,24 @@ int main(void)
     check("a later refresh asks", wait_task(enumerate_task) == TASK_RUNNING && refresh_queries == 3u);
     check("a failed later refresh keeps the list", wait_task(enumerate_task) == TASK_RESULTS);
     refresh_fails = false;
-    recomp_live_backend_set(&presence_backend);
+    recomp_live_pump(40000u);
+    check("the period after a failed refresh asks again", wait_task(enumerate_task) == TASK_RUNNING &&
+        refresh_queries == 4u);
+    check("and that list arrives", wait_task(enumerate_task) == TASK_RESULTS);
 
     check("friends finish", call1(thunk_friends_finish, enumerate_task) == 0u &&
         wait_task(enumerate_task) == TASK_SUCCESS);
     close_task(enumerate_task);
+
+    /* A first load that fails has no list to keep, so the caller sees it. */
+    refresh_fails = true;
+    check("a second friends enumerate starts", call(thunk_friends_enumerate,
+        (const uint32_t[]){0u, 0u, TASK_OUT}, 3u) == 0u);
+    const uint32_t failing_task = peek32(TASK_OUT);
+    check("a failed first load is the caller's to see", wait_task(failing_task) == 0x80004005u);
+    close_task(failing_task);
+    refresh_fails = false;
+    recomp_live_backend_set(&presence_backend);
 
     /* Friend operations no scripted run has reached. */
     poke32(FRIEND_RECORD, peek32(ann));
