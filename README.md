@@ -408,10 +408,12 @@ anti-aliasing, from **Off** through **Low**, **Medium** and **High**
 (`--sharpen off|low|medium|high`, or `RECOMP_D3D_SHARPEN=0`, `0.3`, `0.6` or
 `1`). **Ambient occlusion** (`--ao`, or `RECOMP_D3D_AO=1`) darkens creases and
 contact areas of the 3D scene; it runs before the HUD and screen effects, so
-they stay as the game drew them, and it is off by default. MSAA stops at 8x,
-the most NVIDIA and AMD GPUs offer; a count the GPU lacks falls back to the
-highest it supports. **Display Mode** in the game's **PC SETTINGS**
-page chooses a window, borderless fullscreen over its monitor, or exclusive
+they stay as the game drew them, and it is off by default. The launcher, PC
+SETTINGS and `run_game.py` stop MSAA at 8x, the most NVIDIA and AMD GPUs offer.
+Set on the runner itself, `RECOMP_D3D_MSAA=16` or `32` still asks Direct3D 11
+for more on a GPU that has it, until a graphics row changes in PC SETTINGS. A
+count the GPU lacks falls back to the highest it supports. **Display Mode** in
+the game's **PC SETTINGS** page chooses a window, borderless fullscreen over its monitor, or exclusive
 fullscreen at the monitor's mode, and applies at once. Options passed to
 `run_game.py` bypass the settings window. The build fetches pinned, hash-verified copies of SDL3,
 [upstream SMAA](https://github.com/iryoku/smaa) and
