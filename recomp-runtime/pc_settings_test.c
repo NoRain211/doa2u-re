@@ -637,7 +637,8 @@ int main(void)
         strcmp(texts[2].s, "PS5 Controller") == 0 && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "DualSense Wireless...") == 0 && texts[1].y > texts[0].y && texts[4].y > texts[3].y);
     expect("device names are host-only", rd16(texts[2].text) == 0u && rd16(texts[4].text) == 0u);
-    expect("plate names", strcmp(texts[5].s, "LB") == 0 && strcmp(texts[6].s, "W") == 0 &&
+    /* The pad plate draws the label (host_label's "L1"), not the bound name. */
+    expect("plate names", strcmp(texts[5].s, "L1") == 0 && strcmp(texts[6].s, "W") == 0 &&
         config_sprites == 2u && config_lines == 1u);
     /* All Controllers opens the shared set's plates; its buttons listen and reset as a device of their own. */
     confirm_pressed = 1u;
