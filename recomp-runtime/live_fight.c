@@ -31,7 +31,8 @@
      number of lockstep batches this side happened to have exchanged when the
      scene reached the call. That matched on one machine, but across two peers
      the batches differ, the seeds differ, and every fight desynced at its
-     first check. The hook seeds with the shared session key only.
+     first check. The hook seeds with the shared lockstep token and session
+     key, and zeroes only the batch.
 
    The pads' guest state: g_pad_state 0xa94a70 holds
    0x30-byte pads, slot 5 the local and slot 6 the remote fighter. */
@@ -97,11 +98,11 @@ static void live_request_stop(void)
     kernel_return_caller_cleanup(0u);
 }
 
-/* The game's seed is the session key plus g_lockstep_batch. The key is the
-   host's and both peers share it, but the batch is how many exchanges this
-   side had run when the scene reached the call; it need not match the other
-   peer's. Zero it for the call so the seed is a function of the shared key
-   only, then put the exchange's count back. */
+/* The game's seed is the lockstep token plus the session key plus
+   g_lockstep_batch. The token and key are shared by both peers, but the batch
+   is how many exchanges this side had run when the scene reached the call; it
+   need not match the other peer's. Zero it for the call so the seed uses only
+   the shared values, then put the exchange's count back. */
 static void live_seed_random(void)
 {
     uint32_t *batch = recomp_memory_u32(LOCKSTEP_BATCH);

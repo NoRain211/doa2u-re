@@ -45,8 +45,9 @@ case, so both sides hold the same value; both hold the same session key too.
 The batch counter is the number of batches this side had exchanged when the
 scene reached the seeding call, the only per-side term; it matches on one
 machine but not across two peers, so `live_fight.c` zeroes it for that call.
-Both sides then start the fight from the same RNG state. Without that, every
-cross-machine fight desynced at its first check.
+Both sides should then start the fight from the same RNG state, which a
+matched-build two-machine session has not yet confirmed. The reported
+two-machine session desynced at its first check before this change.
 
 A stall does not freeze the fight. This was traced statically before the Live
 adapter could reach the online match scene (XNetStartup used to fail and
