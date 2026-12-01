@@ -68,6 +68,8 @@ int main()
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
         c[RECOMP_PC_FIGHT_HUD] == 0u); /* an older file's 32x and comboHud Off */
+    expect("32x saves as 8x", recomp_pc_settings_write(path, store, c) &&
+        read(path).find("\"msaa\":8") != std::string::npos);
 
     // Saving with 21:9 still chosen keeps that shape and every other key.
     c[RECOMP_PC_MSAA] = 0u;
