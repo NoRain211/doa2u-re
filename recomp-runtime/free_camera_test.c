@@ -205,6 +205,32 @@ static void photo_tests(void)
     sample_on(2u, 0u);
     sample(0xffu, 0u);
     check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu, "then port 0 reaches the game again");
+    /* With pad 2 driving, the keyboard's B key (on port 0's sample) leaves too,
+       and stays from the game while it is held. */
+    check(recomp_free_camera_enter_photo(false, 2u), "enter from pad 2 for the B key");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
+    sample(0xffu, 0u);
+    build();
+    check(!recomp_free_camera_photo_active(), "the keyboard's B leaves while pad 2 drives");
+    sample(0xffu, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u, "a held B key stays from the pause menu");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+    sample(0u, 0u);
+    sample_on(2u, 0u);
+    sample(0xffu, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu, "then B reaches the game again");
+    sample(0u, 0u);
+    /* Pad 2 unplugged in photo mode: the keyboard on port 0 takes over and leaves. */
+    check(recomp_free_camera_enter_photo(false, 2u), "enter from pad 2 to unplug it");
+    connected[2] = false;
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    build();
+    check(!recomp_free_camera_photo_active(), "Escape leaves after the driving pad is unplugged");
+    connected[2] = true;
+    sample(0u, 0u);
+
     /* A driving pad unplugged with B still down hands the camera back to port 0. */
     check(recomp_free_camera_enter_photo(false, 2u), "enter from pad 2 again");
     sample_on(2u, 0xffu);

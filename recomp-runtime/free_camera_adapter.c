@@ -116,6 +116,8 @@ static struct {
     /* B left photo mode and is still down: the game must not see it pressed,
        or the pause menu that comes back would take it as Back. */
     bool photo_b_held;
+    /* The same for the keyboard's B key while another pad drives. */
+    bool key_b_held;
     /* The pad that drives the camera: the pausing player's in photo mode from
        the pause menu, else 0. It stays until a B that left is let go. */
     uint32_t port;
@@ -375,12 +377,28 @@ static bool any_key(void)
    comes apart from the pad, since the input host keeps it from the game. */
 static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
 {
-    /* A driving pad that went away hands the camera back to port 0. */
-    if (!state.active && state.port != 0u && !recomp_input_host_pad_connected(state.port)) {
+    /* A driving pad that went away hands the camera back to port 0, in photo
+       mode or after it, so the keyboard can still leave. */
+    if (state.port != 0u && !recomp_input_host_pad_connected(state.port)) {
         state.port = 0u;
-        state.photo_b_held = false;
+        state.photo_b_held = state.key_b_held;
+        state.key_b_held = false;
     }
     if (port != state.port) {
+        /* Port 0 carries the keyboard: with another pad driving, the key
+           bound to B still leaves photo mode, and stays from the game while
+           held after. */
+        if (port == 0u) {
+            RecompInputGamepad keys;
+            recomp_input_host_keyboard_buttons(&keys);
+            const bool key_b = pressed(&keys, RECOMP_INPUT_ANALOG_B);
+            if (state.photo && key_b) {
+                state.photo_leave = true;
+                state.key_b_held = true;
+            }
+            if (state.key_b_held && !key_b) state.key_b_held = false;
+            if (state.key_b_held) g->analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+        }
         if (state.active) memset(g, 0, sizeof *g);
         return;
     }
@@ -447,7 +465,11 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     if (!state.active) {
         if (state.photo_b_held && raw.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u) state.photo_b_held = false; /* fully up */
         if (state.photo_b_held) raw.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
-        else state.port = 0u;
+        else if (state.port != 0u) {
+            state.port = 0u;
+            state.photo_b_held = state.key_b_held; /* a key B still down stays from the game */
+            state.key_b_held = false;
+        }
         *g = raw;
         return;
     }
@@ -510,6 +532,8 @@ static void frozen_frame(uint32_t frame)
     (void)frame;
     RecompInputGamepad pad;
     recomp_input_host_sample(state.port, &pad);
+    /* The keyboard rides on port 0's sample, and finds an unplugged driver. */
+    if (state.port != 0u) recomp_input_host_sample(0u, &pad);
     hint_panel();
 }
 
