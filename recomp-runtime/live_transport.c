@@ -1049,13 +1049,35 @@ void recomp_live_transport_unbind_rollback(void)
 }
 
 /* A new session counts frames from 0 again, so the last session's datagrams
-   must not replay in it (stale entries broke rematches). */
+   must not replay in it (stale entries broke rematches), and neither may the
+   last session's rollback packets. The guest's own queue stays: after a KO the
+   game's lockstep takes over and needs the datagrams the other side already
+   sent. The per-peer queues hold datagrams still waiting for a route; only
+   their rollback packets are dropped, as they would reach the new session. */
 static void clear_log(void)
 {
     memset(live.log, 0, sizeof live.log);
     live.log_head = 0u;
     live.replay_frame = UINT32_MAX;
     live.replay_at = 0u;
+}
+
+static void clear_rollback(void)
+{
+    live.rollback_head = 0u;
+    live.rollback_count = 0u;
+    for (unsigned i = 0u; i < LIVE_PEERS; ++i) {
+        LivePeer *peer = &live.peers[i];
+        if (!peer->used) continue;
+        for (uint16_t n = peer->queue_count; n != 0u; --n) {
+            const LiveQueued front = peer->queue[peer->queue_head];
+            peer->queue_head = (uint16_t)((peer->queue_head + 1u) % LIVE_PEER_QUEUE);
+            --peer->queue_count;
+            if (rollback_packet(front.data, front.size)) continue;
+            peer->queue[(peer->queue_head + peer->queue_count) % LIVE_PEER_QUEUE] = front;
+            ++peer->queue_count;
+        }
+    }
 }
 
 void recomp_live_transport_frame_begin(void)
@@ -1067,12 +1089,30 @@ void recomp_live_transport_frame_begin(void)
 
 void recomp_live_transport_session_begin(void)
 {
+    /* The last match's pads, acks and goodbye may still be in the socket; read
+       them now so the clear drops them instead of the new session's first pump
+       queueing them. */
+    if (live.open) receive_all();
     clear_log();
+    clear_rollback();
 }
 
 void recomp_live_transport_session_end(void)
 {
     clear_log();
+    clear_rollback();
+}
+
+/* The game's own leave datagram: size - 2 at the start, type 17 at byte 2 and
+   no body (the type-3/17 handler at 0x2a4ff7 sets g_online_state 0xf and
+   unregisters the session key, so the fight's pages leave a session whose
+   lockstep is gone). A departing console sends the same 3 bytes, so the game's
+   front end reads this as the other player's leave. */
+void recomp_live_transport_session_leave(uint32_t virtual_ina)
+{
+    static const uint8_t leave[3] = {1u, 0u, 17u};
+    if (virtual_ina == 0u) return;
+    queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
 }
 
 /* --- what the game may receive ---
@@ -1196,7 +1236,11 @@ bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
            not-ready reply (0xd00b0) would apply stale ones. Asked again
            every second (0xd1874). */
         if (handler == 5u) return payload == 0x16u;
-        return true; /* requests: their handlers write the reply */
+        /* Indexes 6-11 are the builders, which online_send_msg0f_request
+           (0x2995f0) calls locally; its datagram carries 0-5. One received
+           at an even index on slot 0 makes online_dispatch_msg0f (0x29da50)
+           call the builder at index + 7, past the 12-entry table. */
+        return false;
     }
     case 16u: { /* a record from byte 3: its subtype at 0x13, its own length at 0x17 */
         if (size < 3u + 0x18u) return false;
