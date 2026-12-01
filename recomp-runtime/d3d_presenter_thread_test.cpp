@@ -148,10 +148,20 @@ static bool testFullscreenKeys(bool start_fullscreen = false)
             GetWindowRect(window, &rect);
             MONITORINFO monitor{sizeof monitor};
             GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
-            const LONG dx = (rect.left + rect.right) - (monitor.rcWork.left + monitor.rcWork.right);
-            const LONG dy = (rect.top + rect.bottom) - (monitor.rcWork.top + monitor.rcWork.bottom);
-            if (std::abs(dx) > 1 || std::abs(dy) > 1) std::fprintf(stderr, "FAIL not centered dx=%ld dy=%ld\n", dx, dy);
-            passed &= std::abs(dx) <= 1 && std::abs(dy) <= 1;
+            const auto centered = [&](const RECT &area) {
+                const LONG dx = (rect.left + rect.right) - (area.left + area.right);
+                const LONG dy = (rect.top + rect.bottom) - (area.top + area.bottom);
+                return std::abs(dx) <= 1 && std::abs(dy) <= 1;
+            };
+            // A CI desktop's taskbar can come back after the placement was computed, so the window
+            // may be centered on the whole monitor rather than on the work area it has now.
+            const bool ok = centered(monitor.rcWork) || centered(monitor.rcMonitor);
+            if (!ok) std::fprintf(stderr,
+                "FAIL not centered window=%ld,%ld,%ld,%ld work=%ld,%ld,%ld,%ld monitor=%ld,%ld,%ld,%ld\n",
+                rect.left, rect.top, rect.right, rect.bottom,
+                monitor.rcWork.left, monitor.rcWork.top, monitor.rcWork.right, monitor.rcWork.bottom,
+                monitor.rcMonitor.left, monitor.rcMonitor.top, monitor.rcMonitor.right, monitor.rcMonitor.bottom);
+            passed &= ok;
         }
         press(WM_SYSKEYDOWN, VK_RETURN, start_fullscreen);
         press(WM_SYSKEYDOWN, VK_RETURN, !start_fullscreen);
