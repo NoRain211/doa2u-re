@@ -168,8 +168,9 @@ static int read_socket(SOCKET handle, uint8_t *packet, size_t capacity, struct s
     FD_ZERO(&readable);
     FD_SET(handle, &readable);
     struct timeval timeout;
-    timeout.tv_sec = 0;
-    timeout.tv_usec = (long)milliseconds * 1000L;
+    /* macOS refuses a tv_usec of a second or more (EINVAL), so split it. */
+    timeout.tv_sec = (long)(milliseconds / 1000u);
+    timeout.tv_usec = (long)(milliseconds % 1000u) * 1000L;
     if (select((int)handle + 1, &readable, NULL, NULL, &timeout) <= 0) return -1;
     SocketLength length = sizeof *from;
     return (int)recvfrom(handle, (char *)packet, (int)capacity, 0, (struct sockaddr *)from, &length);
@@ -178,6 +179,18 @@ static int read_socket(SOCKET handle, uint8_t *packet, size_t capacity, struct s
 static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8_t *packet, size_t size)
 {
     (void)sendto(handle, (const char *)packet, (int)size, 0, (const struct sockaddr *)to, sizeof *to);
+    /* macOS delivers loopback datagrams a moment later, and the transport's
+       pump reads without waiting. Wait (100 ms at most) until the transport's
+       socket has something to read. That proves only the first of several
+       sends in a row, and no portable call counts queued datagrams, so each
+       send also gives its own datagram 2 ms: shortcut: timing, not proof;
+       raise it if macOS CI drops a datagram sent right after another. */
+    (void)recomp_live_transport_wait_readable(100u);
+#ifdef _WIN32
+    Sleep(2);
+#else
+    usleep(2000);
+#endif
 }
 
 /* The matchmaker's name lookup, made slow: 300 ms, then loopback or a failure.
@@ -673,14 +686,15 @@ int main(void)
     recomp_live_transport_peer(&intro);
     recomp_live_transport_pump(netplay_now_ms() + 1000u);
     check("an identical LPEER does not restart the punch",
-        read_socket(peer_socket, packet, sizeof packet, &source, 0u) < 0);
+        read_socket(peer_socket, packet, sizeof packet, &source, 50u) < 0);
 
     /* A punch carrying another pairing's token proves nothing. */
     size = (int)punch_wire(packet, ina_b, port_1000, SOCKET_NONCE);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms() + 1500u);
     check("a punch with another pairing's token does not connect", !recomp_live_transport_reachable(ina_b));
-    while (read_socket(peer_socket, packet, sizeof packet, &source, 0u) > 0) {
+    /* 50 ms: on macOS the transport's punches land a moment after it sends them. */
+    while (read_socket(peer_socket, packet, sizeof packet, &source, 50u) > 0) {
     }
 
     /* The peer's own punch proves the path, and the queued datagram goes out once. */
