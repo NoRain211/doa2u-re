@@ -316,11 +316,20 @@ static void hint_panel(void)
                 recomp_overlay_add_line(&text, "Camera %u%s",
                     (state.object - CAMERA_FIRST) / CAMERA_STRIDE + 1u,
                     recomp_scene_freeze_active() ? "   Frozen" : "   Running");
-            recomp_overlay_set_hint(&text, state.controller_hints > 0
-                ? "Sticks fly  LT/RT down/up  A fast  X camera  Y reset\n"
-                  "F12 or D-pad right saves the shot  B leaves"
-                : "WASD fly  Q/E down/up  arrows look  Z zoom  P freeze\n"
-                  "F12 saves the shot  H hides  X or Esc leaves");
+            if (state.controller_hints > 0) {
+                recomp_overlay_set_hint(&text, "Sticks fly  LT/RT down/up  A fast  X camera  Y reset\n"
+                    "F12 or D-pad right saves the shot  B leaves");
+            } else {
+                /* The key bound to B leaves, so it no longer zooms. */
+                const int b_key = recomp_input_host_bound(RECOMP_INPUT_BIND_B, false);
+                const char *b_name = b_key == 0x1b ? NULL : recomp_input_host_source_name(false, b_key);
+                char hint[RECOMP_OVERLAY_HINT_SIZE];
+                snprintf(hint, sizeof hint, "WASD fly  Q/E down/up  arrows look  %s  P freeze\n"
+                    "F12 saves the shot  H hides  %s%sEsc leaves",
+                    b_key == 'X' ? "Z zoom" : b_key == 'Z' ? "X zoom" : "Z/X zoom",
+                    b_name != NULL ? b_name : "", b_name != NULL ? " or " : "");
+                recomp_overlay_set_hint(&text, hint);
+            }
         } else if (state.started) {
             recomp_overlay_add_line(&text, "Camera %u%s", (state.object - CAMERA_FIRST) / CAMERA_STRIDE + 1u,
                 recomp_scene_freeze_active() ? "   Frozen" : "   Running");

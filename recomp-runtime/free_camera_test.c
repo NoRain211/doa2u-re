@@ -26,6 +26,14 @@ static RecompInputCaptureHook capture_hook;
 void recomp_input_host_set_capture_hook(RecompInputCaptureHook hook) { capture_hook = hook; }
 static RecompInputGamepad key_buttons;
 void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed) { *pressed = key_buttons; }
+static int b_key = 'X';
+int recomp_input_host_bound(unsigned binding, bool pad) { return binding == RECOMP_INPUT_BIND_B && !pad ? b_key : -1; }
+const char *recomp_input_host_source_name(bool pad, int source)
+{
+    static char name[2];
+    name[0] = (char)source;
+    return !pad && source >= 'A' && source <= 'Z' ? name : NULL;
+}
 static bool keys[RECOMP_INPUT_HOST_KEY_COUNT];
 bool recomp_input_host_key(RecompInputHostKey key) { return keys[key]; }
 bool recomp_input_host_mouse_drag(float *dx, float *dy) { *dx = *dy = 0.0f; return false; }
@@ -135,8 +143,27 @@ static void photo_tests(void)
     check(!recomp_free_camera_photo_active(), "R3 again leaves");
     sample(0u, 0u);
 
-    /* The key that presses B leaves too, though the camera leaves it out. */
+    /* The key that presses B leaves too, though the camera leaves it out, and
+       the keyboard's hint names it. */
+    keys[RECOMP_INPUT_HOST_KEY_W] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_W] = false;
+    RecompOverlayText shown;
+    b_key = 'K';
+    check(recomp_free_camera_enter_photo(false), "enter with B on K");
+    recomp_overlay_take(&shown);
+    check(strstr(shown.hint, "Z/X zoom") != NULL && strstr(shown.hint, "K or Esc leaves") != NULL,
+        "the hint names a rebound B key and keeps both zoom keys");
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    sample(0u, 0u);
+    build();
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    sample(0u, 0u);
+    b_key = 'X';
     check(recomp_free_camera_enter_photo(false), "enter for the B key");
+    recomp_overlay_take(&shown);
+    check(strstr(shown.hint, "Z zoom") != NULL && strstr(shown.hint, "X or Esc leaves") != NULL,
+        "the hint names X, which then no longer zooms");
     key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
     sample(0xffu, 0u);
     build();
