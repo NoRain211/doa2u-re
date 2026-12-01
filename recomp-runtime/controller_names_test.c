@@ -23,6 +23,7 @@ int main(void)
     expect("missing", NULL, false, "");
     expect("empty", "", false, "");
     expect("blank", " \t ", false, "");
+    expect("del and no-break space", "Xbox\x7f\xc2\xa0" "Pad", true, "Xbox Pad");
     expect("whitespace", "  Xbox \t Wireless\r\nController  ", true, "Xbox Wireless Controller");
     expect("cut at a word", "DualSense Wireless Controller", true, "DualSense Wireless...");
     expect("exactly full", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", true, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");

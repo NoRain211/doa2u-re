@@ -195,6 +195,9 @@ static int pad_sets(void)
           recomp_input_host_pad_bound(RECOMP_INPUT_BIND_WHITE, "045e:028e") == pad_source("Y") &&
           recomp_input_host_bound(RECOMP_INPUT_BIND_Y, true) == pad_source("Y"));
     CHECK(!recomp_input_host_pad_bind(RECOMP_INPUT_BIND_Y, "", pad_source("LB")));
+    /* A source nothing is named for binds nothing and makes no set. */
+    CHECK(!recomp_input_host_pad_bind(RECOMP_INPUT_BIND_Y, "1111:2222", 9999) && recomp_input_host_pad_bound(RECOMP_INPUT_BIND_Y, "1111:2222") == pad_source("Y"));
+    for (unsigned i = 0u; recomp_input_host_pad_set_id(i, id); ++i) CHECK(strcmp(id, "1111:2222") != 0);
 
     /* Saving writes the shared set, then each model; loading that back after a reset gives the same sets. */
     recomp_rebind_reset(0u);
@@ -213,6 +216,18 @@ static int pad_sets(void)
           recomp_input_host_pad_bound(RECOMP_INPUT_BIND_X, "054c:0ce6") == -1 &&
           recomp_input_host_pad_bound(RECOMP_INPUT_BIND_Y, "045e:028e") == pad_source("LB") &&
           recomp_input_host_pad_bound(RECOMP_INPUT_BIND_WHITE, "045e:028e") == pad_source("Y"));
+    /* More models than a fixed table would hold each keep their own set. */
+    for (unsigned i = 0u; i < 40u; ++i) {
+        char model[RECOMP_INPUT_PAD_ID_MAX];
+        snprintf(model, sizeof model, "9999:%04u", i);
+        CHECK(recomp_input_host_pad_bind(RECOMP_INPUT_BIND_A, model, pad_source("LT")));
+    }
+    CHECK(recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "9999:0039") == pad_source("LT"));
+    for (unsigned i = 0u; i < 40u; ++i) {
+        char model[RECOMP_INPUT_PAD_ID_MAX];
+        snprintf(model, sizeof model, "9999:%04u", i);
+        recomp_input_host_pad_reset(model);
+    }
     /* A model with no set saves none: the file is the old shape again. */
     recomp_input_host_pad_reset("054c:0ce6");
     recomp_input_host_pad_reset("045e:028e");

@@ -144,9 +144,9 @@ static struct {
 
 /* Each controller model's own pad bindings, which a pad finds by the identity
    it had when it was opened; without one it uses the shared set above. */
-enum { PAD_SETS = 16 };
-static struct { char id[RECOMP_INPUT_PAD_ID_MAX]; int source[RECOMP_INPUT_BIND_COUNT]; } pad_sets[PAD_SETS];
-static unsigned pad_set_count;
+typedef struct { char id[RECOMP_INPUT_PAD_ID_MAX]; int source[RECOMP_INPUT_BIND_COUNT]; } PadSet;
+static PadSet **pad_sets; /* each set stays put, so a caller's pointer survives a later model */
+static unsigned pad_set_count, pad_set_capacity;
 static char pad_ids[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_ID_MAX];
 /* SDL frees its name string with the pad, so the menus get this copy. */
 static char pad_names[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_NAME_MAX];
@@ -243,7 +243,7 @@ void recomp_input_host_load_bindings(bool pad, const int sources[RECOMP_INPUT_BI
 static int *find_pad_set(const char *id)
 {
     for (unsigned i = 0u; i < pad_set_count; ++i)
-        if (strcmp(pad_sets[i].id, id) == 0) return pad_sets[i].source;
+        if (strcmp(pad_sets[i]->id, id) == 0) return pad_sets[i]->source;
     return NULL;
 }
 
@@ -252,9 +252,18 @@ static int *own_pad_set(const char *id)
 {
     if (id == NULL || id[0] == '\0' || strlen(id) >= RECOMP_INPUT_PAD_ID_MAX) return NULL;
     int *set = find_pad_set(id);
-    if (set != NULL || pad_set_count == PAD_SETS) return set;
-    strcpy(pad_sets[pad_set_count].id, id);
-    set = pad_sets[pad_set_count++].source;
+    if (set != NULL) return set;
+    if (pad_set_count == pad_set_capacity) {
+        PadSet **grown = realloc(pad_sets, (pad_set_capacity + 8u) * sizeof *grown);
+        if (grown == NULL) return NULL;
+        pad_sets = grown;
+        pad_set_capacity += 8u;
+    }
+    PadSet *added = calloc(1u, sizeof *added);
+    if (added == NULL) return NULL;
+    strcpy(added->id, id);
+    pad_sets[pad_set_count++] = added;
+    set = added->source;
     for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) set[i] = bindings[i].source[1];
     return set;
 }
@@ -294,25 +303,26 @@ bool recomp_input_host_pad_bind(unsigned binding, const char *pad_id, int source
 {
     load_bindings();
     if (binding >= RECOMP_INPUT_BIND_COUNT) return false;
+    if (source < 0) source = bindings[binding].defaults[1];
+    bool bound = false;
     lock_bindings();
-    int *set = own_pad_set(pad_id);
+    int *set = recomp_input_host_source_name(true, source) != NULL ? own_pad_set(pad_id) : NULL;
     if (set != NULL) {
-        if (source < 0) source = bindings[binding].defaults[1];
-        if (recomp_input_host_source_name(true, source) != NULL) {
-            for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
-                if (set[i] == source) set[i] = set[binding];
-            set[binding] = source;
-        }
+        for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
+            if (set[i] == source) set[i] = set[binding];
+        set[binding] = source;
+        bound = true;
     }
     unlock_bindings();
-    return set != NULL;
+    return bound;
 }
 
 void recomp_input_host_pad_reset(const char *pad_id)
 {
     lock_bindings();
     for (unsigned i = 0u; pad_id != NULL && i < pad_set_count; ++i) {
-        if (strcmp(pad_sets[i].id, pad_id) != 0) continue;
+        if (strcmp(pad_sets[i]->id, pad_id) != 0) continue;
+        free(pad_sets[i]);
         pad_sets[i] = pad_sets[--pad_set_count];
         break;
     }
@@ -339,7 +349,7 @@ bool recomp_input_host_pad_set_id(unsigned index, char id[RECOMP_INPUT_PAD_ID_MA
 {
     lock_bindings();
     const bool found = index < pad_set_count;
-    strcpy(id, found ? pad_sets[index].id : "");
+    strcpy(id, found ? pad_sets[index]->id : "");
     unlock_bindings();
     return found;
 }

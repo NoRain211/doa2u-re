@@ -27,6 +27,7 @@ typedef struct RecompButtonConfigHost {
     bool (*listening)(void);
     void (*reset)(unsigned device);
     void (*closed)(void);
+    /* The name of the pad on a 0-based port (device - 1), or NULL for no pad. */
     const char *(*pad_name)(unsigned port);
 } RecompButtonConfigHost;
 
