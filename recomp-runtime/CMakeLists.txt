@@ -906,7 +906,7 @@ if(RECOMP_PROGRAM_DIR)
         game_hud_text.c
         hit_voice.c ko_replay.c
         unlock_profile.c pc_settings.c button_config.c select_memory.cpp
-        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c
+        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c jukebox_import.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
         live_client.c live_identity.c live_bridge.cpp
