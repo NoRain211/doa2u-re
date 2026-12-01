@@ -318,10 +318,12 @@ service's order instead, public open, private open, public filled, private
 filled, and `recomp-runtime/live_xapi.c` writes them that way. A session is
 listed while it has an open public slot (slot 1 in the create order), its host
 is online and its digest matches the searcher's, newest first, at most 25. A
-session whose only open slot is private is invite-only: FIND answers it, so an
-invite works, but SEARCH does not list it. A host does not see its own session.
-FIND answers any session still there, so an invite still works when the
-session has filled. A session goes when its host logs off with a zero session
+session whose only open slot is private is invite-only: SEARCH does not list
+it, and FIND answers it only for its host, a player whose presence is in it,
+or a player holding a pending or accepted invite to it; anyone else gets
+`E_INVALIDARG`, as for a session that is gone. The friends list marks it
+joinable by the same test. A host does not see its own session in SEARCH.
+An invite still works when the session has filled. A session goes when its host logs off with a zero session
 id, when its host is 20 s silent, and when the same account logs on from
 another socket, which means the process that made it is gone; its invites go
 with it.

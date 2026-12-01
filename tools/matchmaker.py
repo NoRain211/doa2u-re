@@ -808,9 +808,18 @@ class Matchmaker:
         session = self.sessions.get(kid)
         if me is None:
             return self.result(req, E_ACCESSDENIED, sender, nonce)
-        if session is None:
-            return self.result(req, E_INVALIDARG, sender, nonce)
+        if session is None or not self.may_join(me, session):
+            return self.result(req, E_INVALIDARG, sender, nonce)  # an invite-only session stays hidden
         return self.result(req, HRESULT_OK, sender, nonce, [session])
+
+    def may_join(self, me, session):
+        """A public slot is open, or me hosts it, plays in it or holds a live invite to it."""
+        if session.public_open or session.host is me:
+            return True
+        if me.state & PRESENCE_SESSION and me.kid == session.kid:
+            return True
+        return any(target == me.xuid and invite.kid == session.kid and invite.answer in (None, 1)
+                   for (_, target), invite in self.invites.items())
 
     def end_sessions(self, account):
         """Deletes the sessions an account hosts, as its logoff or a new socket ends them."""
@@ -911,7 +920,7 @@ class Matchmaker:
                 if other.state & PRESENCE_SESSION:
                     flags |= FRIEND_PLAYING
                     session = self.sessions.get(other.kid)
-                    if session is not None and session.open:
+                    if session is not None and session.open and self.may_join(me, session):
                         flags |= FRIEND_JOINABLE
             if (me.xuid, xuid) in self.requests:
                 flags |= FRIEND_SENT_REQUEST

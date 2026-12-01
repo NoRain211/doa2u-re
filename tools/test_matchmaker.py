@@ -449,11 +449,31 @@ class LiveTest(unittest.TestCase):
         self.online()
         kid = self.put(now=0.0, slots=(1, 0, 2, 2))[2]  # an invite-only session
         self.assertEqual(self.search(B_AT, now=0.1)[0][3], 0)
-        # FIND still answers it, so an invited player joins it.
-        found = self.row(self.one(live(mm.FIND, find_body(self.next_request(), kid)), B_AT, 0.1, mm.RESULT))
-        self.assertEqual((found[1], found[4][0]), (0, kid))
         self.put(kid=kid, slots=(0, 2, 2, 2), now=0.2)  # a public slot opens
         self.assertEqual([row[4][0] for row in self.search(B_AT, now=0.3)], [kid])
+
+    def test_find_shows_an_invite_only_session_only_to_its_host_members_and_invited(self):
+        self.online()
+        kid = self.put(now=0.0, slots=(1, 0, 2, 2))[2]  # an invite-only session
+
+        def found(sender, now):
+            return self.row(self.one(live(mm.FIND, find_body(self.next_request(), kid)), sender, now, mm.RESULT))[1]
+
+        self.assertEqual(found(A_AT, 0.1), 0)  # its host
+        self.assertEqual(found(B_AT, 0.1), mm.E_INVALIDARG)  # not invited
+        self.logon(A_AT, A, now=0.2, state=0x13, kid=kid)  # A plays in it
+        self.server.add_friend(A, B)
+        self.assertFalse(self.friends(B_AT, 0.2)[0][5] & mm.FRIEND_JOINABLE)
+        self.assertEqual(self.outcome(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, B, kid=kid)),
+                                      A_AT, 0.3), 0)
+        self.assertEqual(found(B_AT, 0.4), 0)  # invited
+        self.assertTrue(self.friends(B_AT, 0.4)[0][5] & mm.FRIEND_JOINABLE)
+        self.assertEqual(found(C_AT, 0.4), mm.E_INVALIDARG)  # the invite is B's alone
+        self.logon(C_AT, C, now=0.5, state=0x13, kid=kid)  # C joined it
+        self.assertEqual(found(C_AT, 0.5), 0)
+        self.assertEqual(self.outcome(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 5, B, kid=kid)),
+                                      A_AT, 0.6), 0)  # revoked
+        self.assertEqual(found(B_AT, 0.7), mm.E_INVALIDARG)
 
     def test_connect_pairs_a_host_and_a_joiner_and_feeds_the_live_relay(self):
         self.online()
