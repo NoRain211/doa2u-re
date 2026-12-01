@@ -680,6 +680,11 @@ static void test_assignments(const char *base)
         recomp_jukebox_confirm(ROW_IMPORT);
         CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Choose a disc image") == 0);
         CHECK(targets[0].album == find_album("DOA3") && entry_byte(overlay, at) == 'Q');
+        /* The next run starts with DOA4 empty again. */
+        snprintf(path, sizeof path, "%s/doa4/song.adx", jukebox_root);
+        remove(path);
+        snprintf(path, sizeof path, "%s/doa4/tracks.txt", jukebox_root);
+        remove(path);
     }
     fclose(base_file);
     base_file = NULL;
