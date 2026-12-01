@@ -59,6 +59,10 @@ struct RollbackRun {
     std::uint32_t rollbacks = 0u, replayed = 0u, waited = 0u, saves = 0u;
     std::uint32_t wait = 0u, paced = UINT32_MAX; // frame sync's next wait; last frame paced
     std::chrono::steady_clock::time_point next_frame{};
+    std::uint64_t slew = 0u; // frame sync's wait not yet added to the grid, in ns
+    // Live: frames this side's pads run after they are read (chooseDelay), once chosen.
+    std::uint32_t delay = 0u;
+    bool delayChosen = false;
     // Measured once per new frame and repeated while stalled, so a stall's
     // inflated advantage never reaches the peer's frame sync.
     std::int32_t advantage = 0;
@@ -290,7 +294,8 @@ static std::uint32_t awaitFrontier(bool last)
             return target;
         }
         if (started) {
-            while (s.local_count <= s.frame) {
+            // One pad is read per frame and queued for frame + delay.
+            if (recomp_rollback_local_due(&s, rollback.delay)) {
                 RecompInputGamepad pad = localPad(s.local_count);
                 // Live: the game asked to stop its lockstep, so the request rides this side's next pad.
                 if (rollback.mode == RollbackMode::Live && rollback.liveStopPending) {
@@ -461,6 +466,7 @@ static void resetNetplayCounters()
     net.pads_stamped = 0u;
     net.rtt_ms = 0u;
     net.rtt_known = false;
+    net.contact_ms = 0u;
     net.peer_left = false;
     std::memset(net.check_frames, 0, sizeof net.check_frames);
     std::memset(net.check_hashes, 0, sizeof net.check_hashes);
@@ -532,6 +538,9 @@ static void startLiveSession(std::uint32_t swap)
     rollback.checkFrame = 0u;
     rollback.checkHash = 0u;
     rollback.wait = 0u;
+    rollback.slew = 0u;
+    rollback.delay = 0u;
+    rollback.delayChosen = false;
     // A later match counts its frames from 0 again, so the last session's packets must not
     // reach it: drop what the route still holds, then start the counters fresh.
     recomp_live_transport_session_begin();
@@ -555,12 +564,34 @@ static void startLiveSession(std::uint32_t swap)
 static void scheduleFrame()
 {
     using namespace std::chrono;
-    constexpr steady_clock::duration interval = nanoseconds(1000000000 / 60);
+    // The grid's interval, and the nanosecond ticks the spread wait counts in.
+    constexpr std::uint64_t interval_ns = 1000000000u / 60u;
+    constexpr steady_clock::duration interval = nanoseconds(interval_ns);
     const steady_clock::time_point now = steady_clock::now();
     // Late frames may catch up by the two the presenter queues.
     rollback.next_frame = std::max(rollback.next_frame + interval, now - 2 * interval);
-    if (rollback.wait != 0u) rollback.next_frame = std::max(rollback.next_frame, now) + rollback.wait * interval;
+    // A wait is spread over the next frames, so it never shows as a held frame.
+    const std::uint64_t step = recomp_netplay_slew_step(&rollback.slew, rollback.wait, interval_ns);
     rollback.wait = 0u;
+    if (step != 0u) rollback.next_frame = std::max(rollback.next_frame, now) + nanoseconds(step);
+}
+
+/* Live: this side's pads run delay frames after they are read, so they reach
+   the other side before it must predict them. Chosen once, when the window
+   first opens: the lockstep frames before it timed the round trip. The slots
+   it opens are neutral pads. Each side picks its own, since every
+   pad is sent by its frame. RECOMP_ROLLBACK_DELAY fixes it instead. */
+static void chooseDelay()
+{
+    rollback.delayChosen = true;
+    std::uint32_t delay = rollback.net.rtt_known ? recomp_netplay_input_delay(rollback.net.rtt_ms) : 0u;
+    // A malformed or negative value keeps the adaptive delay rather than
+    // becoming zero or the cap.
+    if (const char *text = std::getenv("RECOMP_ROLLBACK_DELAY"); text != nullptr)
+        (void)recomp_netplay_parse_delay(text, &delay);
+    rollback.delay = delay;
+    std::fprintf(stderr, "recomp netplay: input delay %u frames from frame %u (round trip %u ms)\n",
+        rollback.delay, rollback.session.frame, rollback.net.rtt_ms);
 }
 
 /* In live rounds, a second with a visible hitch gets one log line that says
@@ -753,6 +784,7 @@ static void onRollbackFrame(std::uint32_t swap)
             // same frame on both sides; what follows (results, the return to the lobby) runs on
             // the game's own Live messages, unsynced.
             setWindow(recomp_live_window(recomp_game_round_live(), s.frame));
+            if (s.window != 0u && !rollback.delayChosen) chooseDelay();
             if (rollback.liveLockstepStopped && rollback.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: lockstep stopped, session ends at frame %u\n", s.frame);
                 rollback.stop = s.frame;
