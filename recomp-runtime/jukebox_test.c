@@ -150,6 +150,34 @@ static void test_tracks(const char *base)
     free(album.tracks);
 }
 
+#ifndef _WIN32
+/* A known album's folder in other capitals is still that album, and is not
+   listed twice. */
+static void test_known_folder_case(const char *base)
+{
+    static const char tracks[] = "song.adx\t-2\t-2\tSong\n";
+    char path[512];
+    make_folder(base);
+    snprintf(jukebox_root, sizeof jukebox_root, "%s/case", base);
+    make_folder(jukebox_root);
+    snprintf(disc_root, sizeof disc_root, "%s", base); /* no disc: DOA2U and DOA1U are empty */
+    snprintf(path, sizeof path, "%s/doaxbv", jukebox_root); /* an empty exact name must not win */
+    make_folder(path);
+    snprintf(path, sizeof path, "%s/DOAXBV", jukebox_root);
+    make_folder(path);
+    snprintf(path, sizeof path, "%s/DOAXBV/song.adx", jukebox_root);
+    write_file(path, "QQQQ", 4u);
+    snprintf(path, sizeof path, "%s/DOAXBV/tracks.txt", jukebox_root);
+    write_file(path, tracks, sizeof tracks - 1u);
+    load_library();
+    const int album = find_album("DOAX");
+    CHECK(album >= 0 && albums[album].count == 1u);
+    unsigned listed = 0u;
+    for (unsigned a = 0u; a < album_count; ++a) listed += albums[a].count;
+    CHECK(listed == 1u);
+}
+#endif
+
 /* The player's files and the game's table name music in any case. */
 static void test_target_names(void)
 {
@@ -345,6 +373,38 @@ static void test_doa1u_table(const char *base)
     load_doa1u(&empty);
     CHECK(empty.count == 0u);
     free(empty.tracks);
+}
+
+/* The folders the Launcher imports keep their tabs; doaxbv is the DOAX album.
+   The build's doa2u-movies and three of the player's own still fit beside them. */
+static void test_known_albums(const char *base)
+{
+    static const char *const FOLDERS[] = {"doa3", "doa4", "doaxbv", "doa2u-movies", "mine1", "mine2", "mine3"};
+    static const char *const TABS[] = {"DOA3", "DOA4", "DOAX", "DOA2U-MOVIES", "MINE1", "MINE2", "MINE3"};
+    static const char tracks[] = "a.adx\t-2\t-2\tA\n";
+    enum { FOLDER_COUNT = sizeof FOLDERS / sizeof FOLDERS[0] };
+    char path[512];
+    make_folder(base);
+    snprintf(jukebox_root, sizeof jukebox_root, "%s/known", base);
+    make_folder(jukebox_root);
+    for (unsigned i = 0u; i < FOLDER_COUNT; ++i) {
+        snprintf(path, sizeof path, "%s/%s", jukebox_root, FOLDERS[i]);
+        make_folder(path);
+        snprintf(path, sizeof path, "%s/%s/tracks.txt", jukebox_root, FOLDERS[i]);
+        write_file(path, tracks, sizeof tracks - 1u);
+    }
+    snprintf(disc_root, sizeof disc_root, "%s", base); /* no disc: DOA2U and DOA1U are empty */
+    load_library();
+    for (unsigned i = 0u; i < FOLDER_COUNT; ++i) {
+        const int album = find_album(TABS[i]);
+        CHECK(album >= 0);
+        if (album >= 0) {
+            CHECK(strcmp(albums[album].tab, TABS[i]) == 0);
+            CHECK(albums[album].count == 1u);
+        }
+    }
+    for (unsigned a = 0u; a < album_count; ++a) free(albums[a].tracks);
+    album_count = 0u;
 }
 
 static FILE *base_file;
@@ -591,9 +651,13 @@ int main(void)
 
     test_names(root);
     test_tracks(root);
+#ifndef _WIN32
+    test_known_folder_case(root); /* Windows folders match in any case themselves */
+#endif
     test_target_names();
     test_music_table("jukebox-test-table");
     test_doa1u_table("jukebox-test-doa1");
+    test_known_albums("jukebox-test-known");
     test_assignments(root);
     return failures != 0u;
 }

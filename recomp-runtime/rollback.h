@@ -39,6 +39,10 @@ void recomp_rollback_init(RecompRollbackSession *session, uint32_t input_delay);
 /* False when the pad is too far ahead of the frame being run. Values the
    game reads as zero are stored as zero. */
 bool recomp_rollback_add_local(RecompRollbackSession *session, const RecompInputGamepad *pad);
+/* At a frame's start: true when the pad for frame + input_delay is due, so
+   the caller reads one pad and adds it. Slots a larger delay opened are
+   filled neutral first, never with extra reads of the local pad. */
+bool recomp_rollback_local_due(RecompRollbackSession *session, uint32_t input_delay);
 bool recomp_rollback_add_remote(RecompRollbackSession *session, const RecompInputGamepad *pad);
 bool recomp_rollback_can_run(const RecompRollbackSession *session);
 /* The frame to load and run again, or RECOMP_ROLLBACK_NONE. The session

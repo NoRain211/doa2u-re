@@ -36,6 +36,9 @@ enum RecompPcSetting {
     RECOMP_PC_HIT_VOICES,    /* Off, Quiet, Normal, Loud (hit_voice.h) */
     RECOMP_PC_KO_REPLAY,     /* Original, Dynamic (ko_replay.h) */
     RECOMP_PC_DISPLAY_MODE,  /* Windowed, Borderless, Fullscreen (exclusive) */
+    RECOMP_PC_MUSIC_VOLUME,  /* 0-100: the game's own Options > Sound volumes (pc_settings.c) */
+    RECOMP_PC_EFFECTS_VOLUME, /* the game's S.E. Volume */
+    RECOMP_PC_VOICE_VOLUME,
     RECOMP_PC_SETTING_COUNT
 };
 

@@ -34,6 +34,8 @@ static uint8_t pad_ram[0x10000];
 static uint8_t session_ram[0x20000];
 /* The guest stack kernel_call_guest pushes a return address onto. */
 static uint8_t stack_ram[0x1000];
+/* 0x875c20..0x877c20: g_fighter_bone_matrices, and a byte on each side. */
+static uint8_t bone_ram[0x2002];
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -43,6 +45,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x00a90000u && address + width <= 0x00aa0000u) return pad_ram + (address - 0x00a90000u);
     if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
+    if (address >= 0x00875c1fu && address + width <= 0x00877c21u) return bone_ram + (address - 0x00875c1fu);
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -60,9 +63,12 @@ static unsigned session_player;
 static uint32_t session_frame;
 static unsigned round_starts, stop_requests;
 static uint32_t started_opponent;
+static bool bones_clear_at_start;
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
+static unsigned original_seed_calls;
+static uint32_t seed_batch_seen;
 
 bool recomp_netplay_session_live(void) { return live_on; }
 bool recomp_live_rollback_active(void) { return session_active; }
@@ -73,6 +79,8 @@ void recomp_live_round_started(uint32_t opponent_ina)
 {
     ++round_starts;
     started_opponent = opponent_ina;
+    bones_clear_at_start = true;
+    for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear_at_start = bones_clear_at_start && bone_ram[i] == 0u;
 }
 void recomp_live_request_stop(void) { ++stop_requests; }
 
@@ -83,6 +91,11 @@ void sub_000D1000(void)
     recomp_runtime.registers.eax = round_start_eax;
 }
 void sub_00293980(void) { ++original_stop_calls; }
+void sub_00127A00(void)
+{
+    ++original_seed_calls;
+    seed_batch_seen = *recomp_memory_u32(0x00f0a560u);
+}
 
 void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
 {
@@ -161,12 +174,22 @@ static void test_hash_ranges(void)
         if (!inside) outside += ignored[i].stop - ignored[i].start;
     }
     CHECK(outside + kept_bytes == RECOMP_XBOX_RAM_SIZE);
-    /* Frames since boot, and what a player's widescreen and 5.1 choices change,
-       stay out; the fighters and the random numbers stay in. */
+    /* Frames since boot, what a player's widescreen and 5.1 choices change,
+       each side's own pause menu and what the menu demo scenes leave behind
+       stay out; the fighters, their bones, the round timer, the match's life
+       and tag settings, the bytes the fight reads beside the demo's state, and
+       the random numbers stay in. */
     static const struct { uint32_t address; bool skipped; } probes[] = {
         {0x0087d56cu, true}, {0x00877c6cu, true}, {0x00879bf8u, true}, {0x00879c10u, true},
         {0x0087a93cu, true}, {0x0087d360u, true}, {0x0087d39cu, true}, {0x0087f538u, true},
+        {0x00878390u, true}, {0x0087ae02u, true}, /* the pause menu's player and open flag */
+        {0x00878391u, false}, {0x0087ae03u, false}, /* the bytes after them stay in */
         {0x00863a8cu, false}, {0x0087f539u, false}, {0x008a3968u, false}, {0x008a5768u, false},
+        {0x00876050u, false}, {0x00877c9cu, false}, {0x0087d498u, false}, {0x0087d49du, false},
+        {0x0087d5a4u, false}, {0x0087d63cu, false}, {0x0087f51du, false}, {0x00877ca4u, true}, {0x00877ca6u, false},
+        {0x008785f0u, true}, {0x00877c78u, true}, {0x00877cd8u, true}, {0x0087d128u, true}, {0x0087d23au, true},
+        {0x0087d324u, true}, {0x0087d32eu, true}, {0x0087d3b5u, true}, {0x0087d3b7u, false}, {0x0087d35au, true}, {0x0087f450u, true},
+        {0x0087d580u, true}, {0x0087f2b0u, true}, {0x0087f50cu, true}, {0x0087bfa0u, true},
     };
     for (size_t p = 0u; p < sizeof probes / sizeof *probes; ++p) {
         bool skipped = false;
@@ -296,11 +319,31 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00298930u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000d1000u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
     live_on = true;
     CHECK(recomp_live_fight_lookup(0x00298930u) != NULL);
     CHECK(recomp_live_fight_lookup(0x000d1000u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x00127a00u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00298931u) == NULL);
+}
+
+/* The fight seed must not depend on how many lockstep batches this side had
+   exchanged when the scene reached the seeding call: across two peers that
+   count differs and every fight desyncs at its first check. */
+static void test_seed_random(void)
+{
+    reset_guest();
+    live_on = true;
+    const RecompFunction seed = recomp_live_fight_lookup(0x00127a00u);
+    CHECK(seed != NULL);
+    if (seed == NULL) return;
+    *recomp_memory_u32(0x00f0a560u) = 7u; /* g_lockstep_batch */
+    seed_batch_seen = 0xffffffffu;
+    seed();
+    CHECK(original_seed_calls == 1u);
+    CHECK(seed_batch_seen == 0u);
+    CHECK(*recomp_memory_u32(0x00f0a560u) == 7u);
 }
 
 static void test_lockstep_frame(void)
@@ -380,9 +423,22 @@ static void test_stop_lockstep(void)
     CHECK(recomp_runtime.registers.esp == 0x1004u); /* kernel_call_guest restores ESP */
 }
 
-/* The session player records: g_session_players 0xf192a8, records at 0xf0a5a0,
-   sockaddr sin_addr at +0x18, XUID at +0, the local mark at +0x2c. */
-enum { RECORD_BYTES = 0x30, RECORD_A = 0x00f0a5a0u, RECORD_B = 0x00f0a5d0u, USERS = 0x00f1cba8u };
+/* The session player records: g_session_player_record_ptrs 0xf192a8, records
+   at g_session_player_records 0xf0a5a0, sockaddr sin_addr at +0x18, XUID at
+   +0, the local mark at +0x2c. */
+enum {
+    RECORD_BYTES = 0x30,
+    RECORD_A = 0x00f0a5a0u,
+    RECORD_B = 0x00f0a5d0u,
+    RECORD_C = 0x00f0a600u,
+    RECORD_D = 0x00f0a630u,
+    USERS = 0x00f1cba8u,
+    PLAYER_COUNT = 0x00f099ecu,
+    LOCAL_XUID = 0x00f191f4u,
+    LOCKSTEP_FLAGS = 0x00f0a548u,
+    LOCKSTEP_PLAYER0 = 0x00f1a190u,
+    LOCKSTEP_PLAYER1 = 0x00f1a198u,
+};
 
 static void set_member(uint32_t record, uint64_t xuid, uint32_t ina, bool local_mark)
 {
@@ -445,6 +501,122 @@ static void test_fight_pair(void)
     CHECK(!recomp_game_live_fight_pair(&local, &opponent));
 }
 
+static void set_slot(uint32_t slot, uint32_t record)
+{
+    memcpy(recomp_memory(0x00f192a8u + 4u * slot, 4u), &record, 4u);
+}
+
+static void set_slot_count(uint32_t count)
+{
+    memcpy(recomp_memory(PLAYER_COUNT, 4u), &count, 4u);
+}
+
+static void set_local_xuid(uint64_t xuid)
+{
+    memcpy(recomp_memory(LOCAL_XUID, 8u), &xuid, 8u);
+}
+
+static void set_lockstep_pair(uint64_t first, uint64_t second)
+{
+    memcpy(recomp_memory(LOCKSTEP_PLAYER0, 8u), &first, 8u);
+    memcpy(recomp_memory(LOCKSTEP_PLAYER1, 8u), &second, 8u);
+    *recomp_memory(LOCKSTEP_FLAGS, 1u) = 1u;
+}
+
+/* In a 3+ player session the game's own lockstep participants (their XUIDs in
+   g_lockstep_player0_id/player1_id, valid while bit 0 of
+   g_online_lockstep_flags is set) name the fighters; session slots 0 and 1
+   need not be them. */
+static void test_fight_pair_lockstep(void)
+{
+    const uint64_t spectator = 0x0009000000000001ull, other = 0x0009000000000002ull;
+    const uint64_t first = 0x0009000000000003ull, local_fighter = 0x0009000000000004ull;
+    const uint32_t spectator_ina = ina(10u, 0u, 0u, 1u), other_ina = ina(10u, 0u, 0u, 2u);
+    const uint32_t first_ina = ina(10u, 0u, 0u, 3u), local_ina = ina(10u, 0u, 0u, 4u);
+    uint32_t local = 0u, opponent = 0u;
+
+    reset_guest();
+    set_slot_count(4u);
+    set_slot(0u, RECORD_A);
+    set_slot(1u, RECORD_B);
+    set_slot(2u, RECORD_C);
+    set_slot(3u, RECORD_D);
+    /* Slot 0 carries the legacy local mark, but the flag names the pair, so
+       slot 0 is not a fighter and the mark is ignored. */
+    set_member(RECORD_A, spectator, spectator_ina, true);
+    set_member(RECORD_B, other, other_ina, false);
+    set_member(RECORD_C, first, first_ina, false);
+    set_member(RECORD_D, local_fighter, local_ina, false);
+    set_local_xuid(local_fighter);
+    set_lockstep_pair(first, local_fighter);
+    CHECK(recomp_game_live_fight_pair(&local, &opponent));
+    CHECK(local == local_ina);
+    CHECK(opponent == first_ina);
+
+    /* From the other fighter's seat the two swap. */
+    set_local_xuid(first);
+    CHECK(recomp_game_live_fight_pair(&local, &opponent));
+    CHECK(local == first_ina);
+    CHECK(opponent == local_ina);
+
+    /* A spectator is neither participant: no pair, and no fallback to the
+       slots, even with the legacy local mark in slot 0. */
+    set_local_xuid(spectator);
+    CHECK(!recomp_game_live_fight_pair(&local, &opponent));
+
+    /* Without the lockstep pair a 3+ player session uses slots 0 and 1, as
+       online_get_local_player_slot does: from the fighter marked in slot 1 it
+       pairs with slot 0, and from a spectator, marked in neither slot, it
+       names no pair. */
+    *recomp_memory(LOCKSTEP_FLAGS, 1u) = 0u;
+    set_member(RECORD_A, first, first_ina, false);
+    set_member(RECORD_B, local_fighter, local_ina, true);
+    set_member(RECORD_C, spectator, spectator_ina, false);
+    CHECK(recomp_game_live_fight_pair(&local, &opponent));
+    CHECK(local == local_ina);
+    CHECK(opponent == first_ina);
+    set_member(RECORD_B, local_fighter, local_ina, false);
+    set_member(RECORD_C, spectator, spectator_ina, true);
+    CHECK(!recomp_game_live_fight_pair(&local, &opponent));
+
+    /* A XUID on two records at different addresses names no one. */
+    set_lockstep_pair(first, local_fighter);
+    set_local_xuid(local_fighter);
+    set_member(RECORD_C, first, ina(10u, 0u, 0u, 9u), false);
+    CHECK(!recomp_game_live_fight_pair(&local, &opponent));
+    set_member(RECORD_C, spectator, spectator_ina, false);
+
+    /* One participant is no longer in the table: no pair either, even though
+       the slots alone would pair (slot 1 is marked local). */
+    set_member(RECORD_B, local_fighter, local_ina, true);
+    set_member(RECORD_C, spectator, spectator_ina, false);
+    *recomp_memory(LOCKSTEP_FLAGS, 1u) = 0u;
+    CHECK(recomp_game_live_fight_pair(&local, &opponent));
+    *recomp_memory(LOCKSTEP_FLAGS, 1u) = 1u;
+    set_lockstep_pair(other, 0x0009000000000009ull);
+    set_local_xuid(other);
+    CHECK(!recomp_game_live_fight_pair(&local, &opponent));
+
+    /* A two-player session with a usable lockstep pair resolves it the same
+       way, and without one keeps the slot fallback. */
+    reset_guest();
+    set_slot_count(2u);
+    set_member(RECORD_A, spectator, spectator_ina, false);
+    set_member(RECORD_B, other, other_ina, false);
+    set_slots(RECORD_A, RECORD_B);
+    set_local_xuid(other);
+    set_lockstep_pair(spectator, other);
+    CHECK(recomp_game_live_fight_pair(&local, &opponent));
+    CHECK(local == other_ina);
+    CHECK(opponent == spectator_ina);
+    *recomp_memory(LOCKSTEP_FLAGS, 1u) = 0u;
+    set_member(RECORD_A, spectator, spectator_ina, true);
+    set_member(RECORD_B, other, other_ina, false);
+    CHECK(recomp_game_live_fight_pair(&local, &opponent));
+    CHECK(local == spectator_ina);
+    CHECK(opponent == other_ina);
+}
+
 static void test_round_start(void)
 {
     const uint64_t me = 0x0009000000000001ull, other = 0x0009000000000002ull;
@@ -460,20 +632,30 @@ static void test_round_start(void)
     CHECK(round_start != NULL);
     if (round_start == NULL) return;
 
-    /* The game's handshake runs first, then the session is asked for with the
+    /* The game's handshake runs first, then all four fighters' bones are
+       zeroed, and nothing beside them, and the session is asked for with the
        other fighter's address. */
+    memset(bone_ram, 0xa5, sizeof bone_ram);
     round_start_eax = 0u;
     session_active = false;
+    bones_clear_at_start = false;
     round_start();
     CHECK(original_round_starts == 1u);
     CHECK(round_starts == 1u);
     CHECK(started_opponent == their_ina);
+    bool bones_clear = true;
+    for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear = bones_clear && bone_ram[i] == 0u;
+    CHECK(bones_clear);
+    CHECK(bones_clear_at_start);
+    CHECK(bone_ram[0] == 0xa5u && bone_ram[0x2001] == 0xa5u);
 
-    /* An aborted handshake starts nothing. */
+    /* An aborted handshake starts nothing and leaves the bones. */
+    memset(bone_ram, 0xa5, sizeof bone_ram);
     round_start_eax = 1u;
     round_start();
     CHECK(original_round_starts == 2u);
     CHECK(round_starts == 1u);
+    CHECK(bone_ram[1] == 0xa5u);
 }
 
 int main(void)
@@ -484,10 +666,12 @@ int main(void)
     test_window();
     test_session_ends();
     test_lookup();
+    test_seed_random();
     test_lockstep_frame();
     test_request_stop();
     test_stop_lockstep();
     test_fight_pair();
+    test_fight_pair_lockstep();
     test_round_start();
     if (failures != 0) {
         fprintf(stderr, "live_fight_test: %d failure(s)\n", failures);

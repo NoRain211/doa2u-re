@@ -4,8 +4,12 @@ Status: the game's own Xbox Live pages run on the PC port against the
 project's matchmaker, and Live fights run on the rollback netcode. Two
 scripted runners on one machine have logged on, found each other with Quick
 Match, met in the game's lobby and played three Team Battle matches without
-a desync. Friends, invites, rankings and two machines across the internet
-have only run in unit tests. Voice chat is not supported.
+a desync. The matchmaker pairs lobby members with each other, which the
+game's own spectating needs: a spectator subscribes to one fighter's state
+stream, and a match whose two fighters both joined a host who is not
+fighting needs the same path. Friends, invites, rankings and two machines
+across the internet have only run in unit tests. Voice chat is not
+supported.
 
 ## Turning it on
 
@@ -71,7 +75,10 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
 - `recomp-runtime/live_xapi.c` binds the guest's XOnline and XNet entry
   points (`recomp_live_lookup`, reached from `recomp_lookup_manual`). It
   writes the records the game reads (logon users, search results, friends,
-  stats, QoS) and runs the game's asynchronous tasks.
+  stats, QoS) and runs the game's asynchronous tasks. A stored stat the service
+  has no value for is written back with type 0, which the game reads as no data
+  (the score, -2, reads as an INT64 0 instead)
+  ([matchmaking](matchmaking.md#friends-invites-mutes-and-rankings)).
 - `recomp-runtime/live_backend.h` is the service those calls use. The
   matchmaker client (`live_client.c`) implements it for play;
   `live_backend_local.c` implements it in memory for tests.
@@ -124,7 +131,10 @@ matrices, which the 16:9 camera sets differently, and the music track), so
 players with different settings can fight each other. A desync, a timeout or a failed rewind ends the session without
 stopping the runner; the other player gets a goodbye and the game announces
 that a player left. A fight waits 15 s for a silent opponent before it ends.
-A save the game writes mid-fight waits for the other player's input; if
+Start opens the game's own online pause menu on both sides, since its pause
+poll reads the lockstepped pads; the fight keeps running behind the menus and
+each side closes its own. A save the game writes mid-fight waits for the
+other player's input; if
 that input proves a frame before the save mispredicted, the runner stops
 (`rollback:save-mispredicted`), since the save cannot be taken back. See [rollback netcode](rollback-netcode.md) for how the
 game's own lockstep works.
@@ -132,12 +142,21 @@ game's own lockstep works.
 ## Limits
 
 - No voice: the voice engine's stream creation fails and the game carries on.
+- Lobby spectating ran on one machine only: three and then four runners
+  against a local matchmaker, with the session-membership rule. With three,
+  the third watched the other two's match with the live stage, both fighters
+  and the round timer; with four, both spectators did, one streaming from each
+  fighter. Two machines have not run. The built-in matchmaker must be
+  redeployed for the rule to apply.
 - QoS reports a fixed 50 ms round trip, which gives the game's shipped
   lockstep delay; a measured one needs a backend call.
 - Stat writes for an opponent are not tied to a played match: the client
   CONNECTs back to anyone the matchmaker introduces, so whoever CONNECTs to a
   host may write that host's stats for six hours. Each player writes their own
-  stats anyway, so the rankings trust the clients.
+  stats anyway, so the rankings trust the clients. A board ranks by the score
+  stat the game writes on it (-2), and a player with no row on a board reads
+  as no data; feedback counts each sender once per target and type in the
+  matchmaker's store ([matchmaking](matchmaking.md#friends-invites-mutes-and-rankings)).
 
 ## Testing
 
