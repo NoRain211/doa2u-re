@@ -23,15 +23,19 @@ void recomp_free_camera_keys(const RecompFreeCameraKeys *keys,
 bool recomp_free_camera_shoulder(RecompFreeCameraShoulder *shoulder,
     bool active, bool held, float roll_stick)
 {
+    if (!active) {
+        /* Away: a hold now must not hide once the camera takes over. */
+        shoulder->held = shoulder->rolled = false;
+        shoulder->stale = held;
+        return false;
+    }
     if (held) {
         if (roll_stick != 0.0f) shoulder->rolled = true;
         shoulder->held = true;
         return false;
     }
-    /* Let go: hide only when the hold did not roll, and only while the camera
-       still flies, so taking it away with the shoulder down hides nothing. */
-    const bool hide = shoulder->held && !shoulder->rolled && active;
-    shoulder->held = false;
-    shoulder->rolled = false;
+    /* Let go: hide only when the hold did not roll and began while flying. */
+    const bool hide = shoulder->held && !shoulder->rolled && !shoulder->stale;
+    shoulder->held = shoulder->rolled = shoulder->stale = false;
     return hide;
 }

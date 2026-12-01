@@ -80,10 +80,10 @@ at +0x34 and +0xDC), then runs the lifted build (`sub_000399D0`). The game
 then builds its matrices, and culls, for the free camera. The direction a
 positive roll tips the picture was not checked in a run. An object the camera
 leaves, by giving the camera back or by moving to the next one, gets back the
-roll it held when the camera took it up, in both places, and the flight starts
-from that roll. The free camera restores it whether or not the game writes
-+0x34, so the free camera's roll does not tilt the picture the game's own build
-draws. When the camera is given back, the game's camera logic takes the object
+values it held at +0x34 and +0xDC when the camera took it up, each as it was,
+and the flight itself starts level. The free camera restores them whether or
+not the game writes +0x34, so the free camera's roll does not tilt the picture
+the game's own build draws. When the camera is given back, the game's camera logic takes the object
 over again. The
 flying itself is `recomp-runtime/free_camera.c`, shared with the DOA3 and
 DOAXBV ports; the game's camera objects are `free_camera_object.c` and what

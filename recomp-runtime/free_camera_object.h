@@ -37,18 +37,25 @@ enum {
 void recomp_free_camera_object_store(uint32_t object, const float eye[3],
     const float target[3], float fov, float roll);
 
-/* Starts the free camera from `object`'s eye, target, field of view and roll,
-   and sets `game_roll` to the roll the object held, for
-   recomp_free_camera_flight_leave. False when recomp_free_camera_begin refuses
-   the view. */
-bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object, float *game_roll);
+/* The rolls an object held when the free camera took it up: +0x34 and the
+   working copy at +0xDC, each given back as it was. */
+typedef struct RecompFreeCameraGameRoll {
+    float roll, build_roll;
+} RecompFreeCameraGameRoll;
+
+/* Starts the free camera level from `object`'s eye, target and field of view,
+   and saves the object's rolls in `saved` for recomp_free_camera_flight_leave.
+   False when recomp_free_camera_begin refuses the view. */
+bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object,
+    RecompFreeCameraGameRoll *saved);
 
 /* The object the free camera flies, kept where free_camera_adapter.c has it:
    `object` (0 for the next one built) and `started` (the next build writes the
-   free camera). An object the camera stops flying gets `game_roll` back in its
-   roll, so the game's own build draws the roll it had. `next`, another object
-   or 0, is the one taken up after it. */
-void recomp_free_camera_flight_leave(uint32_t *object, bool *started, float game_roll, uint32_t next);
+   free camera). An object the camera stops flying gets its `saved` rolls back,
+   so the game's own build draws the roll it had. `next`, another object or 0,
+   is the one taken up after it. */
+void recomp_free_camera_flight_leave(uint32_t *object, bool *started,
+    const RecompFreeCameraGameRoll *saved, uint32_t next);
 
 #ifdef __cplusplus
 }

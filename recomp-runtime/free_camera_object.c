@@ -2,14 +2,6 @@
 #include "free_camera_object.h"
 #include "runtime.h"
 
-#include <math.h>
-
-static void restore_roll(uint32_t object, float roll)
-{
-    recomp_guest_store(object + RECOMP_FREE_CAMERA_OBJECT_ROLL, &roll, 4);
-    recomp_guest_store(object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL, &roll, 4);
-}
-
 void recomp_free_camera_object_store(uint32_t object, const float eye[3],
     const float target[3], float fov, float roll)
 {
@@ -28,25 +20,27 @@ void recomp_free_camera_object_store(uint32_t object, const float eye[3],
     recomp_guest_store(object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL, &roll, 4);
 }
 
-bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object, float *game_roll)
+bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object,
+    RecompFreeCameraGameRoll *saved)
 {
-    float eye[3], target[3], fov, roll;
+    float eye[3], target[3], fov;
     recomp_guest_load(eye, object + RECOMP_FREE_CAMERA_OBJECT_EYE, 12);
     recomp_guest_load(target, object + RECOMP_FREE_CAMERA_OBJECT_TARGET, 12);
     recomp_guest_load(&fov, object + RECOMP_FREE_CAMERA_OBJECT_FOV, 4);
-    recomp_guest_load(&roll, object + RECOMP_FREE_CAMERA_OBJECT_ROLL, 4);
-    if (!recomp_free_camera_begin(camera, eye, target, fov)) return false;
-    /* The camera keeps its roll in [-pi, pi], and a non-finite one would poison every
-       frame it steps, so that starts level; the object gets back exactly what it held. */
-    camera->roll = isfinite(roll) ? remainderf(roll, 6.28318530717959f) : 0.0f;
-    *game_roll = roll;
+    if (!recomp_free_camera_begin(camera, eye, target, fov)) return false; /* starts level */
+    recomp_guest_load(&saved->roll, object + RECOMP_FREE_CAMERA_OBJECT_ROLL, 4);
+    recomp_guest_load(&saved->build_roll, object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL, 4);
     return true;
 }
 
-void recomp_free_camera_flight_leave(uint32_t *object, bool *started, float game_roll, uint32_t next)
+void recomp_free_camera_flight_leave(uint32_t *object, bool *started,
+    const RecompFreeCameraGameRoll *saved, uint32_t next)
 {
     /* `next` is another object or 0, never the one flown. */
-    if (*started) restore_roll(*object, game_roll);
+    if (*started) {
+        recomp_guest_store(*object + RECOMP_FREE_CAMERA_OBJECT_ROLL, &saved->roll, 4);
+        recomp_guest_store(*object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL, &saved->build_roll, 4);
+    }
     *object = next;
     *started = false;
 }

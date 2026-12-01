@@ -113,7 +113,7 @@ static struct {
     bool r3_held;             /* the right stick's click, last sample */
     uint64_t step_since;
     uint32_t object;          /* the camera object flown, 0 for the next built */
-    float game_roll;          /* the roll the flown object held when taken up */
+    RecompFreeCameraGameRoll game_roll; /* the flown object's rolls when taken up */
     double stepped_seconds;   /* when the camera last stepped */
     RecompFreeCamera camera, home;
     RecompFreeCameraControls controls;
@@ -234,7 +234,7 @@ static void set_active(bool active)
     state.active = active;
     /* An object the camera leaves is given back its roll, whatever the reason:
        giving the camera back or DOA ONLINE taking it away. */
-    recomp_free_camera_flight_leave(&state.object, &state.started, state.game_roll, 0u);
+    recomp_free_camera_flight_leave(&state.object, &state.started, &state.game_roll, 0u);
     state.aim_fighter = -1;
     /* A frozen scene keeps building the camera while it flies. */
     recomp_scene_freeze_keep(active ? CAMERA_TASK_FUNCTION : 0u);
@@ -367,8 +367,9 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     if (hide_key && !state.overlay_held) recomp_scene_freeze_set_overlay_hidden(!recomp_scene_freeze_overlay_hidden());
     state.overlay_held = hide_key;
     const float roll_stick = state.active ? stick(g->thumb_rx) : 0.0f;
-    const bool shoulder = state.active && pressed(g, RECOMP_INPUT_ANALOG_WHITE);
-    if (recomp_free_camera_shoulder(&state.shoulder, state.active, shoulder, roll_stick))
+    const bool shoulder_down = pressed(g, RECOMP_INPUT_ANALOG_WHITE);
+    const bool shoulder = state.active && shoulder_down;
+    if (recomp_free_camera_shoulder(&state.shoulder, state.active, shoulder_down, roll_stick))
         recomp_scene_freeze_set_overlay_hidden(!recomp_scene_freeze_overlay_hidden());
 
     /* A step press moves one frame; held, it steps every frame after a while. */
@@ -512,7 +513,7 @@ static void camera_build(void)
         if (frame != state.built_frame) {
             /* The one flown was not built in the last frame that built any: take the next one built. */
             if (state.started && !(state.built_now & (1u << ((state.object - CAMERA_FIRST) / CAMERA_STRIDE)))) {
-                recomp_free_camera_flight_leave(&state.object, &state.started, state.game_roll, 0u);
+                recomp_free_camera_flight_leave(&state.object, &state.started, &state.game_roll, 0u);
             }
             state.built_last = state.built_now;
             state.built_now = 0;
@@ -523,7 +524,7 @@ static void camera_build(void)
     if (state.active && ours && state.started && state.cycle_pending && object == state.object) {
         state.cycle_pending = false;
         const uint32_t next = next_built(object);
-        if (next != object) recomp_free_camera_flight_leave(&state.object, &state.started, state.game_roll, next);
+        if (next != object) recomp_free_camera_flight_leave(&state.object, &state.started, &state.game_roll, next);
     }
     if (state.active && ours && (state.object == 0u || state.object == object)) {
         if (!state.started) begin_from(object);

@@ -157,20 +157,18 @@ int main(void)
     check(recomp_free_camera_begin(&camera, eye, above, 0.8f), "begin looking straight up");
     check(camera.pitch < 1.5708f, "a vertical view is clamped below straight up");
 
-    /* The game's camera objects. Flight starts from the roll the object holds,
-       and an object given back gets that roll again. */
+    /* The game's camera objects. Flight starts level, and an object given back
+       gets the rolls it held again, each in its own place. */
     const uint32_t first_object = RECOMP_FREE_CAMERA_OBJECT_FIRST + 2u * RECOMP_FREE_CAMERA_OBJECT_STRIDE;
     const uint32_t next_object = RECOMP_FREE_CAMERA_OBJECT_FIRST + RECOMP_FREE_CAMERA_OBJECT_STRIDE;
     RecompFreeCamera flown_camera;
-    float game_roll = 0.0f;
-    recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 7.0f);
-    check(recomp_free_camera_flight_begin(&flown_camera, first_object, &game_roll) &&
-        near(flown_camera.roll, 7.0f - 6.28318530717959f) && near(game_roll, 7.0f),
-        "a roll past pi is wrapped for flight and kept as it was for the object");
+    RecompFreeCameraGameRoll game_roll = {0.0f, 0.0f};
     recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 0.3f);
+    const float build_roll = 0.1f;
+    recomp_guest_store(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL, &build_roll, 4);
     check(recomp_free_camera_flight_begin(&flown_camera, first_object, &game_roll) &&
-        near(flown_camera.roll, 0.3f) && near(game_roll, 0.3f),
-        "flight starts from the roll the object holds");
+        near(flown_camera.roll, 0.0f) && near(game_roll.roll, 0.3f) && near(game_roll.build_roll, 0.1f),
+        "flight starts level and saves both rolls the object held");
 
     recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 0.7f);
     check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_EYE), 1.0f) &&
@@ -186,11 +184,11 @@ int main(void)
     /* Flies the first object, then moves to the next built. */
     uint32_t flown = first_object;
     bool flying = true;
-    recomp_free_camera_flight_leave(&flown, &flying, game_roll, next_object);
+    recomp_free_camera_flight_leave(&flown, &flying, &game_roll, next_object);
     check(flown == next_object && !flying, "a switch takes the next object");
     check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.3f) &&
-        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.3f),
-        "a switch restores the roll the object held");
+        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.1f),
+        "a switch restores each roll the object held");
     check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_EYE), 1.0f),
         "leaving an object writes only the roll");
 
@@ -202,14 +200,16 @@ int main(void)
     /* Giving the camera back. */
     flown = next_object;
     flying = true;
-    recomp_free_camera_flight_leave(&flown, &flying, -0.2f, 0u);
+    const RecompFreeCameraGameRoll given_back = {-0.2f, -0.25f};
+    recomp_free_camera_flight_leave(&flown, &flying, &given_back, 0u);
     check(flown == 0u && !flying, "giving the camera back forgets the object");
     check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), -0.2f) &&
-        near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), -0.2f),
-        "giving the camera back restores the roll the object held");
+        near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), -0.25f),
+        "giving the camera back restores the rolls the object held");
 
     recomp_free_camera_object_store(next_object, eye, ahead, 0.8f, 0.5f);
-    recomp_free_camera_flight_leave(&flown, &flying, 0.0f, next_object);
+    const RecompFreeCameraGameRoll unused = {0.0f, 0.0f};
+    recomp_free_camera_flight_leave(&flown, &flying, &unused, next_object);
     check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.5f),
         "an object the camera did not fly keeps its roll");
 
@@ -274,6 +274,13 @@ int main(void)
         "a hold before leaving the camera");
     check(!recomp_free_camera_shoulder(&shoulder, false, false, 0.0f),
         "leaving the camera hides nothing");
+    check(!recomp_free_camera_shoulder(&shoulder, false, true, 0.0f) &&
+        !recomp_free_camera_shoulder(&shoulder, true, true, 0.0f) &&
+        !recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+        "a hold begun before the camera took over hides nothing on release");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f) &&
+        recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+        "the next tap while flying hides again");
 
     if (failures == 0) printf("free camera test passed\n");
     return failures == 0 ? 0 : 1;
