@@ -54,7 +54,7 @@ std::array<std::atomic<bool>, kGlyphCount> warned{};
 std::string glyphsFolder;
 std::atomic<bool> playstation{false};
 std::atomic<bool> drawable{false};  // some rule has all its glyphs, so hashing textures can find one
-std::atomic<bool> toldUndrawable{false};
+std::atomic<bool> quietUndrawable{true};  // nothing to say, or said once already
 
 /* The game's 64x32 prompts: A/B, X/Y, and L/R. These are texture hashes, not
    retail images; the file beside the launcher adds other resolutions. */
@@ -178,7 +178,7 @@ void updateDrawable()
         any = any || complete;
     }
     drawable.store(any, std::memory_order_relaxed);
-    toldUndrawable.store(false, std::memory_order_relaxed);
+    quietUndrawable.store(any || rules.empty(), std::memory_order_relaxed);
 }
 
 } // namespace
@@ -250,10 +250,10 @@ bool recomp_playstation_buttons_replacing(void)
 {
     if (!recomp_playstation_buttons_active()) return false;
     if (drawable.load(std::memory_order_relaxed)) return true;
-    // Said only once a PlayStation pad is in use, so other pads stay quiet.
-    if (!rules.empty() && !toldUndrawable.exchange(true, std::memory_order_relaxed))
-        std::fprintf(stderr, "recomp PlayStation buttons: no prompt has all its glyphs in %s; the game's own prompts stay\n",
-            fs::u8path(glyphsFolder).u8string().c_str());
+    /* Said once a PlayStation pad is in use, so other pads stay quiet. The
+       presenters call this, so it reads only the atomics configure sets. */
+    if (!quietUndrawable.exchange(true, std::memory_order_relaxed))
+        std::fprintf(stderr, "recomp PlayStation buttons: no prompt has all its glyphs; the game's own prompts stay\n");
     return false;
 }
 
