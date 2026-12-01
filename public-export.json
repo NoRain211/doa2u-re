@@ -14,6 +14,8 @@
     "NOTICE",
     "README.md",
     "docs/building.md",
+    "docs/development.md",
+    "docs/features.md",
     "run_game.sh",
     "launcher.sh",
     "build_game.sh",
