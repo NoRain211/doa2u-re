@@ -36,9 +36,10 @@ bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object, 
     recomp_guest_load(&fov, object + RECOMP_FREE_CAMERA_OBJECT_FOV, 4);
     recomp_guest_load(&roll, object + RECOMP_FREE_CAMERA_OBJECT_ROLL, 4);
     if (!recomp_free_camera_begin(camera, eye, target, fov)) return false;
-    /* A non-finite roll would poison every frame the camera steps, so it starts level. */
-    camera->roll = isfinite(roll) ? roll : 0.0f;
-    *game_roll = camera->roll;
+    /* The camera keeps its roll in [-pi, pi], and a non-finite one would poison every
+       frame it steps, so that starts level; the object gets back exactly what it held. */
+    camera->roll = isfinite(roll) ? remainderf(roll, 6.28318530717959f) : 0.0f;
+    *game_roll = roll;
     return true;
 }
 

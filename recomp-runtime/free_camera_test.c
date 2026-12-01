@@ -163,6 +163,10 @@ int main(void)
     const uint32_t next_object = RECOMP_FREE_CAMERA_OBJECT_FIRST + RECOMP_FREE_CAMERA_OBJECT_STRIDE;
     RecompFreeCamera flown_camera;
     float game_roll = 0.0f;
+    recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 7.0f);
+    check(recomp_free_camera_flight_begin(&flown_camera, first_object, &game_roll) &&
+        near(flown_camera.roll, 7.0f - 6.28318530717959f) && near(game_roll, 7.0f),
+        "a roll past pi is wrapped for flight and kept as it was for the object");
     recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 0.3f);
     check(recomp_free_camera_flight_begin(&flown_camera, first_object, &game_roll) &&
         near(flown_camera.roll, 0.3f) && near(game_roll, 0.3f),
