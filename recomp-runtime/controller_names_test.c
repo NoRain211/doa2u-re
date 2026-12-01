@@ -39,6 +39,7 @@ int main(void)
     expect("no letters", "\xe3\x82\xb3\xe3\x83\xb3\xe3\x83\x88", false, "");
     expect("punctuation only", "()-", false, "");
     expect("digits", "360", true, "360");
+    expect("letter only past the cut", "--------------------------A", false, "");
     if (failures == 0) puts("controller names ok");
     return failures == 0 ? 0 : 1;
 }

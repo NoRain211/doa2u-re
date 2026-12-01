@@ -1020,7 +1020,8 @@ when it reports neither. The GUID alone would also carry the driver and bus, so
 a pad that Windows moves from XInput to HID would lose its set. A pad
 looks its set up as each sample is read (`read_pad`), before the sample reaches
 the netplay session or the game, so rollback and SyncTest see the same pad
-state as before; the sets live in host memory only. The Rebind device list is
+state as before; the per-pad lookups live in host memory, and the sets persist
+in the controller file. The Rebind device list is
 the game's five-row list (a pad type other than 4), which is as tall as it
 gets: its items are the keyboard, All Controllers (the shared set) and each
 connected controller by name, and with four controllers the six items scroll

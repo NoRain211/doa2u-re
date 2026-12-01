@@ -667,7 +667,7 @@ int recomp_input_host_take_press(bool pad)
 {
     static bool was[2][RECOMP_INPUT_KEY_COUNT];
     int found = -1;
-    if (pad && !pad_owner(false)) return -1; /* keys need no pad handle */
+    if (!pad_owner(false)) return -1; /* the edge state below is the owner's */
     const int count = pad ? PAD_SOURCES : RECOMP_INPUT_KEY_COUNT;
     const bool keys = focused() || test_focused();
     for (int source = 0; source < count; ++source) {

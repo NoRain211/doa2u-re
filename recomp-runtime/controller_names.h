@@ -13,7 +13,8 @@ extern "C" {
 enum { RECOMP_CONTROLLER_NAME_MAX = 26 };
 
 /* A host controller's name as the game's font can draw it: whitespace runs
-   become one space, a character outside printable ASCII becomes '?', and a
+   (control characters, DEL and no-break spaces count as whitespace) become
+   one space, any other character past ASCII becomes '?', and a
    name past RECOMP_CONTROLLER_NAME_MAX characters is cut with "...". out takes
    RECOMP_CONTROLLER_NAME_MAX + 1 bytes. False, leaving out empty, when the
    name is missing or has no letter or digit left to show. */

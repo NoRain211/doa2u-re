@@ -10,8 +10,8 @@ extern "C" {
 #endif
 
 /* The first thread to sample owns the host pads: only it samples, rumbles or
-   takes pad presses. Another thread's calls, and rumble or pad presses before
-   the first sample, get no input (false, -1, no rumble). */
+   takes key or pad presses. Another thread's calls, and rumble or presses
+   before the first sample, get no input (false, -1, no rumble). */
 bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad);
 /* True while a host gamepad holds the port, as of the last sample. Safe from
    any thread. For tests, RECOMP_TEST_UNPLUG=<file> stands in a pad on port 0

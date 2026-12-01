@@ -16,10 +16,11 @@ extern "C" {
    and calls these from the Options menu hooks both pages share. */
 
 /* What the screen changes (rebind.h): what presses a binding (NULL for
-   nothing), listening for a new key or pad button, giving a device's bindings
-   their defaults, and the screen closing, when the host saves. A device is 0
-   for the keyboard or 1 to 4 for the controller on that port, whose name
-   pad_name gives (NULL for no pad). */
+   nothing), listening for a new key or pad button, giving the keyboard or the
+   shared set its defaults, and the screen closing, when the host saves. A
+   device is 0 for the keyboard, 1 to 4 for the controller on that port (its
+   name from pad_name, NULL for no pad), or RECOMP_REBIND_ALL for the shared
+   set. Reset on a controller drops its model's own set. */
 typedef struct RecompButtonConfigHost {
     const char *(*bound)(unsigned binding, unsigned device);
     void (*listen)(unsigned binding, unsigned device);

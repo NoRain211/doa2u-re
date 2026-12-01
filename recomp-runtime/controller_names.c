@@ -10,7 +10,7 @@ bool recomp_controller_name(const char *name, char out[RECOMP_CONTROLLER_NAME_MA
 {
     char clean[RECOMP_CONTROLLER_NAME_MAX + 1];
     size_t length = 0u;
-    bool letters = false, space = false, more = false;
+    bool space = false, more = false;
 
     out[0] = '\0';
     while (name != NULL && *name != '\0' && !more) {
@@ -25,11 +25,8 @@ bool recomp_controller_name(const char *name, char out[RECOMP_CONTROLLER_NAME_MA
         }
         if (space) clean[length++] = ' ';
         space = false;
-        const bool ascii = c < 0x7fu;
-        letters |= ascii && ((c >= '0' && c <= '9') || ((c | 0x20u) >= 'a' && (c | 0x20u) <= 'z'));
-        clean[length++] = ascii ? (char)c : '?';
+        clean[length++] = c < 0x7fu ? (char)c : '?';
     }
-    if (!letters) return false;
     if (more) {
         /* Room for the dots; cut between words unless that leaves a stub. */
         size_t keep = RECOMP_CONTROLLER_NAME_MAX - 3u;
@@ -39,6 +36,13 @@ bool recomp_controller_name(const char *name, char out[RECOMP_CONTROLLER_NAME_MA
         memcpy(clean + keep, "...", 3u);
         length = keep + 3u;
     }
+    /* The kept text, dots aside, must show a letter or digit. */
+    bool letters = false;
+    for (size_t i = 0u; i < length - (more ? 3u : 0u) && !letters; ++i) {
+        const char c = clean[i];
+        letters = (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z');
+    }
+    if (!letters) return false;
     memcpy(out, clean, length);
     out[length] = '\0';
     return true;

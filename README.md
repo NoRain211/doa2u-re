@@ -305,7 +305,8 @@ you can also write by hand with the buttons to change, for example
 `{"a": "Space", "b": "Ctrl", "start": "Tab"}` or `{"a": "LB", "white": "A"}`.
 The buttons in `controller.json` are the shared ones, for controllers of a
 model with none of its own. A model's own are under `"controllers"`, keyed
-by its vendor and product ids in lower-case hex, which the session log shows
+by its vendor and product ids in lower-case hex (or `guid:` and SDL's GUID for
+a pad that reports neither), which the session log shows
 when the pad is plugged in (`gamepad 'Xbox One Controller' (045e:02ff)`):
 `{"a": "LB", "controllers": {"054c:0ce6": {"a": "B", "b": "A"}}}`. A button a
 model's entry leaves out has the shared one. Older files, with the shared
