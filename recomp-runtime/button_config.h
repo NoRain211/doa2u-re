@@ -23,6 +23,9 @@ extern "C" {
    set. Reset on a controller drops its model's own set. */
 typedef struct RecompButtonConfigHost {
     const char *(*bound)(unsigned binding, unsigned device);
+    /* The same source as the screen shows it: "Cross" on a PlayStation pad,
+       "A" and the settings files' names everywhere else. */
+    const char *(*label)(unsigned binding, unsigned device);
     void (*listen)(unsigned binding, unsigned device);
     bool (*listening)(void);
     void (*reset)(unsigned device);

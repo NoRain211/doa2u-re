@@ -12,11 +12,14 @@
    random pick is keyed by the run's opponent lists and stays the same. Only
    the game's plain picks change: costume 1, or costume 2 when the player
    wears costume 1. Story's own picks (a costume about to unlock, Kasumi's
-   clone) stay. Story also reads its per-opponent costume array (0x8a393c)
-   directly for the pre-fight scene, so a random pick is written back there
-   and the scene shows the costume the fight uses. */
+   clone) stay. Story's scenes read its per-opponent costume array (0x8a393c)
+   instead, through battle_find_opponent_costume (0xc3ee0, cdecl character),
+   which the scene scripts' costume opcodes (0x66ac0) call, often before the
+   fight asks; both hooks make the same pick and write it back there, so a
+   scene shows the costume the fight uses. */
 enum {
     FIGHTER_COSTUME = 0x000c6b00u,
+    FIND_OPPONENT_COSTUME = 0x000c3ee0u,
     COSTUME_ID = 0x0011e570u,        /* cdecl (character, group, column, side) */
     UNLOCKED_GROUPS = 0x0011e410u,   /* cdecl (character, side) */
     SAME_COSTUME = 0x000c5490u,      /* cdecl (character, costume, character, costume) */
@@ -31,6 +34,7 @@ enum {
 };
 
 extern void sub_000C6B00(void);
+extern void sub_000C3EE0(void);
 
 static bool chosen, online_session;
 static uint32_t seed;
@@ -101,6 +105,20 @@ bool recomp_cpu_costume_enabled(void)
     return enabled();
 }
 
+/* The run's pick for a plain costume: false keeps the game's. */
+static bool random_pick(uint8_t character, uint8_t index, uint8_t picked, uint8_t *costume)
+{
+    if (picked != call_byte(COSTUME_ID, character, 0u, 0u, 0u, 4u) &&
+        picked != call_byte(COSTUME_ID, character, 1u, 0u, 0u, 4u)) return false;
+    const uint8_t groups = call_byte(UNLOCKED_GROUPS, character, 0u, 0u, 0u, 2u);
+    const uint8_t first = run_group(character, index, groups);
+    for (uint8_t step = 0u; step < groups; ++step) {
+        *costume = call_byte(COSTUME_ID, character, (uint8_t)((first + step) % groups), 0u, 0u, 4u);
+        if (!wears_player_costume(character, *costume)) return true;
+    }
+    return false;
+}
+
 static void fighter_costume(void)
 {
     if (!enabled()) {
@@ -113,27 +131,37 @@ static void fighter_costume(void)
     const uint32_t result = recomp_runtime.registers.eax;
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
     if (mode != 3u && mode != 4u && mode != 6u && mode != 7u) return;
-    const uint8_t picked = (uint8_t)result;
-    if (picked != call_byte(COSTUME_ID, character, 0u, 0u, 0u, 4u) &&
-        picked != call_byte(COSTUME_ID, character, 1u, 0u, 0u, 4u)) return;
-    const uint8_t groups = call_byte(UNLOCKED_GROUPS, character, 0u, 0u, 0u, 2u);
-    const uint8_t first = run_group(character, index, groups);
-    for (uint8_t step = 0u; step < groups; ++step) {
-        const uint8_t costume = call_byte(COSTUME_ID, character, (uint8_t)((first + step) % groups), 0u, 0u, 4u);
-        if (!wears_player_costume(character, costume)) {
-            recomp_runtime.registers.eax = (result & ~0xffu) | costume;
-            /* The pre-fight scene reads this array instead of asking again. */
-            if (mode == 3u && index < 7u &&
-                *recomp_memory(OPPONENT_LIST + index, 1u) == character)
-                *recomp_memory(STORY_COSTUMES + index, 1u) = costume;
-            return;
-        }
+    uint8_t costume;
+    if (!random_pick(character, index, (uint8_t)result, &costume)) return;
+    recomp_runtime.registers.eax = (result & ~0xffu) | costume;
+    if (mode == 3u && index < 7u && *recomp_memory(OPPONENT_LIST + index, 1u) == character)
+        *recomp_memory(STORY_COSTUMES + index, 1u) = costume;
+}
+
+/* Story's scenes ask by character; the bout is where it stands in the list. */
+static void find_opponent_costume(void)
+{
+    if (!enabled()) {
+        sub_000C3EE0();
+        return;
     }
+    const uint8_t character = *recomp_memory(recomp_runtime.registers.esp + 4u, 1u);
+    sub_000C3EE0();
+    if (*recomp_memory(BATTLE_MODE, 1u) != 3u) return;
+    uint8_t index = 0u;
+    while (index < 7u && *recomp_memory(OPPONENT_LIST + index, 1u) != character) ++index;
+    if (index == 7u) return; /* not an opponent: the game's 0 stands */
+    const uint32_t result = recomp_runtime.registers.eax;
+    uint8_t costume;
+    if (!random_pick(character, index, (uint8_t)result, &costume)) return;
+    recomp_runtime.registers.eax = (result & ~0xffu) | costume;
+    *recomp_memory(STORY_COSTUMES + index, 1u) = costume;
 }
 
 RecompFunction recomp_cpu_costume_lookup_manual(uint32_t guest_address)
 {
     /* Routed for every boot, so a cached lookup sees a later online switch;
        fighter_costume checks the state itself. */
-    return guest_address == FIGHTER_COSTUME ? fighter_costume : NULL;
+    return guest_address == FIGHTER_COSTUME ? fighter_costume
+         : guest_address == FIND_OPPONENT_COSTUME ? find_opponent_costume : NULL;
 }

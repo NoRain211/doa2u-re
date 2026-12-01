@@ -32,6 +32,9 @@ void recomp_rebind_reset(unsigned device);
 /* The name of what presses a binding, as the JSON files spell it; NULL for
    nothing, or for a device with no pad. */
 const char *recomp_rebind_name(unsigned binding, unsigned device);
+/* The same source as the screens show it: a PlayStation pad's own button
+   names in place of the Xbox ones; NULL as recomp_rebind_name gives it. */
+const char *recomp_rebind_label(unsigned binding, unsigned device);
 /* The files RECOMP_KEYBOARD_SETTINGS and RECOMP_CONTROLLER_SETTINGS name
    hold each button's key or pad button, such as {"a": "Space", "y": ""}
    ("" for nothing); a button left out keeps its default. The controller file

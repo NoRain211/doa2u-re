@@ -96,6 +96,29 @@ def search_body(req=3, procedure=0, filters=b""):
     return mm.SEARCH_BODY.pack(req, procedure, len(filters)) + filters
 
 
+def search_filters(*slots):
+    """The seven records OptiMatch packs, one per search slot; None is the wildcard
+    the game writes for a dialog's "any", a number the value it sends otherwise."""
+    assert len(slots) == mm.SEARCH_FILTER_COUNT
+    return b"".join(struct.pack("<4I", mm.SEARCH_ANY_ID, 0, 0, 0) if value is None
+                    else struct.pack("<4I", 0, 0, value, 0) for value in slots)
+
+
+def attributes(mode=3, first=0, second=0, ranks=(0, 19), voice=0, language=0):
+    """The 27-attribute blob a host packs from DAT_00f24918, zeros elsewhere.
+    ranks is (lowest, highest) in the game's rank points, as the create page stores
+    them; the offsets are the guest's little-endian integers (0x7bfd00's spec)."""
+    blob = bytearray(0x292)
+    struct.pack_into("<Q", blob, 0x00, mode)
+    struct.pack_into("<Q", blob, 0x08, first)
+    struct.pack_into("<Q", blob, 0x10, second)
+    struct.pack_into("<Q", blob, 0x152, ranks[1])
+    struct.pack_into("<Q", blob, 0x15A, ranks[0])
+    struct.pack_into("<Q", blob, 0x162, voice)
+    struct.pack_into("<Q", blob, 0x16A, language)
+    return bytes(blob)
+
+
 def find_body(req=4, kid=NO_KID):
     return mm.FIND_BODY.pack(req, kid)
 
@@ -193,10 +216,10 @@ class LiveTest(unittest.TestCase):
                         sender, now, mm.SESSION_OK)
         return mm.SESSION_OK_BODY.unpack(body)
 
-    def search(self, sender=A_AT, now=0.0, req=None):
+    def search(self, sender=A_AT, now=0.0, req=None, procedure=0, filters=b""):
         req = self.next_request() if req is None else req
         return [self.row(packet[mm.ASKED - mm.TOKEN:]) for packet, _ in
-                self.send(live(mm.SEARCH, search_body(req)), sender, now)]
+                self.send(live(mm.SEARCH, search_body(req, procedure, filters)), sender, now)]
 
     def row(self, body):
         """The request, hresult, index, total and the fields of one RESULT body."""
@@ -432,7 +455,7 @@ class LiveTest(unittest.TestCase):
     def test_search_takes_only_the_same_build_other_hosts_and_open_slots_newest_first(self):
         self.online()
         first = self.put(now=0.0)[2]
-        second = self.put(sender=C_AT, now=1.0, slots=(0, 0, 2, 2))[2]
+        second = self.put(sender=C_AT, now=1.0, slots=(0, 2, 2, 0))[2]
         # C logs on again with another build, as a patched runner would; its new session is not listed.
         self.logon(C_AT, C, now=2.0, digest=OTHER_BUILD)
         self.put(sender=C_AT, now=2.0, req=3)
@@ -444,6 +467,96 @@ class LiveTest(unittest.TestCase):
         own = self.search(A_AT, now=4.0, req=10)
         self.assertEqual([row[4][0] for row in own], [second])  # never its own session
         self.assertEqual(own[0][3], 1)
+
+    def optimatch(self, *slots, sender=B_AT, now=10.0):
+        """An OptiMatch search with the game's seven filters, and the kids it lists."""
+        rows = self.search(sender, now=now, procedure=mm.SEARCH_PROCEDURE, filters=search_filters(*slots))
+        return [row[4][0] for row in rows if row[4] is not None]
+
+    def test_optimatch_lists_only_the_sessions_whose_settings_it_asks_for(self):
+        self.online()
+        narrow = self.put(now=0.0, attrs=attributes(first=2, second=1, ranks=(5, 12), voice=1, language=3))[2]
+        wide = self.put(now=1.0, attrs=attributes(first=4, second=0, ranks=(0, 19)))[2]
+        unstated = self.put(sender=C_AT, now=2.0, attrs=attributes(first=5, second=1, ranks=(13, 19), voice=2,
+                                                                 language=5))[2]
+        # Quick Match sends the same procedure with every wildcard: the list as it was.
+        self.assertEqual([row[4][0] for row in self.search(B_AT, now=10.0)], [unstated, wide, narrow])
+        self.assertEqual(self.optimatch(3, None, None, 19, 0, None, None), [unstated, wide, narrow])
+        # OptiMatch's own settings: mode, the create page's first two, rank, voice, language.
+        matched = self.search(B_AT, now=10.0, procedure=1, filters=search_filters(3, 2, 1, 19, 0, 1, 3))
+        self.assertEqual([(row[4][0], row[3]) for row in matched], [(narrow, 1)])  # the total counts the matches
+        self.assertEqual(self.optimatch(3, 4, 0, 19, 0, 2, None), [wide])
+
+    def test_optimatch_compares_the_whole_eight_byte_attribute(self):
+        self.online()
+        self.put(now=0.0, attrs=attributes(first=2 | 1 << 32))  # not the 2 it asks for
+        self.assertEqual(self.optimatch(3, 2, None, 19, 0, None, None), [])
+
+    def test_a_session_that_states_no_voice_or_language_takes_any(self):
+        self.online()
+        english = self.put(now=0.0, attrs=attributes(voice=1, language=3))[2]
+        unstated = self.put(now=1.0, attrs=attributes())[2]  # both zero, as a host who takes any sends them
+        other = self.put(sender=C_AT, now=2.0, attrs=attributes(voice=2, language=5))[2]
+        self.assertEqual(self.optimatch(3, None, None, 19, 0, None, 3), [unstated, english])
+        self.assertEqual(self.optimatch(3, None, None, 19, 0, 2, None), [other, unstated])
+
+    def test_optimatch_meets_a_session_whose_rank_range_overlaps_its_own(self):
+        self.online()
+        middle = self.put(now=0.0, attrs=attributes(ranks=(5, 12)))[2]
+        any_rank = self.put(now=1.0, attrs=attributes(ranks=(0, 19)))[2]
+        top = self.put(sender=C_AT, now=2.0, attrs=attributes(ranks=(13, 19)))[2]
+        self.assertEqual(self.optimatch(3, None, None, 6, 0, None, None), [any_rank, middle])
+        self.assertEqual(self.optimatch(3, None, None, 19, 19, None, None), [top, any_rank])
+        self.assertEqual(self.optimatch(3, None, None, 19, 0, None, None), [top, any_rank, middle])
+
+    def test_a_search_this_server_does_not_understand_lists_every_open_session(self):
+        self.online()
+        first = self.put(now=0.0, attrs=attributes(first=2))[2]
+        second = self.put(sender=C_AT, now=1.0, attrs=attributes(first=4))[2]
+        everything = lambda filters: [row[4][0] for row in self.search(
+            B_AT, now=10.0, procedure=1, filters=filters)]
+        self.assertEqual(everything(bytes(16)), [second, first])  # not seven records
+        self.assertEqual(everything(struct.pack("<4I", 0x00100000, 0, 1, 0) * 7), [second, first])  # not one it writes
+        self.assertEqual(everything(search_filters(3, 2, 0, 19, 0, None, None)), [first])  # and its own still filters
+
+    def test_a_session_that_carries_no_attributes_is_never_excluded(self):
+        self.online()
+        bare = self.put(now=0.0, attrs=b"")[2]
+        self.assertEqual([row[4][0] for row in self.search(B_AT, now=10.0)], [bare])
+        self.assertEqual(self.optimatch(3, None, None, 19, 0, None, None), [bare])
+        self.assertEqual(self.optimatch(3, 1, None, 19, 0, None, None), [bare])
+
+    def test_search_lists_only_sessions_with_a_public_open_slot(self):
+        self.online()
+        kid = self.put(now=0.0, slots=(1, 0, 2, 2))[2]  # an invite-only session
+        self.assertEqual(self.search(B_AT, now=0.1)[0][3], 0)
+        self.put(kid=kid, slots=(0, 2, 2, 2), now=0.2)  # a public slot opens
+        self.assertEqual([row[4][0] for row in self.search(B_AT, now=0.3)], [kid])
+
+    def test_find_shows_an_invite_only_session_only_to_its_host_members_and_invited(self):
+        self.online()
+        kid = self.put(now=0.0, slots=(1, 0, 2, 2))[2]  # an invite-only session
+
+        def found(sender, now):
+            return self.row(self.one(live(mm.FIND, find_body(self.next_request(), kid)), sender, now, mm.RESULT))[1]
+
+        self.assertEqual(found(A_AT, 0.1), 0)  # its host
+        self.assertEqual(found(B_AT, 0.1), mm.E_INVALIDARG)  # not invited
+        self.logon(A_AT, A, now=0.2, state=0x13, kid=kid)  # A plays in it
+        self.server.add_friend(A, B)
+        self.assertFalse(self.friends(B_AT, 0.2)[0][5] & mm.FRIEND_JOINABLE)
+        self.assertEqual(self.outcome(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, B, kid=kid)),
+                                      A_AT, 0.3), 0)
+        self.assertEqual(found(B_AT, 0.4), 0)  # invited
+        self.assertTrue(self.friends(B_AT, 0.4)[0][5] & mm.FRIEND_JOINABLE)
+        self.assertEqual(found(C_AT, 0.4), mm.E_INVALIDARG)  # the invite is B's alone
+        self.logon(C_AT, C, now=0.5, state=0x13, kid=kid)  # C only claims to be in it
+        self.assertEqual(found(C_AT, 0.5), mm.E_INVALIDARG)
+        self.server.invites[(B, C)] = mm.Invite(kid, None, 0.5)  # an invite not from its host
+        self.assertEqual(found(C_AT, 0.5), mm.E_INVALIDARG)
+        self.assertEqual(self.outcome(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 5, B, kid=kid)),
+                                      A_AT, 0.6), 0)  # revoked
+        self.assertEqual(found(B_AT, 0.7), mm.E_INVALIDARG)
 
     def test_connect_pairs_a_host_and_a_joiner_and_feeds_the_live_relay(self):
         self.online()
@@ -502,6 +615,119 @@ class LiveTest(unittest.TestCase):
         self.assertNotIn(frozenset((A, B)), self.server.live_pairs)
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B_AT, later)), 2)
         self.assertNotEqual(self.server.live_pairs[frozenset((A, B))].token, old)
+
+    def join(self, sender, xuid, kid, now, proof=None):
+        """A member's heartbeat after joining: the game's presence names the session (0x2a1340)."""
+        self.logon(sender, xuid, proof=proof, now=now, state=mm.PRESENCE_SESSION | 3, kid=kid)
+
+    def members(self, kid, xuids, now, sender=A_AT):
+        """The host's MEMBERS: the players its game's session table holds (g_session_players)."""
+        body = mm.MEMBERS_BODY.pack(self.next_request(), kid, len(xuids)) + struct.pack(f">{len(xuids)}Q", *xuids)
+        self.assertEqual(self.send(live(mm.MEMBERS, body), sender, now), [])
+
+    def connector(self, xuids):
+        """CONNECT from a sender to a player by XUID."""
+        ina = {xuid: struct.unpack(">I", self.server.accounts[xuid].ina)[0] for xuid in xuids}
+        return lambda sender, target, now: self.send(
+            live(mm.CONNECT, connect_body(self.next_request(), ina[target])), sender, now)
+
+    def test_members_of_one_session_reach_each_other_without_hosting(self):
+        self.online()
+        kid = self.put(now=0.0)[2]  # A hosts the lobby
+        add = self.connector((A, B, C))
+
+        # B joins: its presence names the session, it asks the host and A answers,
+        # and the host's game lists it.
+        self.join(B_AT, B, kid, 0.0)
+        self.assertEqual(len(add(B_AT, A, 0.0)), 2)
+        self.assertEqual(len(add(A_AT, B, 0.1)), 2)
+        self.members(kid, [A, B], 0.1)
+        # C CONNECTs the host but is not in the session: pairing with a host is
+        # not membership, so neither may learn the other's address.
+        self.assertEqual(len(add(C_AT, A, 0.2)), 2)
+        self.assertEqual(add(C_AT, B, 0.25), [])
+        self.assertEqual(add(B_AT, C, 0.25), [])
+        # Nor is naming the session in its own presence: the host's game has not let C in.
+        self.join(C_AT, C, kid, 0.26)
+        self.assertEqual(add(C_AT, B, 0.27), [])
+        self.assertEqual(add(B_AT, C, 0.27), [])
+        # A list from anyone but the host is not taken.
+        self.members(kid, [A, B, C], 0.28, sender=B_AT)
+        self.assertEqual(add(C_AT, B, 0.29), [])
+        # A list longer than the game's 8 slots, or cut short, is malformed.
+        self.assertFalse(mm.live_members_ok(mm.MEMBERS_BODY.pack(1, kid, 9) + bytes(72)))
+        self.assertFalse(mm.live_members_ok(mm.MEMBERS_BODY.pack(1, kid, 2) + bytes(8)))
+        # C joins: the host's game lists it.
+        self.members(kid, [A, B, C], 0.3)
+
+        # B and C are now both members: they may pair, though neither hosts, and
+        # the pair becomes a full one when C answers.
+        answers = add(B_AT, C, 0.5)
+        self.assertEqual(sorted(to for _, to in answers), sorted([B_AT, C_AT]))
+        self.assertEqual(len(add(C_AT, B, 0.6)), 2)
+        self.assertIn(frozenset((B, C)), self.server.met)
+
+        # A lobby idle past PAIR_SECONDS: the members' heartbeats keep their host
+        # pairs, so a fresh pair between them still finds the membership.
+        del self.server.live_pairs[frozenset((B, C))]
+        later = 0.6
+        while later < mm.PAIR_SECONDS + 20.0:
+            later += 5.0
+            for sender, xuid in ((A_AT, A), (B_AT, B), (C_AT, C)):
+                self.join(sender, xuid, kid, later)
+            self.server.sweep(later)
+        self.assertEqual(len(add(B_AT, C, later)), 2)
+
+        # The host ending the session ends the membership: a fresh pair needs it again.
+        del self.server.live_pairs[frozenset((B, C))]
+        self.done(self.one(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), kid)), A_AT, 1.0,
+                           mm.DONE))
+        self.assertEqual(add(B_AT, C, 1.1), [])
+
+    def test_a_session_member_needs_a_pair_with_its_host(self):
+        self.online()
+        kid = self.put(now=0.0)[2]
+        add = self.connector((A, B, C))
+        self.join(B_AT, B, kid, 0.0)
+        self.assertEqual(len(add(B_AT, A, 0.0)), 2)
+        # C is in the host's list but never CONNECTed its host.
+        self.join(C_AT, C, kid, 0.1)
+        self.members(kid, [A, B, C], 0.1)
+        self.assertEqual(add(C_AT, B, 0.2), [])
+
+    def test_members_of_a_hosts_two_sessions_are_not_siblings(self):
+        self.online()
+        first = self.put(now=0.0)[2]
+        second = self.put(now=0.0)[2]
+        self.assertNotEqual(first, second)
+        add = self.connector((A, B, C))
+        self.join(B_AT, B, first, 0.0)
+        self.join(C_AT, C, second, 0.0)
+        self.members(first, [A, B], 0.0)
+        self.members(second, [A, C], 0.0)
+        self.assertEqual(len(add(B_AT, A, 0.1)), 2)
+        self.assertEqual(len(add(C_AT, A, 0.1)), 2)
+        self.assertEqual(add(B_AT, C, 0.2), [])
+
+    def test_members_behind_one_router_pair_past_the_address_cap(self):
+        router = "198.51.100.20"
+        fourth = proof_for(bytes((3,)) * 32)
+        d = xuid_for(fourth)
+        members = {B: ((router, 1001), None), C: ((router, 1002), None), d: ((router, 1003), fourth)}
+        self.logon(A_AT, A, now=0.0)
+        for xuid, (sender, proof) in members.items():
+            self.logon(sender, xuid, proof=proof, now=0.0)
+        kid = self.put(now=0.0)[2]
+        add = self.connector((A, B, C, d))
+        with mock.patch.object(mm, "PAIRS_PER_ADDRESS", 3):
+            for xuid, (sender, proof) in members.items():
+                self.join(sender, xuid, kid, 0.1, proof)
+                self.assertEqual(len(add(sender, A, 0.2)), 2)
+            self.members(kid, [A, *members], 0.2)
+            self.assertEqual(self.server.live_pairs_at(router), 3)  # the cap: the host pairs fill it
+            for first, second in ((B, C), (B, d), (C, d)):
+                self.assertEqual(len(add(members[first][0], second, 0.3)), 2)
+            self.assertEqual(self.server.live_pairs_at(router), 3)  # member pairs do not count
 
     def test_a_repeated_connect_does_not_extend_a_meeting(self):
         self.online()
@@ -729,17 +955,35 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(mm.MUTELIST_BODY.unpack_from(self.one(live(mm.MUTES, mutes_body(9)), B_AT, 0.0,
                                                               mm.MUTELIST))[2], 0)
 
-    def test_feedback_is_counted_once_and_never_stored(self):
+    def test_feedback_is_counted_once_per_sender(self):
         self.online()
         self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(7, B, 2)), A_AT, 0.0, mm.DONE)),
                          (7, 0))
-        self.assertEqual(self.server.feedback[(B, 2)], 1)
+        self.assertEqual(self.server.feedback[(B, 2)], {A})
+        self.server.dirty = False
         self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(7, B, 2)), A_AT, 0.1, mm.DONE)),
                          (7, 0))  # the same request repeated is not counted twice
-        self.assertEqual(self.server.feedback[(B, 2)], 1)
-        self.assertNotIn("feedback", self.server.document())
-        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(8, 0x1234, 1)), A_AT, 0.2, mm.DONE))[1],
+        req = self.next_request()
+        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, B, 2)), A_AT, 0.2, mm.DONE)),
+                         (req, 0))  # nor is a new request from the same sender
+        self.assertEqual(self.server.feedback[(B, 2)], {A})
+        self.assertFalse(self.server.dirty)
+        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 2)), C_AT,
+                                            0.3, mm.DONE))[1], 0)
+        self.assertEqual(self.server.feedback[(B, 2)], {A, C})
+        self.assertEqual(self.server.document()["feedback"], [{"xuid": B, "types": [[2, sorted((A, C))]]}])
+        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(8, 0x1234, 1)), A_AT, 0.4, mm.DONE))[1],
                          mm.E_INVALIDARG)
+
+    def test_removing_a_sender_account_drops_it_from_feedback(self):
+        self.online()
+        self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 2)), A_AT, 0.0, mm.DONE)
+        self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 2)), C_AT, 0.0, mm.DONE)
+        self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), C, 3)), A_AT, 0.0, mm.DONE)
+        self.server.accounts[B].seen = self.server.accounts[C].seen = 100.0  # only A is offline at 100 s
+        self.assertTrue(self.server.evict_account(100.0))
+        self.assertEqual(self.server.feedback, {(B, 2): {C}})  # C's set is gone with its only sender
+        self.assertEqual(self.server.feedback_kinds, {B: {2}})
 
     def test_a_stat_read_holds_a_full_friends_list(self):
         def body(count):
@@ -778,6 +1022,208 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.leaders(req=14, now=2.0, board=9)[0][4], 0)
         self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(15, 9, A, ())), A_AT, 2.0,
                                             mm.DONE))[1], 0)
+
+    def test_a_leaderboard_pivot_with_no_row_gets_its_own_empty_row(self):
+        self.online()
+        # The game reads its own row before it writes a record. With no row at all
+        # live_ranking_record_is_new_best (0x2b4ca0) answers 4 ("no row for the
+        # local XUID") and the record is never queued: Survival and Time Attack
+        # said "unable to renew your best record". The empty row is what it counts.
+        empty = self.leaders(req=50, now=1.0, board=24, pivot=A)
+        self.assertEqual([(row[0], row[5], row[7], row[4], row[8]) for row in empty], [(50, A, 1, 0, 0)])
+        self.assertEqual(len(empty), 1)
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 24, B, ((0xFFFE, 2, 300),))), B_AT, 1.0)
+        late = self.leaders(req=51, now=2.0, board=24, pivot=A)
+        self.assertEqual([(row[5], row[7], row[4], row[8]) for row in late], [(A, 2, 1, 0)])  # after the last rank
+        # A list query has no pivot row and still lists only ranked players, so a
+        # 0.5.0 client sees the same rows as before.
+        self.assertEqual([(row[5], row[7]) for row in self.leaders(req=52, now=2.0, board=24)], [(B, 1)])
+        # A pivot that is ranked gets the rows from its own rank down, as before.
+        self.assertEqual([(row[5], row[7]) for row in self.leaders(req=53, now=2.0, board=24, pivot=B)], [(B, 1)])
+        # The grade board is no record board: a player with no row there is not
+        # listed as a player with 0 points.
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 9, B, ((0xFFFE, 2, 9600),))), B_AT, 2.0)
+        self.assertNotIn(A, [row[5] for row in self.leaders(req=54, now=3.0, board=9, pivot=A)])
+
+    def test_a_board_ranks_by_its_rating_stat_signed_and_high_first(self):
+        self.online()
+        # Stat 0 is a profile byte, not a score: A leads on it and still loses.
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A, ((0, 1, 9000), (0xFFFE, 2, 100)))),
+                  A_AT, 0.0)
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, B, ((0, 1, 1), (0xFFFE, 2, 300)))),
+                  B_AT, 0.0)
+        self.assertEqual([(row[5], row[7]) for row in self.leaders(req=54, now=1.0)], [(B, 1), (A, 2)])
+        # The score is signed: -2 is below 100, not 65534 or some large value.
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, C, ((0xFFFE, 2, -2),))), C_AT, 0.0)
+        self.assertEqual([(row[5], row[7]) for row in self.leaders(req=55, now=1.0)], [(B, 1), (A, 2), (C, 3)])
+        # Equal scores keep the lower XUID first, so a board's order does not move between reads.
+        for xuid in (A, B):
+            self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 3, xuid, ((0xFFFE, 2, 50),))),
+                      A_AT if xuid == A else B_AT, 1.0)
+        self.assertEqual(self.server.board_ranking(3), [(1, min(A, B)), (2, max(A, B))])
+        # A write without the score still appears, after every row that has one.
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 2, B, ((0, 1, 1), (0xFFFE, 2, -2)))),
+                  B_AT, 1.0)
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 2, A, ((0, 1, 9000),))), A_AT, 1.0)
+        self.assertEqual(self.server.board_ranking(2), [(1, B), (2, A)])
+
+    def test_the_usage_boards_read_back_every_players_row_summed(self):
+        self.online()
+        self.server.wall = lambda: 1795775106.0  # 2026-11-27 10:25:06 UTC
+        # Picks of characters 0 and 1 (stats 0 and 1) and their wins (15 and 16),
+        # with the inverted date the game writes in -2; board 43 is every region.
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, A,
+                                                 ((0, 1, 3), (15, 1, 2), (0xFFFE, 2, 7)))), A_AT, 0.0)
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, B,
+                                                 ((0, 1, 1), (1, 1, 4), (16, 1, 1), (0xFFFE, 2, 9)))), B_AT, 0.0)
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 44, B, ((1, 1, 6),))), B_AT, 0.0)
+        def read(board, first=1):
+            (packet, _), = self.send(live(mm.LEADERS, leaders_body(self.next_request(), board, A, first, 10)),
+                                     A_AT, 1.0)
+            row = mm.STATROW_BODY.unpack_from(packet, mm.ASKED - mm.TOKEN)
+            base = mm.ASKED - mm.TOKEN + mm.STATROW_BODY.size
+            return row, {item[0]: item[1:] for item in
+                         (mm.STAT_ITEM.unpack_from(packet, base + i * mm.STAT_ITEM.size) for i in range(row[8]))}
+        row, stats = read(39)
+        self.assertEqual((row[3], row[4], row[5], row[7], row[8]), (1, 1, 0, 1, 32))  # one row, rank 1
+        self.assertEqual([stats[i] for i in (0, 1, 2, 15, 16)], [(1, 4), (1, 4), (1, 0), (1, 2), (1, 1)])
+        self.assertEqual(stats[30], (2, (2026 << 16 | 11 << 8 | 27) << 32 | 10 << 16 | 25))
+        self.assertEqual(stats[0xFFFE], (2, 20261127102506))  # newest first, as rank 1 must be
+        self.assertEqual(read(40)[1][1], (1, 6))  # NTSC-U sums its own board only
+        self.assertEqual(read(39, first=2)[0][3:5], (0, 1))  # no rank past 1
+        self.assertEqual(read(41)[0][3:5], (0, 0))  # nothing to sum is an empty board
+        # A new row counts at the next read, and no row adds more than SUMMED_ROW_CAP.
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, C, ((2, 1, 1 << 40),))), C_AT, 2.0)
+        self.assertEqual(read(39)[1][2], (1, mm.SUMMED_ROW_CAP))
+
+    def test_every_usage_board_sums_its_own_source_board(self):
+        self.online()
+        for source, summed in ((35, 31), (36, 32), (37, 33), (38, 34), (43, 39), (44, 40), (45, 41), (46, 42)):
+            self.send(live(mm.STAT_WRITE, write_body(self.next_request(), source, A, ((0, 1, source),))), A_AT, 0.0)
+            (packet, _), = self.send(live(mm.LEADERS, leaders_body(self.next_request(), summed, A, 1, 10)), A_AT, 1.0)
+            first = mm.ASKED - mm.TOKEN + mm.STATROW_BODY.size
+            self.assertEqual(mm.STAT_ITEM.unpack_from(packet, first)[2], source, summed)
+        # A request with no row capacity gets the empty answer, not rank 1.
+        (packet, _), = self.send(live(mm.LEADERS, leaders_body(self.next_request(), 31, A, 1, 0)), A_AT, 1.0)
+        self.assertEqual(mm.STATROW_BODY.unpack_from(packet, mm.ASKED - mm.TOKEN)[3:5], (0, 0))
+
+    def test_a_player_with_no_record_reads_as_no_data(self):
+        self.online()
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, B, ((1, 1, 5),))), B_AT, 0.0)
+        # A has never written this board: no row, so its answer carries no stat at
+        # all. A stat entry the game was not given stays at type 0, which it reads
+        # as no data (ranking_row_to_profile_counters 0x29b590); zeros would not be.
+        rows = self.stats(req=56, now=1.0, xuids=(B, A))
+        req, hresult, index, total, board_total, xuid, gamertag, rank, count = rows[1][:9]
+        self.assertEqual((req, hresult, index, total, board_total, xuid, rank, count),
+                         (56, 0, 1, 2, 1, A, 0, 0))
+        self.assertEqual(len(rows[1][9]), mm.ASKED - mm.TOKEN + mm.STATROW_BODY.size)  # the row and no stats
+        self.assertNotIn((1, A), self.server.stats)
+        self.assertEqual(rows[0][8], 1)  # B's own row still carries its stat
+
+    def test_an_empty_stat_write_stores_nothing_and_takes_no_board(self):
+        self.online()
+        req = self.next_request()
+        self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(req, 5, A, ())), A_AT, 0.0, mm.DONE)),
+                         (req, 0))
+        self.assertEqual((self.server.stats, self.server.boards_of, self.server.stats_by_board), ({}, {}, {}))
+        for board in range(mm.MAX_BOARDS):
+            self.send(live(mm.STAT_WRITE, write_body(self.next_request(), board, A, ((1, 1, board),))), A_AT, 0.0)
+        # A full account can still send an empty record: it is a no-op, not a 48th
+        # board's worth of space taken by a row that holds nothing.
+        req = self.next_request()
+        self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(req, mm.MAX_BOARDS, A, ())), A_AT, 0.0,
+                                            mm.DONE)), (req, 0))
+        self.assertEqual(len(self.server.boards_of[A]), mm.MAX_BOARDS)
+        self.assertNotIn((mm.MAX_BOARDS, A), self.server.stats)
+        self.assertNotIn(mm.MAX_BOARDS, self.server.stats_by_board)
+
+    def test_feedback_is_kept_per_target_and_type_in_the_store(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            self.server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.online()
+            for sender, target, kind in ((A_AT, B, 2), (C_AT, B, 2), (A_AT, B, 5), (B_AT, C, 2)):
+                req = self.next_request()
+                self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, target, kind)), sender,
+                                                    0.0, mm.DONE)), (req, 0))
+            self.server.save(1.0)
+            stored = json.loads(Path(path).read_text(encoding="utf-8"))
+            expected = [{"xuid": B, "types": [[2, sorted((A, C))], [5, [A]]]}, {"xuid": C, "types": [[2, [B]]]}]
+            self.assertEqual(stored["feedback"], sorted(expected, key=lambda row: row["xuid"]))
+            reloaded = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual(reloaded.feedback, {(B, 2): {A, C}, (B, 5): {A}, (C, 2): {B}})
+            self.assertEqual(reloaded.feedback_kinds, {B: {2, 5}, C: {2}})
+            # A full set takes no more senders, so a flood cannot grow the store without bound.
+            with mock.patch.object(mm, "MAX_FEEDBACK_COUNT", 2):
+                self.server.dirty = False
+                req = self.next_request()
+                self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, B, 2)), B_AT, 2.0,
+                                                    mm.DONE)), (req, 0))
+            self.assertEqual(self.server.feedback[(B, 2)], {A, C})
+            self.assertFalse(self.server.dirty)  # nothing changed, so nothing to rewrite
+
+    def test_a_non_finite_score_is_refused_and_an_empty_stored_row_is_dropped(self):
+        self.online()
+        nan = struct.unpack(">q", struct.pack(">d", float("nan")))[0]
+        req = self.next_request()
+        self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(req, 1, A, ((0xFFFE, 3, nan),))), A_AT,
+                                            0.0, mm.DONE)), (req, mm.E_INVALIDARG))
+        self.assertNotIn((1, A), self.server.stats)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            Path(path).write_text(json.dumps({"version": 1, "stats": [
+                {"board": 1, "xuid": A, "stats": [[0xFFFE, 3, nan]]},
+                {"board": 2, "xuid": A, "stats": []}]}), encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual((server.stats, server.boards_of), ({}, {}))
+
+    def test_a_leaders_request_for_no_rows_gets_no_pivot_row(self):
+        self.online()
+        rows = self.leaders(board=24, pivot=A, count=0)
+        self.assertEqual([row for row in rows if row[5] == A], [])
+
+    def test_a_malformed_feedback_store_entry_is_skipped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            # A sender XUID too big to carry, a type too big to carry, senders that are not a list
+            # and a bad target each skip their entry.
+            Path(path).write_text(json.dumps({"version": 1, "feedback": [
+                                                  {"xuid": B, "types": [[2, [A]], [3, [2 ** 70]]]},
+                                                  {"xuid": B, "types": [[5, "123"]]},
+                                                  {"xuid": A, "types": [[4, [B, B, A]]]},
+                                                  {"xuid": B, "types": [[2 ** 40, [A]]]},
+                                                  {"xuid": 2 ** 64, "types": []}]}), encoding="utf-8")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual(server.feedback, {(A, 4): {A, B}})  # repeated senders in an entry count once
+            self.assertIn("skipped 4 malformed entries", errors.getvalue())
+
+    def test_a_loaded_feedback_set_keeps_only_so_many_senders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            Path(path).write_text(json.dumps({"version": 1, "feedback": [{"xuid": A, "types": [[4, [A, B, C]]]}]}),
+                                  encoding="utf-8")
+            with mock.patch.object(mm, "MAX_FEEDBACK_COUNT", 2):
+                server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual(server.feedback, {(A, 4): set(sorted((A, B, C))[:2])})
+
+    def test_a_feedback_store_over_the_type_cap_is_skipped_per_target(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            full = [[kind, [A]] for kind in range(mm.MAX_FEEDBACK_KINDS)]
+            # Two entries for one target together pass the cap, so the second is
+            # skipped; one entry over it alone is skipped whole, not cut down.
+            Path(path).write_text(json.dumps({"version": 1, "feedback": [
+                {"xuid": A, "types": full}, {"xuid": A, "types": [[99, [A]]]},
+                {"xuid": B, "types": full + [[99, [A]]]}]}), encoding="utf-8")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual(sorted(server.feedback), [(A, kind) for kind in range(mm.MAX_FEEDBACK_KINDS)])
+            self.assertIn("skipped 2 malformed entries", errors.getvalue())
 
     def test_a_stat_write_needs_a_pair_not_just_a_claimed_session(self):
         self.online()
@@ -837,8 +1283,8 @@ class LiveTest(unittest.TestCase):
                                                                             mm.MAX_FEEDBACK_KINDS)),
                                             A_AT, 0.0, mm.DONE))[1], mm.E_INVALIDARG)
         self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 0)),
-                                            A_AT, 0.0, mm.DONE))[1], 0)  # an existing type still counts
-        self.assertEqual(sum(self.server.feedback.values()), mm.MAX_FEEDBACK_KINDS + 1)
+                                            A_AT, 0.0, mm.DONE))[1], 0)  # an existing type takes no repeat
+        self.assertEqual(sum(len(senders) for senders in self.server.feedback.values()), mm.MAX_FEEDBACK_KINDS)
 
     def test_a_board_cache_keeps_its_ranks_right_after_a_write(self):
         self.online()
@@ -1051,8 +1497,12 @@ class LiveTest(unittest.TestCase):
         self.server.invites[(newest, victim)] = mm.Invite(bytes(8), None, 0.0)
         self.server.mutes[keeper] = {victim}
         self.server.mutes[victim] = {keeper}
-        self.server.feedback[(victim, 1)] = 2
+        self.server.feedback[(victim, 1)] = {keeper}
         self.server.feedback_kinds[victim] = {1}
+        self.server.feedback[(keeper, 1)] = {victim, newest}  # a sender drops out, the set stays
+        self.server.feedback_kinds[keeper] = {1}
+        self.server.feedback[(newest, 2)] = {victim}  # the only sender drops out, so the set goes
+        self.server.feedback_kinds[newest] = {2}
         self.server.stats[(1, victim)] = {1: (1, 50)}
         self.server.stats_by_board[1] = {victim, keeper}
         self.server.boards_of[victim] = {1}
@@ -1073,6 +1523,9 @@ class LiveTest(unittest.TestCase):
         self.assertNotIn(victim, self.server.mutes)
         self.assertNotIn((victim, 1), self.server.feedback)
         self.assertNotIn(victim, self.server.feedback_kinds)
+        self.assertEqual(self.server.feedback[(keeper, 1)], {newest})
+        self.assertNotIn((newest, 2), self.server.feedback)
+        self.assertNotIn(newest, self.server.feedback_kinds)
         self.assertNotIn((1, victim), self.server.stats)
         self.assertNotIn(victim, self.server.stats_by_board[1])
         self.assertNotIn(victim, self.server.boards_of)
@@ -1097,6 +1550,47 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.search(B_AT, now=mm.LIVE_SECONDS + 1.0)[0][3], 0)  # the host went quiet
         self.assertEqual(self.server.sessions, {})
 
+    def test_a_hosts_new_socket_ends_the_sessions_it_left(self):
+        self.online()
+        kid = self.put(now=0.0)[2]
+        self.logon(A_AT, A, now=0.5, state=0x13, kid=kid)  # presence: in that session
+        self.send(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, B, kid=kid)), A_AT, 1.0)
+        self.assertIn((A, B), self.server.invites)
+        # A restarted: its new socket heartbeats while the old socket's sessions
+        # would otherwise live as long as the account stayed online.
+        moved = (A_AT[0], A_AT[1] + 1)
+        self.assertEqual(self.logon(moved, A, now=2.0)[1], 0)  # nonce() differs by endpoint
+        self.assertEqual(self.server.sessions, {})
+        self.assertNotIn((A, B), self.server.invites)
+        self.assertEqual(self.put(sender=moved, now=3.0)[1], 0)  # the new process hosts its own
+        self.assertEqual(self.search(B_AT, now=3.1)[0][3], 1)
+
+    def test_a_hosts_rebound_port_keeps_its_sessions(self):
+        self.online()
+        kid = self.put(now=0.0)[2]
+        self.send(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, B, kid=kid)), A_AT, 1.0)
+        # The same process behind a NAT that moved its port: same socket nonce,
+        # so its lobby and invite stay.
+        moved = (A_AT[0], A_AT[1] + 1)
+        same = nonce(A_AT)
+        real = nonce
+        with mock.patch(f"{__name__}.nonce", lambda sender: same if sender == moved else real(sender)):
+            self.assertEqual(self.logon(moved, A, now=2.0)[1], 0)
+        self.assertEqual(len(self.server.sessions), 1)
+        self.assertIn((A, B), self.server.invites)
+
+    def test_an_invite_goes_when_its_session_ends(self):
+        self.online()
+        kid = self.put(now=0.0)[2]
+        self.send(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, B, kid=kid)), A_AT, 1.0)
+        self.assertIn((A, B), self.server.invites)
+        # The host goes quiet before the invite's own ten minutes: its session
+        # ends, and an invite that names it has nothing to join.
+        later = mm.LIVE_SECONDS + 2.0
+        self.logon(B_AT, B, now=later)  # this packet sweeps
+        self.assertEqual(self.server.sessions, {})
+        self.assertNotIn((A, B), self.server.invites)
+
     def test_the_store_round_trips_accounts_friends_invites_mutes_and_stats(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "live.json")
@@ -1117,7 +1611,8 @@ class LiveTest(unittest.TestCase):
             self.assertFalse(os.path.exists(path + ".tmp"))
             text = Path(path).read_text(encoding="utf-8")
             stored = json.loads(text)
-            self.assertEqual(sorted(stored), ["accounts", "friends", "invites", "mutes", "requests", "stats", "version"])
+            self.assertEqual(sorted(stored), ["accounts", "feedback", "friends", "invites", "mutes", "requests",
+                                              "stats", "version"])
             self.assertEqual([(entry["xuid"], entry["gamertag"]) for entry in stored["accounts"]],
                              [(A, "KASUMI"), (B, "AYANE"), (C, "HAYATE")])
             self.assertNotIn(PROOF.hex(), text)  # only the hash of the proof
@@ -1278,6 +1773,7 @@ class LiveTest(unittest.TestCase):
             rows = [{"board": 1, "xuid": A, "stats": [[70000, 2, 1]]},   # stat id past 16 bits
                     {"board": 1, "xuid": A, "stats": [[1, 300, 1]]},     # type past 8 bits
                     {"board": 1, "xuid": A, "stats": [[1, 2, 2 ** 70]]},  # value past 64 bits
+                    {"board": 1, "xuid": A, "stats": [[1, 4, 1]]},       # kind live_stat_write refuses
                     {"board": 2 ** 32, "xuid": A, "stats": [[1, 2, 1]]},
                     {"board": 1, "xuid": 2 ** 64, "stats": [[1, 2, 1]]},
                     {"board": 3, "xuid": B, "stats": [[1, 2, -5]]}]      # in range: kept
@@ -1288,7 +1784,7 @@ class LiveTest(unittest.TestCase):
             with contextlib.redirect_stderr(errors):
                 server = mm.Matchmaker(lambda: 1, store=path, random_bytes=self.random)
             self.assertEqual(server.stats, {(3, B): {1: (2, -5)}})
-            self.assertIn("skipped 5 malformed entries", errors.getvalue())
+            self.assertIn("skipped 6 malformed entries", errors.getvalue())
 
     def test_stored_xuids_and_titles_the_wire_cannot_carry_are_skipped(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1410,18 +1906,24 @@ class VectorClient:
         packet = packet[:mm.ASKED - mm.TOKEN] + self.cookie + packet[mm.ASKED:]
         return packet, self.hear(packet, now)
 
-    def logon(self, xuid, proof, now, state=0, kid=NO_KID):
+    def logon(self, xuid, proof, now, state=0, kid=NO_KID, heartbeat=False):
         """A whole logon, as live_client.c does it: CHALLENGE, again with the cookie when the
-        server asks, then LOGON under the same request id. Returns the packets and the answers."""
+        server asks, then LOGON under the same request id. Returns the packets and the answers.
+        A heartbeat's CHALLENGE is followed at once by MEMBERS, empty for a player in no session."""
         packet, answers = self.send(mm.CHALLENGE, mm.CHALLENGE_BODY.pack(0, xuid)[4:], now)
         requests = [packet]
+        challenge = self.request
+        if heartbeat:
+            members, heard = self.send(mm.MEMBERS, mm.MEMBERS_BODY.pack(0, NO_KID, 0)[4:], now)
+            assert heard == []
+            requests.append(members)
         if [answer[5] for answer in answers] == [mm.COOKIE]:  # the first ask, with no cookie
             packet, again = self.retry(packet, now)
             requests.append(packet)
             answers = answers + again
         assert answers[-1][5] == mm.NONCE
         _, known, nonce = mm.NONCE_BODY.unpack(answers[-1][mm.ASKED - mm.TOKEN:])
-        body = logon_body(self.request, xuid, proof, self.digest, TITLE, state, kid, self.tag,
+        body = logon_body(challenge, xuid, proof, self.digest, TITLE, state, kid, self.tag,
                           nonce if known else None)
         packet = mm.header(mm.LOGON) + self.nonce + self.cookie + body
         requests.append(packet)
@@ -1500,8 +2002,8 @@ def live_vectors():
         steps.append(entry)
         return answers
 
-    def step_logon(call, now, **presence):
-        requests, answers = a.logon(me, bytes.fromhex(identity["proof"]), now, **presence)
+    def step_logon(call, now, heartbeat=False, **presence):
+        requests, answers = a.logon(me, bytes.fromhex(identity["proof"]), now, heartbeat=heartbeat, **presence)
         entry = {"call": call, "kind": mm.LOGON, "requests": [packet.hex() for packet in requests],
                  "answers": [answer.hex() for answer in answers]}
         if presence:
@@ -1525,9 +2027,14 @@ def live_vectors():
          kid=kid_a.hex(), slots=[2, 6, 0, 0], attrs="33")
     now += 0.25
     # The heartbeat: the account is there now, so the LOGON answers the nonce with its key.
-    answers = step_logon("presence", now, state=0x13, kid=kid_a)
+    answers = step_logon("presence", now, heartbeat=True, state=0x13, kid=kid_a)
     assert [answer[5] for answer in answers] == [mm.NONCE, mm.LOGGED]
     assert answers[0][mm.ASKED - mm.TOKEN + 4] == 1
+    now += 0.25
+    # The host names who its game let in; nothing answers.
+    assert step("members", mm.MEMBERS, mm.MEMBERS_BODY.pack(0, kid_a, 2)[4:] + struct.pack(">2Q", me, C), now,
+                kid=kid_a.hex(), xuids=[me, C]) == []
+    assert server.sessions[kid_a].members == {me, C}
     now += 0.25
     step("search", mm.SEARCH, mm.SEARCH_BODY.pack(0, 0, 0)[4:], now, procedure=0, filters="")
     now += 0.25

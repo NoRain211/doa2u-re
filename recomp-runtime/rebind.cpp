@@ -186,6 +186,16 @@ const char *recomp_rebind_name(unsigned binding, unsigned device)
     return recomp_input_host_source_name(true, recomp_input_host_pad_bound(binding, id));
 }
 
+const char *recomp_rebind_label(unsigned binding, unsigned device)
+{
+    char id[RECOMP_INPUT_PAD_ID_MAX];
+    if (device == 0u || device == RECOMP_REBIND_ALL)
+        return recomp_input_host_source_label(device == RECOMP_REBIND_ALL,
+            recomp_input_host_bound(binding, device == RECOMP_REBIND_ALL));
+    if (device > RECOMP_INPUT_PORT_COUNT || !recomp_input_host_pad_id(device - 1u, id)) return nullptr;
+    return recomp_input_host_source_label(true, recomp_input_host_pad_bound(binding, id));
+}
+
 void recomp_rebind_save(void)
 {
     if (!changed.exchange(false)) return;

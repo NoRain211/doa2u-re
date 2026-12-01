@@ -167,6 +167,11 @@ struct RecompLiveBackend {
     void (*release)(void *self, RecompLiveRequest request);
     /* Once per frame: resend, time out, read pushed invites and presence. */
     void (*tick)(void *self, uint64_t now_ms);
+    /* The XUIDs in the session kid names, as the game's own player table holds
+       them, whenever they change; count 0 outside a session. The matchmaker
+       takes a host's list as who may reach that session's members. Optional, and last so
+       positional initialisers stay valid. */
+    void (*members)(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count);
 };
 
 /* The backend live_xapi.c uses; NULL until recomp_live_backend_set. */
