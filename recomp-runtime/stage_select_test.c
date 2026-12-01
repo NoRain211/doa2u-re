@@ -109,7 +109,8 @@ void sub_001357F0(void)
     ++original_calls;
     original_slot = arg(1u);
     if (stage_cursor == 8u) { /* The White Storm row: A/Start clears, X storms. */
-        const uint32_t pressed = *recomp_memory_u32(0x87d298u);
+        const uint8_t pad = pad_slots[arg(1u) * 8u];
+        const uint32_t pressed = *recomp_memory_u32(0x87d268u + pad * 0x30u);
         *recomp_memory_u32(0x6fe9d0u) = (pressed & 0x400u) != 0u ? 1u : 0u;
         ret(1u);
         return;
@@ -354,12 +355,19 @@ static int test_stage_alts_offline_only(void)
     memset(opera + 1u, 10, 3u);
     selected_mode = 0x12u;
     online_select_flag = 1u;
+    memset(aerial + 1u, 1, 3u); /* a variant saved offline is not carried into an online grid */
+    memset(opera + 1u, 11, 3u);
+    call_cdecl(0x001354a0u, 2u, 0u);
+    if (aerial[1] != 15u || aerial[2] != 15u || aerial[3] != 15u || opera[1] != 10u ||
+        opera[2] != 10u || opera[3] != 10u) failed = "online rows retail";
+    memset(aerial + 1u, 15, 3u);
+    memset(opera + 1u, 10, 3u);
     original_calls = 0u;
     commit_id = 0x99u;
     stage_cursor = 4u; /* The Aerial Gardens */
-    if (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u || original_calls != 1u ||
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u || original_calls != 1u ||
         aerial[1] != 15u || aerial[2] != 15u || aerial[3] != 15u ||
-        commit_id != 0x99u) failed = "online Aerial";
+        commit_id != 0x99u)) failed = "online Aerial";
     stage_cursor = 9u; /* The Great Opera */
     *recomp_memory_u32(0x87d298u) = 0x2u; /* D-pad Down */
     if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u ||

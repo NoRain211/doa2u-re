@@ -140,11 +140,12 @@ static void white_storm_step(void)
 }
 
 /* Keep the alt rows' ids in the kernel page, which rollback restores, instead
-   of writing the game's stage table. */
-static void stage_alt_entry_init(uint8_t entry, uint32_t address)
+   of writing the game's stage table. Online rows start from the retail ids, not
+   the variant this peer left saved offline, so both peers' rows match. */
+static void stage_alt_entry_init(uint8_t entry, uint32_t address, bool keep_saved)
 {
     uint8_t *dst = recomp_memory(address, STAGE_ENTRY_SIZE);
-    const uint8_t saved = dst[1];
+    const uint8_t saved = keep_saved ? dst[1] : 0u;
     memcpy(dst, recomp_memory(STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE, STAGE_ENTRY_SIZE), STAGE_ENTRY_SIZE);
     unsigned count = 0u;
     const uint8_t *ids = stage_alt_ids(dst[1], &count);
@@ -169,7 +170,7 @@ static bool stage_alt_entry_seeded(uint8_t entry, uint32_t address)
 static uint32_t stage_alt_entry(uint8_t entry)
 {
     const uint32_t address = entry == AERIAL_ENTRY ? AERIAL_ENTRY_ADDRESS : OPERA_ENTRY_ADDRESS;
-    if (!stage_alt_entry_seeded(entry, address)) stage_alt_entry_init(entry, address);
+    if (!stage_alt_entry_seeded(entry, address)) stage_alt_entry_init(entry, address, true);
     return address;
 }
 
@@ -192,12 +193,12 @@ static void stage_select_build_rows(void)
     if (guest_byte(STAGE_TAG_MATCH) != 0u) list = STAGE_TAG_LIST;
     const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
     const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
-    stage_alt_entry_init(AERIAL_ENTRY, AERIAL_ENTRY_ADDRESS);
-    stage_alt_entry_init(OPERA_ENTRY, OPERA_ENTRY_ADDRESS);
+    const bool online = frontend_online_select_enabled();
+    stage_alt_entry_init(AERIAL_ENTRY, AERIAL_ENTRY_ADDRESS, !online);
+    stage_alt_entry_init(OPERA_ENTRY, OPERA_ENTRY_ADDRESS, !online);
     uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
     uint8_t row = 0u;
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
-    const bool online = frontend_online_select_enabled();
     if (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && online)) {
         uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
         const uint8_t selected = miyama[1];
