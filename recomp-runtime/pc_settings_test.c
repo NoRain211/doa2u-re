@@ -460,7 +460,7 @@ int main(void)
     back_pressed = 0u;
 
     /* Audio: the output, the game's own Music, S.E. and Voice volumes, read
-       from its profile, and hit voices. Right steps Music at once. */
+       from its profile, hit voices and the Jukebox toast. Right steps Music at once. */
     nav_delta = -1;
     hook(0x0011cfc0u, none, 2u); /* up to Audio */
     nav_delta = 0;
@@ -468,9 +468,10 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
     hook(draw, &context, 1u);
-    expect("audio values", value_count == 5u && ascii(values[0]) == 'S' &&
+    expect("audio values", value_count == 6u && ascii(values[0]) == 'S' &&
         ascii(values[1]) == '8' && rd16(values[1] + 2u) == '0' && ascii(values[2]) == '7' &&
-        ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q');
+        ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q' &&
+        ascii(values[5]) == 'O'); /* the Jukebox toast row */
     nav_delta = 1; step_delta = 1; /* down to Music, then right */
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0; step_delta = 0;
