@@ -69,10 +69,13 @@ enum {
 #define AERIAL_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc50u)
 #define OPERA_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc68u)
 
-/* Confirming on a row, committing a side's stage and playing a sound. */
+/* Confirming on a row, committing a side's stage, playing a sound, and the
+   0x1354a0 grid's stage broadcast to the session's other players. */
 extern void sub_000FED70(void);
 extern void sub_0012F360(void);
 extern void sub_001357F0(void);
+extern void sub_00293F00(void);
+extern void sub_00298F70(void);
 
 /* One stage group (0x693370) holds these and 27 with identical descriptors. */
 static const uint8_t MIYAMA_STAGES[4] = {MIYAMA_STAGE, 64u, 63u, 65u};
@@ -273,11 +276,16 @@ static void stage_select_find_stage(void)
    random object, not a game variant, so it is not a step). The three new rows
    step offline only: the pad block at 0x87d268 holds local pads, and a peer's
    grid takes a stage id only when the cursor changes row, so a stepped variant
-   would never reach it. Miyama's row still steps online, as it did before
-   these rows, though for the same reason its step does not reach the other
-   player either; the new rows are kept from adding more of that. Every other
-   row, press and frame is the game's own handler, whose hidden Y and Left
-   trigger picks below 64 stay. */
+   would never reach it. Every other row, press and frame is the game's own
+   handler, whose hidden Y and Left trigger picks below 64 stay.
+
+   A stage's id reaches the session's other players on a row change (0x1393b0
+   calls 0x293f00) and on the online scene's post-confirm countdown; the
+   fallback match scene the joining side runs (0x132520) applies it through
+   find-stage. Up and Down change the id without moving the row, so before
+   that countdown a peer keeps the variant the cursor landed on and fights a
+   different season; Miyama's row, the only one that steps online, broadcasts
+   the new id here. */
 static void stage_select_confirm_input(void)
 {
     const uint32_t pad_slot = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
@@ -315,6 +323,11 @@ static void stage_select_confirm_input(void)
             kernel_call_lifted(sub_000FED70, &sfx, 1u);
             kernel_call_lifted(sub_0012F360, commit, 4u);
             if (white_storm) white_storm_apply(); /* the preview commit leaves the flag alone */
+            /* Only Miyama steps online. The row change path's own guard: a local side. */
+            if (online && kernel_call_lifted(sub_00298F70, NULL, 0u) != 0xffffffffu) {
+                const uint32_t stage = id;
+                kernel_call_lifted(sub_00293F00, &stage, 1u);
+            }
             kernel_return(0u, 0u);
             return;
         }

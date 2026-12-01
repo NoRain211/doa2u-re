@@ -16,8 +16,9 @@ bool failed;
 SDL_GPUDevice *owner;
 Uint64 last_ticks;
 Uint32 styled_height;
+SDL_GPUTextureFormat started_format;
 
-bool start(SDL_GPUDevice *device, SDL_Window *window, Uint32 height)
+bool start(SDL_GPUDevice *device, SDL_GPUTextureFormat format, Uint32 height)
 {
     if (ready) return true;
     if (failed) return false;
@@ -25,10 +26,11 @@ bool start(SDL_GPUDevice *device, SDL_Window *window, Uint32 height)
     ImGui::CreateContext();
     recomp_overlay_imgui_style(static_cast<float>(height));
     styled_height = height;
+    started_format = format;
 
     ImGui_ImplSDLGPU3_InitInfo info{};
     info.Device = device;
-    info.ColorTargetFormat = SDL_GetGPUSwapchainTextureFormat(device, window);
+    info.ColorTargetFormat = format;
     info.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
     if (!ImGui_ImplSDLGPU3_Init(&info)) {
         std::fprintf(stderr, "[overlay] ImGui SDL GPU backend failed to start\n");
@@ -57,15 +59,17 @@ void restyle(Uint32 height)
 
 }  // namespace
 
-void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_Window *window,
+void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_GPUTextureFormat format,
     SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *target,
     Uint32 width, Uint32 height, const RecompOverlayText *text)
 {
-    if (device == nullptr || window == nullptr || command_buffer == nullptr || target == nullptr ||
+    if (device == nullptr || command_buffer == nullptr || target == nullptr ||
         width == 0u || height == 0u || recomp_overlay_empty(text)) {
         return;
     }
-    if (!start(device, window, height)) return;
+    // ImGui's pipeline is built for one target format: start over when the window's changes.
+    if (ready && format != started_format) recomp_overlay_sdl_gpu_shutdown();
+    if (!start(device, format, height)) return;
     restyle(height);
 
     ImGuiIO &io = ImGui::GetIO();

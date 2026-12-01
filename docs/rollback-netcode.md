@@ -206,9 +206,16 @@ records first, all 0x30 bytes of each: the key-repeat latch at `+0x28` keeps
 a side's last frontend press, so a stage chooser's last direction against the
 other side's A failed the frame-30 check. A direction held across the start
 stops auto-repeating until it is pressed again, and both players need a build
-that clears the whole record, which the netplay build check already requires.
-The player index comes from
-the two fighters' virtual addresses, which both sides read the same way.
+that clears the whole record, which the netplay build check already requires. While bit 0 of the
+lockstep flags marks the game's lockstep participants, they are the fighters
+(their XUIDs in `g_lockstep_player0_id` and `g_lockstep_player1_id`, resolved
+through the session table), so a 3+ player lobby pairs the right two and a
+spectator, being neither, gets no rollback. While the flag is clear, the game
+itself takes session slots 0 and 1, and so does the runner, with the local
+fighter being the slot marked at `+0x2c` or holding the logged-on XUID; a
+spectator, outside those slots, matches neither.
+The player index comes from the two fighters' virtual addresses, which both
+sides read the same way.
 Either side's request to stop its lockstep rides a pad bit, so both sides end
 the session on the same frame; what follows (results, win poses, the lobby)
 runs on the game's own Live messages, unsynced. A desync, a timeout or a
@@ -224,6 +231,23 @@ out, and the keepalive (type 5, sent every 241 frames) could be lost on one
 side only. The game counts frames since each player's last datagram and
 forces a winner past 1,200 (`online_emergency_rival_lost`), so that side's
 fight ended alone: 3 of 21 relayed test runs desynced so.
+
+Start opens the game's online pause menu on both sides. The game's pause poll
+(`pause_menu_poll`, `0xdbb90`; online branch at `pause_menu_open`, `0xdbb50`)
+reads the lockstepped per-player pads,
+so the side that pressed Start and the other side both open their own menu on
+the same frame: PAUSED with CONTINUE, COMMAND LIST, FRIENDS, PLAYERS, ONLINE
+OPTIONS and QUIT SESSION (`pause_menu_page_update`, `0xdb400`, items from
+`0x695ae0`; the offline menu also offers CHARACTER SELECT and QUIT). The fight
+keeps running behind the
+menus with the same two pad streams, so the round timer and both fighters
+advance, and the pauser's local pads are cleared once (`0x292e50`). Each side
+closes only its own menu with A or B (`pause_menu_close`, `0xdb280`); the
+rollback session keeps supplying both pad slots until the session ends. The menu's two bytes, `g_pause_menu_player`
+(`0x878390`) and
+`g_pause_menu_open` (`0x87ae02`), are therefore one side's own; the fight
+never reads them, so the desync check leaves them out (see "Desync checks",
+and `live_fight_rules.c`).
 
 ## Transport and pacing
 
@@ -401,7 +425,12 @@ the log says so, with the slowest check.
 A Live fight hashes only the fight: the match and fighter block, the battle
 state and the game's Mersenne Twister. Everything else, including each side's
 Live layer, profile, HUD, 2D draw state, cloth and stage effects keyed to
-frames since boot, is ignored (`live_fight_rules.c`). With the whole of guest
+frames since boot, is ignored (`live_fight_rules.c`). Inside the fight block,
+the bytes each player's own pause menu keeps (`0x878390`, `0x87ae02`) and the
+camera, matrices and music track their widescreen and 5.1 choices shape are
+left out too; no fight update reads them. Without that, pausing either side
+failed the next check, which compared the pauser's `0x878390` with the other
+side's. With the whole of guest
 RAM hashed, the first live round failed its first check after the HUD
 appeared, at frame 1,500, and both sides' guest RAM at that frame differed in
 15 bytes, all of them HUD colours. SyncTest and the dumps still compare them.
