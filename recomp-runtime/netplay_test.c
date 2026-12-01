@@ -94,13 +94,108 @@ int main(void)
     uint32_t waited = 0u;
     for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_a, 2);
     check("ahead side waits", waited == 2u);
-    check("cooldown", recomp_netplay_wait_frames(&net_a, 2) == 0u);
+    // The wait is spread over SLEW frames each, then the peer needs a round trip.
+    waited = 0u;
+    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES + 2u * RECOMP_NETPLAY_SLEW_FRAMES; ++i)
+        waited += recomp_netplay_wait_frames(&net_a, 2);
+    check("cooldown", waited == 0u && recomp_netplay_wait_frames(&net_a, 2) == 2u);
     memset(&net_b, 0, sizeof net_b);
     for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_b.peer_samples[i] = 2;
     net_b.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
     waited = 0u;
     for (unsigned i = 0u; i < 2u * RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_b, -2);
     check("behind side never waits", waited == 0u);
+
+    // Frame sync spreads a wait over the frames that follow: one frame's wait
+    // drains in SLEW frames, never as one held frame.
+    const uint64_t interval_ns = 1000000000u / 60u;
+    uint64_t slew = 0u, slew_total = 0u, slew_step = 0u;
+    for (unsigned i = 0u; i < RECOMP_NETPLAY_SLEW_FRAMES - 1u; ++i) {
+        slew_step = recomp_netplay_slew_step(&slew, i == 0u ? 1u : 0u, interval_ns);
+        slew_total += slew_step;
+    }
+    check("wait spans four frames", slew != 0u);
+    slew_total += recomp_netplay_slew_step(&slew, 0u, interval_ns);
+    check("wait drains in four frames", slew == 0u && slew_total == interval_ns);
+    // A frame's grid advance is interval plus its step, which stays within
+    // interval + interval / SLEW.
+    const uint64_t frame_ticks = 4u * 250u;
+    const uint32_t slew_frames = 2u * RECOMP_NETPLAY_SLEW_FRAMES; // a two-frame wait's drain
+    uint64_t grid = 0u;
+    bool bounded = true;
+    slew = 0u;
+    for (unsigned i = 0u; i < slew_frames; ++i) {
+        const uint64_t advance =
+            frame_ticks + recomp_netplay_slew_step(&slew, i == 0u ? 2u : 0u, frame_ticks);
+        grid += advance;
+        if (advance > frame_ticks + frame_ticks / RECOMP_NETPLAY_SLEW_FRAMES) bounded = false;
+    }
+    check("grid advance bounded", bounded && slew == 0u && grid == (slew_frames + 2u) * frame_ticks);
+    // Two frames of wait add exactly two frames of time, and every wait drains
+    // inside the cooldown it sets, so a side cannot stay permanently slow.
+    bool drains_in_cooldown = true;
+    for (uint32_t frames = 1u; frames <= RECOMP_ROLLBACK_WINDOW; ++frames) {
+        memset(&net_a, 0, sizeof net_a);
+        for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) {
+            net_a.peer_samples[i] = -(int32_t)frames;
+            net_a.local_samples[i] = (int32_t)frames;
+        }
+        net_a.local_count = net_a.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
+        const uint32_t frames_wait = recomp_netplay_wait_frames(&net_a, (int32_t)frames);
+        uint32_t used = 0u;
+        uint64_t drained = 0u;
+        slew = 0u;
+        do {
+            drained += recomp_netplay_slew_step(&slew, used == 0u ? frames_wait : 0u, interval_ns);
+            ++used;
+        } while (slew != 0u);
+        if (frames_wait != frames || drained != (uint64_t)frames * interval_ns ||
+            used > frames * RECOMP_NETPLAY_SLEW_FRAMES ||
+            used > net_a.cooldown || net_a.cooldown < frames * RECOMP_NETPLAY_SLEW_FRAMES)
+            drains_in_cooldown = false;
+    }
+    check("slew drains within the cooldown", drains_in_cooldown);
+    // The quarter-frame step cannot round to zero, not even for a one-tick frame.
+    slew = 0u;
+    check("slew step never zero", recomp_netplay_slew_step(&slew, 1u, 1u) == 1u && slew == 0u &&
+        recomp_netplay_slew_step(&slew, 1u, interval_ns) > 0u);
+
+    // Input delay: the other side predicts at most two frames.
+    check("near peer no delay", recomp_netplay_input_delay(0u) == 0u && recomp_netplay_input_delay(33u) == 0u);
+    check("delay by round trip", recomp_netplay_input_delay(34u) == 1u && recomp_netplay_input_delay(100u) == 2u &&
+        recomp_netplay_input_delay(101u) == 3u);
+    check("delay capped", recomp_netplay_input_delay(500u) == 4u && recomp_netplay_input_delay(UINT32_MAX) == 4u);
+    // RECOMP_ROLLBACK_DELAY: a plain number fixes it, capped at the window;
+    // negative or malformed text keeps the adaptive delay.
+    uint32_t override = 2u;
+    check("delay override", recomp_netplay_parse_delay("3", &override) && override == 3u);
+    check("delay override capped",
+        recomp_netplay_parse_delay("20", &override) && override == RECOMP_ROLLBACK_WINDOW);
+    override = 2u;
+    check("delay override refused", !recomp_netplay_parse_delay("abc", &override) && override == 2u &&
+        !recomp_netplay_parse_delay("-1", &override) && override == 2u &&
+        !recomp_netplay_parse_delay("6x", &override) && override == 2u &&
+        !recomp_netplay_parse_delay("", &override) && override == 2u &&
+        !recomp_netplay_parse_delay("99999999999999999999", &override) && override == 2u);
+    check("delay override zero", recomp_netplay_parse_delay("0", &override) && override == 0u);
+
+    // The local pad is read once per frame; a larger delay opens neutral slots.
+    {
+        RecompRollbackSession d;
+        recomp_rollback_init(&d, 0u);
+        unsigned reads = 0u;
+        uint32_t delay = 0u;
+        for (uint32_t frame = 0u; frame < 6u; ++frame) {
+            if (frame == 3u) delay = 2u;
+            while (recomp_rollback_local_due(&d, delay)) {
+                recomp_rollback_add_local(&d, &(RecompInputGamepad){.buttons = (uint16_t)(100u + ++reads)});
+            }
+            if (frame == 3u)
+                check("delay opens neutral slots", d.local_count == 6u && d.local[4].buttons == 0u && d.local[5].buttons == 104u);
+            d.frame = frame + 1u;
+        }
+        check("one local read per frame", reads == 6u && d.local[2].buttons == 103u && d.local[3].buttons == 0u && d.local[7].buttons == 106u);
+    }
 
     // A peer frame is sampled once, however many packets repeat it.
     recomp_rollback_init(&a, 0u);
@@ -132,7 +227,10 @@ int main(void)
     }
     check("socket pads", a.remote_count == 1u && a.remote[0].buttons == 9u &&
         b.remote_count == 1u && b.remote[0].buttons == 7u);
-    // Each side has now heard the other hold its pad, which times the round trip.
+    // Pads first sent before contact time the other side's start, not the round trip.
+    check("no round trip before contact", !net_a.rtt_known && !net_b.rtt_known);
+    recomp_rollback_add_local(&a, &seven);
+    recomp_rollback_add_local(&b, &nine);
     for (int i = 0; i < 50 && !(net_a.rtt_known && net_b.rtt_known); ++i) {
         recomp_netplay_send(&net_a, &a, 0);
         recomp_netplay_send(&net_b, &b, 0);
@@ -147,7 +245,7 @@ int main(void)
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);
     }
-    check("goodbye arrives", net_a.peer_left && a.remote_count == 1u);
+    check("goodbye arrives", net_a.peer_left && a.remote_count == 2u);
     recomp_netplay_close(&net_a);
     recomp_netplay_close(&net_b);
 
