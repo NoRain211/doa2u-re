@@ -261,6 +261,11 @@ static bool live_qos_used[LIVE_QOS_HANDLES];
 static uint32_t live_notification_state;
 static uint8_t live_notification_kid[8];
 static bool live_notification_valid;
+/* The session players last reported to the backend. */
+static uint64_t live_members[8];
+static uint32_t live_member_count;
+static uint8_t live_members_kid[8];
+static bool live_members_valid;
 static RecompLiveRequest live_detached[LIVE_DETACHED_REQUESTS];
 static uint8_t live_attributes[LIVE_ATTRIBUTE_BYTES];
 static uint32_t live_attributes_size = LIVE_ATTRIBUTE_BYTES;
@@ -583,6 +588,7 @@ static void live_xonline_startup(void) { kernel_return(1u, 0u); }
 static void live_xonline_cleanup(void)
 {
     live_notification_valid = false;
+    live_members_valid = false;
     /* Logged off: every peer slot and route this account introduced is gone. */
     recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
@@ -641,6 +647,7 @@ static void live_logon(void)
         }
     }
     live_notification_valid = false;
+    live_members_valid = false;
     LiveTask *task = live_task_new(LIVE_KIND_LOGON);
     if (!live_task_start(task, backend->logon(backend->self), task_out)) {
         kernel_return(5u, LIVE_E_FAIL);
@@ -674,9 +681,16 @@ static void live_logon_users_query(void) { kernel_return(0u, live_logon_users); 
 
 static void live_service_info(void) { kernel_return(2u, 0u); }
 
+static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8]);
+
 static void live_task_continue(void)
 {
     live_pump_detached();
+    /* The game sets its presence (0x2a1340) only on logon and its own joins, so a
+       host's table fills after its last call; this per-frame poll reports joiners. */
+    const RecompLiveBackend *backend = live_backend();
+    if (live_notification_valid && backend != NULL && backend->members != NULL)
+        report_members(backend, live_notification_state, live_notification_kid);
     LiveTask *task = live_task_find(kernel_arg(1));
     if (task == NULL) {
         kernel_return(1u, LIVE_E_INVALIDARG);
@@ -737,6 +751,44 @@ static void live_dsound_create_stream(void)
    The retail function also suppresses an unchanged state/kid through the
    kernel's change bits, so only report actual changes to the backend; the
    game calls this every frame from online_update 0x2a5530. */
+/* The session's players as the game keeps them: g_session_players (0xf096f8),
+   8 slots of 0x5e bytes with the XUID at +0x24, and g_session_player_count
+   (0xf099ec). A host's session_players_start (0x29ea90) puts the host in slot
+   0, session_add_joining_player (0x29eb80) appends each player it lets in and
+   session_remove_player (0x29cd60) takes one out, so the host's table is its
+   session's membership, which the matchmaker cannot see for itself. */
+enum {
+    SESSION_PLAYERS = 0x00f096f8u,
+    SESSION_PLAYER_BYTES = 0x5eu,
+    SESSION_PLAYER_XUID = 0x24u,
+    SESSION_PLAYER_COUNT = 0x00f099ecu,
+    SESSION_PLAYER_SLOTS = 8u,
+    PRESENCE_IN_SESSION = 0x10u, /* XONLINE_NOTIFICATION's in-a-session bit */
+};
+
+static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8])
+{
+    uint64_t xuids[SESSION_PLAYER_SLOTS];
+    uint32_t count = 0u;
+    if ((state & PRESENCE_IN_SESSION) != 0u) {
+        uint32_t players = live_u32(SESSION_PLAYER_COUNT);
+        if (players > SESSION_PLAYER_SLOTS) players = SESSION_PLAYER_SLOTS;
+        for (uint32_t i = 0u; i < players; ++i) {
+            uint64_t xuid;
+            live_load(&xuid, SESSION_PLAYERS + i * SESSION_PLAYER_BYTES + SESSION_PLAYER_XUID, sizeof xuid);
+            if (xuid != 0u) xuids[count++] = xuid;
+        }
+    }
+    if (live_members_valid && count == live_member_count && memcmp(kid, live_members_kid, 8u) == 0 &&
+        memcmp(xuids, live_members, count * sizeof xuids[0]) == 0)
+        return;
+    live_members_valid = true;
+    live_member_count = count;
+    memcpy(live_members, xuids, count * sizeof xuids[0]);
+    memcpy(live_members_kid, kid, 8u);
+    backend->members(backend->self, kid, xuids, count);
+}
+
 static void live_notification(void)
 {
     const RecompLiveBackend *backend = live_backend();
@@ -752,6 +804,8 @@ static void live_notification(void)
         memcpy(live_notification_kid, kid, sizeof kid);
         if (backend != NULL && backend->presence != NULL) backend->presence(backend->self, state, kid);
     }
+    /* The table changes without the state changing: a player joins or leaves. */
+    if (backend != NULL && backend->members != NULL) report_members(backend, state, kid);
     kernel_return(6u, 0u);
 }
 

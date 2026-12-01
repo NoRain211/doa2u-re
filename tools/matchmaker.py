@@ -41,6 +41,7 @@ MAX_RELAY = 1200
  FRIEND, FRIEND_OP, DONE, PUSH, MUTES, MUTELIST, FEEDBACK, STAT_WRITE, STAT_READ, STATROW, LEADERS) = range(12, 34)
 LIVE_RELAY = 34  # either player of a Live pair: destination virtual address, then one guest datagram
 CHALLENGE, NONCE = 35, 36  # before every LOGON: the server's nonce, which the LOGON answers
+MEMBERS = 37  # a host's list of who its game let into its session; nothing answers it
 MAX_PACKET = 1200  # every Live packet, both ways, except a LIVE_RELAY's larger body
 XUID_TYPE = 0x0009  # the XUID's type field; the rest is the first six bytes of the proof's hash
 LIVE_SECONDS = 20.0  # LOGON is the heartbeat every 5 s; this long silent is offline
@@ -109,6 +110,8 @@ SESSION_DEL_BODY = struct.Struct(">I8s")
 SEARCH_BODY = struct.Struct(">IIH")  # request, procedure, filter length
 FIND_BODY = struct.Struct(">I8s")
 CONNECT_BODY = struct.Struct(">II")  # request, the other player's virtual address
+MEMBERS_BODY = struct.Struct(">I8sB")  # request, session id, count, then that many XUIDs
+MAX_MEMBERS = 8  # g_session_players' slots
 LPEER_BODY = struct.Struct(">I6s6s8sB")  # virtual address, public endpoint, LAN endpoint, pair token, relay
 RESULT_BODY = struct.Struct(">IIBB")  # request, hresult, index, total
 RESULT_ROW = struct.Struct(">8s16sQ16sI4IH")  # kid, key, host XUID, host gamertag, host address, slots, attributes
@@ -312,6 +315,7 @@ class LiveSession:
         self.kid, self.key, self.host, self.digest = kid, key, host, digest
         self.slots, self.attributes = list(slots), bytes(attributes)
         self.born = self.updated = now
+        self.members = frozenset()  # the XUIDs the host's MEMBERS last named
 
     @property
     def open(self):
@@ -458,7 +462,7 @@ class Matchmaker:
                   SEARCH: live_search_ok, FIND: live_find_ok, CONNECT: live_connect_ok,
                   FRIENDS: live_query_ok, FRIEND_OP: live_friend_op_ok, MUTES: live_query_ok,
                   FEEDBACK: live_feedback_ok, STAT_WRITE: live_stat_write_ok, STAT_READ: live_stat_read_ok,
-                  LEADERS: live_leaders_ok}
+                  LEADERS: live_leaders_ok, MEMBERS: live_members_ok}
         if len(data) > MAX_PACKET or not checks.get(kind, lambda body: False)(body):
             return []
         refresh, refused = self.check_cookie(sender, cookie, nonce, now)
@@ -558,7 +562,19 @@ class Matchmaker:
             return self.live_stat_write(body, nonce, sender, now)
         if kind == STAT_READ:
             return self.live_stat_read(body, nonce, sender, now)
+        if kind == MEMBERS:
+            return self.live_members(body, sender, now)
         return self.live_leaders(body, nonce, sender, now)
+
+    def live_members(self, body, sender, now):
+        """A host's session players, from the game's own table (g_session_players): the
+        only word on membership that is not the member's own. Anyone else's list is ignored."""
+        req, kid, count = MEMBERS_BODY.unpack_from(body)
+        me = self.online_at(sender, now)
+        session = self.sessions.get(kid)
+        if me is not None and session is not None and session.host is me:
+            session.members = frozenset(struct.unpack_from(f">{count}Q", body, MEMBERS_BODY.size))
+        return []
 
     def online_at(self, sender, now):
         account = self.by_endpoint.get(sender)
@@ -713,6 +729,11 @@ class Matchmaker:
         account.endpoint, account.nonce, account.seen = sender, nonce, now
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
+        session = self.sessions.get(kid) if state & PRESENCE_SESSION else None
+        if session is not None and account.xuid in session.members:
+            pair = self.live_pairs.get(frozenset((account.xuid, session.host.xuid)))
+            if pair is not None:
+                pair.used = now  # a member's heartbeat keeps its pair with the host, which membership needs
         self.by_endpoint[sender] = account
         return logged(HRESULT_OK, account.ina, account.gamertag)
 
@@ -812,6 +833,31 @@ class Matchmaker:
         """The Live pairs address opened; pairs others opened with its players do not count."""
         return sum(1 for pair in self.live_pairs.values() if pair.opener == address)
 
+    def session_siblings(self, first, second, now):
+        """True when both accounts are in one live session and each has a live pair with its host.
+
+        The game's presence names the session it is in: XOnlineNotificationSetState's
+        in-session bit and XNKID (0x2a1340, on logon and on each join), the key
+        online_session_join sets on every join, which the client's heartbeat carries.
+        A lobby's members then send to each other directly: the two fighters exchange
+        lockstep and input, and a spectator subscribes to a fighter's state stream,
+        and the host may not be fighting. Pairing with a host is not membership, so
+        a stranger who only CONNECTed the host, or a member of the host's other
+        session, does not qualify. The presence only finds the session: the server
+        never sees a join, so both must be in the players the host's own game lists
+        (MEMBERS), which a stranger naming the XNKID is not.
+        """
+        if not first.state & second.state & PRESENCE_SESSION or first.kid != second.kid:
+            return False
+        session = self.sessions.get(first.kid)
+        if session is None or not {first.xuid, second.xuid} <= session.members:
+            return False
+        for member in (first, second):
+            pair = self.live_pairs.get(frozenset((member.xuid, session.host.xuid)))
+            if pair is None or now - pair.used > PAIR_SECONDS:
+                return False
+        return True
+
     def live_connect(self, body, nonce, sender, now):
         req, ina = CONNECT_BODY.unpack(body)
         me = self.online_at(sender, now)
@@ -823,19 +869,25 @@ class Matchmaker:
         key = frozenset((me.xuid, other.xuid))
         pair = self.live_pairs.get(key)
         hosting = self.hosts_session(other)
+        fresh = pair is None or now - pair.used > PAIR_SECONDS
         # An address is the other player's to learn only when they host a Live
-        # session, or when they connected here first: a joiner may connect back.
-        if (pair is None or now - pair.used > PAIR_SECONDS) and not hosting:
+        # session, when they connected here first (a joiner may connect back),
+        # or when both are in the same live session.
+        sibling = fresh and not hosting and self.session_siblings(me, other, now)
+        if fresh and not hosting and not sibling:
             return []
-        if key not in self.live_pairs and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
+        # The session bounds its members' pairs, so players behind one router
+        # in one lobby do not use up the address's cap on each other.
+        if key not in self.live_pairs and not sibling and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
             return []
-        if pair is None or now - pair.used > PAIR_SECONDS:
-            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), sender[0])
+        if fresh:
+            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
         if hosting:
             pair.used = now  # a CONNECT to a player who still hosts keeps the pair; one-sided repeats do not
-        pair.connected.add(me.xuid)
-        if len(pair.connected) == 2 and pair.met is None:
-            pair.met = now  # the first time both connected, which a repeat must not push later
+        if pair.met is None:
+            pair.connected.add(me.xuid)
+            if len(pair.connected) == 2:
+                pair.met = now  # the first time both connected, which a repeat must not push later
         if pair.met is not None:
             self.met[key] = pair.met  # fixed per pair, so a repeat cannot push it later, but a rematch can
         self.connects += 1
@@ -1308,6 +1360,13 @@ def live_put_ok(body):
 
 def live_del_ok(body):
     return len(body) == SESSION_DEL_BODY.size
+
+
+def live_members_ok(body):
+    if len(body) < MEMBERS_BODY.size:
+        return False
+    count = body[MEMBERS_BODY.size - 1]
+    return count <= MAX_MEMBERS and len(body) == MEMBERS_BODY.size + 8 * count
 
 
 def live_search_ok(body):
