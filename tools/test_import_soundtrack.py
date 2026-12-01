@@ -554,6 +554,14 @@ class DiscTests(unittest.TestCase):
             self.assertEqual(lines[3], "02.adx\t-1\t-1\tIf it don't fit - B*Witched")
             self.assertEqual(lines[4], "m_5_doax_op1.adx\t-2\t-2\t5 Doax Op1")
             self.assertEqual(Path(out, "doaxbv", "01.adx").read_bytes(), adx)
+            # A track renamed in tracks.txt keeps its name when the disc is imported again.
+            tracks = Path(out, "doaxbv", "tracks.txt")
+            renamed = tracks.read_text(encoding="utf-8").replace("Give me a reason - Aswad", "My Song")
+            tracks.write_text(renamed, encoding="utf-8")
+            self.assertEqual(soundtrack.import_doax(source, out), 3)
+            again = tracks.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(again[2], "01.adx\t-1\t-1\tMy Song")
+            self.assertEqual(again[3], "02.adx\t-1\t-1\tIf it don't fit - B*Witched")
 
     def test_doa2u_bgm_afs_is_not_imported_as_doa3(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -944,7 +944,7 @@ class LauncherForm : Form
             else if (r.Action == "build") StartBuild();
             else if (r.Action == "import")
             {
-                using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3 or Dead or Alive 4 ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
+                using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, Dead or Alive 4 or Xtreme Beach Volleyball ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
                     if (dialog.ShowDialog() == DialogResult.OK) ImportDisc(dialog.FileName);
             }
             else if (r.Action == "voices")

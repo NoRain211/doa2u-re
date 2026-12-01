@@ -150,6 +150,31 @@ static void test_tracks(const char *base)
     free(album.tracks);
 }
 
+#ifndef _WIN32
+/* A known album's folder in other capitals is still that album, and is not
+   listed twice. */
+static void test_known_folder_case(const char *base)
+{
+    static const char tracks[] = "song.adx\t-2\t-2\tSong\n";
+    char path[512];
+    make_folder(base);
+    snprintf(jukebox_root, sizeof jukebox_root, "%s/case", base);
+    make_folder(jukebox_root);
+    snprintf(path, sizeof path, "%s/DOAXBV", jukebox_root);
+    make_folder(path);
+    snprintf(path, sizeof path, "%s/DOAXBV/song.adx", jukebox_root);
+    write_file(path, "QQQQ", 4u);
+    snprintf(path, sizeof path, "%s/DOAXBV/tracks.txt", jukebox_root);
+    write_file(path, tracks, sizeof tracks - 1u);
+    load_library();
+    const int album = find_album("DOAXVB");
+    CHECK(album >= 0 && albums[album].count == 1u);
+    unsigned listed = 0u;
+    for (unsigned a = 0u; a < album_count; ++a) listed += albums[a].count;
+    CHECK(listed == 1u);
+}
+#endif
+
 /* The player's files and the game's table name music in any case. */
 static void test_target_names(void)
 {
@@ -623,6 +648,9 @@ int main(void)
 
     test_names(root);
     test_tracks(root);
+#ifndef _WIN32
+    test_known_folder_case(root); /* Windows folders match in any case themselves */
+#endif
     test_target_names();
     test_music_table("jukebox-test-table");
     test_doa1u_table("jukebox-test-doa1");

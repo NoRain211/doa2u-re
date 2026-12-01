@@ -25,6 +25,7 @@
 #define make_folder(path) _mkdir(path)
 #else
 #include <dirent.h>
+#include <strings.h>
 #define make_folder(path) mkdir(path, 0755)
 #endif
 
@@ -595,6 +596,24 @@ static bool folder_exists(const char *name)
     return file != NULL;
 }
 
+/* A known album's folder as it is spelled on disk. Windows matches any case
+   itself; elsewhere a player's DOAXBV folder must still be the doaxbv album,
+   as the scan below skips it by its lower-case name. */
+static void known_folder(const char *lower, char *out, size_t size)
+{
+    snprintf(out, size, "%s", lower);
+#ifndef _WIN32
+    DIR *dir = opendir(jukebox_root);
+    if (dir == NULL) return;
+    for (struct dirent *entry; (entry = readdir(dir)) != NULL;)
+        if (strcasecmp(entry->d_name, lower) == 0) {
+            snprintf(out, size, "%s", entry->d_name);
+            if (strcmp(entry->d_name, lower) == 0) break; /* the exact name wins */
+        }
+    closedir(dir);
+#endif
+}
+
 static void load_library(void)
 {
     for (unsigned a = 0u; a < album_count; ++a) free(albums[a].tracks);
@@ -607,7 +626,9 @@ static void load_library(void)
     for (size_t k = 0u; k < sizeof KNOWN / sizeof KNOWN[0]; ++k) {
         Album *album = &albums[album_count++];
         album->missing = "Import its disc in Launcher.exe";
-        load_folder(album, KNOWN[k].folder, KNOWN[k].tab);
+        char folder[64];
+        known_folder(KNOWN[k].folder, folder, sizeof folder);
+        load_folder(album, folder, KNOWN[k].tab);
     }
     /* Any other album a player puts beside them, by folder name. */
     bool warned = false;
