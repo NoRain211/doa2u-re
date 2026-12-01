@@ -373,6 +373,23 @@ static void counting_presence(void *self, uint32_t state, const uint8_t kid[8])
         presence_inner->presence(self, state, kid);
 }
 
+/* Counts the stat reads a backend starts and the requests released, to see
+   that a read the task cannot hold is not left open. */
+static RecompLiveBackend leak_backend;
+static unsigned stat_reads_started, requests_released;
+
+static RecompLiveRequest leak_stat_read(void *self, uint32_t board, const uint64_t *xuids, uint32_t count)
+{
+    ++stat_reads_started;
+    return presence_inner->stat_read(self, board, xuids, count);
+}
+
+static void leak_release(void *self, RecompLiveRequest id)
+{
+    ++requests_released;
+    presence_inner->release(self, id);
+}
+
 /* The 27 attribute specs XOnlineMatchSearchResultsLen is called with
    (0x7bfd00): 3 integers, 9 wide strings of 34, 5 integers, the blob of 8,
    one integer and 8 more wide strings. */
@@ -869,6 +886,25 @@ int main(void)
             close_task(block_read);
         }
         check("every block is written", blocks_ok);
+    }
+
+    /* A read of more boards than a task holds fails, and the request it had
+       already started for the overflow board is released with the rest. */
+    {
+        enum { BOARDS = 13 };
+        for (unsigned i = 0u; i < BOARDS; ++i) {
+            set_stat_record(MULTI_RECORDS + i * 0x18u, local_xuid, 50u + i, 1u, MULTI_ENTRIES + i * 0x20u);
+            set_stat_entry(MULTI_ENTRIES + i * 0x20u, 1u, 0u, 0);
+        }
+        leak_backend = presence_backend;
+        leak_backend.stat_read = leak_stat_read;
+        leak_backend.release = leak_release;
+        recomp_live_backend_set(&leak_backend);
+        stat_reads_started = requests_released = 0u;
+        check("a read of thirteen boards fails", call(thunk_stat_read,
+            (const uint32_t[]){BOARDS, MULTI_RECORDS, 0u, TASK_OUT}, 4u) != 0u);
+        check("no request is left open", stat_reads_started == BOARDS && requests_released == BOARDS);
+        recomp_live_backend_set(&presence_backend);
     }
 
     /* Board 1's RANKINGS group: ids 0..1, gamertag, score, rank. The shim must

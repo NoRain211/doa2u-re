@@ -409,7 +409,13 @@ static LiveTask *live_task_new(uint32_t kind)
 
 static bool live_task_add(LiveTask *task, RecompLiveRequest request)
 {
-    if (request == 0u || task->request_count >= LIVE_TASK_REQUESTS) return false;
+    if (request == 0u) return false;
+    if (task->request_count >= LIVE_TASK_REQUESTS) {
+        /* The task cannot store it, so nothing else will release it. */
+        const RecompLiveBackend *backend = live_backend();
+        if (backend != NULL && backend->release != NULL) backend->release(backend->self, request);
+        return false;
+    }
     task->requests[task->request_count++] = request;
     return true;
 }
@@ -562,8 +568,6 @@ static bool live_task_start(LiveTask *task, RecompLiveRequest request, uint32_t 
         return false;
     }
     if (!live_task_add(task, request)) {
-        if (backend != NULL && backend->release != NULL && request != 0u)
-            backend->release(backend->self, request);
         live_task_release(task);
         return false;
     }
