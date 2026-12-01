@@ -665,14 +665,15 @@ int main(void)
     recomp_live_transport_peer(&intro);
     recomp_live_transport_pump(netplay_now_ms() + 1000u);
     check("an identical LPEER does not restart the punch",
-        read_socket(peer_socket, packet, sizeof packet, &source, 0u) < 0);
+        read_socket(peer_socket, packet, sizeof packet, &source, 50u) < 0);
 
     /* A punch carrying another pairing's token proves nothing. */
     size = (int)punch_wire(packet, ina_b, port_1000, SOCKET_NONCE);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms() + 1500u);
     check("a punch with another pairing's token does not connect", !recomp_live_transport_reachable(ina_b));
-    while (read_socket(peer_socket, packet, sizeof packet, &source, 0u) > 0) {
+    /* 50 ms: on macOS the transport's punches land a moment after it sends them. */
+    while (read_socket(peer_socket, packet, sizeof packet, &source, 50u) > 0) {
     }
 
     /* The peer's own punch proves the path, and the queued datagram goes out once. */
