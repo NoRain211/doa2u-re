@@ -237,11 +237,7 @@ static void stage_select_build_rows(void)
     uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
     uint8_t row = 0u;
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
-<<<<<<< HEAD
-    if (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && frontend_online_select_enabled())) {
-=======
     if (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && online)) {
->>>>>>> origin/main
         uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
         const uint8_t selected = miyama[1];
         memcpy(miyama, recomp_memory(STAGE_ENTRIES, STAGE_ENTRY_SIZE), STAGE_ENTRY_SIZE);
@@ -366,16 +362,13 @@ static void stage_select_confirm_input(void)
         return;
     }
     const uint32_t confirmed = kernel_call_lifted(sub_001357F0, &pad_slot, 1u);
-<<<<<<< HEAD
-    if (confirmed != 0u && confirm_hook != NULL)
-        confirm_hook(guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u));
-=======
     /* The game's White Storm confirm sets the flag from A/Start or X; keep the
        row's Up/Down choice for A/Start, and make X's storm pick the choice. */
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
     if (white_storm && !online) white_storm_apply(); /* online the game's own pick stands */
->>>>>>> origin/main
+    if (confirmed != 0u && confirm_hook != NULL)
+        confirm_hook(guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u));
     kernel_return(0u, confirmed);
 }
 
