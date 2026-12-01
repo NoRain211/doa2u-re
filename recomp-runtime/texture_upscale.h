@@ -38,8 +38,10 @@ public:
     ~RecompTextureUpscaler();
 
     /* Queues bgra (width x height, rows top down) to be scaled by factor and
-       returns the job, never 0. Without a thread the job runs here. */
-    uint64_t submit(std::vector<uint8_t> bgra, uint32_t width, uint32_t height, uint32_t factor);
+       returns the job, never 0. Without a thread the job runs here, and
+       ran_inline (if given) is set true. */
+    uint64_t submit(std::vector<uint8_t> bgra, uint32_t width, uint32_t height, uint32_t factor,
+        bool *ran_inline = nullptr);
     /* True once job is finished, which forgets it: out holds the larger
        pixels, or is empty when they could not be made. False while it waits. */
     bool take(uint64_t job, std::vector<uint8_t> &out);

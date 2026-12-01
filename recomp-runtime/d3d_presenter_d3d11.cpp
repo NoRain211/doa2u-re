@@ -2950,6 +2950,7 @@ ID3D11ShaderResourceView *lookupTexture(
     }
 
     uint64_t upscale_job = 0u;
+    bool upscale_inline = false;
     const auto storeTexture = [&](ID3D11ShaderResourceView *view) -> ID3D11ShaderResourceView * {
         // ponytail: FIFO eviction; track recent use if upload churn is costly.
         const uint32_t slot = presenter->next_texture_slot;
@@ -2982,8 +2983,8 @@ ID3D11ShaderResourceView *lookupTexture(
             entry.used = false;
             return nullptr;
         }
-        // Without an upscaler thread the copy is already done.
-        if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+        // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
+        if (upscale_inline && entry.upscale_job != 0u) swapUpscaled(presenter, entry);
         return entry.view;
     };
 
@@ -3161,7 +3162,7 @@ ID3D11ShaderResourceView *lookupTexture(
     if (FAILED(view_result)) {
         return nullptr;
     }
-    if (larger) upscale_job = presenter->upscaler.submit(std::move(unswizzled), desc.width, desc.height, scale);
+    if (larger) upscale_job = presenter->upscaler.submit(std::move(unswizzled), desc.width, desc.height, scale, &upscale_inline);
 
     return storeTexture(view);
 }

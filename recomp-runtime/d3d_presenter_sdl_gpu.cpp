@@ -1273,6 +1273,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
     }
 
     uint64_t upscale_job = 0u;
+    bool upscale_inline = false;
     const auto storeTexture = [&](SDL_GPUTexture *created) -> SDL_GPUTexture * {
         // ponytail: FIFO eviction; track recent use if upload churn is costly.
         const uint32_t slot = presenter->next_texture_slot;
@@ -1294,8 +1295,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         entry.upscale_job = upscale_job;
         entry.texture = created;
         presenter->texture_index.emplace(desc.data, slot);
-        // Without an upscaler thread the copy is already done.
-        if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+        // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
+        if (upscale_inline && entry.upscale_job != 0u) swapUpscaled(presenter, entry);
         return entry.texture;
     };
 
@@ -1441,7 +1442,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         return nullptr;
     }
     if (levels == 1u && scale > 1u && unpacked.size() == static_cast<size_t>(desc.width) * desc.height * 4u)
-        upscale_job = presenter->upscaler.submit(std::move(unpacked), desc.width, desc.height, scale);
+        upscale_job = presenter->upscaler.submit(std::move(unpacked), desc.width, desc.height, scale, &upscale_inline);
     return storeTexture(texture);
 }
 

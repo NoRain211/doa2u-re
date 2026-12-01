@@ -103,7 +103,8 @@ int main()
         RecompTextureUpscaler upscaler;
         PublishGate gate;
         upscaler.setTestHook(holdPublish, &gate);
-        const uint64_t stale = upscaler.submit(noise, w, h, 3u);
+        bool inline_run = false;
+        const uint64_t stale = upscaler.submit(noise, w, h, 3u, &inline_run);
         {
             std::unique_lock<std::mutex> guard(gate.lock);
             gate.cv.wait(guard, [&gate] { return gate.reached; });
@@ -113,7 +114,8 @@ int main()
         std::atomic<bool> waited{false};
         std::thread waiter([&] { upscaler.wait(); waited = true; });
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        expect("wait outlasts a cancelled job", !waited);
+        // Without a thread the job already ran inside submit, so there is nothing to outlast.
+        if (!inline_run) expect("wait outlasts a cancelled job", !waited);
         const uint64_t next = upscaler.submit(noise, w, h, 3u);
         {
             std::lock_guard<std::mutex> guard(gate.lock);

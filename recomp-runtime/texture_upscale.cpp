@@ -88,8 +88,9 @@ void RecompTextureUpscaler::finish(Job &job, unsigned threads)
 }
 
 uint64_t RecompTextureUpscaler::submit(std::vector<uint8_t> bgra, uint32_t width, uint32_t height,
-    uint32_t factor)
+    uint32_t factor, bool *ran_inline)
 {
+    if (ran_inline != nullptr) *ran_inline = false;
     Job job{0u, std::move(bgra), width, height, factor};
     std::unique_lock<std::mutex> guard(lock_);
     job.id = ++next_;
@@ -101,6 +102,7 @@ uint64_t RecompTextureUpscaler::submit(std::vector<uint8_t> bgra, uint32_t width
             running_ = job.id;
             guard.unlock();
             finish(job, 8u);
+            if (ran_inline != nullptr) *ran_inline = true;
             return job.id;
         }
     }
