@@ -7,6 +7,7 @@
 #include "adx_decoder.h"
 #include "audio_output.h"
 #include "dsound_buffer_adapter.h"
+#include "input_host_win32.h"
 #include "kernel_abi.h"
 #include "mod_loader.h"
 #include "runner_assets.h"
@@ -26,6 +27,7 @@
 #define make_folder(path) _mkdir(path)
 #else
 #include <dirent.h>
+#include <strings.h>
 #define make_folder(path) mkdir(path, 0755)
 #endif
 
@@ -35,7 +37,7 @@ enum {
     CHUNK_MS = 20,         /* at least this much a submission */
     FADE_MS = 4000,        /* Play All and Shuffle fade a looping track out */
     PASSES = 2,            /* ... after it has looped this many times */
-    MAX_ALBUMS = 8,
+    MAX_ALBUMS = 16,
     ROW_ALBUM = 0, ROW_TRACK, ROW_MODE, ROW_TARGET, ROW_ASSIGNED, ROW_IMPORT,
 };
 
@@ -52,7 +54,7 @@ typedef struct Track {
 } Track;
 
 typedef struct Album {
-    char tab[16];               /* DOA2U, DOA3, DOA4 */
+    char tab[16];               /* DOA2U, DOA3, DOA4, DOAX */
     char title[NAME_SIZE];
     Track *tracks;
     unsigned count;
@@ -596,6 +598,25 @@ static bool folder_exists(const char *name)
     return file != NULL;
 }
 
+/* A known album's folder as it is spelled on disk. Windows matches any case
+   itself; elsewhere a player's DOAXBV folder must still be the doaxbv album,
+   as the scan below skips it by its lower-case name. Only a folder with a
+   tracks.txt counts, so an empty doaxbv beside a full DOAXBV hides nothing. */
+static void known_folder(const char *lower, char *out, size_t size)
+{
+    snprintf(out, size, "%s", lower);
+#ifndef _WIN32
+    DIR *dir = opendir(jukebox_root);
+    if (dir == NULL) return;
+    for (struct dirent *entry; (entry = readdir(dir)) != NULL;)
+        if (strcasecmp(entry->d_name, lower) == 0 && folder_exists(entry->d_name)) {
+            snprintf(out, size, "%s", entry->d_name);
+            if (strcmp(entry->d_name, lower) == 0) break; /* the exact name wins */
+        }
+    closedir(dir);
+#endif
+}
+
 static void load_library(void)
 {
     for (unsigned a = 0u; a < album_count; ++a) free(albums[a].tracks);
@@ -603,13 +624,17 @@ static void load_library(void)
     album_count = 0u;
     load_doa2u(&albums[album_count++]);
     load_doa1u(&albums[album_count++]);
-    static const struct { const char *folder, *tab; } KNOWN[] = {{"doa3", "DOA3"}, {"doa4", "DOA4"}};
+    static const struct { const char *folder, *tab; } KNOWN[] = {
+        {"doa3", "DOA3"}, {"doa4", "DOA4"}, {"doaxbv", "DOAX"}};
     for (size_t k = 0u; k < sizeof KNOWN / sizeof KNOWN[0]; ++k) {
         Album *album = &albums[album_count++];
         album->missing = "Import its disc below";
-        load_folder(album, KNOWN[k].folder, KNOWN[k].tab);
+        char folder[64];
+        known_folder(KNOWN[k].folder, folder, sizeof folder);
+        load_folder(album, folder, KNOWN[k].tab);
     }
     /* Any other album a player puts beside them, by folder name. */
+    bool warned = false;
 #ifdef _WIN32
     char pattern[PATH_SIZE];
     struct _finddata_t data;
@@ -625,13 +650,20 @@ static void load_library(void)
         for (struct dirent *entry; (entry = readdir(dir)) != NULL;) {
             const char *name = entry->d_name;
 #endif
-            if (name[0] == '.' || album_count == MAX_ALBUMS) continue;
+            if (name[0] == '.') continue;
             char lower_name[64];
             snprintf(lower_name, sizeof lower_name, "%s", name);
             for (char *c = lower_name; *c != '\0'; ++c) *c = (char)tolower((unsigned char)*c);
-            if (strcmp(lower_name, "doa3") == 0 || strcmp(lower_name, "doa4") == 0 || strcmp(lower_name, "doa1u") == 0 ||
-                !folder_exists(name))
+            if (strcmp(lower_name, "doa3") == 0 || strcmp(lower_name, "doa4") == 0 ||
+                strcmp(lower_name, "doaxbv") == 0 || strcmp(lower_name, "doa1u") == 0 || !folder_exists(name))
                 continue;
+            if (album_count == MAX_ALBUMS) {
+                if (!warned) {
+                    fprintf(stderr, "recomp jukebox: only %d albums fit; %s is not listed\n", MAX_ALBUMS, name);
+                    warned = true;
+                }
+                continue;
+            }
             char tab[16];
             snprintf(tab, sizeof tab, "%s", name);
             for (char *c = tab; *c != '\0'; ++c) *c = (char)toupper((unsigned char)*c);
@@ -1241,7 +1273,7 @@ void recomp_jukebox_confirm(unsigned row)
             snprintf(page.note, sizeof page.note, "Start the game from the launcher to import a disc here.");
         else if (recomp_jukebox_import_start(jukebox_root)) {
             import_result[0] = '\0';
-            snprintf(page.note, sizeof page.note, "Choose your DOA3 or DOA4 disc image.");
+            snprintf(page.note, sizeof page.note, "Choose your DOA3, DOA4 or DOAX disc image.");
         } else
             snprintf(page.note, sizeof page.note, "Wait for the import to finish.");
         break;
@@ -1318,20 +1350,30 @@ const char *recomp_jukebox_help(unsigned row)
     static char help[160];
     if (page.note[0] != '\0') return page.note;
     const Album *album = &albums[page.album];
+    const char *confirm = recomp_input_host_binding_label(RECOMP_INPUT_BIND_A);
+    if (confirm == NULL) confirm = "A";
     switch (row) {
-    case ROW_ALBUM: return "Choose DOA2U's music, or DOA3's and DOA4's from your discs.";
+    case ROW_ALBUM: return "Choose DOA2U's music, or DOA3's, DOA4's and DOAX's from your discs.";
     case ROW_TRACK:
         if (album->count == 0u) return "Import this game's disc with IMPORT DISC to add its music.";
-        snprintf(help, sizeof help, "Track %u of %u. Press A to play or stop it.", page.track + 1u, album->count);
+        snprintf(help, sizeof help, "Track %u of %u. Press %s to play or stop it.",
+            page.track + 1u, album->count, confirm);
         return help;
     case ROW_MODE: return "Repeat One loops a track; Play All and Shuffle move on.";
-    case ROW_TARGET: return "Choose the game's music to change, then press A to give it this track.";
-    case ROW_ASSIGNED: return "What the music above plays. Press A to put its own track back.";
+    case ROW_TARGET:
+        snprintf(help, sizeof help, "Choose the game's music to change, then press %s to give it this track.",
+            confirm);
+        return help;
+    case ROW_ASSIGNED:
+        snprintf(help, sizeof help, "What the music above plays. Press %s to put its own track back.", confirm);
+        return help;
     case ROW_IMPORT:
         if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING)
             return "Importing in the background; you can leave this page.";
         if (import_result[0] != '\0') return import_result;
-        return "Press A to choose a DOA3 or DOA4 disc image and add its soundtrack.";
+        snprintf(help, sizeof help, "Press %s to choose a DOA3, DOA4 or DOAX disc image and add its soundtrack.",
+            confirm);
+        return help;
     default: return "";
     }
 }

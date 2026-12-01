@@ -217,6 +217,66 @@ static void read_all(const RecompModOverlay *overlay, uint8_t *data, uint64_t si
     }
 }
 
+/* Costume archives pair entries of one stem (a.xpr, a.cat): a mod file
+   with an extension other than .wav replaces only the entry of its full name,
+   and a .wav names no entry that is not an .adx. */
+static void test_same_stem_entries(const char *root)
+{
+    static uint8_t afs[3 * 2048];
+    memset(afs, 0, sizeof afs);
+    memcpy(afs, "AFS\0", 4u);
+    put32(afs + 4, 2u);
+    const char *n[2] = {"a.xpr", "a.cat"};
+    for (unsigned i = 0u; i < 2u; ++i) {
+        put32(afs + 8 + 8 * i, 2048u * (i + 1u));
+        put32(afs + 12 + 8 * i, 6u);
+        memset(afs + 2048u * (i + 1u), 'x' + (int)i, 6u); /* xxxxxx, yyyyyy */
+    }
+    put32(afs + 8 + 8 * 2, 3u * 2048u - 2u * 48u);
+    put32(afs + 12 + 8 * 2, 2u * 48u);
+    for (unsigned i = 0u; i < 2u; ++i) strcpy((char *)afs + 3u * 2048u - 2u * 48u + 48 * i, n[i]);
+    static const char *const sets[3][2] = {{"a.xpr", NULL}, {"A.XPR", "a.cat"}, {"a.wav", NULL}};
+    for (unsigned s = 0u; s < 3u; ++s) {
+        char disc[512], mods[512], path[512], archive[512];
+        snprintf(disc, sizeof disc, "%s/stem-disc-%u", root, s);
+        snprintf(mods, sizeof mods, "%s/stem-mods-%u", root, s);
+        make_dir(disc);
+        snprintf(path, sizeof path, "%s/doa2", disc); make_dir(path);
+        snprintf(archive, sizeof archive, "%s/doa2/datahdd2.afs", disc);
+        write_file(archive, afs, sizeof afs);
+        make_dir(mods);
+        snprintf(path, sizeof path, "%s/m", mods); make_dir(path);
+        snprintf(path, sizeof path, "%s/m/doa2", mods); make_dir(path);
+        snprintf(path, sizeof path, "%s/m/doa2/datahdd2.afs", mods); make_dir(path);
+        snprintf(path, sizeof path, "%s/m/doa2/datahdd2.afs/%s", mods, sets[s][0]);
+        write_file(path, "XPRXPRXPRX", 10u); /* larger than the original */
+        if (sets[s][1] != NULL) {
+            snprintf(path, sizeof path, "%s/m/doa2/datahdd2.afs/%s", mods, sets[s][1]);
+            write_file(path, "CAT", 3u);
+        }
+        const bool installed = recomp_mod_loader_install(mods, disc);
+        CHECK(installed || s == 2u); /* a .wav that names no entry leaves nothing to serve */
+        const RecompModOverlay *overlay = recomp_mod_overlay("doa2/datahdd2.afs", sizeof afs);
+        if (s == 2u) { CHECK(overlay == NULL); recomp_mod_loader_shutdown(); continue; }
+        CHECK(overlay != NULL);
+        if (overlay == NULL) { recomp_mod_loader_shutdown(); continue; }
+        base_file = fopen(archive, "rb");
+        const uint64_t size = recomp_mod_overlay_size(overlay);
+        uint8_t *data = calloc(1u, (size_t)size);
+        CHECK(data != NULL);
+        if (data != NULL) read_all(overlay, data, size);
+        fclose(base_file);
+        if (data != NULL) {
+            const uint32_t o0 = get32(data + 8), s0 = get32(data + 12), o1 = get32(data + 16), s1 = get32(data + 20);
+            CHECK(s0 == 10u && o0 + s0 <= size && memcmp(data + o0, "XPRXPRXPRX", 10u) == 0);
+            if (s == 0u) CHECK(s1 == 6u && o1 + s1 <= size && memcmp(data + o1, "yyyyyy", 6u) == 0);
+            else CHECK(s1 == 3u && o1 + s1 <= size && memcmp(data + o1, "CAT", 3u) == 0);
+        }
+        free(data);
+        recomp_mod_loader_shutdown();
+    }
+}
+
 /* A reserved archive: every entry gets the same room, and a track assigned
    while the game runs plays from that entry's next start. */
 static void test_reserved_slots(const char *root)
@@ -563,6 +623,7 @@ int main(void)
     test_archive_overlay(root);
     test_archive_case(root);
     test_digest_entries(root);
+    test_same_stem_entries(root);
     test_digest_interior(root);
     test_reserved_slots(root);
     test_reserved_slots_online(root);

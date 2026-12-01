@@ -130,7 +130,11 @@ enum {
     LIVE_QOS_DEFAULT_RTT_MS = 50, /* (50*3+199)/100 = 3, the shipped delay */
 
     LIVE_TASK_SLOTS = 16,
-    LIVE_TASK_REQUESTS = 4,
+    /* One request per distinct board: the logon profile read asks for six
+       boards in one XOnlineStatRead (online_start_stat_read_alt 0x2a3740 with
+       the six pairs at 0xf19240), and a stat write sends one record per stat
+       block the player slot holds (0x2ee8 bytes, 0x3e8 per block: twelve). */
+    LIVE_TASK_REQUESTS = 12,
     LIVE_DETACHED_REQUESTS = 8,
 };
 
@@ -230,6 +234,11 @@ typedef struct LiveTask {
     uint32_t handle;
     uint32_t kind;
     RecompLiveRequest requests[LIVE_TASK_REQUESTS];
+    /* A stat read batches consecutive records that name the same board into
+       one request. These say which of the call's records each request covers,
+       so a reply fills only those and never another board's record. */
+    uint32_t record_first[LIVE_TASK_REQUESTS];
+    uint32_t record_span[LIVE_TASK_REQUESTS];
     unsigned request_count;
     uint32_t out[2];  /* guest out-pointers a finished task fills */
     uint32_t capacity;
@@ -237,14 +246,17 @@ typedef struct LiveTask {
     uint32_t stat_count;
     uint32_t stat_ids; /* the leaderboard's requested id list (shorts) */
     uint32_t final;
+    uint64_t next_ms; /* friends enumerate: when its next query is due */
     bool complete;
     bool keep; /* the request still holds a result the guest reads */
+    bool delivered; /* friends enumerate: a list was handed over at least once */
 } LiveTask;
 
 static LiveTask live_tasks[LIVE_TASK_SLOTS];
 static uint32_t live_next_handle = 0x4c000001u;
 static uint32_t live_logon_users;
 static uint32_t live_logon_slot; /* which of the four XONLINE_USER records */
+static uint64_t live_now_ms; /* the frame pump's clock, for the friends refresh */
 static uint32_t live_search_scratch;
 static uint32_t live_search_pointers;
 static uint32_t live_qos_pool;
@@ -252,6 +264,11 @@ static bool live_qos_used[LIVE_QOS_HANDLES];
 static uint32_t live_notification_state;
 static uint8_t live_notification_kid[8];
 static bool live_notification_valid;
+/* The session players last reported to the backend. */
+static uint64_t live_members[8];
+static uint32_t live_member_count;
+static uint8_t live_members_kid[8];
+static bool live_members_valid;
 static RecompLiveRequest live_detached[LIVE_DETACHED_REQUESTS];
 static uint8_t live_attributes[LIVE_ATTRIBUTE_BYTES];
 static uint32_t live_attributes_size = LIVE_ATTRIBUTE_BYTES;
@@ -400,12 +417,19 @@ static LiveTask *live_task_new(uint32_t kind)
 
 static bool live_task_add(LiveTask *task, RecompLiveRequest request)
 {
-    if (request == 0u || task->request_count >= LIVE_TASK_REQUESTS) return false;
+    if (request == 0u) return false;
+    if (task->request_count >= LIVE_TASK_REQUESTS) {
+        /* The task cannot store it, so nothing else will release it. */
+        const RecompLiveBackend *backend = live_backend();
+        if (backend != NULL && backend->release != NULL) backend->release(backend->self, request);
+        return false;
+    }
     task->requests[task->request_count++] = request;
     return true;
 }
 
 static uint32_t live_task_finished(LiveTask *task);
+static uint32_t live_friends_poll(LiveTask *task);
 
 static void live_task_complete_now(LiveTask *task)
 {
@@ -452,9 +476,6 @@ static uint32_t live_task_finished(LiveTask *task)
         live_finish_logon();
         result = LIVE_TASK_LOGON_SUCCESS;
         break;
-    case LIVE_KIND_FRIENDS_ENUMERATE:
-        result = LIVE_TASK_RESULTS;
-        break;
     case LIVE_KIND_FRIENDS_STARTUP:
     case LIVE_KIND_MUTELIST_STARTUP:
         result = LIVE_TASK_IDLE;
@@ -487,6 +508,7 @@ static uint32_t live_task_poll(LiveTask *task)
 {
     const RecompLiveBackend *backend = live_backend();
     if (task->complete) return task->final;
+    if (task->kind == LIVE_KIND_FRIENDS_ENUMERATE) return live_friends_poll(task);
     if (task->request_count != 0u && backend != NULL && backend->poll != NULL) {
         bool pending = false;
         for (unsigned i = 0u; i < task->request_count; ++i) {
@@ -553,8 +575,6 @@ static bool live_task_start(LiveTask *task, RecompLiveRequest request, uint32_t 
         return false;
     }
     if (!live_task_add(task, request)) {
-        if (backend != NULL && backend->release != NULL && request != 0u)
-            backend->release(backend->self, request);
         live_task_release(task);
         return false;
     }
@@ -570,6 +590,7 @@ static void live_xonline_startup(void) { kernel_return(1u, 0u); }
 static void live_xonline_cleanup(void)
 {
     live_notification_valid = false;
+    live_members_valid = false;
     /* Logged off: every peer slot and route this account introduced is gone. */
     recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
@@ -628,6 +649,7 @@ static void live_logon(void)
         }
     }
     live_notification_valid = false;
+    live_members_valid = false;
     LiveTask *task = live_task_new(LIVE_KIND_LOGON);
     if (!live_task_start(task, backend->logon(backend->self), task_out)) {
         kernel_return(5u, LIVE_E_FAIL);
@@ -661,9 +683,16 @@ static void live_logon_users_query(void) { kernel_return(0u, live_logon_users); 
 
 static void live_service_info(void) { kernel_return(2u, 0u); }
 
+static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8]);
+
 static void live_task_continue(void)
 {
     live_pump_detached();
+    /* The game sets its presence (0x2a1340) only on logon and its own joins, so a
+       host's table fills after its last call; this per-frame poll reports joiners. */
+    const RecompLiveBackend *backend = live_backend();
+    if (live_notification_valid && backend != NULL && backend->members != NULL)
+        report_members(backend, live_notification_state, live_notification_kid);
     LiveTask *task = live_task_find(kernel_arg(1));
     if (task == NULL) {
         kernel_return(1u, LIVE_E_INVALIDARG);
@@ -724,6 +753,44 @@ static void live_dsound_create_stream(void)
    The retail function also suppresses an unchanged state/kid through the
    kernel's change bits, so only report actual changes to the backend; the
    game calls this every frame from online_update 0x2a5530. */
+/* The session's players as the game keeps them: g_session_players (0xf096f8),
+   8 slots of 0x5e bytes with the XUID at +0x24, and g_session_player_count
+   (0xf099ec). A host's session_players_start (0x29ea90) puts the host in slot
+   0, session_add_joining_player (0x29eb80) appends each player it lets in and
+   session_remove_player (0x29cd60) takes one out, so the host's table is its
+   session's membership, which the matchmaker cannot see for itself. */
+enum {
+    SESSION_PLAYERS = 0x00f096f8u,
+    SESSION_PLAYER_BYTES = 0x5eu,
+    SESSION_PLAYER_XUID = 0x24u,
+    SESSION_PLAYER_COUNT = 0x00f099ecu,
+    SESSION_PLAYER_SLOTS = 8u,
+    PRESENCE_IN_SESSION = 0x10u, /* XONLINE_NOTIFICATION's in-a-session bit */
+};
+
+static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8])
+{
+    uint64_t xuids[SESSION_PLAYER_SLOTS];
+    uint32_t count = 0u;
+    if ((state & PRESENCE_IN_SESSION) != 0u) {
+        uint32_t players = live_u32(SESSION_PLAYER_COUNT);
+        if (players > SESSION_PLAYER_SLOTS) players = SESSION_PLAYER_SLOTS;
+        for (uint32_t i = 0u; i < players; ++i) {
+            uint64_t xuid;
+            live_load(&xuid, SESSION_PLAYERS + i * SESSION_PLAYER_BYTES + SESSION_PLAYER_XUID, sizeof xuid);
+            if (xuid != 0u) xuids[count++] = xuid;
+        }
+    }
+    if (live_members_valid && count == live_member_count && memcmp(kid, live_members_kid, 8u) == 0 &&
+        memcmp(xuids, live_members, count * sizeof xuids[0]) == 0)
+        return;
+    live_members_valid = true;
+    live_member_count = count;
+    memcpy(live_members, xuids, count * sizeof xuids[0]);
+    memcpy(live_members_kid, kid, 8u);
+    backend->members(backend->self, kid, xuids, count);
+}
+
 static void live_notification(void)
 {
     const RecompLiveBackend *backend = live_backend();
@@ -739,6 +806,8 @@ static void live_notification(void)
         memcpy(live_notification_kid, kid, sizeof kid);
         if (backend != NULL && backend->presence != NULL) backend->presence(backend->self, state, kid);
     }
+    /* The table changes without the state changing: a player joins or leaves. */
+    if (backend != NULL && backend->members != NULL) report_members(backend, state, kid);
     kernel_return(6u, 0u);
 }
 
@@ -869,6 +938,62 @@ static void live_friends_enumerate(void)
        continues that handle and reads 0x1500F1 from the task, not from this
        return. */
     kernel_return(3u, 0u);
+}
+
+/* The enumerate task is long lived: the game starts it once per online session
+   (online_friends_poll 0x29f540 keeps it in DAT_00f24908) and closes it only
+   when XOnlineFriendsEnumerateFinish runs at logoff. Online, the game continues
+   the task every frame from online_update (0x2a5530) and calls
+   XOnlineFriendsGetLatest each time it reads 0x1500f1, copying the records into
+   g_friends, which the list and detail pages read afresh each frame
+   (friend_ui_state 0x2a0030, FUN_002a9930). The retail task keeps answering
+   while it is open, so a friend who logs on, enters or leaves a session, or
+   sends an invite shows up without reopening the page. It does not here: the
+   backend keeps one list and only the server's PUSH re-queries it. A period
+   refresh from the task itself closes that gap for a server that only reports
+   status when asked, and it bounds both the staleness and the load (the query
+   goes out only while the guest polls an open task). Between queries the task
+   keeps answering 0x1500f1 once it has a list, as it did before the refresh,
+   so a change the backend learns another way (a PUSH, this runner's own
+   friend operations) reaches g_friends on the next frame. */
+enum { LIVE_FRIENDS_REFRESH_MS = 10000u };
+
+static uint32_t live_friends_poll(LiveTask *task)
+{
+    const RecompLiveBackend *backend = live_backend();
+    if (backend == NULL || backend->friends_enumerate == NULL) return LIVE_E_FAIL;
+    if (task->request_count != 0u) {
+        uint32_t hresult = 0u;
+        const RecompLiveStatus status = backend->poll != NULL
+            ? backend->poll(backend->self, task->requests[0], &hresult) : RECOMP_LIVE_DONE;
+        if (status == RECOMP_LIVE_PENDING) return LIVE_TASK_RUNNING;
+        live_task_drop_requests(task);
+        if (status == RECOMP_LIVE_FAILED) {
+            /* A failed first load is final, as for every other task: polling
+               again must not send a new query. A later failure keeps the
+               list already handed over and waits for the next period. */
+            if (!task->delivered) {
+                task->complete = true;
+                task->final = live_task_hresult(hresult);
+                return task->final;
+            }
+            task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
+            return LIVE_TASK_RESULTS;
+        }
+        task->delivered = true;
+        task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
+        return LIVE_TASK_RESULTS;
+    }
+    if (task->next_ms == 0u || live_now_ms >= task->next_ms) {
+        task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
+        if (live_task_add(task, backend->friends_enumerate(backend->self))) return LIVE_TASK_RUNNING;
+        if (!task->delivered) {
+            task->complete = true;
+            task->final = LIVE_E_FAIL;
+            return task->final;
+        }
+    }
+    return task->delivered ? LIVE_TASK_RESULTS : LIVE_TASK_RUNNING;
 }
 
 static void live_friends_latest(void)
@@ -1428,8 +1553,8 @@ static RecompLiveStat live_read_stat(uint32_t entry)
 static void live_stat_write(void)
 {
     const RecompLiveBackend *backend = live_backend();
-    const uint32_t count = kernel_arg(1), records = kernel_arg(2), task_out = kernel_arg(4);
-    if (count == 0u || records == 0u || task_out == 0u || backend == NULL || backend->stat_write == NULL) {
+    const uint32_t requested = kernel_arg(1), records = kernel_arg(2), task_out = kernel_arg(4);
+    if (requested == 0u || records == 0u || task_out == 0u || backend == NULL || backend->stat_write == NULL) {
         kernel_return(4u, LIVE_E_INVALIDARG);
         return;
     }
@@ -1438,7 +1563,16 @@ static void live_stat_write(void)
         kernel_return(4u, LIVE_E_FAIL);
         return;
     }
-    for (uint32_t i = 0u; i < count && task->request_count < LIVE_TASK_REQUESTS; ++i) {
+    uint32_t count = requested;
+    if (count > LIVE_TASK_REQUESTS) {
+        /* The player slot holds at most twelve stat blocks (0x2ee8 bytes at
+           0x3e8 each); more means a changed layout, so say it rather than
+           dropping records without a word. */
+        fprintf(stderr, "recomp live: stat write names %u records, keeping %u\n",
+            requested, (unsigned)LIVE_TASK_REQUESTS);
+        count = LIVE_TASK_REQUESTS;
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t record = records + i * LIVE_STAT_RECORD_BYTES;
         uint64_t xuid = 0u;
         live_load(&xuid, record + LIVE_STAT_XUID, sizeof xuid);
@@ -1499,9 +1633,11 @@ static void live_stat_read(void)
     /* The library puts every record of the call in one request, each with its
        own board; the backend takes the xuids of one board per call. The
        RANKINGS friend page reads up to 100 records (ranking_read_query_start 0x29d9d0 with the
-       friend count + 1), so batch them instead of one request per record. */
+       friend count + 1), so batch them instead of one request per record. The
+       logon profile read instead names six boards for the local player, which
+       needs six requests, not one. */
     uint64_t batch[RECOMP_LIVE_MAX_FRIENDS];
-    uint32_t batch_count = 0u, batch_board = 0u;
+    uint32_t batch_count = 0u, batch_board = 0u, batch_first = 0u;
     for (uint32_t i = 0u; i < count; ++i) {
         const uint32_t record = records + i * LIVE_STAT_RECORD_BYTES;
         uint64_t xuid = 0u;
@@ -1513,16 +1649,24 @@ static void live_stat_read(void)
                 kernel_return(4u, LIVE_E_FAIL);
                 return;
             }
+            task->record_first[task->request_count - 1u] = batch_first;
+            task->record_span[task->request_count - 1u] = batch_count;
             batch_count = 0u;
         }
-        if (batch_count == 0u) batch_board = board;
+        if (batch_count == 0u) {
+            batch_board = board;
+            batch_first = i;
+        }
         batch[batch_count++] = xuid;
     }
-    if (batch_count != 0u &&
-        !live_task_add(task, backend->stat_read(backend->self, batch_board, batch, batch_count))) {
-        live_task_release(task);
-        kernel_return(4u, LIVE_E_FAIL);
-        return;
+    if (batch_count != 0u) {
+        if (!live_task_add(task, backend->stat_read(backend->self, batch_board, batch, batch_count))) {
+            live_task_release(task);
+            kernel_return(4u, LIVE_E_FAIL);
+            return;
+        }
+        task->record_first[task->request_count - 1u] = batch_first;
+        task->record_span[task->request_count - 1u] = batch_count;
     }
     if (task->request_count == 0u) {
         live_task_release(task);
@@ -1578,8 +1722,9 @@ static void live_stat_text_row(LiveStatText *text, const char *tag)
 }
 
 /* Writes one requested stat entry the way the retail parser does: the type as
-   a dword at +4 (the caller pre-fills +8..+0xf with zero), an int32 in the low
-   dword at +8, an int64/double at +8, or a wide-string pointer at +8. */
+   a dword at +4 (the game pre-fills the type from the board's group and zeroes
+   +8..+0xf), an int32 in the low dword at +8, an int64/double at +8, or a
+   wide-string pointer at +8. */
 static void live_store_stat_value(uint32_t entry, uint8_t type, int64_t value,
     uint32_t string_pointer)
 {
@@ -1644,8 +1789,15 @@ static void live_fill_stat_entry(uint32_t entry, uint16_t id, const RecompLiveLe
             live_store_stat_value(entry, 0u, 0, 0u);
         else
             live_store_stat_value(entry, type, row->stats[i].value, 0u);
-        break;
+        return;
     }
+    /* A stat the row has no value for: type 0, as the retail service sent it, and
+       the game reads that as no data (ranking_row_to_profile_counters 0x29b590
+       takes a type-0 first entry for a player with no record). The record was
+       pre-filled with the group's type by ranking_stat_entries_init 0x294510
+       before the read, so leaving the entry alone would make an absent stat a
+       real zero. */
+    live_store_stat_value(entry, 0u, 0, 0u);
 }
 
 /* Fills the entries a stat-read record requested (the record's own id list,
@@ -1694,7 +1846,12 @@ static void live_stat_read_results(void)
             RECOMP_LIVE_MAX_LEADER_ROWS);
         if (rows > RECOMP_LIVE_MAX_LEADER_ROWS) rows = RECOMP_LIVE_MAX_LEADER_ROWS;
         if (rows == 0u) continue;
-        for (uint32_t i = 0u; i < count && records != 0u; ++i) {
+        /* Only this request's own records: the profile read names the same
+           player on six boards, and a reply for one board must not land in
+           the others (its score would become the player's grade points). */
+        const uint32_t first = task->record_first[r];
+        const uint32_t last = first + task->record_span[r];
+        for (uint32_t i = first; i < last && i < count && records != 0u; ++i) {
             const uint32_t record = records + i * LIVE_STAT_RECORD_BYTES;
             uint64_t xuid = 0u;
             live_load(&xuid, record + LIVE_STAT_XUID, sizeof xuid);
@@ -1963,6 +2120,7 @@ static void live_xnet_random(void)
 void recomp_live_pump(uint64_t now_ms)
 {
     const RecompLiveBackend *backend = live_backend();
+    live_now_ms = now_ms;
     if (backend == NULL) return;
     live_pump_detached();
     if (backend->tick != NULL) backend->tick(backend->self, now_ms);

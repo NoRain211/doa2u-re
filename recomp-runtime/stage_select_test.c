@@ -16,7 +16,8 @@ static uint8_t stage_tag_match;                    /* at 0x87d49d */
 static uint8_t stage_cursor;                       /* at 0xdf57c4 */
 static uint8_t stage_confirming[2];               /* at 0xdf57ce */
 static uint8_t stage_rows[32];                     /* at 0xdf5f10 */
-static uint8_t kernel_page[0x40];                  /* reserved page +0xc00 */
+static uint8_t kernel_page[0x80];                  /* reserved page +0xc00 */
+static uint32_t white_storm_storm;                 /* at 0x6fe9d0 */
 static uint8_t stage_groups[8];                    /* at 0x693370 */
 static uint8_t time_attack_pool[0x16];             /* at 0x692ba4 */
 static uint8_t rotation_index;                     /* at 0x8783b5 */
@@ -25,6 +26,20 @@ static uint8_t online_select_flag;                 /* at 0xf252a4 */
 
 /* The ids one stage group (0x693370) holds; Up steps through them in order. */
 static const uint8_t MIYAMA_IDS[4] = {18u, 64u, 63u, 65u};
+
+/* The 21 stage entries at 0x6e22b0, with made-up ids except where the alternates
+   are: entry 4 is The Aerial Gardens (15), 8 The White Storm (0), 9 The Great
+   Opera (10) and 10 the stage after it (12), as in the retail table. */
+static void build_stage_entries(uint8_t *entries)
+{
+    for (unsigned i = 0u; i < 0x15u; ++i) memset(entries + i * 0x18u + 1u, (int)(i + 30u), 3u);
+    memset(entries + 4u * 0x18u + 1u, 15, 3u);
+    memset(entries + 8u * 0x18u + 1u, 0, 3u);
+    memset(entries + 9u * 0x18u + 1u, 10, 3u);
+    memset(entries + 10u * 0x18u + 1u, 12, 3u);
+    entries[0x15u * 0x18u] = 1u;
+    memset(entries + 0x15u * 0x18u + 1u, 0xff, 3u);
+}
 
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
@@ -45,6 +60,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x692ba4u && address + width <= 0x692ba4u + sizeof time_attack_pool)
         return &time_attack_pool[address - 0x692ba4u];
     if (address == 0x8783b5u && width == 1u) return &rotation_index;
+    if (address == 0x6fe9d0u && width == 4u) return (uint8_t *)&white_storm_storm;
     if (address == 0xdf57b4u && width == 4u) return (uint8_t *)&selected_mode;
     if (address == 0xf252a4u && width == 1u) return &online_select_flag;
     abort();
@@ -67,6 +83,7 @@ static uint32_t call_cdecl(uint32_t address, uint32_t a, uint32_t b)
 
 /* The lifted functions the confirm hook calls, as the game would run them. */
 static uint32_t sfx_played, commit_side, commit_id, commit_loader, commit_slot, original_calls, original_slot;
+static uint32_t online_slot, sent_stage, sent_count; /* 0x298f70 and 0x293f00 */
 
 static uint32_t arg(unsigned i) { return *recomp_memory_u32(recomp_runtime.registers.esp + 4u * i); }
 static void ret(uint32_t eax)
@@ -92,7 +109,22 @@ void sub_001357F0(void)
 {
     ++original_calls;
     original_slot = arg(1u);
+    if (stage_cursor == 8u) { /* The White Storm row: A/Start clears, X storms. */
+        const uint8_t pad = pad_slots[arg(1u) * 8u];
+        const uint32_t pressed = *recomp_memory_u32(0x87d268u + pad * 0x30u);
+        *recomp_memory_u32(0x6fe9d0u) = (pressed & 0x400u) != 0u ? 1u : 0u;
+        ret(1u);
+        return;
+    }
     ret(0x77u);
+}
+/* online_get_local_player_slot and the grid's stage broadcast. */
+void sub_00298F70(void) { ret(online_slot); }
+void sub_00293F00(void)
+{
+    sent_stage = arg(1u) & 0xffu;
+    ++sent_count;
+    ret(0u);
 }
 
 /* Stage select lists the regular stages, then Tengu's boss stage, then Random;
@@ -103,9 +135,7 @@ static int test_stage_select(void)
     const char *failed = NULL;
     uint8_t *modes = &stage_table[4], *entries = &stage_table[0x10];
     modes[2] = 0x10u; modes[3] = 5u; modes[4] = 0u; modes[5] = 0x15u; /* tag: 16-20, regular: 0-20 */
-    for (unsigned i = 0u; i < 0x15u; ++i) memset(entries + i * 0x18u + 1u, (int)(i + 30u), 3u);
-    entries[0x15u * 0x18u] = 1u;
-    memset(entries + 0x15u * 0x18u + 1u, 0xff, 3u);
+    build_stage_entries(entries);
     if (call_cdecl(0x001354a0u, 2u, 0u) != 23u || stage_table[0xa] != 23u ||
         stage_rows[20] != 20u || stage_rows[21] != 0x16u || stage_rows[22] != 0x15u) failed = "regular rows";
     else if (call_cdecl(0x00135510u, 21u, 0u) != 18u || call_cdecl(0x00135510u, 3u, 1u) != 33u ||
@@ -114,6 +144,8 @@ static int test_stage_select(void)
         kernel_page[4] != 61u || kernel_page[5] != 0u || kernel_page[8] != 14u || kernel_page[9] != 0u ||
         kernel_page[12] != 36u || kernel_page[13] != 0u) failed = "Miyama entry";
     else if (call_cdecl(0x00135410u, 22u, 0u) != 0x6e22b0u + 0x15u * 0x18u) failed = "Random entry";
+    else if (call_cdecl(0x00135410u, 9u, 0u) != XBOX_KERNEL_DATA_BASE + 0xc68u ||
+        call_cdecl(0x00135410u, 10u, 0u) != 0x6e22b0u + 10u * 0x18u) failed = "Opera entry";
     if (failed != NULL) {
         fprintf(stderr, "FAIL stage select: %s\n", failed);
         return 0;
@@ -144,9 +176,9 @@ static int test_stage_select(void)
 
 /* Up on the Miyama row is the only way to reach the other three variants: it
    steps 18 to 64, 63 and 65, then back to 18, sounds the row and commits the
-   preview each time; Down steps back the same way. X (27, a black void) does
-   nothing there. Other rows and
-   other presses stay the game's. */
+   preview each time, and in an online select with a local side broadcasts the
+   new id as a row change does; Down steps back the same way. X (27, a black
+   void) does nothing there. Other rows and other presses stay the game's. */
 static int test_miyama_variants(void)
 {
     const char *failed = NULL;
@@ -205,6 +237,197 @@ static int test_miyama_variants(void)
         kernel_page[1] != 18u || kernel_page[2] != 18u || kernel_page[3] != 18u)) failed = "reset variant";
     kernel_page[1] = kernel_page[2] = kernel_page[3] = 65u; /* Random reads the current variant */
     if (failed == NULL && call_cdecl(0x00135510u, 21u, 0u) != 65u) failed = "Random variant";
+    /* Up and Down broadcast the new id like a row change does, so a peer's
+       fallback match scene follows; offline, or with no local side, they send
+       nothing. */
+    kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
+    stage_cursor = 21u;
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    selected_mode = 0x12u;
+    online_select_flag = 1u;
+    online_slot = 1u;
+    sent_count = 0u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[1] != 64u || sent_count != 1u || sent_stage != 64u)) failed = "online send";
+    online_slot = 0xffffffffu;
+    sent_count = 0u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[1] != 63u || sent_count != 0u)) failed = "online no side";
+    online_slot = 1u;
+    selected_mode = 0u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[1] != 65u || sent_count != 0u)) failed = "offline no send";
+    online_select_flag = 0u;
+    online_slot = 0u;
+    if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
+    return failed == NULL;
+}
+
+/* Up/Down on The Aerial Gardens and The Great Opera rows steps their stage id
+   to the alternate and back. The White Storm row toggles the storm flag its own
+   confirm uses, and the confirm keeps the chosen flag instead of the button's.
+   Find-stage, which the online match scene uses, restores the peer's alt id. */
+static int test_stage_alts(void)
+{
+    const char *failed = NULL;
+    uint8_t *entries = &stage_table[0x10];
+    uint8_t *aerial = recomp_memory(XBOX_KERNEL_DATA_BASE + 0xc50u, 0x18u);
+    uint8_t *opera = recomp_memory(XBOX_KERNEL_DATA_BASE + 0xc68u, 0x18u);
+    build_stage_entries(entries);
+    memset(aerial + 1u, 15, 3u);
+    memset(opera + 1u, 10, 3u);
+    kernel_page[0x40] = 0u; /* White Storm variant: clear */
+    white_storm_storm = 9u;
+    call_cdecl(0x001354a0u, 2u, 0u);
+    pad_slots[3u * 8u] = 1u;
+    *recomp_memory_u32(0x87d268u) = 0x400u;
+    *recomp_memory_u32(0x87d298u) = 0x1u; /* D-pad Up */
+    stage_cursor = 4u; /* The Aerial Gardens */
+    if (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u || aerial[1] != 1u ||
+        aerial[2] != 1u || aerial[3] != 1u ||
+        commit_id != 1u || sfx_played != 0x23u) failed = "Aerial up";
+    call_cdecl(0x001354a0u, 2u, 0u); /* a rebuilt list keeps the alt */
+    if (failed == NULL && aerial[1] != 1u) failed = "kept Aerial alt";
+    *recomp_memory_u32(0x87d298u) = 0x2u; /* D-pad Down */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        aerial[1] != 15u || commit_id != 15u)) failed = "Aerial down";
+    stage_cursor = 9u; /* The Great Opera */
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        opera[1] != 11u || opera[2] != 11u ||
+        opera[3] != 11u || commit_id != 11u)) failed = "Opera up";
+    if (failed == NULL && (entries[9u * 0x18u + 1u] != 10u ||
+        entries[9u * 0x18u + 2u] != 10u || entries[9u * 0x18u + 3u] != 10u ||
+        entries[4u * 0x18u + 1u] != 15u || entries[4u * 0x18u + 2u] != 15u ||
+        entries[4u * 0x18u + 3u] != 15u)) failed = "retail ids kept";
+    call_cdecl(0x001354a0u, 2u, 0u); /* a rebuilt list keeps the alt */
+    if (failed == NULL && opera[1] != 11u) failed = "kept Opera alt";
+    *recomp_memory_u32(0x87d298u) = 0x2u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        opera[1] != 10u || commit_id != 10u)) failed = "Opera down";
+    stage_cursor = 8u; /* The White Storm */
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        entries[8u * 0x18u + 1u] != 0u || kernel_page[0x40] != 1u ||
+        white_storm_storm != 1u || commit_id != 0u)) failed = "Storm flag up";
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[0x40] != 0u || white_storm_storm != 0u)) failed = "Storm flag down";
+    *recomp_memory_u32(0x87d298u) = 0x2u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "Storm flag toggle";
+    *recomp_memory_u32(0x87d298u) = 0x100u; /* A: the game's confirm would clear the flag */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "Storm confirm";
+    *recomp_memory_u32(0x87d298u) = 0x2u; /* back to clear */
+    call_cdecl(0x001357f0u, 3u, 0xdeadu);
+    *recomp_memory_u32(0x87d298u) = 0x400u; /* X remains the game's storm pick */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 1u || white_storm_storm != 1u)) failed = "Storm X";
+    *recomp_memory_u32(0x87d298u) = 0u; /* the next frame must keep X's pick */
+    call_cdecl(0x001357f0u, 3u, 0xdeadu);
+    if (failed == NULL && (kernel_page[0x40] != 1u || white_storm_storm != 1u))
+        failed = "Storm X next frame";
+    memset(aerial + 1u, 15, 3u);
+    memset(opera + 1u, 10, 3u);
+    variant_out = 9u;
+    if (failed == NULL && (call_cdecl(0x00135580u, 1u, 0x3000u) != 4u || variant_out != 1u ||
+        aerial[1] != 1u || aerial[2] != 1u || aerial[3] != 1u)) failed = "find Aerial night";
+    variant_out = 9u;
+    if (failed == NULL && (call_cdecl(0x00135580u, 11u, 0x3000u) != 9u || variant_out != 1u ||
+        opera[1] != 11u || opera[2] != 11u || opera[3] != 11u)) failed = "find Opera calm";
+    if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
+    return failed == NULL;
+}
+
+/* A lookup before the grid opens (a remembered stage restored at boot) must
+   see the retail rows, not the alt rows' kernel-page copies while they are
+   still zero: id 0 would match The Aerial Gardens' row before The White
+   Storm's, and the retail alt ids would match nothing. */
+static int test_stage_entry_early(void)
+{
+    const char *failed = NULL;
+    build_stage_entries(&stage_table[0x10]);
+    memset(&kernel_page[0x40], 0, 0x40); /* nothing has filled the copies yet */
+    stage_table[0xa] = 23u;
+    for (unsigned row = 0u; row < 21u; ++row) stage_rows[row] = (uint8_t)row;
+    stage_rows[21] = 0x16u;
+    stage_rows[22] = 0x15u;
+    const uint32_t aerial = call_cdecl(0x00135410u, 4u, 0u);
+    const uint32_t opera = call_cdecl(0x00135410u, 9u, 0u);
+    if (aerial != XBOX_KERNEL_DATA_BASE + 0xc50u || opera != XBOX_KERNEL_DATA_BASE + 0xc68u)
+        failed = "early entry addresses";
+    else if (*recomp_memory(aerial + 1u, 1u) != 15u || *recomp_memory(aerial + 2u, 1u) != 15u ||
+        *recomp_memory(aerial + 3u, 1u) != 15u || *recomp_memory(opera + 1u, 1u) != 10u)
+        failed = "early retail ids";
+    variant_out = 9u;
+    if (failed == NULL && (call_cdecl(0x00135580u, 0u, 0x3000u) != 8u || variant_out != 1u))
+        failed = "early find White Storm";
+    if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
+    return failed == NULL;
+}
+
+/* Up and Down are offline only: the other grid takes a stage id only when the
+   cursor changes row, so a stepped variant would desync and the storm flag
+   cannot travel at all. Every variant press passes to the game's handler and
+   leaves the entry and the flag as they were. */
+static int test_stage_alts_offline_only(void)
+{
+    const char *failed = NULL;
+    uint8_t *modes = &stage_table[4], *entries = &stage_table[0x10];
+    uint8_t *aerial = recomp_memory(XBOX_KERNEL_DATA_BASE + 0xc50u, 0x18u);
+    uint8_t *opera = recomp_memory(XBOX_KERNEL_DATA_BASE + 0xc68u, 0x18u);
+    build_stage_entries(entries);
+    modes[2] = 0x10u; modes[3] = 5u; modes[4] = 0u; modes[5] = 0x15u; /* tag: 16-20, regular: 0-20 */
+    call_cdecl(0x001354a0u, 2u, 0u);
+    pad_slots[3u * 8u] = 1u;
+    *recomp_memory_u32(0x87d268u) = 0x400u; /* pad 0 is not the one read */
+    *recomp_memory_u32(0x87d298u) = 0x1u; /* D-pad Up */
+    memset(aerial + 1u, 15, 3u);
+    memset(opera + 1u, 10, 3u);
+    selected_mode = 0x12u;
+    online_select_flag = 1u;
+    memset(aerial + 1u, 1, 3u); /* a variant saved offline is not carried into an online grid */
+    memset(opera + 1u, 11, 3u);
+    call_cdecl(0x001354a0u, 2u, 0u);
+    if (aerial[1] != 15u || aerial[2] != 15u || aerial[3] != 15u || opera[1] != 10u ||
+        opera[2] != 10u || opera[3] != 10u) failed = "online rows retail";
+    memset(aerial + 1u, 15, 3u);
+    memset(opera + 1u, 10, 3u);
+    original_calls = 0u;
+    commit_id = 0x99u;
+    stage_cursor = 4u; /* The Aerial Gardens */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u || original_calls != 1u ||
+        aerial[1] != 15u || aerial[2] != 15u || aerial[3] != 15u ||
+        commit_id != 0x99u)) failed = "online Aerial";
+    stage_cursor = 9u; /* The Great Opera */
+    *recomp_memory_u32(0x87d298u) = 0x2u; /* D-pad Down */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0x77u ||
+        opera[1] != 10u || opera[2] != 10u || opera[3] != 10u)) failed = "online Opera";
+    stage_cursor = 8u; /* The White Storm */
+    kernel_page[0x40] = 0u;
+    white_storm_storm = 0u;
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 0u || white_storm_storm != 0u)) failed = "online storm";
+    kernel_page[0x40] = 1u; /* a storm saved offline does not override the game's online pick */
+    white_storm_storm = 1u;
+    *recomp_memory_u32(0x87d298u) = 0x2u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 1u || white_storm_storm != 0u)) failed = "online storm down";
+    kernel_page[0x40] = 0u;
+    *recomp_memory_u32(0x87d298u) = 0x400u; /* X stays the game's storm pick online */
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 1u ||
+        kernel_page[0x40] != 0u || white_storm_storm != 1u)) failed = "online storm X";
+    stage_cursor = 21u; /* Miyama's row still steps online, as before */
+    kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
+    *recomp_memory_u32(0x87d298u) = 0x1u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        kernel_page[1] == 18u)) failed = "online Miyama";
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    stage_cursor = 4u;
+    if (failed == NULL && (call_cdecl(0x001357f0u, 3u, 0xdeadu) != 0u ||
+        aerial[1] != 1u)) failed = "offline Aerial";
     if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
     return failed == NULL;
 }
@@ -296,5 +519,6 @@ static int test_mode_rotations(void)
 int main(void)
 {
     if (recomp_stage_select_lookup_manual(0x00135400u) != NULL) return 1;
-    return test_stage_select() && test_miyama_variants() && test_mode_rotations() ? 0 : 1;
+    return test_stage_entry_early() && test_stage_select() && test_miyama_variants() &&
+        test_stage_alts() && test_stage_alts_offline_only() && test_mode_rotations() ? 0 : 1;
 }

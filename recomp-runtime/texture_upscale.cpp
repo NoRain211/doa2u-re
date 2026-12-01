@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <system_error>
 #include <thread>
 
@@ -21,7 +22,7 @@ uint32_t recomp_texture_upscale_factor(uint32_t width, uint32_t height)
 }
 
 bool recomp_texture_upscale(const uint8_t *bgra, uint32_t width, uint32_t height, uint32_t factor,
-    std::vector<uint8_t> &out)
+    std::vector<uint8_t> &out, unsigned max_threads)
 {
     if (bgra == nullptr || factor < 2u || factor > 6u || width == 0u || height == 0u ||
         width > 4096u || height > 4096u) return false;
@@ -31,7 +32,8 @@ bool recomp_texture_upscale(const uint8_t *bgra, uint32_t width, uint32_t height
     std::vector<uint32_t> target(source.size() * factor * factor);
     /* Slices of at least 16 rows, one per hardware thread (xBRZ allows any
        non-overlapping source rows per thread). */
-    const unsigned threads = std::max(1u, std::min({std::thread::hardware_concurrency(), 8u, height / 16u}));
+    const unsigned threads =
+        std::max(1u, std::min({std::thread::hardware_concurrency(), max_threads, 8u, height / 16u}));
     const auto slice = [&](unsigned i) {
         const int first = static_cast<int>(static_cast<uint64_t>(height) * i / threads);
         const int last = static_cast<int>(static_cast<uint64_t>(height) * (i + 1u) / threads);
@@ -50,4 +52,120 @@ bool recomp_texture_upscale(const uint8_t *bgra, uint32_t width, uint32_t height
     out.resize(target.size() * 4u);
     std::memcpy(out.data(), target.data(), out.size());
     return true;
+}
+
+RecompTextureUpscaler::~RecompTextureUpscaler()
+{
+    {
+        std::lock_guard<std::mutex> guard(lock_);
+        stop_ = true;
+    }
+    wake_.notify_all();
+    if (thread_.joinable()) thread_.join();
+}
+
+void RecompTextureUpscaler::finish(Job &job, unsigned threads)
+{
+    std::vector<uint8_t> larger;
+    try {
+        if (!recomp_texture_upscale(job.bgra.data(), job.width, job.height, job.factor, larger, threads) ||
+            larger.size() != job.bgra.size() * job.factor * job.factor) larger.clear();
+    } catch (const std::exception &) {
+        // Out of memory: the art stays at its own size, as for a failed redraw.
+        larger.clear();
+    }
+    if (hook_ != nullptr) hook_(hook_context_);
+    std::lock_guard<std::mutex> guard(lock_);
+    if (running_ == job.id) {
+        try {
+            done_[job.id] = std::move(larger);
+        } catch (const std::exception &) {
+            // Never taken: the plain texture stays until it is evicted.
+        }
+    }
+    running_ = 0u;
+    active_ = false;
+}
+
+uint64_t RecompTextureUpscaler::submit(std::vector<uint8_t> bgra, uint32_t width, uint32_t height,
+    uint32_t factor, bool *ran_inline)
+{
+    if (ran_inline != nullptr) *ran_inline = false;
+    Job job{0u, std::move(bgra), width, height, factor};
+    std::unique_lock<std::mutex> guard(lock_);
+    job.id = ++next_;
+    if (!thread_.joinable()) {
+        try {
+            thread_ = std::thread(&RecompTextureUpscaler::run, this);
+        } catch (const std::system_error &) {
+            // No thread: scale it now, as before the thread existed.
+            running_ = job.id;
+            guard.unlock();
+            finish(job, 8u);
+            if (ran_inline != nullptr) *ran_inline = true;
+            return job.id;
+        }
+    }
+    const uint64_t id = job.id;
+    queue_.push_back(std::move(job));
+    guard.unlock();
+    wake_.notify_one();
+    return id;
+}
+
+bool RecompTextureUpscaler::take(uint64_t job, std::vector<uint8_t> &out)
+{
+    std::lock_guard<std::mutex> guard(lock_);
+    const auto found = done_.find(job);
+    if (found == done_.end()) return false;
+    out = std::move(found->second);
+    done_.erase(found);
+    return true;
+}
+
+void RecompTextureUpscaler::cancel(uint64_t job)
+{
+    if (job == 0u) return;
+    {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (running_ == job) running_ = 0u;
+        done_.erase(job);
+        for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+            if (it->id == job) {
+                queue_.erase(it);
+                break;
+            }
+        }
+    }
+    idle_.notify_all();
+}
+
+void RecompTextureUpscaler::wait()
+{
+    std::unique_lock<std::mutex> guard(lock_);
+    idle_.wait(guard, [this] { return queue_.empty() && !active_; });
+}
+
+void RecompTextureUpscaler::setTestHook(void (*hook)(void *), void *context)
+{
+    hook_ = hook;
+    hook_context_ = context;
+}
+
+void RecompTextureUpscaler::run()
+{
+    const unsigned threads = std::max(1u, std::thread::hardware_concurrency() / 2u);
+    std::unique_lock<std::mutex> guard(lock_);
+    for (;;) {
+        wake_.wait(guard, [this] { return stop_ || !queue_.empty(); });
+        if (stop_) return;
+        Job job = std::move(queue_.front());
+        queue_.pop_front();
+        running_ = job.id;
+        active_ = true;
+        guard.unlock();
+        finish(job, threads);
+        guard.lock();
+        if (queue_.empty()) idle_.notify_all();
+    }
 }
