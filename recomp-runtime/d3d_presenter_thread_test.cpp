@@ -156,9 +156,11 @@ static bool testFullscreenKeys(bool start_fullscreen = false)
             // A CI desktop's taskbar can come back after the placement was computed, so the window
             // may be centered on the whole monitor rather than on the work area it has now.
             const bool ok = centered(monitor.rcWork) || centered(monitor.rcMonitor);
-            if (!ok) std::fprintf(stderr, "FAIL not centered window=%ld,%ld,%ld,%ld work=%ld,%ld,%ld,%ld\n",
+            if (!ok) std::fprintf(stderr,
+                "FAIL not centered window=%ld,%ld,%ld,%ld work=%ld,%ld,%ld,%ld monitor=%ld,%ld,%ld,%ld\n",
                 rect.left, rect.top, rect.right, rect.bottom,
-                monitor.rcWork.left, monitor.rcWork.top, monitor.rcWork.right, monitor.rcWork.bottom);
+                monitor.rcWork.left, monitor.rcWork.top, monitor.rcWork.right, monitor.rcWork.bottom,
+                monitor.rcMonitor.left, monitor.rcMonitor.top, monitor.rcMonitor.right, monitor.rcMonitor.bottom);
             passed &= ok;
         }
         press(WM_SYSKEYDOWN, VK_RETURN, start_fullscreen);
