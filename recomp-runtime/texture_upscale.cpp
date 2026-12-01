@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <system_error>
 #include <thread>
 
@@ -66,12 +67,24 @@ RecompTextureUpscaler::~RecompTextureUpscaler()
 void RecompTextureUpscaler::finish(Job &job, unsigned threads)
 {
     std::vector<uint8_t> larger;
-    if (!recomp_texture_upscale(job.bgra.data(), job.width, job.height, job.factor, larger, threads) ||
-        larger.size() != job.bgra.size() * job.factor * job.factor) larger.clear();
+    try {
+        if (!recomp_texture_upscale(job.bgra.data(), job.width, job.height, job.factor, larger, threads) ||
+            larger.size() != job.bgra.size() * job.factor * job.factor) larger.clear();
+    } catch (const std::exception &) {
+        // Out of memory: the art stays at its own size, as for a failed redraw.
+        larger.clear();
+    }
     if (hook_ != nullptr) hook_(hook_context_);
     std::lock_guard<std::mutex> guard(lock_);
-    if (running_ == job.id) done_[job.id] = std::move(larger);
+    if (running_ == job.id) {
+        try {
+            done_[job.id] = std::move(larger);
+        } catch (const std::exception &) {
+            // Never taken: the plain texture stays until it is evicted.
+        }
+    }
     running_ = 0u;
+    active_ = false;
 }
 
 uint64_t RecompTextureUpscaler::submit(std::vector<uint8_t> bgra, uint32_t width, uint32_t height,
@@ -128,7 +141,7 @@ void RecompTextureUpscaler::cancel(uint64_t job)
 void RecompTextureUpscaler::wait()
 {
     std::unique_lock<std::mutex> guard(lock_);
-    idle_.wait(guard, [this] { return queue_.empty() && running_ == 0u; });
+    idle_.wait(guard, [this] { return queue_.empty() && !active_; });
 }
 
 void RecompTextureUpscaler::setTestHook(void (*hook)(void *), void *context)
@@ -147,6 +160,7 @@ void RecompTextureUpscaler::run()
         Job job = std::move(queue_.front());
         queue_.pop_front();
         running_ = job.id;
+        active_ = true;
         guard.unlock();
         finish(job, threads);
         guard.lock();

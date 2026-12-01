@@ -1294,7 +1294,9 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         entry.upscale_job = upscale_job;
         entry.texture = created;
         presenter->texture_index.emplace(desc.data, slot);
-        return created;
+        // Without an upscaler thread the copy is already done.
+        if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+        return entry.texture;
     };
 
     /* A replacement image wins over the guest copy and over xBRZ. A PNG gets

@@ -67,6 +67,7 @@ private:
     std::unordered_map<uint64_t, std::vector<uint8_t>> done_;
     uint64_t next_ = 0u;
     uint64_t running_ = 0u;  // the job being scaled, or 0 (also once it is cancelled)
+    bool active_ = false;  // the thread is inside finish(), cancelled job or not
     void (*hook_)(void *) = nullptr;
     void *hook_context_ = nullptr;
     bool stop_ = false;

@@ -2,10 +2,13 @@
 #include "texture_upscale.h"
 #include "xbrz.h"
 
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 static int failures;
@@ -28,7 +31,8 @@ static void holdPublish(void *context)
     std::unique_lock<std::mutex> guard(gate.lock);
     gate.reached = true;
     gate.cv.notify_all();
-    gate.cv.wait(guard, [&gate] { return gate.go; });
+    // Bounded: without a thread the job runs inside submit, where nothing lets go.
+    gate.cv.wait_for(guard, std::chrono::seconds(5), [&gate] { return gate.go; });
 }
 
 int main()
@@ -105,12 +109,18 @@ int main()
             gate.cv.wait(guard, [&gate] { return gate.reached; });
         }
         upscaler.cancel(stale);
+        // The thread is still scaling it, so wait() must not return yet.
+        std::atomic<bool> waited{false};
+        std::thread waiter([&] { upscaler.wait(); waited = true; });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        expect("wait outlasts a cancelled job", !waited);
         const uint64_t next = upscaler.submit(noise, w, h, 3u);
         {
             std::lock_guard<std::mutex> guard(gate.lock);
             gate.go = true;
         }
         gate.cv.notify_all();
+        waiter.join();
         upscaler.wait();
         std::vector<uint8_t> larger;
         expect("cancel mid-upscale drops the result", !upscaler.take(stale, larger));

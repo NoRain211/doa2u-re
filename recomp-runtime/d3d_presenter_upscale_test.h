@@ -2,11 +2,16 @@
 /* d3d_presenter_thread_test.cpp's xBRZ test, included after its helpers. It
    sits in its own file to keep that one under public-export.json's file size
    limit. */
+#include "texture_upscale.h"
 
 // 2D art's xBRZ copy is drawn off the presenter's thread (#305): the first
 // frame draws the plain texture, and a draw after the copy is ready swaps it in.
 static bool testUpscaleSwap()
 {
+    if (recomp_texture_upscale_factor(16u, 16u) == 1u) {
+        std::puts("SKIP upscale swap: RECOMP_UI_UPSCALE=0");
+        return true;
+    }
     char folder[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "xbrz", 0, path)) return false;
     _putenv_s("RECOMP_D3D_FRAME_DUMP", path);

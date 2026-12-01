@@ -809,7 +809,8 @@ bool framegenRecord(RecompD3dPresenter *presenter, float aspect)
     /* A frame dump is one picture per real frame, taken as the frame arrives:
        the chain may have no room for N's last slot, and a slot presented twice
        must not dump twice. */
-    if (std::getenv("RECOMP_D3D_FRAME_DUMP") != nullptr) framegenDumpFrame(presenter);
+    if (std::getenv("RECOMP_D3D_FRAME_DUMP") != nullptr && presenter->frame_dump_count < frameDumpCount())
+        framegenDumpFrame(presenter);
     presenter->fg_next_slot = 0u;
     return true;
 }

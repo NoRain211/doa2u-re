@@ -2982,7 +2982,9 @@ ID3D11ShaderResourceView *lookupTexture(
             entry.used = false;
             return nullptr;
         }
-        return view;
+        // Without an upscaler thread the copy is already done.
+        if (entry.upscale_job != 0u) swapUpscaled(presenter, entry);
+        return entry.view;
     };
 
     /* A replacement image wins over the guest copy and over xBRZ. A PNG gets
@@ -3794,6 +3796,14 @@ void writeBackBufferBmp(
     RecompD3dPresenter *presenter, const char *path, uint32_t present_count,
     ID3D11Texture2D *source = nullptr);
 
+/* How many dumps a run takes: RECOMP_D3D_FRAME_DUMP_COUNT, default 1. */
+unsigned frameDumpCount()
+{
+    const char *text = std::getenv("RECOMP_D3D_FRAME_DUMP_COUNT");
+    const unsigned count = text != nullptr ? static_cast<unsigned>(std::strtoul(text, nullptr, 10)) : 1u;
+    return count == 0u ? 1u : count;
+}
+
 /* RECOMP_D3D_FRAME_DUMP names the BMP path; AT and COUNT select presents.
    INTERVAL_MS optionally spaces captures in host time. Capture stays inside
    the renderer, without cross-process window painting or missed-frame bursts. */
@@ -3808,11 +3818,8 @@ void dumpBackBufferOnce(RecompD3dPresenter *presenter, uint32_t present_count,
        whether one frame is correct. RECOMP_D3D_FRAME_DUMP_COUNT captures a
        burst of consecutive presents so successive back buffers can be
        compared against each other. Default 1 keeps existing gates identical. */
-    const char *count_text = std::getenv("RECOMP_D3D_FRAME_DUMP_COUNT");
-    const unsigned count = count_text != nullptr
-        ? static_cast<unsigned>(std::strtoul(count_text, nullptr, 10))
-        : 1u;
-    if (presenter->frame_dump_count >= (count == 0u ? 1u : count)) {
+    const unsigned count = frameDumpCount();
+    if (presenter->frame_dump_count >= count) {
         return;
     }
     const char *at_text = std::getenv("RECOMP_D3D_FRAME_DUMP_AT");
