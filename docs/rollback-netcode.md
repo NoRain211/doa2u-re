@@ -208,11 +208,12 @@ over every presented frame of a session (`recomp-runtime/netplay_stats.c`):
   and in a Loopback run, which has no peer): the time from stamping a pad to
   the other side's ack of it. The ack rides the other side's next packet, so
   the figure is the network plus up to one of its frames, and it keeps its last
-  value while a wait goes on, since no new pad is stamped. It reads higher than
+  value while a wait goes on, since no new pad is stamped, unless an ack for a
+  pad already sent arrives meanwhile. It reads higher than
   an ICMP ping and does not measure a stall.
 - `WINDOW n F`: the frames this side may run ahead of the other's pads
   (`session.window`, at most `RECOMP_ROLLBACK_WINDOW`), or `LOCKSTEP` while the
-  window is closed (a Live round's first 10 frames, and menus). A Loopback run
+  window is closed (a Live round's first 10 frames). A Loopback run
   shows its full window; its generated peer's lateness is `RECOMP_ROLLBACK_LAG`.
 - `ROLLBACK last/most`: the frames the newest rewind ran again, and the most
   any rewind ran again in the last second.
@@ -223,7 +224,8 @@ over every presented frame of a session (`recomp-runtime/netplay_stats.c`):
   never count. A wait of a second or more shows the session's own waiting
   panel, not this one, and an opponent who left ends the session and hides it.
 
-The runner samples it at every Swap, whether the row is on or not, so turning
+The runner samples it at every presented frame of the session (not the frames
+a rewind runs again unseen), whether the row is on or not, so turning
 it on mid-fight shows the session's numbers and a session that ends clears it.
 It draws the runtime's overlay text and reads the session's own counters; it
 writes no guest memory, input record or desync hash, so it is safe in a Live

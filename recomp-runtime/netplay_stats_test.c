@@ -7,12 +7,12 @@
 
 /* netplay_stats.c's drawing hook links against these; the test drives the meter
    and counts what the hook draws. */
-static unsigned rects, texts;
+static unsigned rects, texts, submits;
 static char drawn[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
 static float panel_x, panel_y, panel_w, panel_h, first_text_x, first_text_y;
 static bool sample_valid;
 static RecompNetplayStatsSample sample;
-static void reset_draws(void) { rects = texts = 0u; }
+static void reset_draws(void) { rects = texts = submits = 0u; }
 void recomp_overlay_rect(float x, float y, float width, float height, uint32_t argb)
 {
     (void)argb;
@@ -36,6 +36,7 @@ float recomp_overlay_text_width(const char *text, float scale) { (void)text; (vo
 void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display_aspect)
 {
     (void)target; (void)display_aspect;
+    ++submits;
 }
 float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
 bool recomp_netplay_session_stats(RecompNetplayStatsSample *out)
@@ -69,7 +70,7 @@ int main(void)
     expect("hidden without a session", recomp_netplay_stats_frame(&meter, &s, 100.0) == 0u);
     reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("an empty meter draws nothing", rects == 0u && texts == 0u);
+    expect("an empty meter draws nothing", rects == 0u && texts == 0u && submits == 0u);
 
     s.active = true;
     s.loopback = true;
@@ -164,11 +165,12 @@ int main(void)
     sample_valid = true;
     reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("off draws nothing", rects == 0u && texts == 0u);
+    expect("off draws nothing", rects == 0u && texts == 0u && submits == 0u);
     recomp_netplay_stats_set_enabled(true);
     reset_draws();
     recomp_netplay_stats_overlay(NULL);
     expect("on draws the panel", rects == 1u && texts == RECOMP_NETPLAY_STATS_LINES);
+    expect("on sends the panel to the presenter once", submits == 1u);
     /* Bottom-right, clear of the fight HUD along the top (life bars, portraits,
        timer) and its combo and damage text below that. */
     expect("panel in the bottom-right corner", panel_x > 400.0f && panel_y > 300.0f &&
