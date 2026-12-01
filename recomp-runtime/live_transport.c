@@ -1080,6 +1080,13 @@ static void clear_rollback(void)
     }
 }
 
+void recomp_live_transport_frame_begin(void)
+{
+    /* Shown frames never replay, so without this a second rewind to the frame
+       last replayed would resume past what the first run handed out. */
+    live.replay_frame = UINT32_MAX;
+}
+
 void recomp_live_transport_session_begin(void)
 {
     /* The last match's pads, acks and goodbye may still be in the socket; read

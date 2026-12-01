@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-from build_game import (STEPS, build, build_fraction, build_jobs, drop_owned_extraction, failure_excerpt,
+from build_game import (CAPSTONE, STEPS, build, build_fraction, build_jobs, drop_owned_extraction, failure_excerpt,
                         available_memory, drop_stale_cache, import_disc, linux_compilers,
                         lifter_revision, main, merge_functions, precompile_shaders, program_manifest,
                         reusable_program, selected_xbe, use_windows_newlines, write_functions)
@@ -40,6 +41,36 @@ class BuildTests(unittest.TestCase):
                 patch("build_game.importlib.util.find_spec", return_value=None), \
                 self.assertRaisesRegex(ValueError, "has no pip"):
             build(iso=Path("disc.iso"))
+        imported.assert_not_called()
+
+    def test_rebuild_after_an_update_pins_capstone_without_importing(self):
+        with patch("build_game.sys.platform", "linux"), patch("build_game.import_disc") as imported, \
+                patch("build_game.ROOT", "Downloads/DOA2U"), patch("build_game.on_steamos", return_value=False), \
+                patch("build_game.shutil.which", return_value="/usr/bin/tool"), \
+                patch.dict("sys.modules", {"capstone": None}), \
+                patch("build_game.importlib.util.find_spec", return_value=None), \
+                self.assertRaisesRegex(ValueError, "has no pip"):
+            build(update=True)
+        imported.assert_not_called()
+
+    def test_rebuild_after_an_update_runs_again_after_installing_capstone(self):
+        old = types.SimpleNamespace(__version__="0.0.1")
+        with patch("build_game.sys.platform", "linux"), patch("build_game.import_disc") as imported,                 patch("build_game.ROOT", "Downloads/DOA2U"), patch("build_game.on_steamos", return_value=False),                 patch("build_game.shutil.which", return_value="/usr/bin/tool"),                 patch.dict("sys.modules", {"capstone": old}),                 patch("build_game.importlib.util.find_spec", return_value=object()),                 patch("build_game.subprocess.check_call") as pip,                 patch("build_game.subprocess.call", return_value=0) as again:
+            # The old Capstone stays imported, so a fresh Python builds and its result stands.
+            with self.assertRaises(SystemExit) as stopped:
+                build(update=True)
+            self.assertEqual(stopped.exception.code, 0)
+            pip.assert_called_once_with([sys.executable, "-m", "pip", "install", f"capstone=={CAPSTONE}"])
+            self.assertEqual(again.call_args.args[0], [sys.executable, *sys.argv])
+            # The fresh Python is marked, so a Capstone that stays wrong ends in an error, not another child.
+            self.assertEqual(again.call_args.kwargs["env"]["RECOMP_CAPSTONE_RETRY"], "1")
+            with patch.dict("os.environ", {"RECOMP_CAPSTONE_RETRY": "1"}), \
+                    self.assertRaisesRegex(ValueError, "run the build again"):
+                build(update=True)
+            self.assertEqual(again.call_count, 1)
+            # An ISO build still asks the player to run it again.
+            with self.assertRaisesRegex(ValueError, "run the build again"):
+                build(iso=Path("disc.iso"))
         imported.assert_not_called()
 
     def test_steamos_build_stops_before_import_and_names_the_container_script(self):
