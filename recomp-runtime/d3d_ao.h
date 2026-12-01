@@ -2,7 +2,10 @@
 /* Screen-space ambient occlusion, opt-in as RECOMP_D3D_AO. Both presenters
    run it once per frame after the depth-written 3D scene, before the first
    other draw into the main target (a 2D layer or a blended 3D effect), so
-   what is drawn after it keeps the pixels the game wrote. The occlusion pass reconstructs view
+   what is drawn after it keeps the pixels the game wrote. In a fight that is
+   the stage's blended layer, so the fighters drawn after it keep the game's
+   own shading. A lit draw (the directional light the fighters use) does not
+   start the scene, so a frame of only lit 3D gets no occlusion. The occlusion pass reconstructs view
    space from the main depth buffer and the projection the scene drew with,
    sums a normal-oriented hemisphere over a rotated 12-tap disk, and the blur
    pass keeps it to surfaces at the same depth. The result multiplies the main
@@ -74,7 +77,7 @@
     "   float3 v = recompAoPosition(clamp(p + int2(floor(o)), int2(0, 0), full - 1)) - P;\n" \
     "   float d2 = dot(v, v);\n" \
     "   if (d2 > 1.0e-8 && d2 < world * world)\n" \
-    "    occ += saturate(dot(n, v) * rsqrt(d2) - ao_params.z) * (1.0 - d2 / (world * world));\n" \
+    "    occ += saturate((dot(n, v) * rsqrt(d2) - ao_params.z) / (1.0 - ao_params.z)) * (1.0 - d2 / (world * world));\n" \
     "  }\n" \
     "  ao = saturate(1.0 - ao_params.y * occ * (1.0 / 12.0));\n" \
     " }\n" \
@@ -138,8 +141,12 @@ inline RecompAoConstants recomp_ao_constants(const float projection[16],
     constants.depth[3] = 1.0f / projection[14];
     // A soft, subtle darkening in creases; it never reaches black.
     constants.params[0] = 0.04f;  // world radius per unit of view depth
-    constants.params[1] = 1.1f;   // how much occlusion darkens
-    constants.params[2] = 0.15f;  // normal-facing bias against self-occlusion
+    constants.params[1] = 1.6f;   // how much occlusion darkens
+    /* Normal-facing bias against self-occlusion: neighbours rising under
+       about 27 degrees are ignored, so the facets of low-polygon surfaces
+       do not read as creases and smudge them. The pass rescales
+       what is above it, so steep creases keep their full weight. */
+    constants.params[2] = 0.45f;
     constants.screen[0] = static_cast<float>(width);
     constants.screen[1] = static_cast<float>(height);
     constants.screen[2] = static_cast<float>(occlusion_width);
