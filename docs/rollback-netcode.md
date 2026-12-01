@@ -36,8 +36,18 @@ Received input reaches the fight through two virtual pads.
 fight and the frontend read. The frontend's online match scene
 (`frontend_online_match_update`, `0x1318e0`) calls the lockstep once per
 frame, so character select also runs in lockstep. The match RNG is
-MT19937, seeded from the session key and two session counters
-(`online_seed_random_from_session`, `0x127a00`).
+MT19937, seeded from the lockstep token at `0xf09b88`, the session key's
+two dwords at `0xf21cdc` and `0xf21ce0`, and `g_lockstep_batch` at `0xf0a560`
+(`online_seed_random_from_session`, `0x127a00`). The token is a FILETIME that
+`online_lockstep_host_start` (`0x29c7b0`) writes and sends, and the joiner
+adopts it from that start packet in `online_lockstep_receive`'s `0xffffffff`
+case, so both sides hold the same value; both hold the same session key too.
+The batch counter is the number of batches this side had exchanged when the
+scene reached the seeding call, the only per-side term; it matches on one
+machine but not across two peers, so `live_fight.c` zeroes it for that call.
+Both sides should then start the fight from the same RNG state, which a
+matched-build two-machine session has not yet confirmed. The reported
+two-machine session desynced at its first check before this change.
 
 A stall does not freeze the fight. This was traced statically before the Live
 adapter could reach the online match scene (XNetStartup used to fail and
@@ -191,13 +201,29 @@ Limits of this stage:
 (`battle_online_round_start`) runs as on the Xbox, including its ready
 handshake. The rollback session starts on the first frame after it returns,
 as `RollbackMode::Live` in `netplay_session.cpp`, and replaces the game's
-delay-based lockstep for the rest of the match. The player index comes from
+delay-based lockstep for the rest of the match. Both sides clear the pad
+records first, all 0x30 bytes of each: the key-repeat latch at `+0x28` keeps
+a side's last frontend press, so a stage chooser's last direction against the
+other side's A failed the frame-30 check. A direction held across the start
+stops auto-repeating until it is pressed again, and both players need a build
+that clears the whole record, which the netplay build check already requires.
+The player index comes from
 the two fighters' virtual addresses, which both sides read the same way.
 Either side's request to stop its lockstep rides a pad bit, so both sides end
 the session on the same frame; what follows (results, win poses, the lobby)
 runs on the game's own Live messages, unsynced. A desync, a timeout or a
 failed rewind hands the fight back to the game's Live code without stopping
 the runner. See [Xbox Live](xbox-live.md).
+
+The game's own datagrams still arrive during the session, and
+`live_transport.c` logs each by the session frame that received it, so a
+frame run again receives the same ones. Every run of a frame replays its log
+from the start (`recomp_live_transport_frame_begin`). Before that, a second
+rewind to the frame last replayed resumed past what the first rerun handed
+out, and the keepalive (type 5, sent every 241 frames) could be lost on one
+side only. The game counts frames since each player's last datagram and
+forces a winner past 1,200 (`online_emergency_rival_lost`), so that side's
+fight ended alone: 3 of 21 relayed test runs desynced so.
 
 Start opens the game's online pause menu on both sides. The game's pause poll
 (`pause_menu_poll`, `0xdbb90`; online branch at `pause_menu_open`, `0xdbb50`)
@@ -310,9 +336,27 @@ reported frame, measured once per new frame and repeated unchanged while it
 stalls. The receiver keeps one sample per new peer frame. Both advantages
 include the same round trip, so half the difference of the two 32-frame
 averages is how far ahead one side really is. The side a frame or more
-ahead moves its grid back that many frames, then waits 32 frames before it
+ahead moves its grid back that many frames, a quarter frame per frame so
+the wait never shows as one held frame, then waits 32 frames more before it
 checks again. On an asymmetric link the advantages settle equal, so both
 sides predict the same number of frames.
+
+Each side picks its own input delay once, when a session's window first
+opens: its pads then run that many frames after they are read, and the other
+side predicts that many fewer. The lockstep frames before the window time the
+round trip, from a pad's first send until the other side says it holds it;
+pads first sent before the other side was heard are not counted, so a slow
+start-up does not inflate it. If no such sample has arrived when the window
+opens, the adaptive delay is 0. Otherwise the delay is half the round trip in frames,
+rounded up, plus one, less the two frames a rerun hides within a 60 Hz frame
+on the development machine, at most 4: 0 up to 33 ms, 1 from 34 to 66 ms, 2
+from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. One pad is
+read per frame and queued for the frame that many frames on; the slots the
+chosen delay opens at that frame are neutral pads. Since every pad is sent by its
+frame, the two sides need not agree. `RECOMP_ROLLBACK_DELAY` fixes the delay
+instead: a plain decimal number is used up to 8, and a larger one takes 8;
+anything else, including a negative value, keeps the adaptive delay. The log
+names the delay and the round trip it came from.
 
 Two runners on one machine, each in its own hardlinked play folder, started
 at swap 3000 and stopped at frame 900 with every pad confirmed. The lossy
