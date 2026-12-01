@@ -161,6 +161,9 @@ typedef struct RecompD3dPresenterDrawCommand {
     /* The guest projection these were composed with, for ambient occlusion's
        view-space reconstruction; zeros when the draw carries none. */
     float projection[16];
+    /* View times projection of a fixed-function draw, the camera that motion
+       vectors reproject with (d3d_motion.h); zeros for other draws. */
+    float view_projection[16];
     /* Guest viewport for transformed draws: X, Y, width, height in target
        pixels, then MinZ, MaxZ. Zero width keeps the whole target. */
     float viewport[6];
@@ -439,6 +442,11 @@ bool recomp_d3d_presenter_quality_live(void);
    startup rule. F11 and Alt+Enter toggle a window with the chosen fullscreen
    kind, which changes nothing here: only the player's saved choice does. */
 void recomp_d3d_presenter_set_display_mode(unsigned mode);
+
+/* PC Settings Lighting: evaluates fixed-function lights per pixel instead of
+   per vertex, from the next recorded draw. Starts from RECOMP_D3D_LIGHTING
+   (per-pixel); any thread. */
+void recomp_d3d_presenter_set_per_pixel_lighting(bool enabled);
 
 /* Observation only: reports which guest texture formats draws actually
    sampled, and which ones a draw asked for but the presenter could not

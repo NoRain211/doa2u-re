@@ -49,6 +49,10 @@ void recomp_live_transport_set_server_handler(RecompLiveServerHandler handler);
 void recomp_live_transport_send_server(const uint8_t *packet, size_t size);
 /* The socket's nonce, as the matchmaker's other packets carry it. */
 void recomp_live_transport_nonce(uint8_t nonce[8]);
+/* Waits up to milliseconds for a datagram to be ready on the host socket,
+   without reading it; false when none came or the socket is closed. The
+   tests use it before the pump, which reads without waiting. */
+bool recomp_live_transport_wait_readable(unsigned milliseconds);
 
 /* Peers, from the matchmaker's PEER. */
 void recomp_live_transport_peer(const RecompLivePeerIntro *intro);
