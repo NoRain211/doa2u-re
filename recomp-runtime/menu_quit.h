@@ -13,7 +13,7 @@ extern "C" {
 
 /* Quit Game, the main menu's last entry: its label, made from the menu's
    own lettering, and an icon in the style of the mode icons. Choosing it
-   opens the runner's quit prompt (quit_prompt.c). */
+   quits to the desktop at once. */
 
 /* Call at each boot, after recomp_runner_assets_reset and before the game
    runs: takes its guest memory and draws the icon. */
