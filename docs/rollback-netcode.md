@@ -215,6 +215,16 @@ runs on the game's own Live messages, unsynced. A desync, a timeout or a
 failed rewind hands the fight back to the game's Live code without stopping
 the runner. See [Xbox Live](xbox-live.md).
 
+The game's own datagrams still arrive during the session, and
+`live_transport.c` logs each by the session frame that received it, so a
+frame run again receives the same ones. Every run of a frame replays its log
+from the start (`recomp_live_transport_frame_begin`). Before that, a second
+rewind to the frame last replayed resumed past what the first rerun handed
+out, and the keepalive (type 5, sent every 241 frames) could be lost on one
+side only. The game counts frames since each player's last datagram and
+forces a winner past 1,200 (`online_emergency_rival_lost`), so that side's
+fight ended alone: 3 of 21 relayed test runs desynced so.
+
 ## Transport and pacing
 
 `netplay.c` sends one UDP packet per frame. It carries the sender's frame,
