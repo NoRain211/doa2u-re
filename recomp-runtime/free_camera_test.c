@@ -24,7 +24,8 @@ uint32_t recomp_d3d8_swap_counter(void) { return frame; }
 void recomp_fiber_set_switch_hook(RecompFiberSwitchHook hook) { (void)hook; }
 static RecompInputCaptureHook capture_hook;
 void recomp_input_host_set_capture_hook(RecompInputCaptureHook hook) { capture_hook = hook; }
-void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed) { memset(pressed, 0, sizeof *pressed); }
+static RecompInputGamepad key_buttons;
+void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed) { *pressed = key_buttons; }
 static bool keys[RECOMP_INPUT_HOST_KEY_COUNT];
 bool recomp_input_host_key(RecompInputHostKey key) { return keys[key]; }
 bool recomp_input_host_mouse_drag(float *dx, float *dy) { *dx = *dy = 0.0f; return false; }
@@ -132,6 +133,17 @@ static void photo_tests(void)
     sample(0u, 0x80u);
     build();
     check(!recomp_free_camera_photo_active(), "R3 again leaves");
+    sample(0u, 0u);
+
+    /* The key that presses B leaves too, though the camera leaves it out. */
+    check(recomp_free_camera_enter_photo(false), "enter for the B key");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
+    sample(0xffu, 0u);
+    build();
+    check(!recomp_free_camera_photo_active(), "the B key leaves");
+    sample(0xffu, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u, "a B key still held stays from the game");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
     sample(0u, 0u);
 
     /* Escape leaves too. */

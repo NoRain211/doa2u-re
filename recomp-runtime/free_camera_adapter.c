@@ -319,8 +319,8 @@ static void hint_panel(void)
             recomp_overlay_set_hint(&text, state.controller_hints > 0
                 ? "Sticks fly  LT/RT down/up  A fast  X camera  Y reset\n"
                   "F12 or D-pad right saves the shot  B leaves"
-                : "WASD fly  Q/E down/up  arrows look  Z/X zoom  P freeze\n"
-                  "F12 saves the shot  H hides  B or Esc leaves");
+                : "WASD fly  Q/E down/up  arrows look  Z zoom  P freeze\n"
+                  "F12 saves the shot  H hides  X or Esc leaves");
         } else if (state.started) {
             recomp_overlay_add_line(&text, "Camera %u%s", (state.object - CAMERA_FIRST) / CAMERA_STRIDE + 1u,
                 recomp_scene_freeze_active() ? "   Frozen" : "   Running");
@@ -390,9 +390,11 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     }
     state.toggle_held = toggle_keys;
 
-    /* Photo mode leaves with Back (B) or Escape, and gives the camera back. */
-    if (state.photo && (KEY(ESCAPE) || pressed(g, RECOMP_INPUT_ANALOG_B))) state.photo_leave = true;
-    if (state.photo && pressed(g, RECOMP_INPUT_ANALOG_B)) state.photo_b_held = true;
+    /* Photo mode leaves with Back (B) or Escape, and gives the camera back.
+       B is read from before the keys' buttons were left out, so the key that
+       presses it (X by default, otherwise zoom out) leaves too. */
+    if (state.photo && (KEY(ESCAPE) || pressed(&raw, RECOMP_INPUT_ANALOG_B))) state.photo_leave = true;
+    if (state.photo && pressed(&raw, RECOMP_INPUT_ANALOG_B)) state.photo_b_held = true;
 
     /* P pauses anywhere; START only while flying, since the game pauses with it. */
     const bool freeze = KEY(P) || (state.active && (g->buttons & XBOX_START));
