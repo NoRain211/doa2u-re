@@ -445,7 +445,7 @@ struct Launcher {
             // An install prints nothing when the release it found is no longer newer.
             pending.clear();
             status = output.empty() ? "You have the latest version"
-                : "Updated to " + output + ". Reopen the launcher; the game builds again when it starts";
+                : "Updated to " + output + "; reopen to rebuild before starting";
         } else if (code == 0) {
             pending = output;
             status = pending.empty() ? "You have the latest version" : "Version " + pending + " is available. Choose Install";

@@ -416,8 +416,12 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             receipt_path = root / "private/program/receipt.json"
             receipt_path.parent.mkdir(parents=True)
             receipt_path.write_text(json.dumps(dict(version="0.5.0")))
+            def built(command, cwd):
+                receipt_path.write_text(json.dumps(dict(version="0.6.0")))
+                return 0
+
             with patch("run_game.ROOT", root), patch("run_game.on_steamos", return_value=False), \
-                    patch("run_game.subprocess.call", return_value=0) as call:
+                    patch("run_game.subprocess.call", side_effect=built) as call:
                 rebuild_after_update(receipt_path)  # a source checkout has no VERSION
                 (root / "VERSION").write_text("0.5.0\n")
                 rebuild_after_update(receipt_path)
@@ -426,9 +430,17 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 rebuild_after_update(receipt_path)
                 # --update pins Capstone and checks the validated program, as an ISO build does.
                 self.assertEqual(call.call_args.args[0][-2:], [str(root / "tools/build_game.py"), "--update"])
+                rebuild_after_update(receipt_path)  # the receipt now names 0.6.0: one rebuild only
+                self.assertEqual(call.call_count, 1)
+                receipt_path.write_text(json.dumps(dict(version="0.5.0")))
+                call.side_effect = None
                 call.return_value = 1
                 with self.assertRaisesRegex(ValueError, "update to 0.6.0 failed"):
                     rebuild_after_update(receipt_path)
+                # SteamOS has no compiler: its container script builds.
+                with patch("run_game.on_steamos", return_value=True), self.assertRaises(ValueError):
+                    rebuild_after_update(receipt_path)
+                self.assertEqual(call.call_args.args[0], [str(root / "build_steamdeck.sh"), "--update"])
 
 
 if __name__ == "__main__":

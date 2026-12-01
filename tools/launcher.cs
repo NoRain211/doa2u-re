@@ -457,7 +457,7 @@ class LauncherForm : Form
     }
     string BuildStatus()
     {
-        return built ? "Built. Updates build again when the game starts" : "Not built yet: choose or drop your Disc 2 ISO";
+        return built ? (Updater.Available ? "Built. Updates build again when the game starts" : "Built. Source checkouts rebuild manually") : "Not built yet: choose or drop your Disc 2 ISO";
     }
 
     // The albums tools\import_soundtrack.py has put in jukebox\ for the game's Jukebox.
