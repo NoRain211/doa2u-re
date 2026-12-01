@@ -31,7 +31,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Web.Extensions
 $type = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE).GetType('LauncherForm')
 $form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
-foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'screen', 'renderer', 'vrr', 'frameRate', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'dedication') {
+foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'dedication') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -44,12 +44,12 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             build_launchers(root)
             self.assertTrue((root / "DOA2U.exe").is_file())
             (root / "private").mkdir()
-            for last, expected in ((True, dict(resolution=2160, msaa=32, smaa=True, sharpen="high", ao=True, vrr=True,
+            for last, expected in ((True, dict(resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
-                                                d3d12=True, free_camera=True, random_cpu_costumes=True, framegen=True)),
-                                   (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, widescreen=False, vrr=False,
+                                                d3d12=True, free_camera=True, random_cpu_costumes=True)),
+                                   (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False,
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
-                                                d3d12=False, free_camera=False, random_cpu_costumes=False, framegen=False))):
+                                                d3d12=False, free_camera=False, random_cpu_costumes=False))):
                 env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
                            RECOMP_LAUNCHER_TEST_OUT=str(root / "private/launcher.json"),
                            RECOMP_LAUNCHER_TEST_LAST="1" if last else "0")
@@ -145,12 +145,13 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 os.environ.pop("RECOMP_SHADER_CACHE", None)
                 execute.return_value = runner(0, [f"open {Path.home() / 'doa2u'}\n"])
                 for height in (480, 720, 1080, 1440, 2160):
-                    self.assertEqual(run(None, widescreen=True, msaa=32, smaa=True, sharpen="low", ao=False,
-                                         resolution=height), 0)
+                    self.assertEqual(run(None, widescreen=True, msaa=8, smaa=True, sharpen="low", ao=False,
+                                         resolution=height, lighting="per-pixel"), 0)
                     env = execute.call_args.kwargs["env"]
                     self.assertEqual([env[name] for name in (
                         "RECOMP_D3D_WIDESCREEN", "RECOMP_D3D_MSAA", "RECOMP_D3D_SMAA",
-                        "RECOMP_D3D_SHARPEN", "RECOMP_D3D_AO")], ["1", "32", "1", "0.3", "0"])
+                        "RECOMP_D3D_SHARPEN", "RECOMP_D3D_AO", "RECOMP_D3D_LIGHTING")],
+                        ["1", "8", "1", "0.3", "0", "per-pixel"])
                     self.assertEqual(float(env["RECOMP_D3D_SCALE"]), height / 480)
                 self.assertIsNone(execute.return_value.wait.call_args.kwargs["timeout"])
                 self.assertEqual(execute.call_args.args[0], [
@@ -164,9 +165,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_AUDIO_SURROUND"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_FREE_CAMERA"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_RANDOM_CPU_COSTUMES"], "1")
-                self.assertEqual(run(None, vrr=True, framegen=True, dump_textures="png"), 0)
+                self.assertEqual(run(None, vrr=True, dump_textures="png"), 0)
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_VRR"], "1")
-                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_FRAMEGEN"], "1")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_TEXTURE_DUMP"], "png")
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_LAUNCHER_SETTINGS"],
                                  str(root / "private/launcher.json"))
@@ -177,9 +177,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                  str(root / "private/keyboard.json"))
                 self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_CONTROLLER_SETTINGS"],
                                  str(root / "private/controller.json"))
-                self.assertEqual(run(None, vulkan=True, framegen=False), 0)
+                self.assertEqual(run(None, vulkan=True), 0)
                 self.assertEqual(execute.call_args.args[0][0], str(runner_path(root, vulkan=True)))
-                self.assertEqual(execute.call_args.kwargs["env"]["RECOMP_D3D_FRAMEGEN"], "0")
                 self.assertNotIn("SDL_GPU_DRIVER", execute.call_args.kwargs["env"])
                 # Direct3D 12 runs the SDL_GPU runner too, with SDL's driver chosen for this child only.
                 self.assertEqual(run(None, d3d12=True), 0)
@@ -258,14 +257,17 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             with patch("run_game.ROOT", root):
                 self.assertEqual(saved_settings(), {})
                 settings.write_text(json.dumps({"height": 1080, "msaa": 4, "smaa": False, "sharpen": "medium",
-                    "ambientOcclusion": True,
+                    "ambientOcclusion": True, "lighting": "per-pixel",
                     "widescreen": True, "vrr": True, "skipIntro": True, "surround": True, "unlockAll": False,
-                    "freeCamera": True, "randomCpuCostumes": True, "frameRate": "display", "textureDump": "dds"}),
+                    "freeCamera": True, "randomCpuCostumes": True, "textureDump": "dds"}),
                     encoding="utf-8")
                 self.assertEqual(saved_settings(), {"resolution": 1080, "msaa": 4, "smaa": False,
-                    "sharpen": "medium", "ao": True, "dump_textures": "dds",
+                    "sharpen": "medium", "ao": True, "lighting": "per-pixel", "dump_textures": "dds",
                     "widescreen": True, "vrr": True, "skip_intro": True, "surround": True, "unlock_all": False,
-                    "free_camera": True, "random_cpu_costumes": True, "framegen": True})
+                    "free_camera": True, "random_cpu_costumes": True})
+                # A launcher before the 8x cap could save 32x.
+                settings.write_text(json.dumps({"msaa": 32}), encoding="utf-8")
+                self.assertEqual(saved_settings(), {"msaa": 8})
                 settings.write_text(json.dumps({"vulkan": True, "d3d12": True}), encoding="utf-8")
                 self.assertEqual(saved_settings(), {"vulkan": True, "d3d12": True})
                 # An older PC SETTINGS page wrote only "vulkan", so Direct3D 11 there can leave d3d12 behind.
@@ -280,9 +282,9 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                          ("16:9", "16:9"), ("5:1", True), ("wide", True)):
                     settings.write_text(json.dumps({"widescreen": True, "screen": screen}), encoding="utf-8")
                     self.assertEqual(saved_settings(), {"widescreen": expected}, screen)
-                settings.write_text(json.dumps({"frameRate": "bogus", "sharpen": "bogus", "textureDump": "off"}),
+                settings.write_text(json.dumps({"sharpen": "bogus", "textureDump": "off", "lighting": "bogus"}),
                     encoding="utf-8")
-                self.assertEqual(saved_settings(), {"framegen": False})
+                self.assertEqual(saved_settings(), {})
                 settings.write_text("{", encoding="utf-8")
                 self.assertEqual(saved_settings(), {})
 
@@ -301,7 +303,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 run(1, polls)
 
     def test_rejects_invalid_msaa_before_reading_inputs(self):
-        for samples in (0, -1, 3, 64):
+        for samples in (0, -1, 3, 16, 32, 64):
             with self.assertRaisesRegex(ValueError, "MSAA"):
                 run(1, msaa=samples)
 
