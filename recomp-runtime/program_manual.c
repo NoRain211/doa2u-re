@@ -24,6 +24,7 @@
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
 #include "stage_select.h"
+#include "select_memory.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "runner_assets.h"
@@ -265,6 +266,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* The free camera wraps the camera build, only while it is allowed. */
     if (function == NULL) function = recomp_free_camera_lookup_manual(guest_address);
     if (function == NULL) function = recomp_cpu_costume_lookup_manual(guest_address);
+    /* Character Select starts on each pad's last pick; Stage Select on its last stage. */
+    if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
     /* The combo counter, critical bar and life bar colour (combo_hud.c). */
     if (function == NULL) function = recomp_combo_hud_lookup_manual(guest_address);
     /* The game-font HUD text module's flush hook (game_hud_text.c). */
