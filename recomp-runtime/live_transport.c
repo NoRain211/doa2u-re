@@ -815,6 +815,11 @@ void recomp_live_transport_nonce(uint8_t nonce[8])
     memcpy(nonce, live.net.match.nonce, RECOMP_NETPLAY_TOKEN_BYTES);
 }
 
+uintptr_t recomp_live_transport_socket(void)
+{
+    return live.open ? live.net.socket : (uintptr_t)INVALID_SOCKET;
+}
+
 void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
 {
     if (!live.open || intro == NULL || intro->virtual_ina == 0u || intro->virtual_ina == live.local_ina) return;

@@ -180,12 +180,15 @@ static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8
 {
     (void)sendto(handle, (const char *)packet, (int)size, 0, (const struct sockaddr *)to, sizeof *to);
     /* macOS delivers loopback datagrams a moment later, and the transport's
-       pump reads without waiting, so let it land first. */
-#ifdef _WIN32
-    Sleep(2);
-#else
-    usleep(2000);
-#endif
+       pump reads without waiting, so wait (100 ms at most) until the
+       transport's socket has something to read. */
+    const SOCKET live_socket = (SOCKET)recomp_live_transport_socket();
+    if (live_socket == INVALID_SOCKET) return;
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(live_socket, &readable);
+    struct timeval timeout = {0, 100000};
+    (void)select((int)live_socket + 1, &readable, NULL, NULL, &timeout);
 }
 
 /* The matchmaker's name lookup, made slow: 300 ms, then loopback or a failure.
