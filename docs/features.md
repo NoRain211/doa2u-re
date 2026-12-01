@@ -151,7 +151,15 @@ has the short version.
   for DOA2U-XBERecomp works here too. **Texture Dump: PNG** (or **DDS**) on
   the launcher's **GAMEPLAY** page, or `RECOMP_TEXTURE_DUMP=png` (or `dds`),
   writes each texture once to `textures\dumps` to edit. A8 and V8U8 textures
-  are left as the game draws them.
+  are left as the game draws them. A PlayStation pad shows Cross,
+  Circle, Square, Triangle and L1/R1 art in place of the game's Xbox button
+  prompts, and the launchers' hint bars draw the Cross, Circle and L1/R1
+  glyphs. The game's prompts change only for a pad connected before those
+  textures load, and no PlayStation pad has been tried yet. The art is
+  Kenney's CC0 Input Prompts pack, in
+  `assets\glyphs\playstation`. The game's 64x32 prompts are built in; a
+  `textures\playstation-buttons.txt` file adds keys for other resolutions,
+  one per line as `<key> = cross,circle` (the key is in a dump's file name).
 - **Sharper menus.** Both renderers redraw the game's 32-bit 2D art (menus,
   fonts, the HUD) at four times its size with xBRZ the first time each piece is
   shown, so it stays smooth at high resolutions. The redraw runs beside the
@@ -224,6 +232,7 @@ playing.
 | Every character and costume | Unlocked by default (the launcher's **Earn** option leaves them to play); profiles save only what was earned |
 | Native 16:9 widescreen, 16:10, 21:9 and 32:9, up to 4K, MSAA up to 8x, SMAA Ultra | Working, chosen in the launcher; 32:9 tried only in the attract demo and Story character select, on Direct3D 11 and Vulkan |
 | Vulkan renderer on Windows | Working, chosen in the launcher; not yet tested on AMD |
+| PlayStation button prompts | New; shown with a PlayStation pad, but not yet tried on a real one |
 | Direct3D 12 renderer on Windows | New, chosen in the launcher; SDL_GPU's presenter tests pass on one NVIDIA GPU; not yet played through |
 | CAS sharpening | New, chosen in the launcher or PC SETTINGS; seen on the title screen on Direct3D 11 and Vulkan, and the presenter tests pass on Direct3D 12 too; not yet played through or tried on Metal |
 | Ambient occlusion | New and off by default, chosen in the launcher or PC SETTINGS; darkens creases and contact areas of the 3D scene only, never the HUD, menus or effects drawn after it. Seen in the attract demo on Direct3D 11, and the presenter tests pass on Vulkan and Direct3D 12 too; not yet played through or tried on Metal |
