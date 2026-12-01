@@ -729,17 +729,35 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(mm.MUTELIST_BODY.unpack_from(self.one(live(mm.MUTES, mutes_body(9)), B_AT, 0.0,
                                                               mm.MUTELIST))[2], 0)
 
-    def test_feedback_is_counted_once_and_stored(self):
+    def test_feedback_is_counted_once_per_sender(self):
         self.online()
         self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(7, B, 2)), A_AT, 0.0, mm.DONE)),
                          (7, 0))
-        self.assertEqual(self.server.feedback[(B, 2)], 1)
+        self.assertEqual(self.server.feedback[(B, 2)], {A})
+        self.server.dirty = False
         self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(7, B, 2)), A_AT, 0.1, mm.DONE)),
                          (7, 0))  # the same request repeated is not counted twice
-        self.assertEqual(self.server.feedback[(B, 2)], 1)
-        self.assertEqual(self.server.document()["feedback"], [{"xuid": B, "types": [[2, 1]]}])
-        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(8, 0x1234, 1)), A_AT, 0.2, mm.DONE))[1],
+        req = self.next_request()
+        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, B, 2)), A_AT, 0.2, mm.DONE)),
+                         (req, 0))  # nor is a new request from the same sender
+        self.assertEqual(self.server.feedback[(B, 2)], {A})
+        self.assertFalse(self.server.dirty)
+        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 2)), C_AT,
+                                            0.3, mm.DONE))[1], 0)
+        self.assertEqual(self.server.feedback[(B, 2)], {A, C})
+        self.assertEqual(self.server.document()["feedback"], [{"xuid": B, "types": [[2, sorted((A, C))]]}])
+        self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(8, 0x1234, 1)), A_AT, 0.4, mm.DONE))[1],
                          mm.E_INVALIDARG)
+
+    def test_removing_a_sender_account_drops_it_from_feedback(self):
+        self.online()
+        self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 2)), A_AT, 0.0, mm.DONE)
+        self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 2)), C_AT, 0.0, mm.DONE)
+        self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), C, 3)), A_AT, 0.0, mm.DONE)
+        self.server.accounts[B].seen = self.server.accounts[C].seen = 100.0  # only A is offline at 100 s
+        self.assertTrue(self.server.evict_account(100.0))
+        self.assertEqual(self.server.feedback, {(B, 2): {C}})  # C's set is gone with its only sender
+        self.assertEqual(self.server.feedback_kinds, {B: {2}})
 
     def test_a_stat_read_holds_a_full_friends_list(self):
         def body(count):
@@ -859,24 +877,24 @@ class LiveTest(unittest.TestCase):
             path = os.path.join(folder, "live.json")
             self.server = mm.Matchmaker(store=path, random_bytes=self.random)
             self.online()
-            for kind, times in ((2, 3), (5, 1)):
-                for _ in range(times):
-                    req = self.next_request()
-                    self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, B, kind)), A_AT, 0.0,
-                                                        mm.DONE)), (req, 0))
+            for sender, target, kind in ((A_AT, B, 2), (C_AT, B, 2), (A_AT, B, 5), (B_AT, C, 2)):
+                req = self.next_request()
+                self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, target, kind)), sender,
+                                                    0.0, mm.DONE)), (req, 0))
             self.server.save(1.0)
             stored = json.loads(Path(path).read_text(encoding="utf-8"))
-            self.assertEqual(stored["feedback"], [{"xuid": B, "types": [[2, 3], [5, 1]]}])
+            expected = [{"xuid": B, "types": [[2, sorted((A, C))], [5, [A]]]}, {"xuid": C, "types": [[2, [B]]]}]
+            self.assertEqual(stored["feedback"], sorted(expected, key=lambda row: row["xuid"]))
             reloaded = mm.Matchmaker(store=path, random_bytes=self.random)
-            self.assertEqual((reloaded.feedback[(B, 2)], reloaded.feedback[(B, 5)]), (3, 1))
-            self.assertEqual(reloaded.feedback_kinds[B], {2, 5})
-            # A count saturates, so a flood cannot grow the store's numbers without bound.
-            self.server.feedback[(B, 2)] = mm.MAX_FEEDBACK_COUNT
-            self.server.dirty = False
-            req = self.next_request()
-            self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, B, 2)), A_AT, 2.0, mm.DONE)),
-                             (req, 0))
-            self.assertEqual(self.server.feedback[(B, 2)], mm.MAX_FEEDBACK_COUNT)
+            self.assertEqual(reloaded.feedback, {(B, 2): {A, C}, (B, 5): {A}, (C, 2): {B}})
+            self.assertEqual(reloaded.feedback_kinds, {B: {2, 5}, C: {2}})
+            # A full set takes no more senders, so a flood cannot grow the store without bound.
+            with mock.patch.object(mm, "MAX_FEEDBACK_COUNT", 2):
+                self.server.dirty = False
+                req = self.next_request()
+                self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, B, 2)), B_AT, 2.0,
+                                                    mm.DONE)), (req, 0))
+            self.assertEqual(self.server.feedback[(B, 2)], {A, C})
             self.assertFalse(self.server.dirty)  # nothing changed, so nothing to rewrite
 
     def test_a_non_finite_score_is_refused_and_an_empty_stored_row_is_dropped(self):
@@ -903,26 +921,36 @@ class LiveTest(unittest.TestCase):
     def test_a_malformed_feedback_store_entry_is_skipped(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "live.json")
-            # A count of zero is no count, a huge one saturates, and a bad XUID skips its entry.
-            Path(path).write_text(json.dumps({"version": 1, "feedback": [{"xuid": B, "types": [[2, 1], [3, 0]]},
-                                                                        {"xuid": A, "types": [[4, 2 ** 70]]},
-                                                                        {"xuid": 2 ** 64, "types": []}]}),
-                                  encoding="utf-8")
+            # A sender XUID too big to carry, a type too big to carry and a bad target each skip their entry.
+            Path(path).write_text(json.dumps({"version": 1, "feedback": [
+                                                  {"xuid": B, "types": [[2, [A]], [3, [2 ** 70]]]},
+                                                  {"xuid": A, "types": [[4, [B, B, A]]]},
+                                                  {"xuid": B, "types": [[2 ** 40, [A]]]},
+                                                  {"xuid": 2 ** 64, "types": []}]}), encoding="utf-8")
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors):
                 server = mm.Matchmaker(store=path, random_bytes=self.random)
-            self.assertEqual(server.feedback, {(A, 4): mm.MAX_FEEDBACK_COUNT})
-            self.assertIn("skipped 2 malformed entries", errors.getvalue())
+            self.assertEqual(server.feedback, {(A, 4): {A, B}})  # repeated senders in an entry count once
+            self.assertIn("skipped 3 malformed entries", errors.getvalue())
+
+    def test_a_loaded_feedback_set_keeps_only_so_many_senders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            Path(path).write_text(json.dumps({"version": 1, "feedback": [{"xuid": A, "types": [[4, [A, B, C]]]}]}),
+                                  encoding="utf-8")
+            with mock.patch.object(mm, "MAX_FEEDBACK_COUNT", 2):
+                server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual(server.feedback, {(A, 4): set(sorted((A, B, C))[:2])})
 
     def test_a_feedback_store_over_the_type_cap_is_skipped_per_target(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "live.json")
-            full = [[kind, 1] for kind in range(mm.MAX_FEEDBACK_KINDS)]
+            full = [[kind, [A]] for kind in range(mm.MAX_FEEDBACK_KINDS)]
             # Two entries for one target together pass the cap, so the second is
             # skipped; one entry over it alone is skipped whole, not cut down.
             Path(path).write_text(json.dumps({"version": 1, "feedback": [
-                {"xuid": A, "types": full}, {"xuid": A, "types": [[99, 1]]},
-                {"xuid": B, "types": full + [[99, 1]]}]}), encoding="utf-8")
+                {"xuid": A, "types": full}, {"xuid": A, "types": [[99, [A]]]},
+                {"xuid": B, "types": full + [[99, [A]]]}]}), encoding="utf-8")
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors):
                 server = mm.Matchmaker(store=path, random_bytes=self.random)
@@ -987,8 +1015,8 @@ class LiveTest(unittest.TestCase):
                                                                             mm.MAX_FEEDBACK_KINDS)),
                                             A_AT, 0.0, mm.DONE))[1], mm.E_INVALIDARG)
         self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(self.next_request(), B, 0)),
-                                            A_AT, 0.0, mm.DONE))[1], 0)  # an existing type still counts
-        self.assertEqual(sum(self.server.feedback.values()), mm.MAX_FEEDBACK_KINDS + 1)
+                                            A_AT, 0.0, mm.DONE))[1], 0)  # an existing type takes no repeat
+        self.assertEqual(sum(len(senders) for senders in self.server.feedback.values()), mm.MAX_FEEDBACK_KINDS)
 
     def test_a_board_cache_keeps_its_ranks_right_after_a_write(self):
         self.online()
@@ -1201,8 +1229,12 @@ class LiveTest(unittest.TestCase):
         self.server.invites[(newest, victim)] = mm.Invite(bytes(8), None, 0.0)
         self.server.mutes[keeper] = {victim}
         self.server.mutes[victim] = {keeper}
-        self.server.feedback[(victim, 1)] = 2
+        self.server.feedback[(victim, 1)] = {keeper}
         self.server.feedback_kinds[victim] = {1}
+        self.server.feedback[(keeper, 1)] = {victim, newest}  # a sender drops out, the set stays
+        self.server.feedback_kinds[keeper] = {1}
+        self.server.feedback[(newest, 2)] = {victim}  # the only sender drops out, so the set goes
+        self.server.feedback_kinds[newest] = {2}
         self.server.stats[(1, victim)] = {1: (1, 50)}
         self.server.stats_by_board[1] = {victim, keeper}
         self.server.boards_of[victim] = {1}
@@ -1223,6 +1255,9 @@ class LiveTest(unittest.TestCase):
         self.assertNotIn(victim, self.server.mutes)
         self.assertNotIn((victim, 1), self.server.feedback)
         self.assertNotIn(victim, self.server.feedback_kinds)
+        self.assertEqual(self.server.feedback[(keeper, 1)], {newest})
+        self.assertNotIn((newest, 2), self.server.feedback)
+        self.assertNotIn(newest, self.server.feedback_kinds)
         self.assertNotIn((1, victim), self.server.stats)
         self.assertNotIn(victim, self.server.stats_by_board[1])
         self.assertNotIn(victim, self.server.boards_of)

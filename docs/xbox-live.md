@@ -142,8 +142,8 @@ game's own lockstep works.
   host may write that host's stats for six hours. Each player writes their own
   stats anyway, so the rankings trust the clients. A board ranks by the score
   stat the game writes on it (-2), and a player with no row on a board reads
-  as no data; feedback counts are kept per target and type in the matchmaker's
-  store ([matchmaking](matchmaking.md#friends-invites-mutes-and-rankings)).
+  as no data; feedback counts each sender once per target and type in the
+  matchmaker's store ([matchmaking](matchmaking.md#friends-invites-mutes-and-rankings)).
 
 ## Testing
 

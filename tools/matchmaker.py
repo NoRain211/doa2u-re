@@ -65,7 +65,7 @@ MAX_STAT_WRITE = 64  # RECOMP_LIVE_MAX_STAT_ATTRS; group 7 writes 61
 MAX_STATS = 64  # kept per account and board; group 7 reads back 62
 MAX_BOARDS = 48  # distinct boards an account's stats may name; DOA2U uses 0..47
 MAX_FEEDBACK_KINDS = 16  # distinct feedback types one target may receive
-MAX_FEEDBACK_COUNT = 1 << 20  # a type's count saturates here, so a flood cannot grow the store without bound
+MAX_FEEDBACK_COUNT = 1 << 20  # senders one type of one target keeps, so a flood cannot grow the store
 MAX_RANKINGS = 256  # cached board rankings; the oldest makes room for a new board
 MAX_READ_STATS = 100  # xuids in one STAT_READ: a full friends list (RECOMP_LIVE_MAX_FRIENDS), 831 bytes
 MAX_LEADERS = 100  # RECOMP_LIVE_MAX_LEADER_ROWS
@@ -381,6 +381,7 @@ class Matchmaker:
         self.stats_by_board = {}  # board -> the XUIDs with a row on it, so a ranking reads only its board
         self.boards_of = {}  # XUID -> the boards it has a row on, for MAX_BOARDS without a scan
         self.feedback_kinds = {}  # target XUID -> its feedback types, for MAX_FEEDBACK_KINDS
+        # (target XUID, type) -> the sender XUIDs that sent it, each counted once
         self.live_pairs = {}  # CONNECT pairs, by frozenset of two XUIDs, and when last used
         self.met = {}  # CONNECT pairs and when both first connected, which allows writing each other's stats
         self.rankings = {}  # each board's sorted ranking and XUID -> rank, until the board is written
@@ -625,8 +626,17 @@ class Matchmaker:
         for mutes in self.mutes.values():
             mutes.discard(xuid)
         self.feedback_kinds.pop(xuid, None)
-        for key in [key for key in self.feedback if key[0] == xuid]:
-            del self.feedback[key]  # a feedback row has no sender, only this target
+        for (target, kind), senders in list(self.feedback.items()):
+            if target == xuid:
+                del self.feedback[(target, kind)]  # its rows go with it as the target
+                continue
+            senders.discard(xuid)  # and it no longer counts as a sender
+            if not senders:
+                del self.feedback[(target, kind)]
+                kinds = self.feedback_kinds.get(target, set())
+                kinds.discard(kind)
+                if not kinds:
+                    self.feedback_kinds.pop(target, None)
         for board in self.boards_of.pop(xuid, ()):
             self.stats.pop((board, xuid), None)
             rows = self.stats_by_board.get(board)
@@ -1015,19 +1025,19 @@ class Matchmaker:
 
     def live_feedback(self, body, nonce, sender, now):
         req, xuid, kind = FEEDBACK_BODY.unpack(body)
-        if self.online_at(sender, now) is None:
+        me = self.online_at(sender, now)
+        if me is None:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if xuid == 0 or xuid not in self.accounts:
             return self.done(req, E_INVALIDARG, sender, nonce)
         kinds = self.feedback_kinds.get(xuid, ())
         if kind not in kinds and len(kinds) >= MAX_FEEDBACK_KINDS:
             return self.done(req, E_INVALIDARG, sender, nonce)  # a new type past the target's cap
-        self.feedback_kinds.setdefault(xuid, set()).add(kind)
-        # Counted per target and type and kept in the store: the count is what a
-        # later reader of the store has, so it saturates instead of growing freely.
-        count = self.feedback.get((xuid, kind), 0) + 1
-        if count <= MAX_FEEDBACK_COUNT:  # a saturated count is unchanged, so it must not rewrite the store
-            self.feedback[(xuid, kind)] = count
+        # Senders are kept in the store: a repeat from one sender, or a full set, changes nothing.
+        senders = self.feedback.setdefault((xuid, kind), set())
+        if me.xuid not in senders and len(senders) < MAX_FEEDBACK_COUNT:
+            senders.add(me.xuid)
+            self.feedback_kinds.setdefault(xuid, set()).add(kind)
             self.dirty = True
         return self.done(req, HRESULT_OK, sender, nonce)
 
@@ -1242,20 +1252,22 @@ class Matchmaker:
         for entry in entries("feedback"):
             try:
                 xuid = xuids(entry["xuid"])[0]
-                counts = {}
-                for kind, count in entry["types"]:
-                    kind, count = int(kind), int(count)
-                    if not 0 <= kind <= 0xffffffff or count < 1:
-                        raise ValueError("not a feedback count")
-                    counts[kind] = min(count, MAX_FEEDBACK_COUNT)
+                types = {}
+                for kind, senders in entry["types"]:
+                    kind = int(kind)
+                    if not 0 <= kind <= 0xffffffff:
+                        raise ValueError("not a feedback type")
+                    senders = sorted(set(xuids(*senders)))[:MAX_FEEDBACK_COUNT]
+                    if senders:
+                        types[kind] = set(senders)
                 # The cap holds per target, so a second entry for one XUID counts too.
-                if len(self.feedback_kinds.get(xuid, set()) | set(counts)) > MAX_FEEDBACK_KINDS:
+                if len(self.feedback_kinds.get(xuid, set()) | set(types)) > MAX_FEEDBACK_KINDS:
                     raise ValueError("too many feedback types")
             except BAD_ENTRY:
                 skipped += 1
                 continue
-            for kind, count in counts.items():
-                self.feedback[(xuid, kind)] = count
+            for kind, senders in types.items():
+                self.feedback[(xuid, kind)] = senders
                 self.feedback_kinds.setdefault(xuid, set()).add(kind)
         for entry in entries("stats"):
             try:
@@ -1287,10 +1299,10 @@ class Matchmaker:
             return wall - max(0.0, now - seen)
 
         def feedback_rows():
-            """Counts per target and type; MAX_FEEDBACK_KINDS bounds each target's list."""
+            """Senders per target and type; MAX_FEEDBACK_KINDS bounds each target's list."""
             by_target = {}
-            for (xuid, kind), count in self.feedback.items():
-                by_target.setdefault(xuid, []).append([kind, count])
+            for (xuid, kind), senders in self.feedback.items():
+                by_target.setdefault(xuid, []).append([kind, sorted(senders)])
             return [{"xuid": xuid, "types": sorted(types)} for xuid, types in sorted(by_target.items())]
 
         return {
@@ -1358,7 +1370,7 @@ class Matchmaker:
                 f"friends {sum(len(others) for others in self.friends.values()) // 2}, "
                 f"requests {len(self.requests)}, invites {len(self.invites)}, "
                 f"mutes {sum(len(mutes) for mutes in self.mutes.values())}, "
-                f"stats {len(self.stats)}, feedback {sum(self.feedback.values())}, "
+                f"stats {len(self.stats)}, feedback {sum(len(senders) for senders in self.feedback.values())}, "
                 f"relayed {self.relayed} ({self.relayed_bytes // 1024} KiB), over the cap {self.over_cap}")
         self.relayed = self.relayed_bytes = self.over_cap = 0
         return line
