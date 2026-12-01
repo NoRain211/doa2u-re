@@ -355,6 +355,11 @@ its own guest surface, laid end to end as the level locks read them, so a
 minified sample reads the level the game stored. A level count or span that
 disagrees with that storage keeps level 0 alone. Mipped 2D art keeps the
 guest's levels and is not upscaled: only single-level art gets the larger copy.
+That copy's pixels are normally made by the presenter's upscaler worker
+(`texture_upscale.cpp`); if the worker cannot start, scaling and the swap run
+inline. Otherwise the presenter thread creates and uploads the larger texture
+when a later draw of the same art swaps it in, and samples the plain texture
+until then.
 Pixel-shader creation, deletion, binding and
 constants retain the 5849 layout; native custom shading supports the sister
 presenter's four-tap filter in its doubled and identity-scale variants, with
