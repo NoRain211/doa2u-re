@@ -813,13 +813,13 @@ class Matchmaker:
         return self.result(req, HRESULT_OK, sender, nonce, [session])
 
     def may_join(self, me, session):
-        """A public slot is open, or me hosts it, plays in it or holds a live invite to it."""
+        """A public slot is open, me hosts it, or me holds a live invite to it from its host.
+        Presence is the client's word, so it never opens a session; FIND only joins, so a
+        player already in it does not need it."""
         if session.public_open or session.host is me:
             return True
-        if me.state & PRESENCE_SESSION and me.kid == session.kid:
-            return True
-        return any(target == me.xuid and invite.kid == session.kid and invite.answer in (None, 1)
-                   for (_, target), invite in self.invites.items())
+        invite = self.invites.get((session.host.xuid, me.xuid))
+        return invite is not None and invite.kid == session.kid and invite.answer in (None, 1)
 
     def end_sessions(self, account):
         """Deletes the sessions an account hosts, as its logoff or a new socket ends them."""

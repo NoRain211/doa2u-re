@@ -469,8 +469,10 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(found(B_AT, 0.4), 0)  # invited
         self.assertTrue(self.friends(B_AT, 0.4)[0][5] & mm.FRIEND_JOINABLE)
         self.assertEqual(found(C_AT, 0.4), mm.E_INVALIDARG)  # the invite is B's alone
-        self.logon(C_AT, C, now=0.5, state=0x13, kid=kid)  # C joined it
-        self.assertEqual(found(C_AT, 0.5), 0)
+        self.logon(C_AT, C, now=0.5, state=0x13, kid=kid)  # C only claims to be in it
+        self.assertEqual(found(C_AT, 0.5), mm.E_INVALIDARG)
+        self.server.invites[(B, C)] = mm.Invite(kid, None, 0.5)  # an invite not from its host
+        self.assertEqual(found(C_AT, 0.5), mm.E_INVALIDARG)
         self.assertEqual(self.outcome(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 5, B, kid=kid)),
                                       A_AT, 0.6), 0)  # revoked
         self.assertEqual(found(B_AT, 0.7), mm.E_INVALIDARG)
