@@ -63,6 +63,7 @@ static unsigned session_player;
 static uint32_t session_frame;
 static unsigned round_starts, stop_requests;
 static uint32_t started_opponent;
+static bool bones_clear_at_start;
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
@@ -76,6 +77,8 @@ void recomp_live_round_started(uint32_t opponent_ina)
 {
     ++round_starts;
     started_opponent = opponent_ina;
+    bones_clear_at_start = true;
+    for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear_at_start = bones_clear_at_start && bone_ram[i] == 0u;
 }
 void recomp_live_request_stop(void) { ++stop_requests; }
 
@@ -173,7 +176,7 @@ static void test_hash_ranges(void)
         {0x0087a93cu, true}, {0x0087d360u, true}, {0x0087d39cu, true}, {0x0087f538u, true},
         {0x00863a8cu, false}, {0x0087f539u, false}, {0x008a3968u, false}, {0x008a5768u, false},
         {0x00876050u, false}, {0x00877c9cu, false}, {0x0087d498u, false}, {0x0087d49du, false},
-        {0x0087d5a4u, false}, {0x0087d63cu, false}, {0x0087f51du, false},
+        {0x0087d5a4u, false}, {0x0087d63cu, false}, {0x0087f51du, false}, {0x00877ca4u, true}, {0x00877ca6u, false},
         {0x008785f0u, true}, {0x00877c78u, true}, {0x00877cd8u, true}, {0x0087d128u, true}, {0x0087d23au, true},
         {0x0087d324u, true}, {0x0087d32eu, true}, {0x0087d3b5u, true}, {0x0087d3b7u, false}, {0x0087d35au, true}, {0x0087f450u, true},
         {0x0087d580u, true}, {0x0087f2b0u, true}, {0x0087f50cu, true}, {0x0087bfa0u, true},
@@ -605,6 +608,7 @@ static void test_round_start(void)
     memset(bone_ram, 0xa5, sizeof bone_ram);
     round_start_eax = 0u;
     session_active = false;
+    bones_clear_at_start = false;
     round_start();
     CHECK(original_round_starts == 1u);
     CHECK(round_starts == 1u);
@@ -612,6 +616,7 @@ static void test_round_start(void)
     bool bones_clear = true;
     for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear = bones_clear && bone_ram[i] == 0u;
     CHECK(bones_clear);
+    CHECK(bones_clear_at_start);
     CHECK(bone_ram[0] == 0xa5u && bone_ram[0x2001] == 0xa5u);
 
     /* An aborted handshake starts nothing and leaves the bones. */

@@ -66,7 +66,9 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
        scene leaves different values, so different bytes of a field differ)
        unless that would take in a byte the fight or the select screen reads;
        those bytes (0x877c94-0x877cb8, 0x87d3b7, 0x87d498-0x87d49d, 0x87d5a4,
-       0x87d63c, 0x87f51d) stay in.
+       0x87d63c, 0x87f51d) stay in. Inside the first, the demo bytes 0x877c96
+       and 0x877ca4-0x877ca5 go: the latter is read only by 0x53680, which
+       fighter_render_task calls to draw.
        Sorted, inside kept. */
     static const RecompRamRange own[] = {
         {0x00877c24u, 0x00877c28u}, {0x00877c6cu, 0x00877c70u}, /* g_view_half_sin_x */
