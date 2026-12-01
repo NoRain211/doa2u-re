@@ -158,6 +158,7 @@ the cap 0`.
 | 33 LEADERS | anyone | request, board, pivot XUID (0 = by rank), first rank, count | 32 STATROW, one per row |
 | 34 LIVE_RELAY | either player of a Live pair | the other player's virtual address, then one guest datagram | 9 RELAY to that player: the datagram, with the sender's virtual address filled in |
 | 35 CHALLENGE | player, before each LOGON, so every 5 s | request, XUID | 36 NONCE: request, 1 when the XUID has an account and 0 when it has none, 16-byte nonce |
+| 37 MEMBERS | player in a session, when its game's player table changes and with every heartbeat | request, session id, count (at most 8), then the XUIDs in that table | none; the server keeps the list only from the session's host |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the
@@ -316,11 +317,20 @@ four counts are `XOnlineMatchSessionCreate`'s: public filled, public open,
 private filled, private open. The game's search record keeps the Live
 service's order instead, public open, private open, public filled, private
 filled, and `recomp-runtime/live_xapi.c` writes them that way. A session is
-listed while it has an open slot (public or private, slots 1 or 3 in the
-create order), its host is online, its digest matches the searcher's and its
-attributes answer the search's filters, newest first, at most 25. A host does
-not see its own session. FIND answers any session still there, so an invite
-still works when the session has filled.
+listed while it has an open public slot (slot 1 in the create order), its host
+is online, its digest matches the searcher's and its attributes answer the
+search's filters, newest first, at most 25. A
+session whose only open slot is private is invite-only: SEARCH does not list
+it, and FIND answers it only for its host or a player holding a pending or
+accepted invite from its host; anyone else gets `E_INVALIDARG`, as for a
+session that is gone. Presence is the client's own claim, so naming the
+session there opens nothing, and FIND only joins, so a player already in the
+session does not need it. The friends list marks a session joinable when it
+has an open slot and passes the same test. A host does not see its own
+session in SEARCH. An invite still works when the session has filled. A
+session goes when its host logs off with a zero session id, when its host is 20 s silent, and when the same account logs on from
+another socket, which means the process that made it is gone; its invites go
+with it.
 
 The filters are the game's own. Quick Match and OptiMatch both send
 procedure 1 with seven 16-byte records, which `online_match_search_start`
@@ -347,7 +357,8 @@ session's own 0 for voice or language means it takes any, as the game's own
 check in `online_search_filter_results` 0x2a4740 reads those two. The
 searcher's rank range and the host's only have to meet. The RESULT total
 counts the sessions that matched. A block that is not those seven records,
-another procedure, or no block at all lists every open session as before, and
+another procedure, or no block at all lists every session with an open public
+slot, as before, and
 a session that carries no attributes cannot be excluded by them.
 
 The filters reach the server as the game writes them:
@@ -356,23 +367,43 @@ The filters reach the server as the game writes them:
 client from before this rule gets the same filtered list without a change.
 
 CONNECT picks the other player's account by virtual address, and only when
-that player hosts a Live session from SESSION_PUT that is still alive, or
-when the two already have a pair from an earlier CONNECT, so a host can
-connect back to the joiner who came to it. Otherwise it is dropped: virtual
-addresses are sequential, so without this any account could make any online
-player reveal their public endpoint. Joining a friend means CONNECTing to the
-host of the friend's session, which hosts one. Both get an LPEER with the
-other's endpoint and the pair's token, whichever side asks first, and then
-punch or relay; a punch carries that token instead of the socket's nonce,
-which stays with the server. The side that receives an LPEER it did not ask
-for CONNECTs back, so both sides have asked. The pairing is by the two XUIDs,
-lasts 10 minutes past its last relayed packet or CONNECT to a player who
-still hosts, and an address may open at most 16 (pairs others opened with its
-players do not count); `--relay-only` zeroes both endpoints and sets the
-relay flag. The LAN endpoint stays zero: LOGON carries none, so Live players
-behind one router punch through their public addresses. A token belongs to
-one pairing: once it expires, another CONNECT makes a new pair and a new
-token.
+that player hosts a Live session from SESSION_PUT that is still alive, when
+the two already have a pair from an earlier CONNECT, or when both are in the
+same live session. The last case is a lobby's members reaching each other:
+the game has the two fighters exchange lockstep and a spectator subscribe to
+a fighter's state stream, and the host may not be fighting. The presence
+finds the session (the in-session bit and XNKID that
+`XOnlineNotificationSetState` gets from `0x2a1340`, set by
+`online_session_join` on every join, which LOGON's heartbeat carries): both
+must name the same session that SESSION_PUT still holds, and both must have a
+live pair with its host when both are non-host members. The presence is only the client's word, though, and
+the server never sees a join, so membership is the host's: both must be in
+the last MEMBERS the session's host sent. The host's runner reads its game's
+own session table for it (`g_session_players`, `0xf096f8`, 8 slots of `0x5e`
+bytes with the XUID at `+0x24`, and `g_session_player_count`, `0xf099ec`),
+where `session_players_start` (`0x29ea90`) puts the host,
+`session_add_joining_player` (`0x29eb80`) adds each player the game lets in
+and `session_remove_player` (`0x29cd60`) takes one out. A stranger who
+CONNECTs the host and names its XNKID, or a member of the host's other
+session, is not in that list and cannot reach the lobby's members. A host
+from before MEMBERS lists no one, so its members reach only the host. Otherwise CONNECT is dropped: virtual addresses are
+sequential, so without this any account could make any online player reveal
+their public endpoint. Joining a friend means CONNECTing to the host of the
+friend's session, which hosts one. Both get an LPEER with the other's
+endpoint and the pair's token, whichever side asks first, and then punch or
+relay; a punch carries that token instead of the socket's nonce, which stays
+with the server. The side that receives an LPEER it did not ask for CONNECTs
+back, so both sides have asked. The pairing is by the two XUIDs, lasts 10
+minutes past its last relayed packet or a CONNECT to a player who still hosts;
+a listed member's heartbeat keeps only that member's pair with the host alive.
+An address may open at most 16 (pairs others opened with its players do
+not count, nor do pairs between members of one session, so a lobby behind one
+router does not fill it); `--relay-only` zeroes both endpoints and sets the
+relay flag. Two lobby members who answer each other are a full pair, so a
+match between them can write its results. The LAN endpoint stays zero: LOGON
+carries none, so Live players behind one router punch through their public
+addresses. A token belongs to one pairing: once it expires, another
+CONNECT makes a new pair and a new token.
 
 ### Friends, invites, mutes and rankings
 
@@ -380,23 +411,87 @@ token.
 revoke an invite and 6 answer an invite. A request in both directions makes
 friends at once. The friend flags are the game's: online, playing, joinable,
 sent or received request, sent or received invite, invite accepted or
-rejected. An invite names the inviter's own session and stays until it is
-answered or revoked; answering it tells the inviter which way it went.
+rejected. An invite names the inviter's own session. An unanswered invite
+stays until it is revoked, expires (ten minutes) or its session ends. Answering
+it tells the inviter which way it went, and the answered invite stays, so the
+inviter's list shows the answer, until it expires or its session ends; it can
+no longer be revoked.
 
 A Live mutelist has no request that adds a name in the game's API, so the
 server only serves what the store holds or a test sets: the game reads it at
 logon and aborts the logon when it fails, so it always answers.
 
-Feedback is counted per target and type in memory and never stored, and the
-count is not in the log. A board's rank is its lowest-numbered stat id, high
-value first, ties to the lower XUID; a double is compared as its value. Stats
-may be written for oneself, or for the other player of a pairing in which
-both sides CONNECTed, for six hours from when the second of them connected,
-as the game writes both fighters' results at the end of a match. One side's
-CONNECT is only an introduction, and a repeated CONNECT does not move those
-six hours later; a rematch in a new pairing starts them again. A session id a
-client chooses at LOGON does not authorize a
-write, since search results show it.
+Feedback counts each sender once per target and type, at most
+`MAX_FEEDBACK_KINDS` types a target, and the senders are kept in the store; a
+type keeps at most `MAX_FEEDBACK_COUNT` senders, so a flood cannot grow it
+without bound. The status log shows only the total number of senders, not the
+per-target or per-type counts.
+
+Stats may be written for oneself, or for the other player of a pairing in
+which both sides CONNECTed, for six hours from when the second of them
+connected, as the game writes both fighters' results at the end of a match.
+One side's CONNECT is only an introduction, and a repeated CONNECT does not
+move those six hours later; a rematch in a new pairing starts them again. A
+session id a client chooses at LOGON does not authorize a write, since search
+results show it.
+
+A board ranks by its score stat, -2 (`XONLINE_STAT_RATING`), as a signed
+number, highest first, ties to the lower XUID; a double is compared as its
+value. The game writes -2 on every ranking board (`ranking_write_stats_board`
+`0x297e60`, and the other `ranking_write_*_board` writers), so the id-0
+profile byte that was ranked before is never the score. A row whose write
+carried no -2 still appears, after every row that has one, by its
+lowest-numbered stat id as before.
+
+A row exists only once a write carried a stat: an empty write answers success
+and stores nothing, so it takes neither one of the account's boards nor a
+place in a ranking. A player with no row reads as no data, not as zeros: a
+`STATROW` for them carries their XUID, count 0 and no stat at all, and the
+game reads a stat entry left at type 0 as nothing
+(`ranking_row_to_profile_counters` `0x29b590`, `ranking_profile_load_from_rows`
+`0x29b730`). The game pre-fills each entry's type from its group before a read
+(`ranking_stat_entries_init` `0x294510`), so `recomp-runtime/live_xapi.c` writes
+type 0 for every requested stored id the row has no value for, as the retail
+service did; an untouched entry would read as a real zero. The ids it derives
+itself are the exception: the score (-2) reads as an INT64 0 when the row has
+none, and that zero is what `live_ranking_record_is_new_best` compares against
+for the empty pivot row below.
+
+A `LEADERS` ask that names a pivot XUID with no row on an offline record
+board (Time Attack, the shortest victory and Survival: boards 7, 8 and 15 to
+30) still gets one row for it, with no stats, its rank at the end of the board and the
+board's own total, so the game can compare against it. That row is what makes
+Survival and Time Attack records upload: with no row for the local XUID
+`live_ranking_record_is_new_best` (`0x2b4ca0`) answers 4 and
+`live_ranking_resume_update` (`0x2b5010`) never queues the record, which the
+game showed as "unable to renew your best record". The ask without a pivot
+lists the same rows as before, so an older client sees no change. Other
+boards get no such row, so their pages do not list a player with 0 points.
+
+The character usage and win rate pages read only rank 1 of boards 31 to 34
+and 39 to 42 (all regions, NTSC-U, Japan and the rest;
+`live_ranking_page_decode_rows` `0x2b6740`). No player writes them: on Live
+an admin page (`live_ranking_page_update` `0x2b7110`) read every row of 35 to
+38 and 43 to 46, added up stats 0..29 (each character's picks, then its wins)
+and uploaded the totals as its own row. The server builds that row itself on
+every `LEADERS` ask for one of these boards: XUID 0, rank 1, stats 0..29 as
+32-bit sums of every account's row on the matching source board (each row
+adds at most 65,535 per stat, so one account cannot pin a total at its limit,
+though rows are client-written and one can still outweigh honest ones; the sums
+are kept until that board is written or an account holding a row is evicted), stat 30 the
+packed date and -2 the decimal `YYYYMMDDhhmmss` time, both in UTC, as
+`live_ranking_page_upload_own_row` (`0x2b6140`) wrote them. The game writes
+43 and one of 44 to 46 at each match's end
+(`ranking_write_character_stats_board`); nothing writes 35 to 38, so 31 to 34
+stay empty. A board with nothing to add up answers total 0, and an ask past
+rank 1 gets no row.
+
+Board 47 is the reliability board (`ranking_write_reliability_board`
+`0x2979b0`): ids 0..3 and 8 are set, and ids 4..7 read four globals that
+`ranking_profile_state_init` (`0x298190`) copies from a second argument its
+only caller never passes, so they take whatever the stack slot holds (the data
+it points at is zero in the XBE and nothing writes it). They carry nothing.
+Do not rank by them.
 
 A stat is 11 bytes on the wire: the id as two bytes (so the negative pseudo
 ids are their two's complement, -2 = 0xfffe), the type in one and the value as
@@ -438,14 +533,16 @@ an address, and an address may open 16 pairs. The rest are
 per entry: 4,096 accounts, 4 sessions per account and 4,096 sessions,
 672-byte attributes, 512-byte filters, 25 search results, 100 friends and
 pending requests, 250 mutes (147 fit one MUTELIST packet, so it is cut
-there), 48 boards per account (the game's whole 0..47 board range), 256 board
-rankings cached (the oldest makes room), 16 feedback types per target, 64 stats per write and 64 per account
-and board (a full group-7 write is 61; the game reads back its
+there), 48 boards per account (the game's whole 0..47 board range; a board
+only counts once a write carried a stat), 256 board
+rankings cached (the oldest makes room), 16 feedback types per target with
+at most `MAX_FEEDBACK_COUNT` senders each, 64 stats per write and 64 per
+account and board (a full group-7 write is 61; the game reads back its
 62 entries, the last a rank the client makes from the row), 100 XUIDs per
 read, 100 leader rows. An invite lasts 10 minutes and an unanswered friend
-request a week. When the account table is full, a new XUID drops the
-account that has been offline longest, those without stats or friends first,
-with everything that names it:
+request a week. When the account table is full, a new
+XUID drops the account that has been offline longest, those without stats or
+friends first, with everything that names it:
 friendships in both directions, pending requests and invites, stats rows,
 feedback, mutes, Live pairings and cached rankings. If every account is
 online, the new account is refused. Those caps are per address, so filling
@@ -481,9 +578,11 @@ Without `--store` everything is in memory and a restart forgets it. With
 - invites: session id, from, to, when it was made and the answer once there
   is one;
 - each player's mute list, as pairs of XUIDs;
+- feedback: each target's XUID and, for every type it received, the XUIDs of
+  its senders;
 - stats: board, XUID and its entries.
 
-Sessions, addresses, keys, presence, feedback, Live pairings and the CONNECT
+Sessions, addresses, keys, presence, Live pairings and the CONNECT
 times that allow writing another player's stats are not written. The file is
 written to a fresh temporary file beside it at most every 30 s and at exit,
 flushed and synced to the disk there, and renamed over `PATH`, so a crash
