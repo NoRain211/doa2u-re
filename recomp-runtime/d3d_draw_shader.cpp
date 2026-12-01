@@ -75,6 +75,7 @@ constexpr char kDrawShaderPrologue[] =
     "    float4 table_fog;\n"
     "    float4 table_fog_color;\n"
     "    float4 uv_clamp;\n"
+    "    float4 taa_jitter;\n"
     "}\n"
     "Texture2D guest_texture : register(t0);\n"
     "Texture3D guest_volume : register(t3);\n"
@@ -598,6 +599,18 @@ bool recomp_d3d_draw_shader_source(
             "    output.depth = saturate(depth + raster_bias.z * slope);\n"
             "    output.color = ps_color(input); return output;\n}\n";
     }
+    /* Every vertex path ends in vs_main; it becomes vs_body and the entry adds
+       the scene jitter (d3d_motion.h) in clip space, so a pixel moves by the
+       same host offset at any depth. */
+    const std::string entry = "VSOut vs_main(VSIn input)";
+    const auto at = compiled_source.find(entry);
+    if (at == std::string::npos) return false;
+    compiled_source.replace(at, entry.size(), "VSOut vs_body(VSIn input)");
+    compiled_source +=
+        "\nVSOut vs_main(VSIn input) {\n"
+        "    VSOut output = vs_body(input);\n"
+        "    if (taa_jitter.z > 0.5f) output.position.xy += taa_jitter.xy * output.position.w;\n"
+        "    return output;\n}\n";
     return true;
 }
 
@@ -842,6 +855,17 @@ bool recomp_d3d_draw_constants(
             : -2.0f * target.scale_y / viewport.Height;
     }
     recomp_d3d_draw_uv_clamp(draw, layout, texture_bound, constants_out + kRecompD3dDrawUvClamp);
+    if (target.jitter[0] != 0.0f || target.jitter[1] != 0.0f) {
+        // Host pixels to clip space over the viewport the draw rasterizes with.
+        const float width = sub_viewport ? draw.viewport[2] * target.scale_x : target.viewport[2];
+        const float height = sub_viewport ? draw.viewport[3] * target.scale_y : target.viewport[3];
+        if (width > 0.0f && height > 0.0f) {
+            float *jitter = constants_out + kRecompD3dDrawJitter;
+            jitter[0] = 2.0f * target.jitter[0] / width;
+            jitter[1] = -2.0f * target.jitter[1] / height;
+            jitter[2] = 1.0f;
+        }
+    }
     return true;
 }
 

@@ -32,13 +32,13 @@ void releaseAoCopy(RecompD3dPresenter *presenter)
     presenter->segment.depth_copy = nullptr;
 }
 
-/* Ambient occlusion with MSAA: SDL_GPU can neither sample nor resolve a
+/* Ambient occlusion and motion vectors with MSAA: SDL_GPU can neither sample nor resolve a
    multisampled depth target, so draws into the main target and its depth
    write their depth to this second color target too, which runAo resolves.
    Null when it is not needed or the device cannot make it. */
 SDL_GPUTexture *aoDepthCopy(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth)
 {
-    if (!presenter->ao || presenter->msaa_count <= 1u || presenter->ao_copy_failed ||
+    if ((!presenter->ao && !presenter->motion.vectors) || presenter->msaa_count <= 1u || presenter->ao_copy_failed ||
         color != presenter->main_color || depth == nullptr || depth != presenter->main_depth) return nullptr;
     if (presenter->ao_copy != nullptr) return presenter->ao_copy;
     constexpr SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;

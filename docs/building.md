@@ -189,6 +189,16 @@ that shortcut.
 - `RECOMP_D3D_PRESENT_LOG` is a Direct3D 11 feature. `RECOMP_D3D_VRR` needs
   the immediate present mode; without it the game logs `vrr unsupported` and
   keeps vsync.
+- `RECOMP_D3D_MOTION_VECTORS=1` makes both renderers derive camera motion
+  vectors each frame, the input a temporal upscaler such as DLSS needs.
+  `RECOMP_D3D_JITTER=1` also offsets the 3D scene by a sub-pixel Halton (2, 3)
+  pattern of 8 phases, which shimmers without an upscaler, and
+  `RECOMP_D3D_MOTION_DEBUG=1` blends the vectors over the scene: grey is
+  still, hue is direction and colour strength is length, full at 16 pixels.
+  Draws inside a visibility test take no jitter, so the glare fade's counts
+  stay as before. Objects that move on their own get the camera's motion for
+  now, and the hair and cloth the game skins on the CPU always will.
+  `recomp-runtime/d3d_motion.h` describes the passes.
 - `RECOMP_AUDIO_CAPTURE` records SDL's dry mix as a float WAV and does not
   stop after 60 seconds.
 - `RECOMP_HEADLESS=1` hides the window, for scripted runs.

@@ -3730,6 +3730,130 @@ static bool testAmbientOcclusion(bool live)
     return passed;
 }
 
+/* With RECOMP_D3D_JITTER, four frames of a plane at depth 3: the first has no
+   history, so no motion; the second keeps the camera, so none either although
+   its jitter differs; the third moves the camera 0.3 right, which moves the
+   plane 16 pixels left, so each pixel's previous position is 16 pixels right;
+   the fourth draws no scene, so its vectors are zero again.
+   The jitter moves the picture too: the plane's left edge projects to
+   x = 159.6, so pixel 159 is uncovered in the first frame (phase 1, no x
+   offset) and covered in the second (phase 2, 0.25 px left). */
+static bool testMotionVectors(bool msaa)
+{
+    char folder[MAX_PATH], first_path[MAX_PATH], second_path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "mv", 0, first_path) ||
+        !GetTempFileNameA(folder, "mv", 0, second_path)) return false;
+    struct Vertex { float x, y, z; uint32_t color; };
+    static const Vertex plane[] = {{-0.0075f,-4,3,~0u}, {4,-4,3,~0u}, {4,4,3,~0u}, {-0.0075f,4,3,~0u}};
+    static const Vertex beside[] = {{-8,-1,3,~0u}, {-6,-1,3,~0u}, {-6,1,3,~0u}, {-8,1,3,~0u}};
+    static const uint16_t indices[] = {0,1,2, 0,2,3};
+    const auto drawFrame = [](RecompD3dPresenter *presenter, float camera_x, uint32_t swap) {
+        auto clear = clearCommand();
+        bool ok = expect("motion clear", d3d_backend_submit(presenter, &clear));
+        RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+        auto &draw = command.data.draw;
+        draw.fvf = 0x42u;
+        draw.vertex_stride = sizeof(Vertex);
+        draw.vertex_bytes = plane;
+        draw.index_bytes = indices;
+        draw.index_count = 6u;
+        draw.triangle_count = 2u;
+        draw.vertex_count = 4u;
+        draw.primitive_type = RECOMP_D3D_PT_TRIANGLELIST;
+        draw.cull_mode = RECOMP_D3D_CULL_NONE;
+        draw.blend.color_write_mask = 15u;
+        draw.depth.depth_test_enable = draw.depth.depth_write_enable = true;
+        draw.depth.depth_func = RECOMP_D3D_COMPARE_LESS_EQUAL;
+        draw.has_transform = true;
+        // Near 0.5 and far 100, after a view that moves the camera camera_x right.
+        float *m = draw.transform;
+        m[0] = m[5] = 1.0f;
+        m[10] = 100.0f / 99.5f;
+        m[11] = 1.0f;
+        m[12] = -camera_x;
+        m[14] = -0.5f * 100.0f / 99.5f;
+        m[15] = 0.0f;
+        std::memcpy(draw.view_projection, m, sizeof draw.view_projection);
+        /* First an off-screen scene draw and a 3D draw that writes no depth, as
+           a stage's glass draws before the fighters: the vectors wait for the plane. */
+        draw.vertex_bytes = beside;
+        ok &= expect("motion draw beside", d3d_backend_submit(presenter, &command));
+        draw.depth.depth_write_enable = false;
+        ok &= expect("motion draw unwritten", d3d_backend_submit(presenter, &command));
+        draw.depth.depth_write_enable = true;
+        draw.vertex_bytes = plane;
+        ok &= expect("motion draw", d3d_backend_submit(presenter, &command));
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5, swap};
+        ok &= expect("motion present", d3d_backend_submit(presenter, &present));
+        return ok;
+    };
+    const auto run = [&](const char *path, const char *at, float (&vectors)[4][2]) {
+        _putenv_s("RECOMP_D3D_JITTER", "1");
+        _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+        _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", at);
+        // An earlier test's quality request would otherwise reach this presenter's first present.
+        d3d_backend_set_quality(1.0f, msaa ? 4u : 1u, false, 0.0f, false);
+        RecompD3dPresenter *presenter = nullptr;
+        bool ok = expect("create motion", d3d_backend_create(&config, &presenter));
+        for (uint32_t frame = 0u; ok && frame < 4u; ++frame) {
+            if (frame == 3u) {
+                // No scene draw, as a menu: the last scene frame's vectors must not stay.
+                auto clear = clearCommand();
+                RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+                present.data.present = {5, frame + 1u};
+                ok &= expect("menu clear", d3d_backend_submit(presenter, &clear)) &&
+                    expect("menu present", d3d_backend_submit(presenter, &present));
+            } else {
+                ok &= drawFrame(presenter, frame == 2u ? 0.3f : 0.0f, frame + 1u);
+            }
+            if (!d3d_backend_motion_probe(presenter, 160u, 120u, vectors[frame])) {
+                std::fprintf(stderr, "FAIL motion probe frame %u\n", frame);
+                ok = false;
+            }
+        }
+        d3d_backend_destroy(&presenter);
+        return ok;
+    };
+    if (msaa) _putenv_s("RECOMP_D3D_MSAA", "4");
+    float first[4][2]{}, second[4][2]{};
+    bool passed = run(first_path, "1", first) && run(second_path, "2", second);
+    if (msaa) _putenv_s("RECOMP_D3D_MSAA", "");
+    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
+    const auto close = [](const float (&v)[2], float x, float y) {
+        return std::fabs(v[0] - x) < 0.05f && std::fabs(v[1] - y) < 0.05f;
+    };
+    passed &= first[0][0] == 0.0f && first[0][1] == 0.0f;
+    passed &= close(first[1], 0.0f, 0.0f) && close(first[2], 16.0f, 0.0f) && close(first[3], 0.0f, 0.0f);
+    // A frame dump's green at x, y: 24-bit rows, bottom-up, after the 54-byte headers.
+    const auto green = [](const char *path, unsigned x, unsigned y) {
+        unsigned char bgr[3]{};
+        if (FILE *file = std::fopen(path, "rb")) {
+            std::fseek(file, 54 + (239 - y) * 960 + x * 3, SEEK_SET);
+            if (std::fread(bgr, 1, 3, file) != 3) bgr[1] = 0u;
+            std::fclose(file);
+        }
+        return static_cast<unsigned>(bgr[1]);
+    };
+    unsigned edge_one = 0u, edge_two = 0u, inside_one = 0u, inside_two = 0u;
+    // MSAA covers pixel 159 partly in both frames; the vectors are what it checks.
+    if (!msaa) {
+        edge_one = green(first_path, 159u, 120u), edge_two = green(second_path, 159u, 120u);
+        inside_one = green(first_path, 160u, 120u), inside_two = green(second_path, 160u, 120u);
+        passed &= edge_one == 0x40u && edge_two == 0xffu && inside_one == 0xffu && inside_two == 0xffu;
+    }
+    _putenv_s("RECOMP_D3D_JITTER", "");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
+    DeleteFileA(first_path);
+    DeleteFileA(second_path);
+    std::fprintf(passed ? stdout : stderr,
+        "%s motion vectors msaa=%d first %.3f,%.3f still %.3f,%.3f moved %.3f,%.3f menu %.3f,%.3f edge %02x->%02x inside %02x/%02x\n",
+        passed ? "PASS" : "FAIL", msaa ? 1 : 0, first[0][0], first[0][1], first[1][0], first[1][1],
+        first[2][0], first[2][1], first[3][0], first[3][1], edge_one, edge_two, inside_one, inside_two);
+    return passed;
+}
+
 static bool testQueuedDrawCoverage()
 {
     RecompD3dPresenter *presenter = nullptr;
@@ -4014,7 +4138,8 @@ int main()
         !testVisibility() ||
         !testClose(false) || !testClose(true) || !testPresentDownscale() ||
         !testLiveQuality() || !testSharpen(false, true) ||
-        !testAmbientOcclusion(false) || !testAmbientOcclusion(true)) return 1;
+        !testAmbientOcclusion(false) || !testAmbientOcclusion(true) ||
+        !testMotionVectors(false) || !testMotionVectors(true)) return 1;
     std::puts("PASS presenter render thread");
     return 0;
 }
