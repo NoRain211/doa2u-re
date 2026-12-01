@@ -1273,8 +1273,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
 
     /* A replacement image wins over the guest copy and over xBRZ. A PNG gets
        a generated host mip chain; a DDS keeps the levels it carries. A
-       PlayStation pad's built-in button art stands in when no pack image does,
-       or when the pack's fails, as it would once the pack rejected it. A dump
+       PlayStation pad's built-in button art stands in when there is no pack
+       image, or when the pack image fails to upload. A dump
        records the guest texture, so it skips the art. */
     for (const bool from_pack : {true, false}) {
         if (pack_key == 0u || (!from_pack && recomp_texture_pack_dumping())) break;

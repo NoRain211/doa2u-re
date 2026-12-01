@@ -659,7 +659,7 @@ bool recomp_texture_pack_find(uint64_t key, RecompTexturePackImage &out)
     if (!ok) {
         std::lock_guard<std::mutex> lock(s.lock);
         if (s.failed.insert(key).second) {
-            std::fprintf(stderr, "recomp texture pack: %s did not load; using the guest texture\n",
+            std::fprintf(stderr, "recomp texture pack: %s did not load; the pack skips it this session\n",
                 pathText(path).c_str());
         }
         return false;
@@ -680,7 +680,7 @@ void recomp_texture_pack_reject(uint64_t key)
     State &s = state();
     std::lock_guard<std::mutex> lock(s.lock);
     if (s.failed.insert(key).second) {
-        std::fprintf(stderr, "recomp texture pack: %016llx did not upload; using the guest texture\n",
+        std::fprintf(stderr, "recomp texture pack: %016llx did not upload; the pack skips it this session\n",
             static_cast<unsigned long long>(key));
     }
 }
