@@ -50,6 +50,8 @@ UserMusic/
 ghidra_projects/
 *.gpr
 *.rep
+*.lock
+*.lock~
 *.gzf
 third_party/**
 !third_party/README.md
