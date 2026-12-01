@@ -177,10 +177,31 @@ game's own lockstep works.
   as no data; feedback counts each sender once per target and type in the
   matchmaker's store ([matchmaking](matchmaking.md#friends-invites-mutes-and-rankings)).
 
+## Log
+
+With Live on, the runner's log carries `recomp live:` lines that place a
+stuck online page:
+
+- `screen:` whenever the game mode, the frontend scene, the Live page on top
+  of the page stack (named after its update function in `g_live_page_table`),
+  the session's player count, the match role or the lockstep flags change
+  (`netplay_session.cpp` reads the state via `game_state.c`).
+- Each logon, session, search, friends, mutelist, feedback and stats task when
+  it starts, finishes or fails, and when the game closes one unfinished; each
+  friend or invite operation's result (`live_xapi.c`).
+- Each peer the matchmaker introduces or moves, and each one forgotten. Every
+  10 s, each peer's game datagrams by type, both ways, with its path and when
+  it was last heard; once when a peer has gone quiet, except the opponent of a
+  rollback fight, whose silence the session reports itself (`live_transport.c`).
+
+They include virtual peer addresses and task names, but no gamertags;
+connection errors may include the configured matchmaker hostname or IP address.
+
 ## Testing
 
 The Live unit tests are the ctest entries `recomp-runtime-live-xapi`,
-`-live-transport`, `-live-identity`, `-live-client` and `-live-fight`, and
+`-live-transport`, `-live-identity`, `-live-client`, `-live-fight` and
+`-game-state`, and
 `tools/test_matchmaker.py`. The client test and the
 Python test share the byte transcript in `tools/live_vectors.json`.
 
