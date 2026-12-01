@@ -479,6 +479,7 @@ static void test_round_start(void)
     memset(bone_ram, 0xa5, sizeof bone_ram);
     round_start_eax = 0u;
     session_active = false;
+    bones_clear_at_start = false;
     round_start();
     CHECK(original_round_starts == 1u);
     CHECK(round_starts == 1u);
