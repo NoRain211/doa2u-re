@@ -55,10 +55,11 @@ std::uint8_t nearest(int height)
 void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uint8_t choices[RECOMP_PC_SETTING_COUNT])
 {
     choices[RECOMP_PC_RESOLUTION] = nearest(integer(entries, "height", store.primaryHeight));
-    const int samples = integer(entries, "msaa", 32);
-    choices[RECOMP_PC_MSAA] = static_cast<std::uint8_t>(std::size(RECOMP_PC_SAMPLES) - 1u);
-    for (std::uint8_t i = 0u; i < std::size(RECOMP_PC_SAMPLES); ++i)
-        if (RECOMP_PC_SAMPLES[i] == samples) choices[RECOMP_PC_MSAA] = i;
+    // Most GPUs stop at 8x, so an older 16x or 32x shows as 8x.
+    const int samples = integer(entries, "msaa", 8);
+    choices[RECOMP_PC_MSAA] = 0u;
+    for (std::uint8_t i = 1u; i < std::size(RECOMP_PC_SAMPLES); ++i)
+        if (RECOMP_PC_SAMPLES[i] <= samples) choices[RECOMP_PC_MSAA] = i;
     choices[RECOMP_PC_SMAA] = boolean(entries, "smaa", true) ? 1u : 0u;
     const std::string sharpen = text(entries, "sharpen", "off");
     choices[RECOMP_PC_SHARPEN] = sharpen == "low" ? 1u : sharpen == "medium" ? 2u : sharpen == "high" ? 3u : 0u;

@@ -113,7 +113,7 @@ final class LauncherView: NSView {
     // launcher.cs's defaults: the screen height, the most MSAA, SMAA and widescreen on, sharpening off.
     let resolution = Row("Resolution", "Sets the render resolution. 480p opens in a window",
                          heights.map { "\($0)p" }, heights.lastIndex(where: { $0 <= intSetting("height", screenHeight) }) ?? 0)
-    // Windows saves up to 32x; SDL_GPU stops at 8x.
+    // Launchers before the 8x cap saved up to 32x.
     let msaa = Row("MSAA", "Smooths polygon edges; a count the GPU lacks falls back to its highest",
                    samples.map { $0 == 1 ? "Off" : "\($0)x" }, samples.lastIndex(where: { $0 <= intSetting("msaa", 8) }) ?? 0)
     let smaa = Row("SMAA", "Smooths edges with SMAA after MSAA", ["Off", "On"], boolSetting("smaa", true) ? 1 : 0)
@@ -679,9 +679,8 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // Settings hold after a plain quit too, so the game plays with them later.
     func keepSettings() {
         guard !launched else { return }
-        // A quit keeps an untouched 16x/32x MSAA or 21:9 shape; play saves what the rows show.
+        // A quit keeps an untouched 21:9 shape; play saves what the rows show.
         var kept = view.chosen
-        if view.msaa.index == samples.lastIndex(where: { $0 <= intSetting("msaa", 8) }) ?? 0 { kept["msaa"] = settings["msaa"] }
         if view.screen.index == screens.firstIndex(of: screenSetting()) ?? 3 { kept["screen"] = settings["screen"] }
         settings.merge(kept) { $1 }
         try? FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)

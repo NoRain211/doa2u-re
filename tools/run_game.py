@@ -95,7 +95,8 @@ def saved_settings():
     if saved.get("height") in (480, 720, 1080, 1440, 2160):
         options["resolution"] = saved["height"]
     if saved.get("msaa") in (1, 2, 4, 8, 16, 32):
-        options["msaa"] = saved["msaa"]
+        # Most GPUs stop at 8x; launchers before the cap saved up to 32x.
+        options["msaa"] = min(saved["msaa"], 8)
     if saved.get("sharpen") in ("off", "low", "medium", "high"):
         options["sharpen"] = saved["sharpen"]
     if saved.get("textureDump") in ("png", "dds"):
@@ -137,8 +138,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         dump_textures=None):
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
-    if msaa is not None and msaa not in (1, 2, 4, 8, 16, 32):
-        raise ValueError("MSAA must be 1, 2, 4, 8, 16 or 32")
+    if msaa is not None and msaa not in (1, 2, 4, 8):
+        raise ValueError("MSAA must be 1, 2, 4 or 8")
     if sharpen is not None and sharpen not in ("off", "low", "medium", "high"):
         raise ValueError("Sharpen must be off, low, medium or high")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
@@ -278,7 +279,7 @@ if __name__ == "__main__":
                         help="Widescreen in this shape, such as 16:10, 21:9 or 32:9 (4:3 to 4:1); 4:3 turns it off")
     parser.add_argument("--resolution", type=int, choices=(480, 720, 1080, 1440, 2160),
                         help="Render height: 480p, 720p, 1080p, 1440p or 4K; width follows aspect ratio")
-    parser.add_argument("--msaa", type=int, choices=(1, 2, 4, 8, 16, 32),
+    parser.add_argument("--msaa", type=int, choices=(1, 2, 4, 8),
                         help="MSAA samples (1 disables); falls back to GPU support")
     parser.add_argument("--smaa", action=argparse.BooleanOptionalAction, default=None,
                         help="Apply SMAA Ultra after MSAA resolve")

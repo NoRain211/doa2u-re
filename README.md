@@ -52,7 +52,7 @@ keeps running.
   in Steam Game Mode. See [building on macOS and Linux](docs/building.md).
 - **Native renderer.** Direct3D 11, Direct3D 12 or Vulkan through SDL_GPU, at 480p to 4K, the game's own 16:9
   widescreen camera and menus (the 3D view also widened to 16:10, 21:9 or 32:9,
-  the HUD and menus kept 16:9), MSAA up to 32x (8x on Vulkan and Direct3D 12),
+  the HUD and menus kept 16:9), MSAA up to 8x,
   SMAA Ultra, AMD FidelityFX CAS sharpening and an opt-in screen-space ambient
   occlusion pass. Water reflections render at the output resolution; bloom and
   lighting follow the game's own passes.
@@ -219,9 +219,9 @@ keeps running.
 | Other characters, Versus, Tag, Survival, Time Attack, Sparring | Not yet played through |
 | Tengu's stage, The Miyama | In Stage Select, before Random, outside offline Tag, and in Live Tag and Team Battle; played in Sparring only, other modes and Live not yet played through |
 | Every character and costume | Unlocked by default (the launcher's **Earn** option leaves them to play); profiles save only what was earned |
-| Native 16:9 widescreen, 16:10, 21:9 and 32:9, up to 4K, MSAA up to 32x, SMAA Ultra | Working, chosen in the launcher; 32:9 tried only in the attract demo and Story character select, on Direct3D 11 and Vulkan |
-| Vulkan renderer on Windows | Working, chosen in the launcher; not yet tested on AMD; MSAA stops at 8x |
-| Direct3D 12 renderer on Windows | New, chosen in the launcher; SDL_GPU's presenter tests pass on one NVIDIA GPU; not yet played through; MSAA stops at 8x |
+| Native 16:9 widescreen, 16:10, 21:9 and 32:9, up to 4K, MSAA up to 8x, SMAA Ultra | Working, chosen in the launcher; 32:9 tried only in the attract demo and Story character select, on Direct3D 11 and Vulkan |
+| Vulkan renderer on Windows | Working, chosen in the launcher; not yet tested on AMD |
+| Direct3D 12 renderer on Windows | New, chosen in the launcher; SDL_GPU's presenter tests pass on one NVIDIA GPU; not yet played through |
 | CAS sharpening | New, chosen in the launcher or PC SETTINGS; seen on the title screen on Direct3D 11 and Vulkan, and the presenter tests pass on Direct3D 12 too; not yet played through or tried on Metal |
 | Ambient occlusion | New and off by default, chosen in the launcher or PC SETTINGS; darkens creases and contact areas of the 3D scene only, never the HUD, menus or effects drawn after it. Seen in the attract demo on Direct3D 11, and the presenter tests pass on Vulkan and Direct3D 12 too; not yet played through or tried on Metal |
 | Audio, including 3D voices and reverb | Working |
@@ -385,7 +385,7 @@ accepts the registry path as its first argument. Names outside
 `--seconds <n>` runs a bounded probe instead of `--play`:
 
 ```powershell
-python tools/run_game.py --play --resolution 2160 --widescreen --msaa 32 --smaa --sharpen medium --ao
+python tools/run_game.py --play --resolution 2160 --widescreen --msaa 8 --smaa --sharpen medium --ao
 python tools/run_game.py --play --no-widescreen --msaa 1 --no-smaa --sharpen off
 python tools/run_game.py --play --resolution 1440 --screen 3440:1440
 ```
@@ -408,8 +408,9 @@ anti-aliasing, from **Off** through **Low**, **Medium** and **High**
 (`--sharpen off|low|medium|high`, or `RECOMP_D3D_SHARPEN=0`, `0.3`, `0.6` or
 `1`). **Ambient occlusion** (`--ao`, or `RECOMP_D3D_AO=1`) darkens creases and
 contact areas of the 3D scene; it runs before the HUD and screen effects, so
-they stay as the game drew them, and it is off by default. Unsupported MSAA counts fall back to the
-highest count the GPU supports. **Display Mode** in the game's **PC SETTINGS**
+they stay as the game drew them, and it is off by default. MSAA stops at 8x,
+the most NVIDIA and AMD GPUs offer; a count the GPU lacks falls back to the
+highest it supports. **Display Mode** in the game's **PC SETTINGS**
 page chooses a window, borderless fullscreen over its monitor, or exclusive
 fullscreen at the monitor's mode, and applies at once. Options passed to
 `run_game.py` bypass the settings window. The build fetches pinned, hash-verified copies of SDL3,
