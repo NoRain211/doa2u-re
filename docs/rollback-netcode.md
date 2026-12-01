@@ -209,8 +209,8 @@ OPTIONS and QUIT SESSION (`pause_menu_page_update`, `0xdb400`, items from
 keeps running behind the
 menus with the same two pad streams, so the round timer and both fighters
 advance, and the pauser's local pads are cleared once (`0x292e50`). Each side
-closes only its own menu with A or B, and the game's lockstep resumes
-(`pause_menu_close`, `0xdb280`). The menu's two bytes, `g_pause_menu_player`
+closes only its own menu with A or B (`pause_menu_close`, `0xdb280`); the
+rollback session keeps supplying both pad slots until the session ends. The menu's two bytes, `g_pause_menu_player`
 (`0x878390`) and
 `g_pause_menu_open` (`0x87ae02`), are therefore one side's own; the fight
 never reads them, so the desync check leaves them out (see "Desync checks",
