@@ -158,6 +158,7 @@ the cap 0`.
 | 33 LEADERS | anyone | request, board, pivot XUID (0 = by rank), first rank, count | 32 STATROW, one per row |
 | 34 LIVE_RELAY | either player of a Live pair | the other player's virtual address, then one guest datagram | 9 RELAY to that player: the datagram, with the sender's virtual address filled in |
 | 35 CHALLENGE | player, before each LOGON, so every 5 s | request, XUID | 36 NONCE: request, 1 when the XUID has an account and 0 when it has none, 16-byte nonce |
+| 37 MEMBERS | player in a session, when its game's player table changes and with every heartbeat | request, session id, count (at most 8), then the XUIDs in that table | none; the server keeps the list only from the session's host |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the
@@ -323,23 +324,43 @@ any session still there, so an invite still works when the session has
 filled.
 
 CONNECT picks the other player's account by virtual address, and only when
-that player hosts a Live session from SESSION_PUT that is still alive, or
-when the two already have a pair from an earlier CONNECT, so a host can
-connect back to the joiner who came to it. Otherwise it is dropped: virtual
-addresses are sequential, so without this any account could make any online
-player reveal their public endpoint. Joining a friend means CONNECTing to the
-host of the friend's session, which hosts one. Both get an LPEER with the
-other's endpoint and the pair's token, whichever side asks first, and then
-punch or relay; a punch carries that token instead of the socket's nonce,
-which stays with the server. The side that receives an LPEER it did not ask
-for CONNECTs back, so both sides have asked. The pairing is by the two XUIDs,
-lasts 10 minutes past its last relayed packet or CONNECT to a player who
-still hosts, and an address may open at most 16 (pairs others opened with its
-players do not count); `--relay-only` zeroes both endpoints and sets the
-relay flag. The LAN endpoint stays zero: LOGON carries none, so Live players
-behind one router punch through their public addresses. A token belongs to
-one pairing: once it expires, another CONNECT makes a new pair and a new
-token.
+that player hosts a Live session from SESSION_PUT that is still alive, when
+the two already have a pair from an earlier CONNECT, or when both are in the
+same live session. The last case is a lobby's members reaching each other:
+the game has the two fighters exchange lockstep and a spectator subscribe to
+a fighter's state stream, and the host may not be fighting. The presence
+finds the session (the in-session bit and XNKID that
+`XOnlineNotificationSetState` gets from `0x2a1340`, set by
+`online_session_join` on every join, which LOGON's heartbeat carries): both
+must name the same session that SESSION_PUT still holds, and both must have a
+live pair with its host when both are non-host members. The presence is only the client's word, though, and
+the server never sees a join, so membership is the host's: both must be in
+the last MEMBERS the session's host sent. The host's runner reads its game's
+own session table for it (`g_session_players`, `0xf096f8`, 8 slots of `0x5e`
+bytes with the XUID at `+0x24`, and `g_session_player_count`, `0xf099ec`),
+where `session_players_start` (`0x29ea90`) puts the host,
+`session_add_joining_player` (`0x29eb80`) adds each player the game lets in
+and `session_remove_player` (`0x29cd60`) takes one out. A stranger who
+CONNECTs the host and names its XNKID, or a member of the host's other
+session, is not in that list and cannot reach the lobby's members. A host
+from before MEMBERS lists no one, so its members reach only the host. Otherwise CONNECT is dropped: virtual addresses are
+sequential, so without this any account could make any online player reveal
+their public endpoint. Joining a friend means CONNECTing to the host of the
+friend's session, which hosts one. Both get an LPEER with the other's
+endpoint and the pair's token, whichever side asks first, and then punch or
+relay; a punch carries that token instead of the socket's nonce, which stays
+with the server. The side that receives an LPEER it did not ask for CONNECTs
+back, so both sides have asked. The pairing is by the two XUIDs, lasts 10
+minutes past its last relayed packet or a CONNECT to a player who still hosts;
+a listed member's heartbeat keeps only that member's pair with the host alive.
+An address may open at most 16 (pairs others opened with its players do
+not count, nor do pairs between members of one session, so a lobby behind one
+router does not fill it); `--relay-only` zeroes both endpoints and sets the
+relay flag. Two lobby members who answer each other are a full pair, so a
+match between them can write its results. The LAN endpoint stays zero: LOGON
+carries none, so Live players behind one router punch through their public
+addresses. A token belongs to one pairing: once it expires, another
+CONNECT makes a new pair and a new token.
 
 ### Friends, invites, mutes and rankings
 
