@@ -481,6 +481,10 @@ static void queue_guest(uint32_t virtual_ina, uint16_t port, const uint8_t *data
        lockstep datagram would reset its batch and stall state on whichever
        frame it arrived, so the guest never sees one. */
     if (session_frame() != UINT32_MAX && size > 2u && data[2] == 9u) return;
+    /* Count here, not when the guest reads it: the queue also holds packets the
+       guest drops unread or never reads. */
+    LivePeer *peer = peer_find(virtual_ina);
+    if (peer != NULL) ++peer->got_types[log_type(data, size)];
     if (live.guest_count == LIVE_GUEST_QUEUE) {
         live.guest_head = (uint16_t)((live.guest_head + 1u) % LIVE_GUEST_QUEUE);
         --live.guest_count;
@@ -702,7 +706,7 @@ static void log_peers(uint64_t now)
         /* A packet heard after the pump's clock read is newer than now. */
         const uint64_t ago = peer->heard_ms < now ? now - peer->heard_ms : 0u;
         if (peer->heard) snprintf(heard, sizeof heard, "heard %.1f s ago", (double)ago / 1000.0);
-        else snprintf(heard, sizeof heard, "never heard");
+        else snprintf(heard, sizeof heard, "not heard since introduction");
         const char *path = peer->relay ? "relay" : peer->connected ? "direct" : "no path";
         uint32_t traffic = 0u;
         for (unsigned t = 0u; t < LIVE_LOG_TYPES; ++t) traffic += peer->sent_types[t] + peer->got_types[t];
@@ -999,7 +1003,7 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
     if (session_frame() != UINT32_MAX && replaying()) return (int)size;
     LivePeer *peer = peer_for_send(virtual_ina);
     if (peer == NULL) return -1;
-    ++peer->sent_types[log_type(data, size)];
+    if (!peer->relay || size <= LIVE_RELAY_BYTES) ++peer->sent_types[log_type(data, size)];
     peer->sent_ms = netplay_now_ms();
     if (!peer->waiting) {
         peer->waiting = true;
@@ -1390,10 +1394,6 @@ static void live_recvfrom(void)
         live.last_error = LIVE_WSAEWOULDBLOCK;
         kernel_return(6u, 0xffffffffu);
         return;
-    }
-    if (!replaying()) {
-        LivePeer *peer = peer_find(virtual_ina);
-        if (peer != NULL) ++peer->got_types[log_type(data, (size_t)size)];
     }
     const size_t copied = (size_t)size < length ? (size_t)size : length;
     if (copied != 0u) memcpy(recomp_memory(buffer, copied), data, copied);

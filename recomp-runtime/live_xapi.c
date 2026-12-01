@@ -564,6 +564,7 @@ static void live_detach(RecompLiveRequest request, const char *name)
     /* The table is small and every guest friend operation waits for the
        previous one in the UI; a full table leaves the request to its
        backend's own timeout and release. */
+    fprintf(stderr, "recomp live: %s dropped, too many requests in flight\n", name);
 }
 
 static void live_pump_detached(void)
@@ -592,11 +593,13 @@ static bool live_task_start(LiveTask *task, RecompLiveRequest request, uint32_t 
 {
     const RecompLiveBackend *backend = live_backend();
     if (task == NULL) {
+        fprintf(stderr, "recomp live: a task could not start\n");
         if (backend != NULL && backend->release != NULL && request != 0u)
             backend->release(backend->self, request);
         return false;
     }
     if (!live_task_add(task, request)) {
+        live_task_log(task, "could not start", 0u);
         if (backend != NULL && backend->release != NULL && request != 0u)
             backend->release(backend->self, request);
         live_task_release(task);
