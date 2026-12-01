@@ -39,6 +39,7 @@ enum RecompPcSetting {
     RECOMP_PC_MUSIC_VOLUME,  /* 0-100: the game's own Options > Sound volumes (pc_settings.c) */
     RECOMP_PC_EFFECTS_VOLUME, /* the game's S.E. Volume */
     RECOMP_PC_VOICE_VOLUME,
+    RECOMP_PC_NETPLAY_STATS, /* Off, On: a rollback fight's corner readout (netplay_stats.h) */
     RECOMP_PC_SETTING_COUNT
 };
 
