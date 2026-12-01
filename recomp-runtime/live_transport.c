@@ -1039,7 +1039,8 @@ void recomp_live_transport_unbind_rollback(void)
    must not replay in it (stale entries broke rematches), and neither may the
    last session's rollback packets. The guest's own queue stays: after a KO the
    game's lockstep takes over and needs the datagrams the other side already
-   sent, and the per-peer queues hold datagrams still waiting for a route. */
+   sent. The per-peer queues hold datagrams still waiting for a route; only
+   their rollback packets are dropped, as they would reach the new session. */
 static void clear_log(void)
 {
     memset(live.log, 0, sizeof live.log);
@@ -1052,6 +1053,18 @@ static void clear_rollback(void)
 {
     live.rollback_head = 0u;
     live.rollback_count = 0u;
+    for (unsigned i = 0u; i < LIVE_PEERS; ++i) {
+        LivePeer *peer = &live.peers[i];
+        if (!peer->used) continue;
+        for (uint16_t n = peer->queue_count; n != 0u; --n) {
+            const LiveQueued front = peer->queue[peer->queue_head];
+            peer->queue_head = (uint16_t)((peer->queue_head + 1u) % LIVE_PEER_QUEUE);
+            --peer->queue_count;
+            if (rollback_packet(front.data, front.size)) continue;
+            peer->queue[(peer->queue_head + peer->queue_count) % LIVE_PEER_QUEUE] = front;
+            ++peer->queue_count;
+        }
+    }
 }
 
 void recomp_live_transport_session_begin(void)

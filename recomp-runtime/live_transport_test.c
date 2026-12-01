@@ -636,6 +636,11 @@ int main(void)
 
     /* --- a datagram to a player with no route is queued, and asks for a pairing --- */
     check("first send is taken", recomp_live_transport_guest_send(ina_b, port_1000, (const uint8_t *)"queued", 6u) == 6);
+    /* A rollback packet waiting for the route belongs to the session that sent
+       it; a new session drops it and keeps the game's datagram. */
+    check("a rollback packet is queued too", recomp_live_transport_guest_send(ina_b, port_1000,
+        (const uint8_t *)"D2RBold", 7u) == 7);
+    recomp_live_transport_session_begin();
     check("the backend is asked to pair once", connects == 1u && connected_ina == ina_b);
     check("not reachable while queued", !recomp_live_transport_reachable(ina_b));
     recomp_live_transport_pump(netplay_now_ms());
@@ -690,6 +695,8 @@ int main(void)
     size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
     check("the queued datagram arrives once", size > 0 && parse_guest(packet, (size_t)size, &from_ina, &from_port,
         &payload, &payload_size) && memcmp(payload, "queued", 6u) == 0 && payload_size == 6u && parsed_kind == 1u);
+    check("the last session's rollback packet does not follow",
+        read_socket(peer_socket, packet, sizeof packet, &source, 100u) < 0);
 
     /* The kind, not the bytes, tells a punch from the game's own datagram: an
        8-byte game datagram equal to the token still reaches the game, and a
