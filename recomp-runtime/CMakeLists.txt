@@ -677,7 +677,7 @@ if(WIN32 OR SDL3_FOUND)
     recomp_use_sdl3(recomp_perf_overlay_test)
     add_test(NAME recomp-runtime-perf-overlay COMMAND recomp_perf_overlay_test)
 endif()
-add_executable(recomp_free_camera_test free_camera.c free_camera_test.c)
+add_executable(recomp_free_camera_test free_camera.c free_camera_input.c free_camera_object.c free_camera_test.c)
 add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
 add_executable(recomp_quit_prompt_test quit_prompt.c quit_prompt_test.c)
 add_test(NAME recomp-runtime-quit-prompt COMMAND recomp_quit_prompt_test)
@@ -908,7 +908,8 @@ if(RECOMP_PROGRAM_DIR)
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
         live_client.c live_identity.c live_bridge.cpp
-        free_camera.c free_camera_adapter.c scene_freeze.c scene_freeze_adapter.c quit_prompt.c
+        free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
+        scene_freeze.c scene_freeze_adapter.c quit_prompt.c
         host_diagnostics.cpp live_fight.c live_fight_rules.c)
     # Netplay pairs runners of one release (VERSION) or commit and one program,
     # whatever the host; a runner's own bytes differ by platform and compiler.
