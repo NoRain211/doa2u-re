@@ -260,8 +260,9 @@ static class SdlPad
     static readonly bool Loaded = LoadLibraryEx(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SDL3.dll"),
         IntPtr.Zero, 0x00000100 | 0x00000800) != IntPtr.Zero;
     static bool started;
-    // True when at least one gamepad is connected and every one is a PlayStation pad. A mixed set keeps the
-    // Xbox names: the launcher cannot tell which pad the player is holding.
+    // True when any connected gamepad is a PlayStation one. A wrapper that maps it for XInput adds a virtual
+    // Xbox pad beside it, so "every pad" would miss the usual setup; an Xbox pad next to an idle DualSense
+    // shows PlayStation names, which is the cost.
     public static bool PlayStation()
     {
         if (!Loaded) return false;
@@ -270,15 +271,15 @@ static class SdlPad
         SDL_UpdateGamepads(); // no event loop here, so this is what notices hotplugged pads
         int count;
         IntPtr ids = SDL_GetGamepads(out count);
-        if (ids == IntPtr.Zero || count == 0) return false;
+        if (ids == IntPtr.Zero) return false;
         try
         {
             for (int i = 0; i < count; i++)
             {
                 int type = SDL_GetGamepadTypeForID(Marshal.ReadInt32(ids, i * sizeof(int)));
-                if (type != TypePs3 && type != TypePs4 && type != TypePs5) return false;
+                if (type == TypePs3 || type == TypePs4 || type == TypePs5) return true;
             }
-            return true;
+            return false;
         }
         finally { SDL_free(ids); }
     }
