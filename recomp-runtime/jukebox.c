@@ -598,7 +598,8 @@ static bool folder_exists(const char *name)
 
 /* A known album's folder as it is spelled on disk. Windows matches any case
    itself; elsewhere a player's DOAXBV folder must still be the doaxbv album,
-   as the scan below skips it by its lower-case name. */
+   as the scan below skips it by its lower-case name. Only a folder with a
+   tracks.txt counts, so an empty doaxbv beside a full DOAXBV hides nothing. */
 static void known_folder(const char *lower, char *out, size_t size)
 {
     snprintf(out, size, "%s", lower);
@@ -606,7 +607,7 @@ static void known_folder(const char *lower, char *out, size_t size)
     DIR *dir = opendir(jukebox_root);
     if (dir == NULL) return;
     for (struct dirent *entry; (entry = readdir(dir)) != NULL;)
-        if (strcasecmp(entry->d_name, lower) == 0) {
+        if (strcasecmp(entry->d_name, lower) == 0 && folder_exists(entry->d_name)) {
             snprintf(out, size, "%s", entry->d_name);
             if (strcmp(entry->d_name, lower) == 0) break; /* the exact name wins */
         }

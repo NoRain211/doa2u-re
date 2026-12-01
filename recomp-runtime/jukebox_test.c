@@ -160,6 +160,9 @@ static void test_known_folder_case(const char *base)
     make_folder(base);
     snprintf(jukebox_root, sizeof jukebox_root, "%s/case", base);
     make_folder(jukebox_root);
+    snprintf(disc_root, sizeof disc_root, "%s", base); /* no disc: DOA2U and DOA1U are empty */
+    snprintf(path, sizeof path, "%s/doaxbv", jukebox_root); /* an empty exact name must not win */
+    make_folder(path);
     snprintf(path, sizeof path, "%s/DOAXBV", jukebox_root);
     make_folder(path);
     snprintf(path, sizeof path, "%s/DOAXBV/song.adx", jukebox_root);
