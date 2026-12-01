@@ -17,15 +17,17 @@
    then post-filter flags, texel size and four constants (24 floats), the
    stage-1 texture matrix (16), bump matrices, bump fog and fog color (16),
    the extra reflection world-view/normal transforms (96), and the stage-2
-   texture matrix and flags (20), then scaled receiver depth bias (4), then the
+   texture matrix and flags (20), then scaled receiver depth bias (3) and the
+   per-pixel lighting flag (1), then the
    projected stage 1-3 matrices, count and slots (56), then table fog (8),
-   then the 2D texcoord clamp (4, last: recomp_d3d_draw_uv_clamp). */
-constexpr uint32_t kRecompD3dDrawConstantFloats = 140u + 192u * 4u + 512u + 4u + 56u + 8u + 4u;
-constexpr uint32_t kRecompD3dDrawUvClamp = kRecompD3dDrawConstantFloats - 4u;
+   then the 2D texcoord clamp (4: recomp_d3d_draw_uv_clamp), then the scene
+   jitter (4, last: d3d_motion.h). */
+constexpr uint32_t kRecompD3dDrawConstantFloats = 140u + 192u * 4u + 512u + 4u + 56u + 8u + 4u + 4u;
+constexpr uint32_t kRecompD3dDrawUvClamp = kRecompD3dDrawConstantFloats - 8u;
+constexpr uint32_t kRecompD3dDrawJitter = kRecompD3dDrawConstantFloats - 4u;
 
 /* One fixed-function shader compiled at boot. output is the SDL_GPU presenter's
-   DrawOutput: 0 shaded, 1 an occlusion count, above that frame generation's
-   HUD cover (2 alpha, 3 added, 4 added by alpha). depth_bias is the scaled
+   DrawOutput: 0 shaded, 1 an occlusion count. depth_bias is the scaled
    receiver bias, which only a scaled target draws with; with MSAA it is built
    for the current sample count. */
 struct RecompD3dBootDrawShader {
@@ -39,14 +41,12 @@ struct RecompD3dBootDrawShader {
    (#61). The variants are every other fixed-function key in 161 logged runs
    (demo, Story, menus, endings): Tina's ending draws 0x142 with projected
    stages, occlusion tests count 0x112 and 0x142, both also draw with the
-   depth bias, and the HUD's 0x044, 0x104 and 0x144 cover the scene. A run that
-   logs each key's variant named the cover outputs. Compiling them at boot
-   keeps first use of each scene from stalling ~85 ms per shader. */
+   depth bias. Compiling them at boot keeps first use of each scene from
+   stalling ~85 ms per shader. */
 constexpr RecompD3dBootDrawShader kRecompD3dBootDrawShaders[] = {
     {0x012u}, {0x042u}, {0x044u}, {0x102u}, {0x104u}, {0x112u}, {0x116u}, {0x118u}, {0x11Au},
     {0x204u}, {0x142u}, {0x144u}, {0x212u}, {0x216u}, {0x21Au}, {0x242u}, {0x244u}, {0x404u},
-    {0x142u, 0u, false, true}, {0x112u, 1u}, {0x142u, 1u}, {0x112u, 0u, true}, {0x142u, 0u, true},
-    {0x044u, 2u}, {0x104u, 3u}, {0x144u, 2u}, {0x144u, 4u}};
+    {0x142u, 0u, false, true}, {0x112u, 1u}, {0x142u, 1u}, {0x112u, 0u, true}, {0x142u, 0u, true}};
 
 /* What selects one draw shader: its FVF, vertex program and variant. */
 struct RecompD3dDrawShaderKey {
@@ -72,6 +72,8 @@ struct RecompD3dDrawTargetState {
     float viewport[6];
     /* Host pixels per guest pixel of the bound target. */
     float scale_x, scale_y;
+    /* Sub-pixel jitter in host pixels for a 3D scene draw (d3d_motion.h), or zero. */
+    float jitter[2];
 };
 
 /* Fills the draw shader's constant buffer (kRecompD3dDrawConstantFloats).
