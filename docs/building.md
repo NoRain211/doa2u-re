@@ -189,7 +189,7 @@ finds the distrobox `build_steamdeck.sh` installed in `~/.local`):
 The build lifts again only when the update changed the lifter or the function
 list. Without the ISO it does not install the pinned Capstone or check that
 lift against the validated program hash, so pass the ISO path when an update
-changes the lifter. `git diff --stat HEAD@{1} -- tools/xboxrecomp` right after
+changes the lifter. `git diff --stat HEAD@{1} HEAD -- tools/xboxrecomp` after
 the pull shows whether it did: any output means the lifter moved. If it cannot
 find the disc, run it once with the ISO path as before.
 
