@@ -15,10 +15,16 @@ void recomp_dsound_buffer_set_output_muted(bool muted) { (void)muted; }
 /* The importer, faked: the page only starts it and reads how it ended. */
 static RecompJukeboxImport fake_import;
 static char fake_line[160];
-static bool fake_available = true;
+static bool fake_available = true, fake_busy;
 static unsigned import_starts;
 bool recomp_jukebox_import_available(void) { return fake_available; }
-bool recomp_jukebox_import_start(const char *out) { (void)out; ++import_starts; return true; }
+bool recomp_jukebox_import_start(const char *out)
+{
+    (void)out;
+    if (fake_busy) return false;
+    ++import_starts;
+    return true;
+}
 RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size)
 {
     snprintf(line, size, "%s", fake_line);
@@ -567,6 +573,10 @@ static void test_assignments(const char *base)
         fake_available = true;
         recomp_jukebox_confirm(ROW_IMPORT);
         CHECK(import_starts == 1u && strstr(page.note, "disc image") != NULL);
+        fake_busy = true;
+        recomp_jukebox_confirm(ROW_IMPORT);
+        CHECK(import_starts == 1u && strstr(page.note, "Wait") != NULL);
+        fake_busy = false;
         CHECK(strcmp(recomp_jukebox_label(ROW_IMPORT), "IMPORT DISC") == 0);
 
         /* An import that ends reads the albums again: the new one is listed,
@@ -594,11 +604,21 @@ static void test_assignments(const char *base)
         CHECK(targets[0].album == find_album("DOA3") && targets[0].track == track);
         CHECK(entry_byte(overlay, at) == 'Q');
         CHECK(strstr(page.note, "Imported") != NULL && strstr(page.note, "Dead or Alive 4") != NULL);
+        /* The result stays on the row after the page's note is gone. */
+        recomp_jukebox_page_opened();
+        CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Imported") == 0);
+        CHECK(strstr(recomp_jukebox_help(ROW_IMPORT), "Dead or Alive 4") != NULL);
         /* One that fails says why and changes nothing. */
         fake_import = RECOMP_JUKEBOX_IMPORT_FAILED;
         snprintf(fake_line, sizeof fake_line, "Not a Dead or Alive 3 or Dead or Alive 4 disc.");
         recomp_jukebox_pump();
         CHECK(strstr(page.note, "Not imported") != NULL && strstr(page.note, "Not a Dead") != NULL);
+        recomp_jukebox_page_opened();
+        CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Not imported") == 0);
+        CHECK(strstr(recomp_jukebox_help(ROW_IMPORT), "Not a Dead") != NULL);
+        /* A new import clears it. */
+        recomp_jukebox_confirm(ROW_IMPORT);
+        CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Choose a disc image") == 0);
         CHECK(targets[0].album == find_album("DOA3") && entry_byte(overlay, at) == 'Q');
     }
     fclose(base_file);

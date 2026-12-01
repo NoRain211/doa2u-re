@@ -17,8 +17,8 @@ static struct {
     SDL_Process *process;
 } import;
 
-/* The picker's answer, written on whatever thread it answers on: 0 none yet,
-   1 a file in picked, 2 none chosen. */
+/* The picker's answer, written on whatever thread it answers on. */
+enum { NOT_YET, PICKED, CANCELLED, PICKER_FAILED, PATH_TOO_LONG };
 static SDL_AtomicInt answered;
 static char picked[PATH_SIZE];
 
@@ -26,13 +26,32 @@ static void SDLCALL on_picked(void *userdata, const char *const *files, int filt
 {
     (void)userdata;
     (void)filter;
-    if (files != NULL && files[0] != NULL && strlen(files[0]) < sizeof picked) {
+    if (files == NULL) {
+        fprintf(stderr, "recomp jukebox import: the picker failed: %s\n", SDL_GetError());
+        SDL_SetAtomicInt(&answered, PICKER_FAILED);
+    } else if (files[0] == NULL) {
+        SDL_SetAtomicInt(&answered, CANCELLED);
+    } else if (strlen(files[0]) >= sizeof picked) {
+        SDL_SetAtomicInt(&answered, PATH_TOO_LONG);
+    } else {
         memcpy(picked, files[0], strlen(files[0]) + 1u);
-        SDL_SetAtomicInt(&answered, 1);
-        return;
+        SDL_SetAtomicInt(&answered, PICKED);
     }
-    if (files == NULL) fprintf(stderr, "recomp jukebox import: the picker failed: %s\n", SDL_GetError());
-    SDL_SetAtomicInt(&answered, 2);
+}
+
+/* The runner quitting or relaunching ends an import that is still running:
+   it writes each track, then tracks.txt, and levels only into scratch files,
+   so a cut-off import leaves at most a re-imported album's track half
+   written, which the next import writes again. Left running, it would write
+   into the folder the next runner reads. */
+static void end_import(void)
+{
+    if (import.process == NULL) return;
+    fprintf(stderr, "recomp jukebox import: the game is closing; stopping the import\n");
+    SDL_KillProcess(import.process, true);
+    SDL_WaitProcess(import.process, true, NULL);
+    SDL_DestroyProcess(import.process);
+    import.process = NULL;
 }
 
 static const char *python(void) { return getenv("RECOMP_PYTHON"); }
@@ -101,6 +120,8 @@ static RecompJukeboxImport launch(void)
         return RECOMP_JUKEBOX_IMPORT_FAILED;
     }
     import.partial_size = 0u;
+    static bool registered;
+    if (!registered) registered = atexit(end_import) == 0;
     fprintf(stderr, "recomp jukebox import: importing a disc\n");
     return RECOMP_JUKEBOX_IMPORT_RUNNING;
 }
@@ -110,8 +131,14 @@ RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size)
     switch (import.state) {
     case RECOMP_JUKEBOX_IMPORT_PICKING: {
         const int answer = SDL_GetAtomicInt(&answered);
-        if (answer == 0) break;
-        import.state = answer == 1 ? launch() : RECOMP_JUKEBOX_IMPORT_IDLE;
+        if (answer == NOT_YET) break;
+        if (answer == PICKED) import.state = launch();
+        else if (answer == CANCELLED) import.state = RECOMP_JUKEBOX_IMPORT_IDLE;
+        else {
+            snprintf(import.line, sizeof import.line, answer == PICKER_FAILED
+                ? "The file picker could not open." : "That file's path is too long.");
+            import.state = RECOMP_JUKEBOX_IMPORT_FAILED;
+        }
         break;
     }
     case RECOMP_JUKEBOX_IMPORT_RUNNING: {

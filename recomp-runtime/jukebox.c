@@ -1015,6 +1015,10 @@ static void load_assignments(void)
 
 static RecompJukeboxImport import_state;
 static char import_line[160];  /* the importer's last line */
+/* How the last import ended, shown on its row until the next one starts:
+   it may end while the player is off the page. */
+static char import_result[192];
+static bool import_ok;
 
 static struct {
     unsigned album, track, target;
@@ -1235,9 +1239,10 @@ void recomp_jukebox_confirm(unsigned row)
     case ROW_IMPORT:
         if (!recomp_jukebox_import_available())
             snprintf(page.note, sizeof page.note, "Start the game from the launcher to import a disc here.");
-        else if (recomp_jukebox_import_start(jukebox_root))
+        else if (recomp_jukebox_import_start(jukebox_root)) {
+            import_result[0] = '\0';
             snprintf(page.note, sizeof page.note, "Choose your DOA3 or DOA4 disc image.");
-        else
+        } else
             snprintf(page.note, sizeof page.note, "Wait for the import to finish.");
         break;
     case ROW_ASSIGNED:
@@ -1302,6 +1307,7 @@ const char *recomp_jukebox_value(unsigned row)
     case ROW_IMPORT:
         if (import_state == RECOMP_JUKEBOX_IMPORT_PICKING) return fit(out, size, "Choosing a disc...");
         if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING) return fit(out, size, import_line[0] ? import_line : "Importing...");
+        if (import_result[0] != '\0') return fit(out, size, import_ok ? "Imported" : "Not imported");
         return fit(out, size, "Choose a disc image");
     default: return "";
     }
@@ -1324,6 +1330,7 @@ const char *recomp_jukebox_help(unsigned row)
     case ROW_IMPORT:
         if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING)
             return "Importing in the background; you can leave this page.";
+        if (import_result[0] != '\0') return import_result;
         return "Press A to choose a DOA3 or DOA4 disc image and add its soundtrack.";
     default: return "";
     }
@@ -1364,10 +1371,9 @@ void recomp_jukebox_pump(void)
 {
     feed();
     import_state = recomp_jukebox_import_poll(import_line, sizeof import_line);
-    if (import_state == RECOMP_JUKEBOX_IMPORT_DONE) {
-        reload_albums();
-        snprintf(page.note, sizeof page.note, "Imported. %s", import_line);
-    } else if (import_state == RECOMP_JUKEBOX_IMPORT_FAILED) {
-        snprintf(page.note, sizeof page.note, "Not imported: %s", import_line);
-    }
+    if (import_state != RECOMP_JUKEBOX_IMPORT_DONE && import_state != RECOMP_JUKEBOX_IMPORT_FAILED) return;
+    import_ok = import_state == RECOMP_JUKEBOX_IMPORT_DONE;
+    if (import_ok) reload_albums();
+    snprintf(import_result, sizeof import_result, import_ok ? "Imported. %s" : "Not imported: %s", import_line);
+    snprintf(page.note, sizeof page.note, "%s", import_result);
 }

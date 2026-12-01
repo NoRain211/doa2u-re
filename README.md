@@ -150,7 +150,9 @@ keeps running.
   track plays; leaving the page returns to the main menu. Online the game
   plays its own music. To add an album, choose **Import Disc** on the page
   and pick the disc image in the file picker (it imports in the background,
-  and the album appears when it is done), choose **Import Disc** on the
+  and the album appears when it is done; on Linux and the Steam Deck the
+  picker needs an XDG desktop portal or zenity, and in exclusive fullscreen
+  it may open behind the game), choose **Import Disc** on the
   launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3 or DOA4
   disc is imported; any other disc is used as the game's disc and built), or
   run `python tools/import_soundtrack.py <ISO or extracted folder>`. A track
