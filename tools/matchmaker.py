@@ -1264,7 +1264,7 @@ class Matchmaker:
                 # A number the wire cannot carry would fail every read of the row: skip it here.
                 for item in stats:
                     STAT_ITEM.pack(*item)
-                    if not sortable_stat(item[1:]):
+                    if item[1] not in (1, 2, 3) or not sortable_stat(item[1:]):
                         raise ValueError("not a finite score")
                 if not stats:
                     continue  # an empty row from an older store would take a board for nothing
