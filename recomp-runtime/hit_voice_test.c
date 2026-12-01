@@ -206,7 +206,10 @@ int main(void)
     recomp_hit_voice_frame();
     /* Scaled to 18, but a 40 base damage move: heavy, so it grunts at once. */
     hit(1u, 200u, 40u, 18u);
-    expect("heavy base grunts", submits[1] >= 1u && first_bytes == 4000u * 2u && resets[1] == 0u);
+    /* The first send is the 4000-frame lead plus what played since the grunt
+       started, a frame per ~21 us, so a slow runner sends a little more. */
+    expect("heavy base grunts", submits[1] >= 1u && first_bytes >= 4000u * 2u && first_bytes <= 24000u * 2u &&
+        resets[1] == 0u);
     for (unsigned i = 0u; i < 20u; ++i) hit(1u, 200u, 40u, 18u);
     expect("gap holds", resets[1] == 0u);
     recomp_hit_voice_advance_clock(800.0);
