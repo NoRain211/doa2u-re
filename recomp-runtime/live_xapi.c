@@ -902,9 +902,14 @@ static uint32_t live_friends_poll(LiveTask *task)
         if (status == RECOMP_LIVE_PENDING) return LIVE_TASK_RUNNING;
         live_task_drop_requests(task);
         if (status == RECOMP_LIVE_FAILED) {
-            /* The first failure is the caller's to see; a later one keeps the
+            /* A failed first load is final, as for every other task: polling
+               again must not send a new query. A later failure keeps the
                list already handed over and waits for the next period. */
-            if (!task->delivered) return live_task_hresult(hresult);
+            if (!task->delivered) {
+                task->complete = true;
+                task->final = live_task_hresult(hresult);
+                return task->final;
+            }
             task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
             return LIVE_TASK_RESULTS;
         }
@@ -915,7 +920,11 @@ static uint32_t live_friends_poll(LiveTask *task)
     if (task->next_ms == 0u || live_now_ms >= task->next_ms) {
         task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
         if (live_task_add(task, backend->friends_enumerate(backend->self))) return LIVE_TASK_RUNNING;
-        if (!task->delivered) return LIVE_E_FAIL;
+        if (!task->delivered) {
+            task->complete = true;
+            task->final = LIVE_E_FAIL;
+            return task->final;
+        }
     }
     return task->delivered ? LIVE_TASK_RESULTS : LIVE_TASK_RUNNING;
 }

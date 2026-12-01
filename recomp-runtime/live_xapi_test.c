@@ -712,6 +712,15 @@ int main(void)
         (const uint32_t[]){0u, 0u, TASK_OUT}, 3u) == 0u);
     const uint32_t failing_task = peek32(TASK_OUT);
     check("a failed first load is the caller's to see", wait_task(failing_task) == 0x80004005u);
+    /* The failure settles the task: later polls keep it and send nothing, even
+       after the refresh period has passed. */
+    const unsigned failed_queries = refresh_queries;
+    recomp_live_pump(60000u);
+    check("a failed first load stays failed", wait_task(failing_task) == 0x80004005u);
+    recomp_live_pump(80000u);
+    check("and stays failed after a period", wait_task(failing_task) == 0x80004005u &&
+        wait_task(failing_task) == 0x80004005u);
+    check("a failed first load asks nothing more", refresh_queries == failed_queries);
     close_task(failing_task);
     refresh_fails = false;
     recomp_live_backend_set(&presence_backend);
