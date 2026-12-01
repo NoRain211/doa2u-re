@@ -491,6 +491,12 @@ class LiveTest(unittest.TestCase):
         self.online()
         self.put(now=0.0, attrs=attributes(first=2 | 1 << 32))  # not the 2 it asks for
         self.assertEqual(self.optimatch(3, 2, None, 19, 0, None, None), [])
+        # The record's value is 8 bytes too, so the same high dword matches.
+        wide = mm.SEARCH_FILTER.pack(0, 0, 2 | 1 << 32)
+        filters = search_filters(3, None, None, 19, 0, None, None)
+        filters = filters[:mm.SEARCH_FILTER.size] + wide + filters[2 * mm.SEARCH_FILTER.size:]
+        rows = self.search(B_AT, now=10.0, procedure=mm.SEARCH_PROCEDURE, filters=filters)
+        self.assertEqual(len([row for row in rows if row[4] is not None]), 1)
 
     def test_a_session_that_states_no_voice_or_language_takes_any(self):
         self.online()
