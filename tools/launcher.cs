@@ -207,6 +207,15 @@ static class Pad
     [StructLayout(LayoutKind.Sequential)]
     struct State { public uint Packet; public ushort Buttons; public byte LT, RT; public short LX, LY, RX, RY; }
     [DllImport("xinput1_4.dll")] static extern int XInputGetState(int user, out State state);
+    public static bool Connected()
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            State s;
+            if (XInputGetState(i, out s) == 0) return true;
+        }
+        return false;
+    }
     // Buttons of every connected controller, with the left stick folded into the D-pad bits.
     public static int Buttons()
     {
@@ -251,7 +260,8 @@ static class SdlPad
     static readonly bool Loaded = LoadLibraryEx(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SDL3.dll"),
         IntPtr.Zero, 0x00000100 | 0x00000800) != IntPtr.Zero;
     static bool started;
-    // True when any connected gamepad is a PlayStation one.
+    // True when at least one gamepad is connected and every one is a PlayStation pad. A mixed set keeps the
+    // Xbox names: the launcher cannot tell which pad the player is holding.
     public static bool PlayStation()
     {
         if (!Loaded) return false;
@@ -260,15 +270,15 @@ static class SdlPad
         SDL_UpdateGamepads(); // no event loop here, so this is what notices hotplugged pads
         int count;
         IntPtr ids = SDL_GetGamepads(out count);
-        if (ids == IntPtr.Zero) return false;
+        if (ids == IntPtr.Zero || count == 0) return false;
         try
         {
             for (int i = 0; i < count; i++)
             {
                 int type = SDL_GetGamepadTypeForID(Marshal.ReadInt32(ids, i * sizeof(int)));
-                if (type == TypePs3 || type == TypePs4 || type == TypePs5) return true;
+                if (type != TypePs3 && type != TypePs4 && type != TypePs5) return false;
             }
-            return false;
+            return true;
         }
         finally { SDL_free(ids); }
     }
@@ -696,12 +706,14 @@ class LauncherForm : Form
         catch (Win32Exception) { notice = "No browser opened; visit " + DiscordUrl; }
     }
 
-    // A launcher without SDL3.dll, or an SDL3 old enough to lack these calls, keeps the Xbox names.
+    // A launcher without SDL3.dll, or an SDL3 old enough to lack these calls, keeps the Xbox names. So does a
+    // PlayStation pad with no XInput wrapper (Steam Input, DS4Windows): the launcher reads only XInput, so
+    // its buttons would not answer the prompts.
     bool PlayStationPad()
     {
         if (DateTime.UtcNow - padTypeChecked < TimeSpan.FromSeconds(1)) return playstationPad;
         padTypeChecked = DateTime.UtcNow;
-        try { playstationPad = SdlPad.PlayStation(); }
+        try { playstationPad = SdlPad.PlayStation() && Pad.Connected(); }
         catch (DllNotFoundException) { playstationPad = false; }
         catch (EntryPointNotFoundException) { playstationPad = false; }
         return playstationPad;
