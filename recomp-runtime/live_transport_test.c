@@ -180,8 +180,11 @@ static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8
 {
     (void)sendto(handle, (const char *)packet, (int)size, 0, (const struct sockaddr *)to, sizeof *to);
     /* macOS delivers loopback datagrams a moment later, and the transport's
-       pump reads without waiting, so wait (100 ms at most) until the
-       transport's socket has something to read. */
+       pump reads without waiting. Wait (100 ms at most) until the transport's
+       socket has something to read. That proves only the first of several
+       sends in a row, and no portable call counts queued datagrams, so each
+       send also gives its own datagram 2 ms: shortcut: timing, not proof;
+       raise it if macOS CI drops a datagram sent right after another. */
     const SOCKET live_socket = (SOCKET)recomp_live_transport_socket();
     if (live_socket == INVALID_SOCKET) return;
     fd_set readable;
@@ -189,6 +192,11 @@ static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8
     FD_SET(live_socket, &readable);
     struct timeval timeout = {0, 100000};
     (void)select((int)live_socket + 1, &readable, NULL, NULL, &timeout);
+#ifdef _WIN32
+    Sleep(2);
+#else
+    usleep(2000);
+#endif
 }
 
 /* The matchmaker's name lookup, made slow: 300 ms, then loopback or a failure.
