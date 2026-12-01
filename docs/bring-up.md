@@ -206,7 +206,9 @@ creases and contact areas with screen-space ambient occlusion, off by default.
 It runs once per frame after depth-written 3D draws, at the first other draw
 into the main target: a pretransformed 2D layer, or a 3D draw without depth
 writes such as a blended effect. With no such draw it runs when the main color
-is copied or at PRESENT. The HUD, menus, fonts, movies, the game's own
+is copied or at PRESENT. A lit draw (the game's directional light, as on the
+fighters) does not start the scene, so a frame of only lit 3D, such as the
+character select portrait, gets no occlusion. The HUD, menus, fonts, movies, the game's own
 full-screen effects and blended 3D effects drawn afterwards keep their pixels;
 depth-written 3D drawn after that point is not occluded. It reconstructs view space from the main depth buffer and
 the projection the adapter attached to the scene's draws (`d3d_ao.h`), at half
