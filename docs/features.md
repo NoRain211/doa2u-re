@@ -36,7 +36,9 @@ has the short version.
   them. `DOA2U.exe` plays with the same choices. On release
   ZIPs after 0.1.10, the settings launcher on each platform can check GitHub
   for a newer release and install it from its **UPDATE** page; **Check At
-  Start** turns the start-up check off.
+  Start** turns the start-up check off. The first start after an update,
+  from that page or a tool that unpacks the new ZIP over the old folder,
+  builds the game again from `private/play-disc` before it plays.
 - **PC Settings in the game.** The main menu has a **PC SETTINGS** entry
   beside **JUKEBOX** and **QUIT GAME**. It opens a page drawn and translated
   like the game's option pages: **Display**, **Graphics**, **Audio**,
@@ -44,11 +46,20 @@ has the short version.
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices**,
-  **KO Replay** and **Jukebox Toast** change at once, and so do
-  **Resolution**, **MSAA**,
+  **KO Replay**, **Music Volume**, **S.E. Volume**, **Voice Volume** and
+  **Jukebox Toast** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
-  renderer; the others say they apply the next time the game starts. Leaving
-  the page saves them for the launcher too.
+  renderer; the others say they apply the next time the game starts. The three
+  volume rows are the game's own Options > Sound volumes, 0 to 100, so they
+  always match the game's page; the game saves them in its profile, so the
+  launchers do not have them. Leaving the page saves the others for the
+  launcher too.
+- **Last picks.** Character Select starts each controller on the character and
+  costume it last confirmed, in every offline mode that opens it, and Stage
+  Select starts on the last stage it confirmed. The picks are kept in
+  `private\last-picks.json`; they are applied offline only, so Live selection
+  keeps the game's defaults, and a costume the profile has not earned is not
+  preselected.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
@@ -95,11 +106,12 @@ has the short version.
   own replays.
   Off while logged on to DOA ONLINE.
 - **Quit Game.** The main menu ends with a **QUIT GAME** entry, lettered and
-  drawn like the game's own, that asks before it closes the game.
+  drawn like the game's own, that closes the game at once.
 - **Jukebox.** A **JUKEBOX** entry before Quit Game, with its own picture,
   opens a page of the game's own Options menu with the game's music:
-  DOA2U's own 50 tracks from the disc, and the soundtracks of Dead or Alive 3
-  and Dead or Alive 4 from your own discs. **Album** and **Track** choose a
+  DOA2U's own 50 tracks from the disc, and the soundtracks of Dead or Alive 3,
+  Dead or Alive 4 and Dead or Alive Xtreme Beach Volleyball from your own
+  discs. **Album** and **Track** choose a
   track (left and right) and A plays or stops it; **Play Mode** is Repeat
   One, Play All or Shuffle (which move on after two loops, fading out).
   **Assign To** chooses any of the game's music (a fighter's theme, its
@@ -114,13 +126,16 @@ has the short version.
   line); the game's font has printable ASCII only, so characters in other
   scripts (Japanese names, say) show as `?`, and a long name is cut with
   `...`. **Jukebox Toast** on PC SETTINGS' **Audio** page turns that off.
-  Online the game plays its own music. To add an album, choose **Import Disc** on the
-  launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3 or DOA4
-  disc is imported; any other disc is used as the game's disc and built), or
-  run `python tools/import_soundtrack.py <ISO or extracted folder>`. DOA3's
-  tracks are copied as they are; DOA4's are decoded with ffmpeg (on Windows the
-  import fetches one into `tools\ffmpeg`) and encoded as ADX with their loops by
-  `recomp_adx_encode` from the game's build, so build the game first. Albums
+  Online the game
+  plays its own music. To add an album, choose **Import Disc** on the
+  launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3, DOA4 or
+  DOAX disc is imported; any other disc is used as the game's disc and
+  built), or run `python tools/import_soundtrack.py <ISO or extracted folder>`.
+  DOA3's and DOAX's tracks are ADX already and are copied; DOA4's are decoded
+  with ffmpeg (on Windows the import fetches one into `tools\ffmpeg`) and
+  encoded as ADX with their loops by `recomp_adx_encode` from the game's build.
+  Every album is then levelled to DOA2U's loudness with that encoder, so build
+  the game first. Albums
   go to a `jukebox` folder beside the launcher (`jukebox\<album>`), with the
   music of each disc's movies (opening, endings, logos) taken out of the SFD
   files in its movie folders as well; the build adds DOA2U's own movies' music
@@ -138,8 +153,10 @@ has the short version.
   mirrors the disc: `mods\<mod>\DOA2\<file>.sfd` replaces a whole file,
   and a folder named after one of the game's archives replaces single
   entries in it, by their name in the archive or their number:
-  `mods\<mod>\DOA2\<archive>.afs\<entry>.adx` (or `<number>.adx`). An entry
-  can be a plain WAV (8 to 32-bit PCM, mono or stereo, any
+  `mods\<mod>\DOA2\<archive>.afs\<entry>.adx` (or `<number>.adx`). Use the
+  entry's full name: `<name>.xpr` and `<name>.cat` are separate entries.
+  The same entry can sit in more than one archive; give the file in each.
+  An entry can be a plain WAV (8 to 32-bit PCM, mono or stereo, any
   rate): it is encoded to ADX once and kept in `mods\.cache`, and loops
   where its `smpl` chunk says or, if the track it replaces looped, over the
   whole song. Mods load by folder name, or in the order `mods\order.txt`
@@ -153,12 +170,21 @@ has the short version.
   for DOA2U-XBERecomp works here too. **Texture Dump: PNG** (or **DDS**) on
   the launcher's **GAMEPLAY** page, or `RECOMP_TEXTURE_DUMP=png` (or `dds`),
   writes each texture once to `textures\dumps` to edit. A8 and V8U8 textures
-  are left as the game draws them.
+  are left as the game draws them. A PlayStation pad shows Cross,
+  Circle, Square, Triangle and L1/R1 art in place of the game's Xbox button
+  prompts, and the launchers' hint bars draw the Cross, Circle and L1/R1
+  glyphs. The game's prompts change only for a pad connected before those
+  textures load, and no PlayStation pad has been tried yet. The art is
+  Kenney's CC0 Input Prompts pack, in
+  `assets\glyphs\playstation`. The game's 64x32 prompts are built in; a
+  `textures\playstation-buttons.txt` file adds keys for other resolutions,
+  one per line as `<key> = cross,circle` (the key is in a dump's file name).
 - **Sharper menus.** Both renderers redraw the game's 32-bit 2D art (menus,
   fonts, the HUD) at four times its size with xBRZ the first time each piece is
-  shown, so it stays smooth at high resolutions; the Vulkan renderer also
-  redraws 8-bit alpha art, which Direct3D 11 samples differently and leaves
-  as-is. `RECOMP_UI_UPSCALE=0` turns it off.
+  shown, so it stays smooth at high resolutions. The redraw runs beside the
+  game, so a piece shows at its own size for a few frames first. The Vulkan
+  renderer also redraws 8-bit alpha art, which Direct3D 11 samples differently
+  and leaves as-is. `RECOMP_UI_UPSCALE=0` turns it off.
 - **Saves.** Your profile and unlocks save to `private\play-disc`; every
   character and costume is offered unless you choose **Earn** on the
   launcher's **GAMEPLAY** page. Your profile only ever saves what you have
@@ -221,10 +247,12 @@ playing.
 | Story, Ayane and Gen Fu | Stages 1-6 cleared without a stop in scripted runs; the Tengu fight was lost each time |
 | Watch | Fights played, including Kasumi vs Lei Fang on The Burai Zenin at 4K and 60 fps |
 | Other characters, Versus, Tag, Survival, Time Attack, Sparring | Not yet played through |
-| Tengu's stage, The Miyama | In Stage Select, before Random, outside offline Tag, and in Live Tag and Team Battle; played in Sparring only, other modes and Live not yet played through |
+| Tengu's stage, The Miyama | In Stage Select, before Random, outside offline Tag, and in Live Tag and Team Battle; played in Sparring and a Live single battle, where the other side showed the same stepped season |
 | Every character and costume | Unlocked by default (the launcher's **Earn** option leaves them to play); profiles save only what was earned |
 | Native 16:9 widescreen, 16:10, 21:9 and 32:9, up to 4K, MSAA up to 8x, SMAA Ultra | Working, chosen in the launcher; 32:9 tried only in the attract demo and Story character select, on Direct3D 11 and Vulkan |
 | Vulkan renderer on Windows | Working, chosen in the launcher; not yet tested on AMD |
+| PlayStation button prompts | New; shown with a PlayStation pad, but not yet tried on a real one |
+| Vulkan on a Windows HDR display | Presents through an scRGB swapchain at the window's SDR white level, which composes like Direct3D 11 and 12; working on one NVIDIA GPU with HDR on, checked with Windows Graphics Capture; HDR off, switching HDR while playing, moving between displays, AMD and Intel, and Linux HDR not yet tested. `RECOMP_D3D_HDR=0` turns it off |
 | Direct3D 12 renderer on Windows | New, chosen in the launcher; SDL_GPU's presenter tests pass on one NVIDIA GPU; not yet played through |
 | CAS sharpening | New, chosen in the launcher or PC SETTINGS; seen on the title screen on Direct3D 11 and Vulkan, and the presenter tests pass on Direct3D 12 too; not yet played through or tried on Metal |
 | Ambient occlusion | New and off by default, chosen in the launcher or PC SETTINGS; darkens creases and contact areas of the 3D scene only, never the HUD, menus or effects drawn after it. Seen in the attract demo on Direct3D 11, and the presenter tests pass on Vulkan and Direct3D 12 too; not yet played through or tried on Metal |
