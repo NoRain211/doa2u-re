@@ -9,6 +9,7 @@
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
 #include "combo_hud.h"
+#include "game_hud_text.h"
 #include "hit_voice.h"
 #include "jukebox.h"
 #include "mod_loader.h"
@@ -811,6 +812,7 @@ static void bootGuest()
     recomp_unlock_profile_reset();
     recomp_runner_assets_reset();
     recomp_combo_hud_install();
+    recomp_game_hud_text_install();
     installPcSettings(online);
     setOnlineMode(online); /* before the Jukebox install, which applies the saved assignments */
     recomp_jukebox_install(online);

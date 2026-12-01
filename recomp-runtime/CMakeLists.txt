@@ -309,6 +309,8 @@ add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
 add_executable(recomp_combo_hud_test combo_hud.c combo_hud_test.c)
 add_test(NAME recomp-runtime-combo-hud COMMAND recomp_combo_hud_test)
+add_executable(recomp_game_hud_text_test game_hud_text.c game_hud_text_test.c)
+add_test(NAME recomp-runtime-game-hud-text COMMAND recomp_game_hud_text_test)
 if(NOT MSVC)
     target_link_libraries(recomp_combo_hud_test PRIVATE m)
 endif()
@@ -347,6 +349,7 @@ if(NOT MSVC)
     target_link_libraries(recomp_d3d8_draw_test PRIVATE m)
     target_link_libraries(recomp_d3d_light_test PRIVATE m)
     target_link_libraries(recomp_d3d_draw_shader_test PRIVATE m)
+    target_link_libraries(recomp_game_hud_text_test PRIVATE m)
 endif()
 
 add_executable(recomp_xbox_adpcm_test xbox_adpcm.c xbox_adpcm_test.c)
@@ -894,6 +897,7 @@ if(RECOMP_PROGRAM_DIR)
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
+        game_hud_text.c
         hit_voice.c ko_replay.c
         unlock_profile.c pc_settings.c button_config.c
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c
