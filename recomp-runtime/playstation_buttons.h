@@ -33,9 +33,9 @@ void recomp_playstation_buttons_configure(const std::string &textures_folder,
    they upload textures. */
 void recomp_playstation_buttons_set_active(bool active);
 bool recomp_playstation_buttons_active(void);
-/* True when a PlayStation pad is active and the built-in or file mapping has
-   at least one key: the presenters then hash textures to look for
-   replacements. */
+/* True when a PlayStation pad is active and at least one key of the built-in
+   or file mapping has all its glyphs loaded: the presenters then hash
+   textures to look for replacements. */
 bool recomp_playstation_buttons_replacing(void);
 
 /* The replacement art for a guest texture key, drawn at the guest size, when a

@@ -53,6 +53,7 @@ std::array<GlyphArt, kGlyphCount> art;
 std::array<std::atomic<bool>, kGlyphCount> warned{};
 std::string glyphsFolder;
 std::atomic<bool> playstation{false};
+std::atomic<bool> drawable{false};  // some rule has all its glyphs, so hashing textures can find one
 
 /* The game's 64x32 prompts: A/B, X/Y, and L/R. These are texture hashes, not
    retail images; the file beside the launcher adds other resolutions. */
@@ -165,6 +166,22 @@ void drawCell(std::vector<uint8_t> &pixels, uint32_t textureWidth, uint32_t text
     }
 }
 
+/* After the rules and art change: without one complete rule the presenters
+   need not hash textures, and the missing art is said once here instead. */
+void updateDrawable()
+{
+    bool any = false;
+    for (const auto &rule : rules) {
+        bool complete = true;
+        for (Glyph glyph : rule.second) complete = complete && art[static_cast<size_t>(glyph)].loaded();
+        any = any || complete;
+    }
+    if (!any && !rules.empty())
+        std::fprintf(stderr, "recomp PlayStation buttons: no prompt has all its glyphs in %s; the game's own prompts stay\n",
+            fs::u8path(glyphsFolder).u8string().c_str());
+    drawable.store(any, std::memory_order_relaxed);
+}
+
 } // namespace
 
 void recomp_playstation_buttons_configure(const std::string &textures_folder,
@@ -176,7 +193,10 @@ void recomp_playstation_buttons_configure(const std::string &textures_folder,
     loadArt(art_folder);
     const fs::path path = fs::u8path(textures_folder) / "playstation-buttons.txt";
     std::ifstream file(path, std::ios::binary);
-    if (!file) return;
+    if (!file) {
+        updateDrawable();
+        return;
+    }
     std::string line;
     unsigned line_number = 0u;
     while (std::getline(file, line)) {
@@ -214,6 +234,7 @@ void recomp_playstation_buttons_configure(const std::string &textures_folder,
         }
         rules[static_cast<uint64_t>(std::strtoull(key_text.c_str(), nullptr, 16))] = glyphs;
     }
+    updateDrawable();
 }
 
 void recomp_playstation_buttons_set_active(bool active)
@@ -228,7 +249,7 @@ bool recomp_playstation_buttons_active(void)
 
 bool recomp_playstation_buttons_replacing(void)
 {
-    return recomp_playstation_buttons_active() && !rules.empty();
+    return recomp_playstation_buttons_active() && drawable.load(std::memory_order_relaxed);
 }
 
 bool recomp_playstation_buttons_image(uint64_t key, uint32_t width, uint32_t height,

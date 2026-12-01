@@ -121,6 +121,7 @@ int main()
     fs::create_directories(none, error);
     recomp_playstation_buttons_configure(folder.u8string(), none.u8string());
     expect("missing art", !recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 32u, image));
+    expect("no hashing without art", !recomp_playstation_buttons_replacing());
     expect("no art unknown key", !recomp_playstation_buttons_image(0x1111111111111111ull, 64u, 32u, image));
     /* Cross alone does not draw the A/B prompt, which needs Circle too. */
     const fs::path half = root / "cross-only";
