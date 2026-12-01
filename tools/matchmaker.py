@@ -223,6 +223,11 @@ def stat_number(stat):
     return struct.unpack(">d", struct.pack(">q", value))[0] if kind == 3 else value
 
 
+def sortable_stat(stat):
+    """False for a type-3 value that is not a finite double: it cannot be ranked."""
+    return stat_number(stat) - stat_number(stat) == 0
+
+
 def printable(tag):
     """A requested gamertag with everything but printable ASCII dropped, at most 15 bytes."""
     return bytes(c for c in tag if 0x20 <= c <= 0x7e)[:15]
@@ -1034,8 +1039,9 @@ class Matchmaker:
         # Counted per target and type and kept in the store: the count is what a
         # later reader of the store has, so it saturates instead of growing freely.
         count = self.feedback.get((xuid, kind), 0) + 1
-        self.feedback[(xuid, kind)] = min(count, MAX_FEEDBACK_COUNT)
-        self.dirty = True
+        if count <= MAX_FEEDBACK_COUNT:  # a saturated count is unchanged, so it must not rewrite the store
+            self.feedback[(xuid, kind)] = count
+            self.dirty = True
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def live_stat_write(self, body, nonce, sender, now):
@@ -1051,7 +1057,7 @@ class Matchmaker:
         incoming = {}
         for index in range(count):
             stat_id, kind, value = STAT_ITEM.unpack_from(body, STAT_WRITE_BODY.size + index * STAT_ITEM.size)
-            if kind not in (1, 2, 3):
+            if kind not in (1, 2, 3) or not sortable_stat((kind, value)):
                 return self.done(req, E_INVALIDARG, sender, nonce)
             incoming[stat_id] = (kind, value)
         if not incoming:
@@ -1146,7 +1152,7 @@ class Matchmaker:
         if board in SUMMED_BOARDS:
             return [(header(STATROW) + nonce + self.summed_row(req, board, first), sender)]
         ranking, ranks = self.board_tally(board)
-        if pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
+        if count and pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
             # A player with no row on a record board still gets their own empty
             # row, at the end of it. The game asks for its row this way, and with
             # no row live_ranking_record_is_new_best (0x2b4ca0) answers 4 and its
@@ -1302,6 +1308,10 @@ class Matchmaker:
                 # A number the wire cannot carry would fail every read of the row: skip it here.
                 for item in stats:
                     STAT_ITEM.pack(*item)
+                    if not sortable_stat(item[1:]):
+                        raise ValueError("not a finite score")
+                if not stats:
+                    continue  # an empty row from an older store would take a board for nothing
                 STAT_WRITE_BODY.pack(0, board, xuid, 0)
             except BAD_ENTRY:
                 skipped += 1

@@ -901,10 +901,33 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(reloaded.feedback_kinds[B], {2, 5})
             # A count saturates, so a flood cannot grow the store's numbers without bound.
             self.server.feedback[(B, 2)] = mm.MAX_FEEDBACK_COUNT
+            self.server.dirty = False
             req = self.next_request()
             self.assertEqual(self.done(self.one(live(mm.FEEDBACK, feedback_body(req, B, 2)), A_AT, 2.0, mm.DONE)),
                              (req, 0))
             self.assertEqual(self.server.feedback[(B, 2)], mm.MAX_FEEDBACK_COUNT)
+            self.assertFalse(self.server.dirty)  # nothing changed, so nothing to rewrite
+
+    def test_a_non_finite_score_is_refused_and_an_empty_stored_row_is_dropped(self):
+        self.online()
+        nan = struct.unpack(">q", struct.pack(">d", float("nan")))[0]
+        req = self.next_request()
+        self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(req, 1, A, ((0xFFFE, 3, nan),))), A_AT,
+                                            0.0, mm.DONE)), (req, mm.E_INVALIDARG))
+        self.assertNotIn((1, A), self.server.stats)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            Path(path).write_text(json.dumps({"version": 1, "stats": [
+                {"board": 1, "xuid": A, "stats": [[0xFFFE, 3, nan]]},
+                {"board": 2, "xuid": A, "stats": []}]}), encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual((server.stats, server.boards_of), ({}, {}))
+
+    def test_a_leaders_request_for_no_rows_gets_no_pivot_row(self):
+        self.online()
+        rows = self.leaders(board=24, pivot=A, count=0)
+        self.assertEqual([row for row in rows if row[5] == A], [])
 
     def test_a_malformed_feedback_store_entry_is_skipped(self):
         with tempfile.TemporaryDirectory() as folder:

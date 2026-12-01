@@ -356,8 +356,8 @@ logon and aborts the logon when it fails, so it always answers.
 
 Feedback is counted per target and type, at most `MAX_FEEDBACK_KINDS` types a
 target, and the counts are kept in the store; a count saturates at
-`MAX_FEEDBACK_COUNT` so a flood cannot grow it without bound. The counts are
-not in the log.
+`MAX_FEEDBACK_COUNT` so a flood cannot grow it without bound. The status log
+shows only the total count, not the per-target or per-type counts.
 
 Stats may be written for oneself, or for the other player of a pairing in
 which both sides CONNECTed, for six hours from when the second of them
