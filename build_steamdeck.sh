@@ -18,6 +18,7 @@ if [[ "${1:-}" == "--inside" ]]; then
     exec ./build_game.sh "$@"
 fi
 
+# run_game.py passes --update alone to rebuild from private/play-disc after an update.
 if [[ "$#" -eq 0 ]]; then
     echo "Usage: ./build_steamdeck.sh /path/to/disc2.iso" >&2
     exit 1

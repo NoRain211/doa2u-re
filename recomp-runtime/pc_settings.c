@@ -109,11 +109,13 @@ extern void sub_000978E0(void);
 
 #define COUNT(list) (sizeof (list) / sizeof (list)[0])
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
-    COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u, 2u};
+    COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
+    101u, 101u, 101u, 2u};
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
     [RECOMP_PC_HIT_VOICES] = true, [RECOMP_PC_KO_REPLAY] = true, [RECOMP_PC_LIGHTING] = true,
+    [RECOMP_PC_MUSIC_VOLUME] = true, [RECOMP_PC_EFFECTS_VOLUME] = true, [RECOMP_PC_VOICE_VOLUME] = true,
     [RECOMP_PC_FRAME_DATA] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
@@ -121,7 +123,8 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
     {RECOMP_PC_DISPLAY_MODE, RECOMP_PC_RESOLUTION, RECOMP_PC_SCREEN, RECOMP_PC_RENDERER, RECOMP_PC_VRR,
      -1},
     {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_AO, RECOMP_PC_LIGHTING, -1},
-    {RECOMP_PC_AUDIO, RECOMP_PC_HIT_VOICES, -1, -1, -1, -1},
+    {RECOMP_PC_AUDIO, RECOMP_PC_MUSIC_VOLUME, RECOMP_PC_EFFECTS_VOLUME, RECOMP_PC_VOICE_VOLUME,
+     RECOMP_PC_HIT_VOICES, -1},
     {RECOMP_PC_UNLOCKS, RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_KO_REPLAY, RECOMP_PC_INTRO,
      RECOMP_PC_DEDICATION},
     {RECOMP_PC_LIFE_BAR, RECOMP_PC_FIGHT_HUD, RECOMP_PC_FRAME_DATA, -1, -1, -1},
@@ -149,91 +152,100 @@ typedef struct Language {
 static const Language LANGUAGES[5] = {
     {{u"Resolution", u"MSAA", u"SMAA", u"Sharpening", u"Ambient Occlusion", u"Lighting", u"Screen", u"Renderer", u"VRR", u"Audio Output",
       u"Intro Movies", u"Unlocks", u"CPU Costumes", u"Free Camera", u"Dedication",
-      u"Life Bar", u"Fight HUD", u"Hit Voices", u"KO Replay", u"Display Mode", u"Frame Data"},
+      u"Life Bar", u"Fight HUD", u"Hit Voices", u"KO Replay", u"Display Mode",
+      u"Music Volume", u"S.E. Volume", u"Voice Volume", u"Frame Data"},
      {{RESOLUTIONS}, {SAMPLES(u"Off")}, {u"Off", u"On"}, {SHARPEN(u"Off", u"Low", u"Medium", u"High")}, {u"Off", u"On"}, {u"Original", u"Per-pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Off", u"On"}, {u"Stereo", u"5.1 Surround"}, {u"Play", u"Skip"}, {u"Everything", u"Earn"},
       {u"Default", u"Random"}, {u"Off", u"On"}, {u"Show", u"Hide"},
       {u"Default", u"Red", u"Orange", u"Gold", u"Yellow", u"Lime", u"Green", u"Teal", u"Cyan",
-       u"Sky Blue", u"Blue", u"Indigo", u"Purple", u"Magenta", u"Pink", u"White", u"Silver", u"Custom"}, {u"Original", u"Damage", u"Stun Meter", u"Both"}, {u"Off", u"Quiet", u"Normal", u"Loud"}, {u"Original", u"Dynamic"}, {u"Windowed", u"Borderless", u"Fullscreen"}, {u"Off", u"On"}},
+       u"Sky Blue", u"Blue", u"Indigo", u"Purple", u"Magenta", u"Pink", u"White", u"Silver", u"Custom"}, {u"Original", u"Damage", u"Stun Meter", u"Both"}, {u"Off", u"Quiet", u"Normal", u"Loud"}, {u"Original", u"Dynamic"}, {u"Windowed", u"Borderless", u"Fullscreen"},
+      {0}, {0}, {0}, {u"Off", u"On"}},
      {u"Takes effect immediately.",
       u"Takes effect the next time the game starts.",
       u"Takes effect when you leave DOA ONLINE."},
      {u"Display", u"Graphics", u"Audio", u"Gameplay", u"HUD"},
      {u"Display mode, resolution, screen shape and renderer.",
       u"Anti-aliasing, sharpening, ambient occlusion and lighting.",
-      u"Audio output and hit voices.",
+      u"Audio output, volumes and hit voices.",
       u"Unlocks, CPU costumes, free camera, KO replay, intro movies and dedication.",
       u"Life bar colour, fight HUD and frame data."}},
     {{u"R\u00e9solution", u"MSAA", u"SMAA", u"Nettet\u00e9", u"Occlusion ambiante", u"\u00c9clairage", u"\u00c9cran", u"Rendu", u"VRR", u"Sortie audio",
       u"Vid\u00e9os d'intro", u"D\u00e9blocages", u"Costumes CPU", u"Cam\u00e9ra libre", u"D\u00e9dicace",
-      u"Barre de vie", u"Affichage combat", u"Voix des coups", u"Replay K.O.", u"Mode d'affichage", u"Donn\u00e9es d'images"},
+      u"Barre de vie", u"Affichage combat", u"Voix des coups", u"Replay K.O.", u"Mode d'affichage",
+      u"Volume musique", u"Volume effets", u"Volume voix", u"Donn\u00e9es d'images"},
      {{RESOLUTIONS}, {SAMPLES(u"Non")}, {u"Non", u"Oui"}, {SHARPEN(u"Non", u"Faible", u"Moyenne", u"\u00c9lev\u00e9e")}, {u"Non", u"Oui"}, {u"Original", u"Par pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Non", u"Oui"}, {u"St\u00e9r\u00e9o", u"5.1 Surround"}, {u"Lire", u"Passer"},
       {u"Tout", u"\u00c0 gagner"}, {u"Normaux", u"Al\u00e9atoires"}, {u"Non", u"Oui"}, {u"Afficher", u"Masquer"},
       {u"Normale", u"Rouge", u"Orange", u"Or", u"Jaune", u"Citron vert", u"Verte", u"Sarcelle", u"Cyan",
-       u"Bleu ciel", u"Bleue", u"Indigo", u"Violette", u"Magenta", u"Rose", u"Blanche", u"Argent", u"Perso."}, {u"Original", u"D\u00e9g\u00e2ts", u"\u00c9tourdissement", u"Les deux"}, {u"Non", u"Faible", u"Normal", u"Fort"}, {u"Original", u"Dynamique"}, {u"Fen\u00eatr\u00e9", u"Sans bordure", u"Plein \u00e9cran"}, {u"Non", u"Oui"}},
+       u"Bleu ciel", u"Bleue", u"Indigo", u"Violette", u"Magenta", u"Rose", u"Blanche", u"Argent", u"Perso."}, {u"Original", u"D\u00e9g\u00e2ts", u"\u00c9tourdissement", u"Les deux"}, {u"Non", u"Faible", u"Normal", u"Fort"}, {u"Original", u"Dynamique"}, {u"Fen\u00eatr\u00e9", u"Sans bordure", u"Plein \u00e9cran"},
+      {0}, {0}, {0}, {u"Non", u"Oui"}},
      {u"Pris en compte imm\u00e9diatement.", u"Pris en compte au prochain lancement du jeu.",
       u"Pris en compte en quittant DOA ONLINE."},
      {u"Affichage", u"Graphismes", u"Audio", u"Jeu", u"Interface"},
      {u"Mode d'affichage, r\u00e9solution, format et rendu.",
       u"Anticr\u00e9nelage, nettet\u00e9, occlusion ambiante et \u00e9clairage.",
-      u"Sortie audio et voix des coups.",
+      u"Sortie audio, volumes et voix des coups.",
       u"D\u00e9blocages, costumes CPU, cam\u00e9ra libre, replay K.O., intro et d\u00e9dicace.",
       u"Couleur de la barre de vie, affichage du combat et donn\u00e9es d'images."}},
     {{u"Aufl\u00f6sung", u"MSAA", u"SMAA", u"Sch\u00e4rfe", u"Umgebungsverdeckung", u"Beleuchtung", u"Bildschirm", u"Renderer", u"VRR", u"Audioausgabe",
       u"Intro-Videos", u"Freischaltungen", u"CPU-Kost\u00fcme", u"Freie Kamera", u"Widmung",
-      u"Lebensleiste", u"Kampfanzeige", u"Treffer-Stimmen", u"K.O.-Wiederholung", u"Anzeigemodus", u"Frame-Daten"},
+      u"Lebensleiste", u"Kampfanzeige", u"Treffer-Stimmen", u"K.O.-Wiederholung", u"Anzeigemodus",
+      u"Musiklautst\u00e4rke", u"Effektlautst\u00e4rke", u"Sprachlautst\u00e4rke", u"Frame-Daten"},
      {{RESOLUTIONS}, {SAMPLES(u"Aus")}, {u"Aus", u"Ein"}, {SHARPEN(u"Aus", u"Niedrig", u"Mittel", u"Hoch")}, {u"Aus", u"Ein"}, {u"Original", u"Pro Pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Aus", u"Ein"}, {u"Stereo", u"5.1 Surround"}, {u"Abspielen", u"\u00dcberspringen"},
       {u"Alles", u"Erspielen"}, {u"Standard", u"Zuf\u00e4llig"}, {u"Aus", u"Ein"}, {u"Anzeigen", u"Ausblenden"},
       {u"Standard", u"Rot", u"Orange", u"Gold", u"Gelb", u"Hellgr\u00fcn", u"Gr\u00fcn", u"Petrol", u"Cyan",
-       u"Himmelblau", u"Blau", u"Indigo", u"Lila", u"Magenta", u"Rosa", u"Wei\u00df", u"Silber", u"Eigene"}, {u"Original", u"Schaden", u"Bet\u00e4ubung", u"Beides"}, {u"Aus", u"Leise", u"Normal", u"Laut"}, {u"Original", u"Dynamisch"}, {u"Fenster", u"Rahmenlos", u"Vollbild"}, {u"Aus", u"Ein"}},
+       u"Himmelblau", u"Blau", u"Indigo", u"Lila", u"Magenta", u"Rosa", u"Wei\u00df", u"Silber", u"Eigene"}, {u"Original", u"Schaden", u"Bet\u00e4ubung", u"Beides"}, {u"Aus", u"Leise", u"Normal", u"Laut"}, {u"Original", u"Dynamisch"}, {u"Fenster", u"Rahmenlos", u"Vollbild"},
+      {0}, {0}, {0}, {u"Aus", u"Ein"}},
      {u"Wirkt sofort.", u"Wirkt beim n\u00e4chsten Spielstart.",
       u"Wirkt beim Verlassen von DOA ONLINE."},
      {u"Anzeige", u"Grafik", u"Audio", u"Spiel", u"HUD"},
      {u"Anzeigemodus, Aufl\u00f6sung, Bildformat und Renderer.",
       u"Kantengl\u00e4ttung, Sch\u00e4rfe, Umgebungsverdeckung und Beleuchtung.",
-      u"Audioausgabe und Treffer-Stimmen.",
+      u"Audioausgabe, Lautst\u00e4rken und Treffer-Stimmen.",
       u"Freischaltungen, CPU-Kost\u00fcme, freie Kamera, K.O.-Wiederholung, Intro und Widmung.",
       u"Farbe der Lebensleiste, Kampfanzeige und Frame-Daten."}},
     {{u"Risoluzione", u"MSAA", u"SMAA", u"Nitidezza", u"Occlusione ambientale", u"Illuminazione", u"Schermo", u"Renderer", u"VRR", u"Uscita audio",
       u"Filmati iniziali", u"Sblocchi", u"Costumi CPU", u"Telecamera libera", u"Dedica",
-      u"Barra vita", u"HUD combattimento", u"Voci dei colpi", u"Replay K.O.", u"Modalit\u00e0 schermo", u"Dati frame"},
+      u"Barra vita", u"HUD combattimento", u"Voci dei colpi", u"Replay K.O.", u"Modalit\u00e0 schermo",
+      u"Musica", u"Effetti", u"Voci", u"Dati frame"},
      {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ec"}, {SHARPEN(u"No", u"Bassa", u"Media", u"Alta")}, {u"No", u"S\u00ec"}, {u"Originale", u"Per pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"No", u"S\u00ec"}, {u"Stereo", u"5.1 Surround"}, {u"Riproduci", u"Salta"},
       {u"Tutto", u"Da sbloccare"}, {u"Predefiniti", u"Casuali"}, {u"No", u"S\u00ec"}, {u"Mostra", u"Nascondi"},
       {u"Predefinita", u"Rossa", u"Arancione", u"Oro", u"Gialla", u"Lime", u"Verde", u"Verde acqua", u"Ciano",
-       u"Azzurra", u"Blu", u"Indaco", u"Viola", u"Magenta", u"Rosa", u"Bianca", u"Argento", u"Personale"}, {u"Originale", u"Danni", u"Stordimento", u"Entrambi"}, {u"No", u"Basso", u"Normale", u"Alto"}, {u"Originale", u"Dinamico"}, {u"Finestra", u"Senza bordi", u"Schermo intero"}, {u"No", u"S\u00ec"}},
+       u"Azzurra", u"Blu", u"Indaco", u"Viola", u"Magenta", u"Rosa", u"Bianca", u"Argento", u"Personale"}, {u"Originale", u"Danni", u"Stordimento", u"Entrambi"}, {u"No", u"Basso", u"Normale", u"Alto"}, {u"Originale", u"Dinamico"}, {u"Finestra", u"Senza bordi", u"Schermo intero"},
+      {0}, {0}, {0}, {u"No", u"S\u00ec"}},
      {u"Effettivo immediatamente.",
       u"Effettivo al prossimo avvio del gioco.",
       u"Effettivo all'uscita da DOA ONLINE."},
      {u"Schermo", u"Grafica", u"Audio", u"Gioco", u"HUD"},
      {u"Modalit\u00e0 schermo, risoluzione, formato e renderer.",
       u"Antialiasing, nitidezza, occlusione ambientale e illuminazione.",
-      u"Uscita audio e voci dei colpi.",
+      u"Uscita audio, volumi e voci dei colpi.",
       u"Sblocchi, costumi CPU, telecamera libera, replay K.O., filmati iniziali e dedica.",
       u"Colore della barra vita, HUD combattimento e dati frame."}},
     {{u"Resoluci\u00f3n", u"MSAA", u"SMAA", u"Nitidez", u"Oclusi\u00f3n ambiental", u"Iluminaci\u00f3n", u"Pantalla", u"Renderizador", u"VRR", u"Salida de audio",
       u"V\u00eddeos de inicio", u"Desbloqueos", u"Trajes CPU", u"C\u00e1mara libre", u"Dedicatoria",
       u"Barra de vida", u"HUD de combate", u"Voces de golpes", u"Repetici\u00f3n K.O.", u"Modo de pantalla",
-      u"Datos de fotogramas"},
+      u"Volumen m\u00fasica", u"Volumen E.S.", u"Volumen voz", u"Datos de fotogramas"},
      {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ed"}, {SHARPEN(u"No", u"Baja", u"Media", u"Alta")}, {u"No", u"S\u00ed"}, {u"Original", u"Por p\u00edxel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"No", u"S\u00ed"}, {u"Est\u00e9reo", u"5.1 Surround"}, {u"Reproducir", u"Saltar"},
       {u"Todo", u"Ganar"}, {u"Normales", u"Aleatorios"}, {u"No", u"S\u00ed"}, {u"Mostrar", u"Ocultar"},
       {u"Normal", u"Roja", u"Naranja", u"Oro", u"Amarilla", u"Lima", u"Verde", u"Verde azulado", u"Cian",
-       u"Celeste", u"Azul", u"\u00cdndigo", u"Morada", u"Magenta", u"Rosa", u"Blanca", u"Plata", u"Propia"}, {u"Original", u"Da\u00f1o", u"Aturdimiento", u"Ambos"}, {u"No", u"Bajo", u"Normal", u"Alto"}, {u"Original", u"Din\u00e1mica"}, {u"Ventana", u"Sin bordes", u"Pantalla completa"}, {u"No", u"S\u00ed"}},
+       u"Celeste", u"Azul", u"\u00cdndigo", u"Morada", u"Magenta", u"Rosa", u"Blanca", u"Plata", u"Propia"}, {u"Original", u"Da\u00f1o", u"Aturdimiento", u"Ambos"}, {u"No", u"Bajo", u"Normal", u"Alto"}, {u"Original", u"Din\u00e1mica"}, {u"Ventana", u"Sin bordes", u"Pantalla completa"},
+      {0}, {0}, {0}, {u"No", u"S\u00ed"}},
      {u"Se aplica de inmediato.",
       u"Se aplica la pr\u00f3xima vez que inicies el juego.",
       u"Se aplica al salir de DOA ONLINE."},
      {u"Pantalla", u"Gr\u00e1ficos", u"Audio", u"Juego", u"HUD"},
      {u"Modo de pantalla, resoluci\u00f3n, formato y renderizador.",
       u"Antialiasing, nitidez, oclusi\u00f3n ambiental e iluminaci\u00f3n.",
-      u"Salida de audio y voces de golpes.",
+      u"Salida de audio, vol\u00famenes y voces de golpes.",
       u"Desbloqueos, trajes CPU, c\u00e1mara libre, repetici\u00f3n K.O., v\u00eddeos de inicio y dedicatoria.",
       u"Color de la barra de vida, HUD de combate y datos de fotogramas."}},
 };
@@ -247,18 +259,41 @@ static const Language *language_text(unsigned language)
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
    one after another, then the help lines, the categories and their help. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2, /* CHOICES' sum */
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2,
+        /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_HELP = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORIES = MSG_HELP + HELPS, MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
     MSG_COUNT = MSG_CATEGORY_HELP + CATEGORIES
 };
 _Static_assert(RECOMP_RUNNER_TEXT_PC + MSG_COUNT <= RECOMP_RUNNER_TEXT_BUTTON_CONFIG, "PC text stays below the next module's");
 
+/* Music, S.E. and Voice are the game's own Options > Sound volumes: bytes of
+   0 to 100 in the profile (g_profile_data + 0x1a, 0x1b, 0x1c), stepped by 1
+   without wrapping and applied by game_music_volume_set (0xfd5d0),
+   game_sfx_volume_set (0xfe8b0) and game_voice_volume_set (0xfe900), as
+   frontend_options_sound_update (0x11bfc0) does. The page reads them each
+   time, so it and the game's page always agree, and the profile saves them. */
+enum { PROFILE = 0x0087cfa8u, PROFILE_VOLUMES = 0x1au, VOLUME_MAX = 100u, VOLUME_TEXT = 4u };
+extern void sub_000FD5D0(void);
+extern void sub_000FE8B0(void);
+extern void sub_000FE900(void);
+
+/* Which of the game's volumes a setting is (0 Music, 1 S.E., 2 Voice), or -1. */
+static int game_volume(unsigned setting)
+{
+    switch (setting) {
+    case RECOMP_PC_MUSIC_VOLUME: return 0;
+    case RECOMP_PC_EFFECTS_VOLUME: return 1;
+    case RECOMP_PC_VOICE_VOLUME: return 2;
+    default: return -1;
+    }
+}
+
 /* A setting's first value message. */
 static unsigned value_message(unsigned setting)
 {
     unsigned message = MSG_VALUES;
-    for (unsigned i = 0u; i < setting; ++i) message += CHOICES[i];
+    for (unsigned i = 0u; i < setting; ++i) message += game_volume(i) >= 0 ? 0u : CHOICES[i];
     return message;
 }
 
@@ -285,6 +320,7 @@ static bool on_categories;       /* the cursor is in the category list, not the 
 static bool drawing_categories;  /* 0x91440 is drawing the category list */
 static uint32_t layout;          /* guest page layout: up to LAYOUT_RECORDS of 28 bytes, then 0 */
 static uint32_t category_layout; /* the category list's row records, then 0 */
+static uint32_t volume_text;     /* guest UTF-16 buffers: the game's three volumes */
 static uint32_t probe;           /* a guest u16 that tells left from right */
 static bool drawing_top;
 static bool drawing_pc;          /* page 19's own draw is running */
@@ -311,6 +347,53 @@ static uint32_t text_for(unsigned message)
     uint32_t text = 0u;
     recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_PC + message, game_language(), &text);
     return text;
+}
+
+static uint32_t put_text(uint32_t buffer, unsigned size, const char *text);
+
+/* The profile byte behind one of the game's volumes, or 0 before a profile. */
+static uint32_t volume_byte(int which)
+{
+    const uint32_t profile = *recomp_memory_u32(PROFILE);
+    return profile != 0u ? profile + PROFILE_VOLUMES + (uint32_t)which : 0u;
+}
+
+/* The game's volumes into the page's choices. */
+static void sync_volumes(void)
+{
+    for (unsigned setting = 0u; setting < PC_ROWS; ++setting) {
+        const int which = game_volume(setting);
+        const uint32_t at = which >= 0 ? volume_byte(which) : 0u;
+        if (at == 0u) continue;
+        const uint8_t level = *recomp_memory(at, 1u);
+        set_u16(values + 2u * setting, level < VOLUME_MAX ? level : VOLUME_MAX);
+    }
+}
+
+/* A changed choice: one of the game's volumes goes to its profile byte and
+   its setter, as the game's page does; then the host hears of it. */
+static void change(unsigned setting, uint16_t choice)
+{
+    const int which = game_volume(setting);
+    const uint32_t at = which >= 0 ? volume_byte(which) : 0u;
+    if (at != 0u) {
+        static const RecompFunction SETTERS[3] = {sub_000FD5D0, sub_000FE8B0, sub_000FE900};
+        *recomp_memory(at, 1u) = (uint8_t)choice;
+        call1(SETTERS[which], choice);
+    }
+    if (host.changed != NULL) host.changed(setting, choice, host.context);
+}
+
+/* A row's value text: a volume's number, or the choice's message. */
+static uint32_t value_for(unsigned setting, unsigned choice)
+{
+    const int which = game_volume(setting);
+    if (which >= 0) {
+        char number[VOLUME_TEXT];
+        snprintf(number, sizeof number, "%u", choice < VOLUME_MAX ? choice : VOLUME_MAX);
+        return put_text(volume_text + 2u * VOLUME_TEXT * (unsigned)which, VOLUME_TEXT, number);
+    }
+    return text_for(value_message(setting) + (choice < CHOICES[setting] ? choice : 0u));
 }
 
 /* ---- Install -------------------------------------------------------- */
@@ -346,6 +429,7 @@ static int setting_at(unsigned row)
 
 static void refresh_shown(void)
 {
+    sync_volumes();
     for (unsigned row = 0u; row < category_rows(category); ++row)
         set_u16(shown + 2u * row, u16(values + 2u * (unsigned)setting_at(row)));
 }
@@ -421,6 +505,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     on_categories = true;
     drawing_categories = false;
     values = recomp_runner_alloc(2u * PC_ROWS, 4u);
+    volume_text = recomp_runner_alloc(2u * VOLUME_TEXT * 3u, 4u);
     shown = recomp_runner_alloc(2u * SHOWN, 4u);
     layout = recomp_runner_alloc(28u * LAYOUT_RECORDS + 4u, 4u);
     category_layout = recomp_runner_alloc(28u * CATEGORIES + 4u, 4u);
@@ -531,12 +616,14 @@ static void pc_input(void)
     }
     const int setting = setting_at(row);
     if (setting < 0) return;
+    sync_volumes();
     const uint32_t value = values + 2u * (unsigned)setting;
     const uint16_t before = u16(value);
-    const uint32_t step[4] = {value, CHOICES[setting], 1u, 0u};
+    const bool volume = game_volume((unsigned)setting) >= 0; /* stops at 0 and 100, as the game's page does */
+    const uint32_t step[4] = {value, volume ? VOLUME_MAX : CHOICES[setting], volume ? 0u : 1u, 0u};
     kernel_call_lifted(sub_0011B9F0, step, 4u);
     const uint16_t after = u16(value);
-    if (after != before && host.changed != NULL) host.changed((unsigned)setting, after, host.context);
+    if (after != before) change((unsigned)setting, after);
 }
 
 /* The Jukebox's rows: up and down, left and right step a row's choice, A acts. */
@@ -731,7 +818,7 @@ static void page_text(void)
         }
         if (key >= VALUE_KIND && key < VALUE_KIND + SHOWN && setting >= 0) {
             const uint32_t choice = kernel_arg(2u) & 0xffffu;
-            kernel_return_caller_cleanup(text_for(value_message((unsigned)setting) + (choice < CHOICES[setting] ? choice : 0u)));
+            kernel_return_caller_cleanup(value_for((unsigned)setting, choice));
             return;
         }
     }

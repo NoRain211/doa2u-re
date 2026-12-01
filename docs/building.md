@@ -169,6 +169,32 @@ Non-Steam Game** in Desktop Mode. Under Steam the game and launcher open full
 screen. If one controller drives two player ports, turn Steam Input off for
 that shortcut.
 
+## Updating
+
+Clone once. To update, pull into the same clone and build again without the
+ISO; the build reuses the disc in `private/play-disc`, and your saves stay
+there:
+
+```bash
+cd doa2u-re
+before=$(git rev-parse HEAD)
+git pull
+git diff --stat "$before" HEAD -- tools/xboxrecomp tools/doa2u/functions
+git submodule update --init --recursive
+./build_game.sh
+```
+
+On Steam Deck, run the last line in the build container instead (the PATH
+finds the `distrobox` that `build_steamdeck.sh` installed in `~/.local`):
+`PATH="$HOME/.local/bin:$PATH" distrobox enter doa2u-build -- ./build_game.sh`.
+
+The build lifts again only when the update changed the lifter or the function
+list. Without the ISO it does not install the pinned Capstone or check that
+lift against the validated program hash, so pass the ISO path when an update
+changes either. The `git diff` line shows whether it did: any output means
+the lifter or the function list moved. If it cannot find the disc, run it once with the ISO
+path as before.
+
 ## Differences from the Windows build
 
 - MSAA stops at the 8x SDL_GPU supports (Apple GPUs at 4x); a higher choice

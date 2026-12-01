@@ -407,6 +407,8 @@ static void check_game_datagrams(void)
     memset(d, 0, sizeof d);
     check("an empty type 3 passes", (d[2] = 3u, recomp_live_game_datagram_ok(d, 3u)));
     check("a type 3 with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
+    check("a type 17 leave passes", (d[2] = 17u, recomp_live_game_datagram_ok(d, 3u)));
+    check("a type 17 leave with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
     check("a header alone is dropped", !recomp_live_game_datagram_ok(d, 2u));
     check("type 4 has no handler", (d[2] = 4u, !recomp_live_game_datagram_ok(d, 3u)));
     check("type 22 has no handler", (d[2] = 22u, !recomp_live_game_datagram_ok(d, 3u)));
@@ -483,6 +485,15 @@ static void check_game_datagrams(void)
     check("a settings answer passes", recomp_live_game_datagram_ok(d, 0x15u + 0x16u));
     d[0x13] = 0x15u;
     check("a settings answer of another size is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x15u));
+    /* Builders: the game never sends their indexes. */
+    d[0x13] = 0u;
+    for (uint8_t handler = 6u; handler < 12u; ++handler) {
+        d[3] = handler;
+        check("a builder index is dropped", !recomp_live_game_datagram_ok(d, 0x15u));
+    }
+    d[3] = 10u;
+    d[0x13] = 0x54u;
+    check("a match-settings builder index with a payload is dropped", !recomp_live_game_datagram_ok(d, 0x15u + 0x54u));
 
     /* Type 9: the batch that starts lockstep names frames and delay. */
     memset(d, 0, sizeof d);
@@ -534,9 +545,29 @@ static void check_game_datagrams(void)
     check("more than the game's buffer is dropped", !recomp_live_game_datagram_ok(d, 0x32au));
 }
 
+/* The Live log's per-type counts. */
+static void check_type_counts(void)
+{
+    uint32_t counts[23];
+    char text[64];
+    memset(counts, 0, sizeof counts);
+    recomp_live_format_type_counts(text, sizeof text, counts, 23u);
+    check("no datagrams read as none", strcmp(text, "none") == 0);
+    counts[9] = 600u;
+    counts[22] = 3u;
+    counts[0] = 1u;
+    const size_t length = recomp_live_format_type_counts(text, sizeof text, counts, 23u);
+    check("the counts read type by type, the last slot as ?", strcmp(text, "0x1 9x600 ?x3") == 0);
+    check("the length is the text's", length == strlen(text));
+    char tight[6];
+    recomp_live_format_type_counts(tight, sizeof tight, counts, 23u);
+    check("a short buffer stays terminated", strlen(tight) < sizeof tight);
+}
+
 int main(void)
 {
     check_game_datagrams();
+    check_type_counts();
 #ifdef _WIN32
     WSADATA winsock;
     if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
@@ -638,6 +669,11 @@ int main(void)
 
     /* --- a datagram to a player with no route is queued, and asks for a pairing --- */
     check("first send is taken", recomp_live_transport_guest_send(ina_b, port_1000, (const uint8_t *)"queued", 6u) == 6);
+    /* A rollback packet waiting for the route belongs to the session that sent
+       it; a new session drops it and keeps the game's datagram. */
+    check("a rollback packet is queued too", recomp_live_transport_guest_send(ina_b, port_1000,
+        (const uint8_t *)"D2RBold", 7u) == 7);
+    recomp_live_transport_session_begin();
     check("the backend is asked to pair once", connects == 1u && connected_ina == ina_b);
     check("not reachable while queued", !recomp_live_transport_reachable(ina_b));
     recomp_live_transport_pump(netplay_now_ms());
@@ -693,6 +729,8 @@ int main(void)
     size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
     check("the queued datagram arrives once", size > 0 && parse_guest(packet, (size_t)size, &from_ina, &from_port,
         &payload, &payload_size) && memcmp(payload, "queued", 6u) == 0 && payload_size == 6u && parsed_kind == 1u);
+    check("the last session's rollback packet does not follow",
+        read_socket(peer_socket, packet, sizeof packet, &source, 100u) < 0);
 
     /* The kind, not the bytes, tells a punch from the game's own datagram: an
        8-byte game datagram equal to the token still reaches the game, and a
@@ -773,6 +811,16 @@ int main(void)
     rollback_hidden = true;
     check("a rewind replays frame 1", guest_read(data, sizeof data, &from_ina, &from_port) == 2 &&
         memcmp(data, "n1", 2u) == 0 && guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* A second rewind to frame 1, after only shown frames, replays it again. */
+    rollback_hidden = false;
+    rollback_frame = 2u;
+    recomp_live_transport_frame_begin();
+    check("frame 2 has nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    rollback_hidden = true;
+    rollback_frame = 1u;
+    recomp_live_transport_frame_begin();
+    check("a second rewind replays frame 1 again", guest_read(data, sizeof data, &from_ina, &from_port) == 2 &&
+        memcmp(data, "n1", 2u) == 0);
     rollback_hidden = false;
     rollback_frame = 2u;
     size = (int)guest_wire(packet, ina_b, port_1000, lockstep, sizeof lockstep);
@@ -793,8 +841,15 @@ int main(void)
     rollback_hidden = true;
     check("a new session does not replay the last one", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     rollback_hidden = false;
+    /* What the game has not read yet outlives the session: after a KO its own
+       lockstep reads what the other side sent. */
+    size = (int)guest_wire(packet, ina_b, port_1000, (const uint8_t *)"ended", 5u);
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
     recomp_live_transport_session_end();
     rollback_active = false;
+    check("a session end keeps what the game has not read", guest_read(data, sizeof data, &from_ina, &from_port) == 5 &&
+        memcmp(data, "ended", 5u) == 0);
 
     /* --- the relay: introduced relayed, a relayed packet, and the fallback --- */
     memset(&intro, 0, sizeof intro);
@@ -946,6 +1001,29 @@ int main(void)
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_netplay_receive(&net, &session);
     check("the peer's goodbye crosses the route", net.peer_left);
+    /* One still in the socket when the next session begins belongs to the last. */
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    spin_ms(20u);
+    recomp_live_transport_session_begin();
+    net.peer_left = false;
+    recomp_netplay_receive(&net, &session);
+    check("a new session drops the last one's goodbye still in the socket", !net.peer_left);
+    /* This side's leave crosses more than once, so one lost datagram does not
+       leave the other player waiting for the 15 s timeout. */
+    recomp_netplay_send_goodbye(&net);
+    unsigned goodbyes = 0u;
+    for (;;) {
+        size = read_socket(peer_socket, packet, sizeof packet, &source, 50u);
+        if (size <= 0) break;
+        uint32_t goodbye_ina = 0u;
+        uint16_t goodbye_port = 0u;
+        const uint8_t *body = NULL;
+        size_t body_size = 0u;
+        if (parse_guest(packet, (size_t)size, &goodbye_ina, &goodbye_port, &body, &body_size) &&
+            body_size == sizeof goodbye && memcmp(body, goodbye, sizeof goodbye) == 0)
+            ++goodbyes;
+    }
+    check("a leave crosses more than once", goodbyes >= 3u);
     recomp_live_transport_unbind_rollback();
     /* A goodbye that arrives after this side's session ended belongs to no session and
        must not reach the game's recvfrom as one of its own datagrams. */
@@ -954,6 +1032,17 @@ int main(void)
     check("a late goodbye is not handed to the game", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     check("no session without an opponent", !recomp_live_transport_bind_rollback(ina_b, NULL));
     check("no session without a net", !recomp_live_transport_bind_rollback(0u, &net));
+
+    /* A session that ended under the game queues the game's own leave datagram
+       (type 17, no body) from the opponent, so its type-3/17 handler ends the
+       session and the fight's pages leave instead of waiting on a lockstep
+       that will never come. */
+    recomp_live_transport_session_leave(ina_b);
+    check("the leave is the game's type 17 from the opponent",
+        guest_read(data, sizeof data, &from_ina, &from_port) == 3 && data[0] == 1u && data[1] == 0u &&
+        data[2] == 17u && from_ina == ina_b && from_port == port_1000);
+    recomp_live_transport_session_leave(0u);
+    check("no leave names no player", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
 
     /* --- the guest's winsock and XNet thunks --- */
     check("closesocket", call(recomp_live_transport_lookup(0x00381024u), args, 1u) == 0u);
