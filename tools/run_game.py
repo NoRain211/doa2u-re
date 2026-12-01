@@ -165,6 +165,9 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     env["RECOMP_CONTROLLER_SETTINGS"] = str(ROOT / "private/controller.json")
     # The game's PC SETTINGS page saves the launchers' choices here.
     env["RECOMP_LAUNCHER_SETTINGS"] = str(ROOT / "private/launcher.json")
+    # The Jukebox page's IMPORT DISC runs the launcher's importer with this Python.
+    env["RECOMP_PYTHON"] = sys.executable
+    env["RECOMP_SOUNDTRACK_IMPORT"] = str(ROOT / "tools/import_soundtrack.py")
     # Both presenters keep compiled draw shaders here and load them at the next start.
     cache = shader_cache(ROOT)
     cache.mkdir(parents=True, exist_ok=True)

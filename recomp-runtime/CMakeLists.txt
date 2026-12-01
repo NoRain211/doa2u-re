@@ -888,7 +888,7 @@ if(RECOMP_PROGRAM_DIR)
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
         hit_voice.c ko_replay.c
         unlock_profile.c pc_settings.c button_config.c
-        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c
+        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c jukebox_import.c
         story_roster.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
         live_client.c live_identity.c live_bridge.cpp

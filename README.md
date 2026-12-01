@@ -148,10 +148,14 @@ keeps running.
   plays, and A there puts its own track back. Assignments are kept in
   `jukebox\assignments.txt`. The game's own sound is muted while a
   track plays; leaving the page returns to the main menu. Online the game
-  plays its own music. To add an album, choose **Import Disc** on the
+  plays its own music. To add an album, choose **Import Disc** on the page
+  and pick the disc image in the file picker (it imports in the background,
+  and the album appears when it is done), choose **Import Disc** on the
   launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3 or DOA4
   disc is imported; any other disc is used as the game's disc and built), or
-  run `python tools/import_soundtrack.py <ISO or extracted folder>`. DOA3's
+  run `python tools/import_soundtrack.py <ISO or extracted folder>`. A track
+  imported while the game runs can be assigned once the game restarts if it
+  is longer than every track the game started with. DOA3's
   tracks are copied as they are; DOA4's are decoded with ffmpeg (on Windows the
   import fetches one into `tools\ffmpeg`) and encoded as ADX with their loops by
   `recomp_adx_encode` from the game's build, so build the game first. Albums

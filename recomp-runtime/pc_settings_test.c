@@ -226,7 +226,7 @@ void recomp_jukebox_request_page(void) { jb_requested = true; }
 bool recomp_jukebox_take_request(void) { const bool r = jb_requested; jb_requested = false; return r; }
 void recomp_jukebox_page_opened(void) { ++jb_opened; }
 void recomp_jukebox_page_closed(void) { ++jb_closed; }
-const char *recomp_jukebox_label(unsigned row) { static const char *const l[5] = {"ALBUM", "TRACK", "PLAY MODE", "ASSIGN TO", "ASSIGNED"}; return l[row]; }
+const char *recomp_jukebox_label(unsigned row) { static const char *const l[6] = {"ALBUM", "TRACK", "PLAY MODE", "ASSIGN TO", "ASSIGNED", "IMPORT DISC"}; return l[row]; }
 unsigned recomp_jukebox_choices(unsigned row) { return row == 1u ? 46u : 3u; }
 unsigned recomp_jukebox_choice(unsigned row) { return jb_choice[row]; }
 void recomp_jukebox_choose(unsigned row, unsigned choice) { jb_choice[row] = choice; }

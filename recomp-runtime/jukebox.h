@@ -36,8 +36,9 @@ void recomp_jukebox_set_online(bool online);
 void recomp_jukebox_request_page(void);
 bool recomp_jukebox_take_request(void);
 
-/* The page's rows: Album, Track, Play Mode, Assign To, Assigned. */
-enum { RECOMP_JUKEBOX_ROWS = 5 };
+/* The page's rows: Album, Track, Play Mode, Assign To, Assigned, Import Disc
+   (jukebox_import.h). */
+enum { RECOMP_JUKEBOX_ROWS = 6 };
 void recomp_jukebox_page_opened(void);
 void recomp_jukebox_page_closed(void);
 const char *recomp_jukebox_label(unsigned row);
@@ -49,7 +50,7 @@ void recomp_jukebox_confirm(unsigned row);
 const char *recomp_jukebox_value(unsigned row);
 const char *recomp_jukebox_help(unsigned row);
 
-/* Once a frame: feeds the output. */
+/* Once a frame: feeds the output, and takes up an import that ended. */
 void recomp_jukebox_pump(void);
 
 #ifdef __cplusplus

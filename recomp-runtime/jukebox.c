@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "jukebox.h"
+#include "jukebox_import.h"
 #include "adx_decoder.h"
 #include "audio_output.h"
 #include "dsound_buffer_adapter.h"
@@ -35,7 +36,7 @@ enum {
     FADE_MS = 4000,        /* Play All and Shuffle fade a looping track out */
     PASSES = 2,            /* ... after it has looped this many times */
     MAX_ALBUMS = 8,
-    ROW_ALBUM = 0, ROW_TRACK, ROW_MODE, ROW_TARGET, ROW_ASSIGNED,
+    ROW_ALBUM = 0, ROW_TRACK, ROW_MODE, ROW_TARGET, ROW_ASSIGNED, ROW_IMPORT,
 };
 
 #define BGM "doa2/bgm.afs"
@@ -605,7 +606,7 @@ static void load_library(void)
     static const struct { const char *folder, *tab; } KNOWN[] = {{"doa3", "DOA3"}, {"doa4", "DOA4"}};
     for (size_t k = 0u; k < sizeof KNOWN / sizeof KNOWN[0]; ++k) {
         Album *album = &albums[album_count++];
-        album->missing = "Import its disc in Launcher.exe";
+        album->missing = "Import its disc below";
         load_folder(album, KNOWN[k].folder, KNOWN[k].tab);
     }
     /* Any other album a player puts beside them, by folder name. */
@@ -1012,6 +1013,9 @@ static void load_assignments(void)
 
 /* ---- The page -------------------------------------------------------------- */
 
+static RecompJukeboxImport import_state;
+static char import_line[160];  /* the importer's last line */
+
 static struct {
     unsigned album, track, target;
     bool requested;
@@ -1147,7 +1151,8 @@ void recomp_jukebox_page_closed(void)
 
 const char *recomp_jukebox_label(unsigned row)
 {
-    static const char *const LABELS[RECOMP_JUKEBOX_ROWS] = {"ALBUM", "TRACK", "PLAY MODE", "ASSIGN TO", "ASSIGNED"};
+    static const char *const LABELS[RECOMP_JUKEBOX_ROWS] = {"ALBUM", "TRACK", "PLAY MODE", "ASSIGN TO", "ASSIGNED",
+        "IMPORT DISC"};
     return row < RECOMP_JUKEBOX_ROWS ? LABELS[row] : "";
 }
 
@@ -1227,6 +1232,14 @@ void recomp_jukebox_confirm(unsigned row)
         }
         break;
     }
+    case ROW_IMPORT:
+        if (!recomp_jukebox_import_available())
+            snprintf(page.note, sizeof page.note, "Start the game from the launcher to import a disc here.");
+        else if (recomp_jukebox_import_start(jukebox_root))
+            snprintf(page.note, sizeof page.note, "Choose your DOA3 or DOA4 disc image.");
+        else
+            snprintf(page.note, sizeof page.note, "Wait for the import to finish.");
+        break;
     case ROW_ASSIGNED:
         if (page.target < target_count && targets[page.target].album >= 0) {
             targets[page.target].album = targets[page.target].track = -1;
@@ -1286,6 +1299,10 @@ const char *recomp_jukebox_value(unsigned row)
         snprintf(text, sizeof text, "%s: %s", albums[t->album].tab, albums[t->album].tracks[t->track].name);
         return fit(out, size, text);
     }
+    case ROW_IMPORT:
+        if (import_state == RECOMP_JUKEBOX_IMPORT_PICKING) return fit(out, size, "Choosing a disc...");
+        if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING) return fit(out, size, import_line[0] ? import_line : "Importing...");
+        return fit(out, size, "Choose a disc image");
     default: return "";
     }
 }
@@ -1298,13 +1315,47 @@ const char *recomp_jukebox_help(unsigned row)
     switch (row) {
     case ROW_ALBUM: return "Choose DOA2U's music, or DOA3's and DOA4's from your discs.";
     case ROW_TRACK:
-        if (album->count == 0u) return "Import this game's disc in Launcher.exe to add its music.";
+        if (album->count == 0u) return "Import this game's disc with IMPORT DISC to add its music.";
         snprintf(help, sizeof help, "Track %u of %u. Press A to play or stop it.", page.track + 1u, album->count);
         return help;
     case ROW_MODE: return "Repeat One loops a track; Play All and Shuffle move on.";
     case ROW_TARGET: return "Choose the game's music to change, then press A to give it this track.";
     case ROW_ASSIGNED: return "What the music above plays. Press A to put its own track back.";
+    case ROW_IMPORT:
+        if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING)
+            return "Importing in the background; you can leave this page.";
+        return "Press A to choose a DOA3 or DOA4 disc image and add its soundtrack.";
     default: return "";
+    }
+}
+
+/* An import ended: the albums are read again, the page stays on its album,
+   and each assignment finds its track again by album and file (a new album
+   can move the others). A new track too big for its slot is refused when
+   assigned, until the next start. */
+static void reload_albums(void)
+{
+    static struct { char tab[sizeof albums[0].tab], file[sizeof albums[0].tracks[0].file]; } kept[MAX_MUSIC_ENTRIES];
+    char tab[sizeof albums[0].tab];
+    snprintf(tab, sizeof tab, "%s", albums[page.album].tab);
+    for (unsigned i = 0u; i < target_count; ++i) {
+        kept[i].tab[0] = kept[i].file[0] = '\0';
+        if (targets[i].album < 0) continue;
+        snprintf(kept[i].tab, sizeof kept[i].tab, "%s", albums[targets[i].album].tab);
+        snprintf(kept[i].file, sizeof kept[i].file, "%s", albums[targets[i].album].tracks[targets[i].track].file);
+    }
+    stop();
+    load_library();
+    const int album = find_album(tab);
+    page.album = album >= 0 ? (unsigned)album : 0u;
+    if (page.track >= albums[page.album].count) page.track = 0u;
+    for (unsigned i = 0u; i < target_count; ++i) {
+        int a = -1, t = -1;
+        if (kept[i].tab[0] != '\0' && !find_saved(kept[i].tab, kept[i].file, &a, &t)) a = t = -1;
+        targets[i].album = a;
+        targets[i].track = t;
+        /* Online the slots are off; logoff gives them these again. */
+        if (assigning && !apply(&targets[i])) targets[i].album = targets[i].track = -1;
     }
 }
 
@@ -1312,4 +1363,11 @@ const char *recomp_jukebox_help(unsigned row)
 void recomp_jukebox_pump(void)
 {
     feed();
+    import_state = recomp_jukebox_import_poll(import_line, sizeof import_line);
+    if (import_state == RECOMP_JUKEBOX_IMPORT_DONE) {
+        reload_albums();
+        snprintf(page.note, sizeof page.note, "Imported. %s", import_line);
+    } else if (import_state == RECOMP_JUKEBOX_IMPORT_FAILED) {
+        snprintf(page.note, sizeof page.note, "Not imported: %s", import_line);
+    }
 }
