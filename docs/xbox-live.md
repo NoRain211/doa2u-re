@@ -4,8 +4,12 @@ Status: the game's own Xbox Live pages run on the PC port against the
 project's matchmaker, and Live fights run on the rollback netcode. Two
 scripted runners on one machine have logged on, found each other with Quick
 Match, met in the game's lobby and played three Team Battle matches without
-a desync. Friends, invites, rankings and two machines across the internet
-have only run in unit tests. Voice chat is not supported.
+a desync. The matchmaker pairs lobby members with each other, which the
+game's own spectating needs: a spectator subscribes to one fighter's state
+stream, and a match whose two fighters both joined a host who is not
+fighting needs the same path. Friends, invites, rankings and two machines
+across the internet have only run in unit tests. Voice chat is not
+supported.
 
 ## Turning it on
 
@@ -71,7 +75,10 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
 - `recomp-runtime/live_xapi.c` binds the guest's XOnline and XNet entry
   points (`recomp_live_lookup`, reached from `recomp_lookup_manual`). It
   writes the records the game reads (logon users, search results, friends,
-  stats, QoS) and runs the game's asynchronous tasks.
+  stats, QoS) and runs the game's asynchronous tasks. A stored stat the service
+  has no value for is written back with type 0, which the game reads as no data
+  (the score, -2, reads as an INT64 0 instead)
+  ([matchmaking](matchmaking.md#friends-invites-mutes-and-rankings)).
 - `recomp-runtime/live_backend.h` is the service those calls use. The
   matchmaker client (`live_client.c`) implements it for play;
   `live_backend_local.c` implements it in memory for tests.
@@ -140,6 +147,12 @@ game's own lockstep works.
 ## Limits
 
 - No voice: the voice engine's stream creation fails and the game carries on.
+- Lobby spectating ran on one machine only: three and then four runners
+  against a local matchmaker, with the session-membership rule. With three,
+  the third watched the other two's match with the live stage, both fighters
+  and the round timer; with four, both spectators did, one streaming from each
+  fighter. Two machines have not run. The built-in matchmaker must be
+  redeployed for the rule to apply.
 - QoS measures a paired peer's round trip and loss with the probes above, so
   the session bars and the lockstep delay follow the real path. The result's
   sent and received probe counts carry the loss, but the game reads only the
@@ -156,7 +169,10 @@ game's own lockstep works.
 - Stat writes for an opponent are not tied to a played match: the client
   CONNECTs back to anyone the matchmaker introduces, so whoever CONNECTs to a
   host may write that host's stats for six hours. Each player writes their own
-  stats anyway, so the rankings trust the clients.
+  stats anyway, so the rankings trust the clients. A board ranks by the score
+  stat the game writes on it (-2), and a player with no row on a board reads
+  as no data; feedback counts each sender once per target and type in the
+  matchmaker's store ([matchmaking](matchmaking.md#friends-invites-mutes-and-rankings)).
 
 ## Testing
 

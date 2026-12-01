@@ -121,6 +121,9 @@ void recomp_live_transport_unbind_rollback(void);
    drop the game's own lockstep packets (type 9) while a session runs. */
 void recomp_live_transport_session_begin(void);
 void recomp_live_transport_session_end(void);
+/* Each run of a session frame starts here, so a frame run again replays all
+   it first received, however many rewinds have reached it. */
+void recomp_live_transport_frame_begin(void);
 
 #ifdef __cplusplus
 }

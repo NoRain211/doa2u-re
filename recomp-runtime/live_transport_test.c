@@ -829,6 +829,16 @@ int main(void)
     rollback_hidden = true;
     check("a rewind replays frame 1", guest_read(data, sizeof data, &from_ina, &from_port) == 2 &&
         memcmp(data, "n1", 2u) == 0 && guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* A second rewind to frame 1, after only shown frames, replays it again. */
+    rollback_hidden = false;
+    rollback_frame = 2u;
+    recomp_live_transport_frame_begin();
+    check("frame 2 has nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    rollback_hidden = true;
+    rollback_frame = 1u;
+    recomp_live_transport_frame_begin();
+    check("a second rewind replays frame 1 again", guest_read(data, sizeof data, &from_ina, &from_port) == 2 &&
+        memcmp(data, "n1", 2u) == 0);
     rollback_hidden = false;
     rollback_frame = 2u;
     size = (int)guest_wire(packet, ina_b, port_1000, lockstep, sizeof lockstep);

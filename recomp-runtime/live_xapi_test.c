@@ -44,6 +44,10 @@ enum {
        62 requested ids of its leaderboard. */
     GROUP7_STATS = 0x4800,
     GROUP7_STAT_IDS = 0x4c00,
+    /* The profile write and read: up to twelve records of 0x18 bytes, two stat
+       entries each. */
+    MULTI_RECORDS = 0x5a00,
+    MULTI_ENTRIES = 0x5c00,
     LEADER_ROWS = 0x6a00,
     LEADER_STATS = 0x6b00,
     DEST = 0x6c00,
@@ -53,7 +57,7 @@ enum {
     QOS_XNADDR_1 = 0x7900,
     QOS_XNADDR_2 = 0x7940,
     QOS_XNADDR_3 = 0x7980,
-    GUEST_BYTES = 0x800000,
+    GUEST_BYTES = 0x1000000, /* past g_session_players (0xf096f8) */
     HEAP_START = 0x600000,
     PROFILE_XUID = 0x007ef8e0u + 0xabe8u,
 };
@@ -422,6 +426,43 @@ static void counting_presence(void *self, uint32_t state, const uint8_t kid[8])
         presence_inner->presence(self, state, kid);
 }
 
+/* Counts the stat reads a backend starts and the requests released, to see
+   that a read the task cannot hold is not left open. */
+static RecompLiveBackend leak_backend;
+static unsigned stat_reads_started, requests_released;
+
+static RecompLiveRequest leak_stat_read(void *self, uint32_t board, const uint64_t *xuids, uint32_t count)
+{
+    ++stat_reads_started;
+    return presence_inner->stat_read(self, board, xuids, count);
+}
+
+static void leak_release(void *self, RecompLiveRequest id)
+{
+    ++requests_released;
+    presence_inner->release(self, id);
+}
+
+/* The session players the shim reports, from the game's own table. */
+static unsigned members_calls;
+static uint32_t members_count;
+static uint64_t members_seen[8];
+static uint8_t members_kid[8];
+
+static void counting_members(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count)
+{
+    (void)self;
+    ++members_calls;
+    members_count = count;
+    memcpy(members_kid, kid, 8u);
+    if (count != 0u) memcpy(members_seen, xuids, count * sizeof xuids[0]);
+}
+
+static void set_session_player(uint32_t slot, uint64_t xuid)
+{
+    memcpy(&guest[0x00f096f8u + slot * 0x5eu + 0x24u], &xuid, sizeof xuid);
+}
+
 /* The 27 attribute specs XOnlineMatchSearchResultsLen is called with
    (0x7bfd00): 3 integers, 9 wide strings of 34, 5 integers, the blob of 8,
    one integer and 8 more wide strings. */
@@ -451,6 +492,7 @@ int main(void)
     presence_inner = recomp_live_backend_local();
     presence_backend = *presence_inner;
     presence_backend.presence = counting_presence;
+    presence_backend.members = counting_members;
     recomp_live_backend_set(&presence_backend);
 
     /* Transport addresses forward to the transport seam; the rest do not. */
@@ -528,6 +570,33 @@ int main(void)
     check("repeated session state is not reported", call(thunk_notification,
         (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u) == 0u &&
         presence_calls == 2u);
+
+    /* The session's players go to the backend as the game's table holds them,
+       on a change only: a host's own list is what the matchmaker trusts. */
+    members_calls = 0u;
+    poke32(0x00f099ecu, 2u);
+    set_session_player(0u, 0x0009000000a1b2c2ull);
+    set_session_player(1u, 0x0009000000c3d4e5ull);
+    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
+    check("session players are reported", members_calls == 1u && members_count == 2u &&
+        members_seen[0] == 0x0009000000a1b2c2ull && members_seen[1] == 0x0009000000c3d4e5ull &&
+        members_kid[0] == 0x44u && members_kid[7] == 0x55u);
+    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
+    check("unchanged session players are not reported", members_calls == 1u);
+    /* A host's game sets no presence when a player joins it: the per-frame
+       XOnlineTaskContinue poll finds the joiner. */
+    poke32(0x00f099ecu, 3u);
+    set_session_player(2u, 0x0009000000f60718ull);
+    call1(thunk_task_continue, 0x12345678u);
+    check("a joiner is reported without a presence call", members_calls == 2u && members_count == 3u &&
+        members_seen[2] == 0x0009000000f60718ull);
+    poke32(0x00f099ecu, 9u); /* past the 8 slots: only those are read */
+    call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
+    check("the count is capped at the table", members_count <= 8u);
+    call(thunk_notification, (const uint32_t[]){0u, 1u, 0u, 0u, 2u, 0u}, 6u);
+    check("leaving the session reports no players", members_count == 0u);
+    poke32(0x00f099ecu, 0u);
+    memset(&guest[0x00f096f8u], 0, 8u * 0x5eu);
 
     /* The retail notification context must be refused, or friends invites
        switch to the library internals and create retail task objects this
@@ -805,6 +874,25 @@ int main(void)
         peek32(STAT_ENTRIES + 0x48u) == 1u && peek32(STAT_ENTRIES + 0x4cu) == 0u);
     close_task(read_task);
 
+    /* A stat the row has no value for reads as no data, not as zero. The game
+       pre-fills every entry's type from its group before a read
+       (ranking_stat_entries_init 0x294510), so an entry the service left alone
+       would look like a real 0; the retail service echoed the id with type 0 and
+       the shim does the same. */
+    set_stat_record(REQUEST, local_xuid, 1u, 2u, STAT_ENTRIES);
+    set_stat_entry(STAT_ENTRIES + 0x00u, 1u, 1u, 0);      /* pre-filled type and value, as the game does */
+    set_stat_entry(STAT_ENTRIES + 0x10u, 0x7fffu, 1u, 7); /* an id the row never stored */
+    check("stat read with an absent stat starts", call(thunk_stat_read, read_args, 4u) == 0u);
+    const uint32_t absent_task = peek32(TASK_OUT);
+    check("the stat read with an absent stat completes", wait_task(absent_task) == TASK_SUCCESS);
+    check("its result", call(thunk_stat_read_result,
+        (const uint32_t[]){absent_task, 1u, REQUEST, 128u, TAG_OUT}, 5u) == 0u);
+    check("a stored stat is data", peek16(STAT_ENTRIES) == 1u && peek32(STAT_ENTRIES + 4u) == 2u &&
+        peek32(STAT_ENTRIES + 8u) == 42u);
+    check("an absent stat is no data", peek16(STAT_ENTRIES + 0x10u) == 0x7fffu &&
+        peek32(STAT_ENTRIES + 0x14u) == 0u && peek32(STAT_ENTRIES + 0x18u) == 0u);
+    close_task(absent_task);
+
     /* A host's stat row with an unusable type is zeroed, never a NULL string
        pointer the game would read. */
     set_stat_record(REQUEST, local_xuid, 1u, 1u, STAT_ENTRIES);
@@ -843,6 +931,101 @@ int main(void)
         peek32(STAT_ENTRIES2 + 0x18u) == TAG_OUT + 32u &&
         memcmp(&guest[TAG_OUT + 32u], "A\0n\0n\0", 6u) == 0);
     close_task(pair_task);
+
+    /* The logon profile read names the local player on six boards in one
+       XOnlineStatRead (online_start_stat_read_alt 0x2a3740 with the pairs at
+       0xf19240: groups 43, 9, 12, 13, 14 and 11). The shim sends one request
+       per board, so a call that names six boards needs six, and each reply
+       must fill only the records that named its board. With four request
+       slots this read failed outright, and a read of up to four boards gave
+       every record the last board's row, so grade points read back as 0. */
+    {
+        const uint32_t profile_boards[6] = {43u, 9u, 12u, 13u, 14u, 11u};
+        for (unsigned i = 0u; i < 6u; ++i) {
+            set_stat_record(REQUEST, local_xuid, profile_boards[i], 2u, STAT_ENTRIES);
+            set_stat_entry(STAT_ENTRIES, 1u, 1u, (int64_t)(100u + i));
+            set_stat_entry(STAT_ENTRIES + 0x10u, 0xfffeu, 2u, (int64_t)(1000u + i));
+            check("profile stat write starts", call(thunk_stat_write,
+                (const uint32_t[]){1u, REQUEST, 0u, TASK_OUT}, 4u) == 0u);
+            const uint32_t profile_write = peek32(TASK_OUT);
+            check("profile stat write completes", wait_task(profile_write) == TASK_SUCCESS);
+            close_task(profile_write);
+        }
+        for (unsigned i = 0u; i < 6u; ++i) {
+            set_stat_record(MULTI_RECORDS + i * 0x18u, local_xuid, profile_boards[i], 2u,
+                MULTI_ENTRIES + i * 0x20u);
+            set_stat_entry(MULTI_ENTRIES + i * 0x20u, 1u, 0u, 0);
+            set_stat_entry(MULTI_ENTRIES + i * 0x20u + 0x10u, 0xfffeu, 2u, 0);
+        }
+        check("profile read starts", call(thunk_stat_read,
+            (const uint32_t[]){6u, MULTI_RECORDS, 0u, TASK_OUT}, 4u) == 0u);
+        const uint32_t profile_read = peek32(TASK_OUT);
+        check("profile read completes", wait_task(profile_read) == TASK_SUCCESS);
+        check("profile read result", call(thunk_stat_read_result,
+            (const uint32_t[]){profile_read, 6u, MULTI_RECORDS, 128u, TAG_OUT}, 5u) == 0u);
+        bool boards_ok = true;
+        for (unsigned i = 0u; i < 6u; ++i) {
+            const uint32_t entry = MULTI_ENTRIES + i * 0x20u;
+            boards_ok = boards_ok && peek16(entry) == 1u && peek32(entry + 4u) == 1u &&
+                peek32(entry + 8u) == 100u + i && peek16(entry + 0x10u) == 0xfffeu &&
+                peek32(entry + 0x14u) == 2u && peek64(entry + 0x18u) == 1000u + i;
+        }
+        check("each board keeps its own row", boards_ok);
+        close_task(profile_read);
+    }
+
+    /* A profile save writes one record per stat block the player slot holds,
+       twelve at most (online_write_stats 0x2a37a0), in one XOnlineStatWrite;
+       with four request slots the last eight were dropped. */
+    {
+        enum { BLOCKS = 12 };
+        for (unsigned i = 0u; i < BLOCKS; ++i) {
+            set_stat_record(MULTI_RECORDS + i * 0x18u, local_xuid, 20u + i, 2u, MULTI_ENTRIES + i * 0x20u);
+            set_stat_entry(MULTI_ENTRIES + i * 0x20u, 1u, 1u, (int64_t)(200u + i));
+            set_stat_entry(MULTI_ENTRIES + i * 0x20u + 0x10u, 0xfffeu, 2u, (int64_t)(2000u + i));
+        }
+        check("twelve-block write starts", call(thunk_stat_write,
+            (const uint32_t[]){BLOCKS, MULTI_RECORDS, 0u, TASK_OUT}, 4u) == 0u);
+        const uint32_t blocks_write = peek32(TASK_OUT);
+        check("twelve-block write completes", wait_task(blocks_write) == TASK_SUCCESS);
+        close_task(blocks_write);
+        /* Read each block back on its own, so only the write decides the result. */
+        bool blocks_ok = true;
+        for (unsigned i = 0u; i < BLOCKS; ++i) {
+            const uint32_t record = MULTI_RECORDS + i * 0x18u, entry = MULTI_ENTRIES + i * 0x20u;
+            set_stat_entry(entry, 1u, 0u, 0);
+            set_stat_entry(entry + 0x10u, 0xfffeu, 2u, 0);
+            if (call(thunk_stat_read, (const uint32_t[]){1u, record, 0u, TASK_OUT}, 4u) != 0u) {
+                blocks_ok = false;
+                continue;
+            }
+            const uint32_t block_read = peek32(TASK_OUT);
+            blocks_ok = blocks_ok && wait_task(block_read) == TASK_SUCCESS &&
+                call(thunk_stat_read_result, (const uint32_t[]){block_read, 1u, record, 128u, TAG_OUT}, 5u) == 0u &&
+                peek32(entry + 8u) == 200u + i && peek64(entry + 0x18u) == 2000u + i;
+            close_task(block_read);
+        }
+        check("every block is written", blocks_ok);
+    }
+
+    /* A read of more boards than a task holds fails, and the request it had
+       already started for the overflow board is released with the rest. */
+    {
+        enum { BOARDS = 13 };
+        for (unsigned i = 0u; i < BOARDS; ++i) {
+            set_stat_record(MULTI_RECORDS + i * 0x18u, local_xuid, 50u + i, 1u, MULTI_ENTRIES + i * 0x20u);
+            set_stat_entry(MULTI_ENTRIES + i * 0x20u, 1u, 0u, 0);
+        }
+        leak_backend = presence_backend;
+        leak_backend.stat_read = leak_stat_read;
+        leak_backend.release = leak_release;
+        recomp_live_backend_set(&leak_backend);
+        stat_reads_started = requests_released = 0u;
+        check("a read of thirteen boards fails", call(thunk_stat_read,
+            (const uint32_t[]){BOARDS, MULTI_RECORDS, 0u, TASK_OUT}, 4u) != 0u);
+        check("no request is left open", stat_reads_started == BOARDS && requests_released == BOARDS);
+        recomp_live_backend_set(&presence_backend);
+    }
 
     /* Board 1's RANKINGS group: ids 0..1, gamertag, score, rank. The shim must
        fill the requested ids (not the backend row's own order), leave the
