@@ -24,9 +24,8 @@ checker's hash-pinned `binary_files` come from DOA3's
 `tools/public_export.py` at the same commit; path, extension and size rules
 still apply to pinned files.
 Choices stay in `private/launcher.json`. DOA3's volume, free camera and
-swimsuit pages are omitted; DOA2U adds surround and intro-movie pages, extends
-MSAA through 32x, and runs its authenticated Python tools for the build and
-play. Resolution presets keep the same height/480 scaling contract.
+swimsuit pages are omitted; DOA2U adds surround and intro-movie pages and
+runs its authenticated Python tools for the build and play. Resolution presets keep the same height/480 scaling contract.
 The macOS (`tools/launcher_macos.swift`) and Linux (`tools/launcher_sdl.cpp`)
 launchers take the same Horizon Bar layout from committed DOA3 at `ce393e4`,
 with the same DOA2U pages and MSAA up to SDL_GPU's 8x; the SDL one draws the
