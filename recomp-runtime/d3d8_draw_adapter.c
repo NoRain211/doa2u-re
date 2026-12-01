@@ -1877,6 +1877,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
             return;
         }
         multiply(view, draw->projection, vp, "view-projection");
+        memcpy(draw->view_projection, vp, sizeof draw->view_projection);
         multiply(world, vp, draw->transform, "world");
         draw->has_transform = true;
         draw->blend_weight_count = layout.blend_weight_count;

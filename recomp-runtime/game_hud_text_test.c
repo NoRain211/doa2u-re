@@ -660,8 +660,13 @@ static void hook_checks(void)
     expect("no draw outside", !recomp_hud_text_draw("A", 0, 0, RECOMP_HUD_TEXT_LABEL, &outside) &&
         !recomp_hud_text_row("A", "1", 0, 0, 10, RECOMP_HUD_TEXT_LABEL, &outside) && draw_count == outside_draws);
     recomp_runtime.fpu_top = 5u;
+    *recomp_memory_u32(TEXT_VARS) = 0x77u;
+    *recomp_memory_u32(NEWLINE_SCRATCH) = 0x66u;
     expect("measure outside", recomp_hud_text_width("ABC", RECOMP_HUD_TEXT_LABEL, NULL) == 14);
     expect("measure keeps the x87 stack", recomp_runtime.fpu_top == 5u);
+    expect("measure outside leaves the queue", *recomp_memory_u32(QUEUE_TAIL) == tail_at_start &&
+        *recomp_memory_u32(NODE_ALLOC) == 0x0089c178u && *recomp_memory_u32(LAYER_TAIL) == 0x0089c130u &&
+        *recomp_memory_u32(TEXT_VARS) == 0x77u && *recomp_memory_u32(NEWLINE_SCRATCH) == 0x66u);
 
     recomp_hud_text_remove_draw(scenario_draw);
 }
