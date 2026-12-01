@@ -179,7 +179,7 @@ there:
 cd doa2u-re
 before=$(git rev-parse HEAD)
 git pull
-git diff --stat "$before" HEAD -- tools/xboxrecomp
+git diff --stat "$before" HEAD -- tools/xboxrecomp tools/doa2u/functions
 git submodule update --init --recursive
 ./build_game.sh
 ```
@@ -191,8 +191,8 @@ finds the `distrobox` that `build_steamdeck.sh` installed in `~/.local`):
 The build lifts again only when the update changed the lifter or the function
 list. Without the ISO it does not install the pinned Capstone or check that
 lift against the validated program hash, so pass the ISO path when an update
-changes the lifter. The `git diff` line shows whether it did: any output
-means the lifter moved. If it cannot find the disc, run it once with the ISO
+changes either. The `git diff` line shows whether it did: any output means
+the lifter or the function list moved. If it cannot find the disc, run it once with the ISO
 path as before.
 
 ## Differences from the Windows build
