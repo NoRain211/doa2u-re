@@ -102,12 +102,14 @@ int main(void)
 
     /* The same depth again is a new rewind, not a stale sample. */
     s.rewinds = 4u;
+    s.rewound = 5u;
     recomp_netplay_stats_frame(&meter, &s, 400.0);
-    expect("a repeated depth counts", meter.most == 5u);
+    const char *const repeated[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 5/5", "NET TEST"};
+    lines_are(&meter, repeated);
 
     /* A second with no rewind: "most" is 0, the last rollback still stands. */
     recomp_netplay_stats_frame(&meter, &s, 1400.0);
-    const char *const quiet[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 2/0", "NET TEST"};
+    const char *const quiet[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 5/0", "NET TEST"};
     lines_are(&meter, quiet);
     {
         /* A rewind on the frame that starts the next second counts in that second. */
