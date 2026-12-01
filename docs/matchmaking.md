@@ -354,10 +354,11 @@ A Live mutelist has no request that adds a name in the game's API, so the
 server only serves what the store holds or a test sets: the game reads it at
 logon and aborts the logon when it fails, so it always answers.
 
-Feedback is counted per target and type, at most `MAX_FEEDBACK_KINDS` types a
-target, and the counts are kept in the store; a count saturates at
-`MAX_FEEDBACK_COUNT` so a flood cannot grow it without bound. The status log
-shows only the total count, not the per-target or per-type counts.
+Feedback counts each sender once per target and type, at most
+`MAX_FEEDBACK_KINDS` types a target, and the senders are kept in the store; a
+type keeps at most `MAX_FEEDBACK_COUNT` senders, so a flood cannot grow it
+without bound. The status log shows only the total number of senders, not the
+per-target or per-type counts.
 
 Stats may be written for oneself, or for the other player of a pairing in
 which both sides CONNECTed, for six hours from when the second of them
@@ -468,7 +469,7 @@ pending requests, 250 mutes (147 fit one MUTELIST packet, so it is cut
 there), 48 boards per account (the game's whole 0..47 board range; a board
 only counts once a write carried a stat), 256 board
 rankings cached (the oldest makes room), 16 feedback types per target with
-each count saturating at `MAX_FEEDBACK_COUNT`, 64 stats per write and 64 per
+at most `MAX_FEEDBACK_COUNT` senders each, 64 stats per write and 64 per
 account and board (a full group-7 write is 61; the game reads back its
 62 entries, the last a rank the client makes from the row), 100 XUIDs per
 read, 100 leader rows. An invite lasts 10 minutes and an unanswered friend
@@ -510,7 +511,8 @@ Without `--store` everything is in memory and a restart forgets it. With
 - invites: session id, from, to, when it was made and the answer once there
   is one;
 - each player's mute list, as pairs of XUIDs;
-- feedback: each target's XUID and the count of every type it received;
+- feedback: each target's XUID and, for every type it received, the XUIDs of
+  its senders;
 - stats: board, XUID and its entries.
 
 Sessions, addresses, keys, presence, Live pairings and the CONNECT
