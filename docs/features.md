@@ -136,8 +136,10 @@ has the short version.
   mirrors the disc: `mods\<mod>\DOA2\<file>.sfd` replaces a whole file,
   and a folder named after one of the game's archives replaces single
   entries in it, by their name in the archive or their number:
-  `mods\<mod>\DOA2\<archive>.afs\<entry>.adx` (or `<number>.adx`). An entry
-  can be a plain WAV (8 to 32-bit PCM, mono or stereo, any
+  `mods\<mod>\DOA2\<archive>.afs\<entry>.adx` (or `<number>.adx`). Use the
+  entry's full name: `<name>.xpr` and `<name>.cat` are separate entries.
+  The same entry can sit in more than one archive; give the file in each.
+  An entry can be a plain WAV (8 to 32-bit PCM, mono or stereo, any
   rate): it is encoded to ADX once and kept in `mods\.cache`, and loops
   where its `smpl` chunk says or, if the track it replaces looped, over the
   whole song. Mods load by folder name, or in the order `mods\order.txt`
