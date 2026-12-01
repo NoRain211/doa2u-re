@@ -171,8 +171,8 @@ static class EditorChecks
         Check(loaded.Tracks[1].File == "first.adx" && loaded.Tracks[1].Name == "First");
         Check(((List<Track>)Get(editor, "music")).Count == 2);
 
-        // The known folders keep their tabs, as jukebox.c's KNOWN entries do; doaxbv is DOAXVB.
-        foreach (var pair in new[] { new[] {"doa3", "DOA3"}, new[] {"doa4", "DOA4"}, new[] {"doaxbv", "DOAXVB"} })
+        // The known folders keep their tabs, as jukebox.c's KNOWN entries do; doaxbv is DOAX.
+        foreach (var pair in new[] { new[] {"doa3", "DOA3"}, new[] {"doa4", "DOA4"}, new[] {"doaxbv", "DOAX"} })
         {
             Directory.CreateDirectory("jukebox/" + pair[0]);
             File.WriteAllText("jukebox/" + pair[0] + "/tracks.txt", "#title\tT\na.adx\t-2\t-2\tA\n", new UTF8Encoding(false));

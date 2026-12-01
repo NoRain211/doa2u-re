@@ -464,9 +464,9 @@ class LauncherForm : Form
     static string JukeboxStatus()
     {
         var albums = new[] { "doa3", "doa4", "doaxbv" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
-            .Select(a => a == "doaxbv" ? "DOAXVB" : a.ToUpperInvariant()).ToArray();
+            .Select(a => a == "doaxbv" ? "DOAX" : a.ToUpperInvariant()).ToArray();
         return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import another disc to add it"
-            : "The Jukebox plays DOA2U's music; import your own DOA3, DOA4 or DOAXVB disc to add its soundtrack";
+            : "The Jukebox plays DOA2U's music; import your own DOA3, DOA4 or DOAX disc to add its soundtrack";
     }
 
     string UpdateStatus()

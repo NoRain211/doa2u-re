@@ -151,9 +151,9 @@ keeps running.
   track plays; leaving the page returns to the main menu. Online the game
   plays its own music. To add an album, choose **Import Disc** on the
   launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3, DOA4 or
-  DOAXVB disc is imported; any other disc is used as the game's disc and
+  DOAX disc is imported; any other disc is used as the game's disc and
   built), or run `python tools/import_soundtrack.py <ISO or extracted folder>`.
-  DOA3's and DOAXVB's tracks are ADX already and are copied; DOA4's are
+  DOA3's and DOAX's tracks are ADX already and are copied; DOA4's are
   decoded with ffmpeg (on Windows the import fetches one into `tools\ffmpeg`)
   and encoded as ADX with their loops by `recomp_adx_encode` from the game's
   build. Every album is then levelled to DOA2U's loudness with that encoder,
