@@ -39,6 +39,14 @@ static int SDLCALL other_thread(void *unused)
         strcmp(name, "Second Pad") == 0 && rumbled[1] == 0u;
 }
 
+/* Before any sample, rumble and pad presses from a thread claim nothing. */
+static int SDLCALL early_thread(void *unused)
+{
+    (void)unused;
+    recomp_input_host_set_vibration(0u, 0x1111u, 0x2222u);
+    return recomp_input_host_take_press(true) < 0 && recomp_input_host_take_press_on(0u) < 0;
+}
+
 static SDL_Joystick *attach(uintptr_t index, SDL_JoystickID *id)
 {
     SDL_VirtualJoystickDesc desc;
@@ -257,8 +265,14 @@ int main(int argc, char **argv)
     SDL_Joystick *first = attach(0u, &first_id);
     CHECK(first != NULL);
 
+    SDL_Thread *early = SDL_CreateThread(early_thread, "early", NULL);
+    int early_ok = 0;
+    CHECK(early != NULL);
+    SDL_WaitThread(early, &early_ok);
+    CHECK(early_ok);
     RecompInputGamepad pad;
-    /* SDL discards the first jump of an axis that starts at an extreme (triggers). */
+    /* SDL discards the first jump of an axis that starts at an extreme (triggers).
+       This first sample claims the pads, whatever the thread above asked. */
     CHECK(recomp_input_host_sample(0u, &pad));
     CHECK(!recomp_input_host_sample(1u, &pad));
     CHECK(recomp_input_host_pad_connected(0u) && !recomp_input_host_pad_connected(1u));

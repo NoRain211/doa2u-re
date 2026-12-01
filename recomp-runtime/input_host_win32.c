@@ -155,15 +155,22 @@ static bool test_unplugged(void);
 /* SDL frees a pad's handle when it closes it, so one thread owns the handles:
    the first that samples, the game's. Only it opens, closes, reads and rumbles
    them; the menus that run there see the pad set change only between samples.
-   Another thread gets no input, and the copied names and ids are safe anywhere. */
+   Another thread gets no input, and the copied names and ids are safe anywhere.
+   Only a sample claims them (claim); before one, nothing reads or rumbles. */
 static SDL_ThreadID pad_thread;
 
-static bool pad_owner(void)
+static bool pad_owner(bool claim)
 {
     static bool warned;
     const SDL_ThreadID self = SDL_GetCurrentThreadID();
     lock_bindings();
-    if (pad_thread == 0) pad_thread = self;
+    if (pad_thread == 0) {
+        if (!claim) {
+            unlock_bindings();
+            return false;
+        }
+        pad_thread = self;
+    }
     const bool owner = pad_thread == self;
     const bool warn = !owner && !warned;
     if (warn) warned = true;
@@ -490,7 +497,7 @@ void recomp_input_host_set_vibration(
     static uint32_t traced[RECOMP_INPUT_PORT_COUNT];
     uint32_t motors = (uint32_t)left_motor << 16 | right_motor;
 
-    if (port >= RECOMP_INPUT_PORT_COUNT || !pad_owner() || pads[port] == NULL) {
+    if (port >= RECOMP_INPUT_PORT_COUNT || !pad_owner(false) || pads[port] == NULL) {
         return;
     }
     /* SDL sends only changed values and keeps a held value alive. */
@@ -603,7 +610,7 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad)
         return false;
     }
     memset(gamepad, 0, sizeof *gamepad);
-    if (!pad_owner()) return false;
+    if (!pad_owner(true)) return false;
     update_pads();
     SDL_Gamepad *host = port == 0u && test_unplugged() ? NULL : pads[port];
     if (host != NULL) {
@@ -660,7 +667,7 @@ int recomp_input_host_take_press(bool pad)
 {
     static bool was[2][RECOMP_INPUT_KEY_COUNT];
     int found = -1;
-    if (!pad_owner()) return -1;
+    if (pad && !pad_owner(false)) return -1; /* keys need no pad handle */
     const int count = pad ? PAD_SOURCES : RECOMP_INPUT_KEY_COUNT;
     const bool keys = focused() || test_focused();
     for (int source = 0; source < count; ++source) {
@@ -678,7 +685,7 @@ int recomp_input_host_take_press_on(uint32_t port)
 {
     static bool was[RECOMP_INPUT_PORT_COUNT][PAD_SOURCES];
     int found = -1;
-    if (port >= RECOMP_INPUT_PORT_COUNT || !pad_owner()) return -1;
+    if (port >= RECOMP_INPUT_PORT_COUNT || !pad_owner(false)) return -1;
     for (int source = 0; source < PAD_SOURCES; ++source) {
         const bool down = pads[port] != NULL && source_value(pads[port], source) > RECOMP_INPUT_ANALOG_DOWN;
         if (down && !was[port][source] && found < 0) found = source;
