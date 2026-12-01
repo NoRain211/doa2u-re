@@ -161,6 +161,11 @@ RecompFunction recomp_combo_hud_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+RecompFunction recomp_game_hud_text_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
 RecompFunction recomp_hit_voice_lookup_manual(uint32_t address)
 {
     (void)address;
@@ -187,6 +192,11 @@ RecompFunction recomp_menu_quit_lookup_manual(uint32_t address)
     return NULL;
 }
 RecompFunction recomp_story_roster_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+RecompFunction recomp_vs_cpu_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
