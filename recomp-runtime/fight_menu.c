@@ -151,6 +151,7 @@ static uint8_t last_entry;     /* the game's last id, moved below the runner's *
 static uint32_t quit_text;     /* the game's label for that row, as its draw passed it */
 static bool drawing;           /* inside the game's pause menu draw */
 static bool photo_pending;     /* PHOTO MODE chosen; the close takes it up */
+static uint32_t photo_port;    /* the pad of whoever chose it */
 
 static void set_u8(uint32_t address, uint8_t v) { *recomp_memory(address, 1u) = v; }
 static void set_u32(uint32_t address, uint32_t v) { *recomp_memory_u32(address) = v; }
@@ -174,8 +175,8 @@ void recomp_fight_menu_sound(unsigned id)
    only pad pause_menu_page_update reads. The game's list takes fresh presses
    (0xa94a78); this takes the pad's repeat word (0xa94a80), which holds those
    same presses and, for a held direction, a repeat, so a page can step a value
-   by holding. As the game does, it takes the d-pad's bits 0 to 3 or, while the
-   stick is held (0xa94a70 bits 16 to 19), the stick's bits 16 to 19. */
+   by holding. As the game does, it drops the stick's bits 16 to 19 unless the
+   stick is held (0xa94a70 bits 16 to 19), and then drops the d-pad's 0 to 3. */
 uint32_t recomp_fight_menu_buttons(void)
 {
     const unsigned pad = *recomp_memory(PLAYER_PAD + *recomp_memory(PAUSE_PLAYER, 1u), 1u);
@@ -297,6 +298,7 @@ static void act_on_confirm(void)
     if (entry == PHOTO_ID) {
         recomp_fight_menu_sound(SOUND_CONFIRM);
         photo_pending = true;
+        photo_port = *recomp_memory(PLAYER_PAD + *recomp_memory(PAUSE_PLAYER, 1u), 1u);
         /* As CONTINUE: the next update returns it and the menu closes. */
         set_u32(PAUSE_CONTINUE, 1u);
         fprintf(stderr, "recomp fight menu: PHOTO MODE\n");
@@ -345,7 +347,7 @@ static void menu_close(void)
     if (host.quick_close != NULL) host.quick_close();
     if (!photo_pending) return;
     photo_pending = false;
-    if (host.photo_enter != NULL) host.photo_enter();
+    if (host.photo_enter != NULL) host.photo_enter(photo_port);
 }
 
 /* ---- Drawing ---------------------------------------------------------- */

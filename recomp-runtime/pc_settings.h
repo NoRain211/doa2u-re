@@ -88,7 +88,7 @@ uint8_t recomp_pc_settings_choice(unsigned setting);
 void recomp_pc_settings_request_page(void);
 /* QUICK SETTINGS (fight_menu.h): the same page over a paused fight, driven by
    the pause menu's own pad (the host's buttons). open false when the page has no choices yet.
-   input closes it (Back); draw shows it. */
+   Back goes out a level (rows to categories, then closes); draw shows it. */
 bool recomp_pc_settings_quick_open(void);
 void recomp_pc_settings_quick_input(void);
 void recomp_pc_settings_quick_draw(void);

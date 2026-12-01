@@ -72,8 +72,8 @@ keeps running.
 - **Free camera.** Take the game's camera in fights and cutscenes and fly it
   anywhere, freeze the scene, hide the HUD and save screenshots. Taking it up
   is photo mode: the scene freezes and the HUD goes. Offline fights also have
-  a **PHOTO MODE** entry in the game's own pause menu. Turn it on in the
-  launcher; see [free camera](docs/free-camera.md).
+  a **PHOTO MODE** entry in the game's own pause menu while the free camera
+  is on. Turn it on in the launcher; see [free camera](docs/free-camera.md).
 - **Launcher.** `Launcher.exe` picks resolution, anti-aliasing, sharpening,
   ambient occlusion, widescreen, the renderer, VRR, an optional intro-movie
   skip, 5.1 surround, the unlock setting, random CPU costumes, the free camera

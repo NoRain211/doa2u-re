@@ -36,6 +36,8 @@ const char *recomp_input_host_source_name(bool pad, int source)
 }
 static bool keys[RECOMP_INPUT_HOST_KEY_COUNT];
 bool recomp_input_host_key(RecompInputHostKey key) { return keys[key]; }
+static bool connected[RECOMP_INPUT_PORT_COUNT] = {true, true, true, true};
+bool recomp_input_host_pad_connected(uint32_t port) { return connected[port]; }
 bool recomp_input_host_mouse_drag(float *dx, float *dy) { *dx = *dy = 0.0f; return false; }
 bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad) { (void)port; memset(gamepad, 0, sizeof *gamepad); return true; }
 static bool frozen, hidden;
@@ -85,6 +87,12 @@ static void sample(uint8_t back, uint16_t clicks)
     game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] = back;
     capture_hook(0u, &game_pad, clicks);
 }
+static void sample_on(uint32_t port, uint8_t back)
+{
+    memset(&game_pad, 0, sizeof game_pad);
+    game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] = back;
+    capture_hook(port, &game_pad, 0u);
+}
 
 /* Photo mode: the pause menu's entry, F1, the right stick's click, Back,
    Escape, the test hook and the camera going away. */
@@ -92,13 +100,13 @@ static void photo_tests(void)
 {
     putenv("RECOMP_FREE_CAMERA=1");
     putenv("RECOMP_FREE_CAMERA_PHOTO_EXIT_AT=100");
-    check(!recomp_free_camera_available() && !recomp_free_camera_enter_photo(false), "no photo before install");
+    check(!recomp_free_camera_available() && !recomp_free_camera_enter_photo(false, 0u), "no photo before install");
     check(recomp_free_camera_install(false) && capture_hook != NULL, "the camera installs offline");
     recomp_free_camera_set_photo_exit(pause_back);
     check(recomp_free_camera_available() && !recomp_free_camera_photo_active(), "available, not in photo mode");
 
     /* From the pause menu: freezes, hides the HUD, and Back returns to the pause menu. */
-    check(recomp_free_camera_enter_photo(true) && recomp_free_camera_photo_active(), "enter from the pause menu");
+    check(recomp_free_camera_enter_photo(true, 0u) && recomp_free_camera_photo_active(), "enter from the pause menu");
     check(frozen && hidden && kept != 0u, "entry freezes the scene, hides the HUD and keeps the camera task");
     sample(0u, 0u);
     build();
@@ -150,7 +158,7 @@ static void photo_tests(void)
     keys[RECOMP_INPUT_HOST_KEY_W] = false;
     RecompOverlayText shown;
     b_key = 'K';
-    check(recomp_free_camera_enter_photo(false), "enter with B on K");
+    check(recomp_free_camera_enter_photo(false, 0u), "enter with B on K");
     recomp_overlay_take(&shown);
     check(strstr(shown.hint, "Z/X zoom") != NULL && strstr(shown.hint, "K or Esc leaves") != NULL,
         "the hint names a rebound B key and keeps both zoom keys");
@@ -158,9 +166,10 @@ static void photo_tests(void)
     sample(0u, 0u);
     build();
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    check(!recomp_free_camera_photo_active() && !frozen, "Escape leaves with B on K");
     sample(0u, 0u);
     b_key = 'X';
-    check(recomp_free_camera_enter_photo(false), "enter for the B key");
+    check(recomp_free_camera_enter_photo(false, 0u), "enter for the B key");
     recomp_overlay_take(&shown);
     check(strstr(shown.hint, "Z zoom") != NULL && strstr(shown.hint, "X or Esc leaves") != NULL,
         "the hint names X, which then no longer zooms");
@@ -174,7 +183,7 @@ static void photo_tests(void)
     sample(0u, 0u);
 
     /* Escape leaves too. */
-    check(recomp_free_camera_enter_photo(true), "enter again");
+    check(recomp_free_camera_enter_photo(true, 0u), "enter again");
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
     sample(0u, 0u);
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
@@ -182,8 +191,38 @@ static void photo_tests(void)
     check(!recomp_free_camera_photo_active() && exits == 2u, "Escape leaves to the pause menu");
     sample(0u, 0u);
 
+    /* Taken up from pad 2: only pad 2 drives and leaves it, and port 0 is still. */
+    check(recomp_free_camera_enter_photo(false, 2u), "enter from pad 2");
+    sample(0xffu, 0u);
+    build();
+    check(recomp_free_camera_photo_active() && game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u,
+        "port 0's B neither leaves nor reaches the game");
+    sample_on(2u, 0xffu);
+    build();
+    check(!recomp_free_camera_photo_active(), "pad 2's B leaves");
+    sample_on(2u, 0xffu);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u, "pad 2's held B stays from the game");
+    sample_on(2u, 0u);
+    sample(0xffu, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu, "then port 0 reaches the game again");
+    /* A driving pad unplugged with B still down hands the camera back to port 0. */
+    check(recomp_free_camera_enter_photo(false, 2u), "enter from pad 2 again");
+    sample_on(2u, 0xffu);
+    build();
+    connected[2] = false;
+    keys[RECOMP_INPUT_HOST_KEY_F1] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_F1] = false;
+    check(recomp_free_camera_photo_active(), "F1 on port 0 works once pad 2 is gone");
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    build();
+    connected[2] = true;
+    sample(0u, 0u);
+
     /* RECOMP_FREE_CAMERA_PHOTO_EXIT_AT leaves at that presented frame. */
-    check(recomp_free_camera_enter_photo(true), "enter for the test hook");
+    check(recomp_free_camera_enter_photo(true, 0u), "enter for the test hook");
     frame = 99u;
     build();
     check(recomp_free_camera_photo_active(), "before the hook's frame");
@@ -191,7 +230,7 @@ static void photo_tests(void)
     build();
     build();
     check(!recomp_free_camera_photo_active() && exits == 3u, "the hook leaves at its frame");
-    check(recomp_free_camera_enter_photo(false), "enter after the hook fired");
+    check(recomp_free_camera_enter_photo(false, 0u), "enter after the hook fired");
     frame = 500u;
     build();
     check(recomp_free_camera_photo_active(), "the hook fires only once");
@@ -200,11 +239,11 @@ static void photo_tests(void)
     recomp_free_camera_set_enabled(false);
     check(!recomp_free_camera_photo_active() && !frozen && !hidden && !recomp_free_camera_available(),
         "turning the camera off ends photo mode and thaws the scene");
-    check(!recomp_free_camera_enter_photo(true), "no photo mode while the camera is off");
+    check(!recomp_free_camera_enter_photo(true, 0u), "no photo mode while the camera is off");
     recomp_free_camera_set_enabled(true);
-    check(recomp_free_camera_enter_photo(true), "and back on");
+    check(recomp_free_camera_enter_photo(true, 0u), "and back on");
     recomp_free_camera_set_online(true);
-    check(!recomp_free_camera_photo_active() && !frozen && !recomp_free_camera_enter_photo(true),
+    check(!recomp_free_camera_photo_active() && !frozen && !recomp_free_camera_enter_photo(true, 0u),
         "a Live logon ends photo mode and refuses it");
     recomp_free_camera_set_online(false);
 }

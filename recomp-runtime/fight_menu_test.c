@@ -144,7 +144,8 @@ static unsigned photos, quick_opens, quick_inputs, quick_draws;
 static bool photo_available = true, quick_up, quick_listed = true;
 static bool fake_quick_available(void) { return quick_listed; }
 static bool fake_photo_available(void) { return photo_available; }
-static void fake_photo_enter(void) { ++photos; }
+static uint32_t photo_port = 9u;
+static void fake_photo_enter(uint32_t port) { ++photos; photo_port = port; }
 static bool quick_can_open = true;
 static bool fake_quick_open(void)
 {
@@ -355,7 +356,7 @@ int main(void)
     expect("not quick", quick_opens == 0u && photos == 0u);
     release();
     hook(0x000db280u, (const uint32_t[]){1u}, 1u);
-    expect("photo entered", photos == 1u);
+    expect("photo entered", photos == 1u && photo_port == 0u);
 
     /* A confirm on QUICK SETTINGS opens the page and stays paused. */
     wr32(CONTINUE, 0u);
@@ -399,6 +400,15 @@ int main(void)
     release_all();
     expect("pausing pad acts", quick_opens == 2u && quick_up);
     quick_up = false;
+    /* PHOTO MODE from that pad hands the camera that pad. */
+    *recomp_memory(POSITION, 1u) = 3u;
+    press_on(2u, 0x110u);
+    update();
+    release_all();
+    hook(0x000db280u, (const uint32_t[]){1u}, 1u);
+    expect("photo on the pausing pad", photos == 2u && photo_port == 2u);
+    wr32(CONTINUE, 0u);
+    *recomp_memory(POSITION, 1u) = 4u;
     expect("buttons: pausing pad only", (press_on(0u, 0x110u), recomp_fight_menu_buttons()) == 0u);
     release_all();
 

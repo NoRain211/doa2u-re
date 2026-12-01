@@ -989,7 +989,8 @@ QUICK SETTINGS, to that list (`pause_menu_open` `0xdbb50` tail-jumps into
 `0xdb2f0` past the manual lookup, so the list is extended after the open as
 well), draws their labels and bars in the menu's own font, and replaces the
 description line the game has only for its own ids. A confirm on PHOTO MODE
-closes the menu as CONTINUE does and takes up the free camera in photo mode;
+closes the menu as CONTINUE does and takes up the free camera in photo mode,
+driven by the pausing pad, and leaving photo mode puts the pause menu back up;
 a confirm on QUICK SETTINGS shows PC Settings' page 19 over the paused fight
 and B returns to the pause menu. The page draws with the pause menu's own
 row plates, blue selection bar, PAUSED-style header plate and description
@@ -1007,9 +1008,9 @@ replays rewind the guest but not the page.
 The entries follow the game's own menu in two more ways. The game reads one
 pad, `g_player_controller_slot[g_pause_menu_player]`, and ignores the other three, so
 `recomp_fight_menu_buttons` does too, and QUICK SETTINGS reads its input from
-it: confirm and back are `0x110` and `0x220` of that pad's pressed word
-(`g_pad_pressed_buttons`, `0xa94a78`, `0x30` bytes a pad). The game's list takes
-only fresh presses, taking the d-pad's bits 0 to 3 or, while the stick is held
+it: confirm and back are `0x110` and `0x220`. The game's list takes only
+fresh presses, from that pad's pressed word (`g_pad_pressed_buttons`,
+`0xa94a78`, `0x30` bytes a pad), taking the d-pad's bits 0 to 3 or, while the stick is held
 (`g_pad_state`, `0xa94a70`, bits 16 to 19), the stick's bits 16 to 19. The page
 reads the repeat word beside it (`0xa94a80`, set by `input_update_pad_state`,
 `0xfa760`: a fresh press, then a held direction again `0x14` frames later and

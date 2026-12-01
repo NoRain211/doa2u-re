@@ -20,14 +20,18 @@ typedef struct RecompFightMenuHost {
     /* The free camera can fly this run: its hooks are installed, and the game
        is offline. False leaves PHOTO MODE out. */
     bool (*photo_available)(void);
-    /* PHOTO MODE chosen: the pause menu is closing; the host takes it up. */
-    void (*photo_enter)(void);
+    /* PHOTO MODE chosen: the pause menu is closing; the host takes it up,
+       driven by port, the pad of whoever paused. */
+    void (*photo_enter)(uint32_t port);
     /* QUICK SETTINGS chosen: the host opens its page. False (no page to open)
-       leaves the menu as it is, without the confirm sound. */
+       leaves the menu as it is, without the confirm sound. NULL leaves QUICK
+       SETTINGS out; the other members may be NULL unless marked required. */
     bool (*quick_open)(void);
-    /* Called instead of the pause menu's update while the page is open. */
+    /* Required with quick_open. While the page is open: its input, with the
+       pause menu's own update still run behind it on cleared presses. */
     void (*quick_input)(void);
-    /* Called instead of the pause menu's draw while the page is open. */
+    /* Required with quick_open. Drawn in place of the pause menu while the
+       page is open. */
     void (*quick_draw)(void);
     /* True while the page is open; its input closes it. */
     bool (*quick_active)(void);

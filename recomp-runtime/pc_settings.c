@@ -307,13 +307,14 @@ static uint32_t call1(RecompFunction function, uint32_t a) { return kernel_call_
 
 static unsigned game_language(void) { return kernel_call_lifted(sub_000212E0, NULL, 0u) & 0xffu; }
 
-/* A message's text in the game's language. */
-static uint32_t text_for(unsigned message)
+/* A message's text in a language, and in the game's. */
+static uint32_t text_in(unsigned language, unsigned message)
 {
     uint32_t text = 0u;
-    recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_PC + message, game_language(), &text);
+    recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_PC + message, language, &text);
     return text;
 }
+static uint32_t text_for(unsigned message) { return text_in(game_language(), message); }
 
 /* ---- Install -------------------------------------------------------- */
 
@@ -429,6 +430,9 @@ void recomp_pc_settings_quick_close(void)
 bool recomp_pc_settings_quick_open(void)
 {
     if (values == 0u) return false;
+    /* The main menu's Jukebox, left with Back, leaves the flag up until
+       Options starts again; a fight can come first. */
+    jukebox_mode = false;
     quick = true;
     quick_dirty = false;
     category = 0u;
@@ -533,7 +537,7 @@ void recomp_pc_settings_quick_draw(void)
     for (unsigned row = 0u; row < CATEGORIES; ++row) {
         const bool chosen = on_categories && row == category;
         host.draw_plate(left_x, BAR_Y + (int)row * ROW_H, CAT_W, chosen);
-        const uint32_t label = text_for(MSG_CATEGORIES + row);
+        const uint32_t label = text_in(language, MSG_CATEGORIES + row);
         if (label != 0u)
             host.draw_text(label, left_x + LEFT_TEXT, TEXT_Y + (int)row * ROW_H, row == category, 1u);
     }
@@ -545,11 +549,11 @@ void recomp_pc_settings_quick_draw(void)
         host.draw_plate(right_x, BAR_Y + (int)row * ROW_H, ROW_W, chosen);
         const int setting = setting_at(row);
         if (setting < 0) continue;
-        const uint32_t label = text_for(MSG_ROWS + (unsigned)setting);
+        const uint32_t label = text_in(language, MSG_ROWS + (unsigned)setting);
         if (label != 0u)
             host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
         const uint16_t choice = u16(values + 2u * (unsigned)setting);
-        const uint32_t value = text_for(value_message((unsigned)setting) +
+        const uint32_t value = text_in(language, value_message((unsigned)setting) +
             (choice < CHOICES[setting] ? choice : 0u));
         if (value != 0u)
             host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
@@ -558,10 +562,10 @@ void recomp_pc_settings_quick_draw(void)
 
     uint32_t help;
     if (on_categories) {
-        help = text_for(MSG_CATEGORY_HELP + category);
+        help = text_in(language, MSG_CATEGORY_HELP + category);
     } else {
         const int setting = setting_at(cursor);
-        help = text_for(MSG_HELP + (setting < 0 ? HELP_NEXT
+        help = text_in(language, MSG_HELP + (setting < 0 ? HELP_NEXT
             : live[setting] ? HELP_NOW : after_online[setting] ? HELP_LEAVE : HELP_NEXT));
     }
     if (help != 0u) host.draw_description(help);

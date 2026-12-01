@@ -116,6 +116,9 @@ static struct {
     /* B left photo mode and is still down: the game must not see it pressed,
        or the pause menu that comes back would take it as Back. */
     bool photo_b_held;
+    /* The pad that drives the camera: the pausing player's in photo mode from
+       the pause menu, else 0. It stays until a B that left is let go. */
+    uint32_t port;
     uint64_t step_since;
     uint32_t object;          /* the camera object flown, 0 for the next built */
     double stepped_seconds;   /* when the camera last stepped */
@@ -232,9 +235,10 @@ bool recomp_free_camera_enabled(void) { return enabled() && !state.online; }
 bool recomp_free_camera_available(void) { return enabled() && !state.online && state.installed; }
 bool recomp_free_camera_photo_active(void) { return state.photo; }
 
-bool recomp_free_camera_enter_photo(bool from_pause)
+bool recomp_free_camera_enter_photo(bool from_pause, uint32_t port)
 {
     if (!recomp_free_camera_available()) return false;
+    state.port = port < RECOMP_INPUT_PORT_COUNT ? port : 0u;
     state.photo = true;
     state.photo_from_pause = from_pause;
     state.photo_leave = false;
@@ -371,13 +375,18 @@ static bool any_key(void)
    comes apart from the pad, since the input host keeps it from the game. */
 static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
 {
-    if (port != 0u) {
+    /* A driving pad that went away hands the camera back to port 0. */
+    if (!state.active && state.port != 0u && !recomp_input_host_pad_connected(state.port)) {
+        state.port = 0u;
+        state.photo_b_held = false;
+    }
+    if (port != state.port) {
         if (state.active) memset(g, 0, sizeof *g);
         return;
     }
-    /* Not flying, the game still gets the keys' buttons. */
+    /* Not flying, the game still gets the keys' buttons. Only port 0 has them. */
     RecompInputGamepad raw = *g;
-    leave_out_keys(g);
+    if (port == 0u) leave_out_keys(g);
     const bool r3 = (stick_clicks & XBOX_RIGHT_THUMB) != 0u;
     bool any_pad = g->buttons != 0u || stick_clicks != 0u || stick(g->thumb_lx) || stick(g->thumb_ly) ||
         stick(g->thumb_rx) || stick(g->thumb_ry);
@@ -395,7 +404,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     const bool toggle_keys = KEY(F1) || KEY(GRAVE);
     if ((toggle_keys && !state.toggle_held) || r3_press) {
         if (state.photo || state.active) state.photo_leave = true;
-        else recomp_free_camera_enter_photo(false);
+        else recomp_free_camera_enter_photo(false, 0u);
     }
     state.toggle_held = toggle_keys;
 
@@ -438,6 +447,7 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     if (!state.active) {
         if (state.photo_b_held && raw.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u) state.photo_b_held = false; /* fully up */
         if (state.photo_b_held) raw.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+        else state.port = 0u;
         *g = raw;
         return;
     }
@@ -499,7 +509,7 @@ static void frozen_frame(uint32_t frame)
 {
     (void)frame;
     RecompInputGamepad pad;
-    recomp_input_host_sample(0u, &pad);
+    recomp_input_host_sample(state.port, &pad);
     hint_panel();
 }
 

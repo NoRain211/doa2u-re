@@ -303,7 +303,7 @@ static void installPcSettings(bool online)
 /* The fight pause menu's PHOTO MODE and QUICK SETTINGS: the free camera and
    the PC Settings page, the way their modules already know them. */
 static bool fightPhotoAvailable() { return recomp_free_camera_available(); }
-static void fightPhotoEnter() { recomp_free_camera_enter_photo(true); }
+static void fightPhotoEnter(uint32_t port) { recomp_free_camera_enter_photo(true, port); }
 static bool fightQuickOpen() { return recomp_pc_settings_quick_open(); }
 static void fightQuickInput() { recomp_pc_settings_quick_input(); }
 static void fightQuickDraw() { recomp_pc_settings_quick_draw(); }

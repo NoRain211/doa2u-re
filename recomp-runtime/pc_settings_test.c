@@ -685,9 +685,10 @@ int main(void)
     quick_press(0x4u);   /* wrapping to the last choice */
     const unsigned wrapped = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
     expect("steps wrap", wrapped == (mode + 2u) % 3u);
+    const unsigned sounds_before = sounds;
     quick_press(0x110u); /* confirm on a setting changes nothing, as PC SETTINGS' */
     expect("confirm on a setting", recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE) == wrapped &&
-        recomp_pc_settings_quick_active() && last_sound != 0x24u);
+        recomp_pc_settings_quick_active() && sounds == sounds_before);
     quick_press(0x1u);   /* Up wraps the cursor in the settings */
     plates = chosen_plates = 0u;
     recomp_pc_settings_quick_draw();
