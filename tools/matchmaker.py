@@ -66,6 +66,7 @@ MAX_STAT_WRITE = 64  # RECOMP_LIVE_MAX_STAT_ATTRS; group 7 writes 61
 MAX_STATS = 64  # kept per account and board; group 7 reads back 62
 MAX_BOARDS = 48  # distinct boards an account's stats may name; DOA2U uses 0..47
 MAX_FEEDBACK_KINDS = 16  # distinct feedback types one target may receive
+MAX_FEEDBACK_COUNT = 1 << 20  # senders one type of one target keeps, so a flood cannot grow the store
 MAX_RANKINGS = 256  # cached board rankings; the oldest makes room for a new board
 MAX_READ_STATS = 100  # xuids in one STAT_READ: a full friends list (RECOMP_LIVE_MAX_FRIENDS), 831 bytes
 MAX_LEADERS = 100  # RECOMP_LIVE_MAX_LEADER_ROWS
@@ -125,6 +126,11 @@ MUTES_BODY = struct.Struct(">I")  # request
 FEEDBACK_BODY = struct.Struct(">IQI")  # request, XUID, type
 STAT_WRITE_BODY = struct.Struct(">IIQB")  # request, board, XUID, count
 STAT_ITEM = struct.Struct(">HBq")  # stat id, type, value
+# The offline record boards (ranking groups 2 and 3 in g_board_group 0x7bf940:
+# Time Attack, the shortest victory and Survival), which the game reads its own
+# row from before it uploads a record.
+RECORD_BOARDS = frozenset({7, 8} | set(range(15, 31)))
+STAT_RATING = 0xFFFE  # -2, XONLINE_STAT_RATING: the score a board ranks by (ranking_write_stats_board 0x297e60)
 STAT_READ_BODY = struct.Struct(">IIB")  # request, board, count
 STATROW_BODY = struct.Struct(">IIBBIQ16sIB")  # request, hresult, index, total, board total, XUID, gamertag, rank, count
 LEADERS_BODY = struct.Struct(">IIQIB")  # request, board, pivot XUID, first rank, count
@@ -201,6 +207,17 @@ class Links(dict):
 def padded(text, size):
     """ASCII text in a fixed field, zeros after it."""
     return text[:size].ljust(size, b"\0")
+
+
+def stat_number(stat):
+    """A stat's (kind, value) as a number to compare: a type-3 value is a double's bits."""
+    kind, value = stat
+    return struct.unpack(">d", struct.pack(">q", value))[0] if kind == 3 else value
+
+
+def sortable_stat(stat):
+    """False for a type-3 value that is not a finite double: it cannot be ranked."""
+    return stat_number(stat) - stat_number(stat) == 0
 
 
 def printable(tag):
@@ -368,6 +385,7 @@ class Matchmaker:
         self.stats_by_board = {}  # board -> the XUIDs with a row on it, so a ranking reads only its board
         self.boards_of = {}  # XUID -> the boards it has a row on, for MAX_BOARDS without a scan
         self.feedback_kinds = {}  # target XUID -> its feedback types, for MAX_FEEDBACK_KINDS
+        # (target XUID, type) -> the sender XUIDs that sent it, each counted once
         self.live_pairs = {}  # CONNECT pairs, by frozenset of two XUIDs, and when last used
         self.met = {}  # CONNECT pairs and when both first connected, which allows writing each other's stats
         self.rankings = {}  # each board's sorted ranking and XUID -> rank, until the board is written
@@ -624,8 +642,17 @@ class Matchmaker:
         for mutes in self.mutes.values():
             mutes.discard(xuid)
         self.feedback_kinds.pop(xuid, None)
-        for key in [key for key in self.feedback if key[0] == xuid]:
-            del self.feedback[key]  # a feedback row has no sender, only this target
+        for (target, kind), senders in list(self.feedback.items()):
+            if target == xuid:
+                del self.feedback[(target, kind)]  # its rows go with it as the target
+                continue
+            senders.discard(xuid)  # and it no longer counts as a sender
+            if not senders:
+                del self.feedback[(target, kind)]
+                kinds = self.feedback_kinds.get(target, set())
+                kinds.discard(kind)
+                if not kinds:
+                    self.feedback_kinds.pop(target, None)
         for board in self.boards_of.pop(xuid, ()):
             self.stats.pop((board, xuid), None)
             rows = self.stats_by_board.get(board)
@@ -1050,15 +1077,20 @@ class Matchmaker:
 
     def live_feedback(self, body, nonce, sender, now):
         req, xuid, kind = FEEDBACK_BODY.unpack(body)
-        if self.online_at(sender, now) is None:
+        me = self.online_at(sender, now)
+        if me is None:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if xuid == 0 or xuid not in self.accounts:
             return self.done(req, E_INVALIDARG, sender, nonce)
         kinds = self.feedback_kinds.get(xuid, ())
         if kind not in kinds and len(kinds) >= MAX_FEEDBACK_KINDS:
             return self.done(req, E_INVALIDARG, sender, nonce)  # a new type past the target's cap
-        self.feedback_kinds.setdefault(xuid, set()).add(kind)
-        self.feedback[(xuid, kind)] = self.feedback.get((xuid, kind), 0) + 1  # counted, never stored
+        # Senders are kept in the store: a repeat from one sender, or a full set, changes nothing.
+        senders = self.feedback.setdefault((xuid, kind), set())
+        if me.xuid not in senders and len(senders) < MAX_FEEDBACK_COUNT:
+            senders.add(me.xuid)
+            self.feedback_kinds.setdefault(xuid, set()).add(kind)
+            self.dirty = True
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def live_stat_write(self, body, nonce, sender, now):
@@ -1074,9 +1106,14 @@ class Matchmaker:
         incoming = {}
         for index in range(count):
             stat_id, kind, value = STAT_ITEM.unpack_from(body, STAT_WRITE_BODY.size + index * STAT_ITEM.size)
-            if kind not in (1, 2, 3):
+            if kind not in (1, 2, 3) or not sortable_stat((kind, value)):
                 return self.done(req, E_INVALIDARG, sender, nonce)
             incoming[stat_id] = (kind, value)
+        if not incoming:
+            # The game sends an empty record for a board it has nothing on. It
+            # changes nothing and must not take one of the account's MAX_BOARDS:
+            # a row is a record, and a player with none reads as no data.
+            return self.done(req, HRESULT_OK, sender, nonce)
         if len(set(stats) | set(incoming)) > MAX_STATS:
             return self.done(req, E_FAIL, sender, nonce)
         if (board, xuid) not in self.stats and len(self.boards_of.get(xuid, ())) >= MAX_BOARDS:
@@ -1089,11 +1126,16 @@ class Matchmaker:
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def board_ranking(self, board):
-        """(rank, XUID) from the highest value of the board's lowest stat id down, cached."""
+        """(rank, XUID) from the highest score down, cached."""
         return self.board_tally(board)[0]
 
     def board_tally(self, board):
-        """The board's ranking and XUID to rank, cached until that board is written."""
+        """The board's ranking and XUID to rank, cached until that board is written.
+
+        A board ranks by its score stat, STAT_RATING (-2), which the game writes on
+        every ranking board. The lowest id was ranked before and that is a profile
+        byte, not a score. A row whose write carried no score still appears, after
+        every scored row, by its lowest id as before."""
         cached = self.rankings.pop(board, None)
         if cached is not None:
             self.rankings[board] = cached  # most recently used last
@@ -1103,12 +1145,12 @@ class Matchmaker:
             stats = self.stats.get((board, xuid))
             if not stats or xuid not in self.accounts:
                 continue
-            kind, value = stats[min(stats)]
-            if kind == 3:  # the value is a double's bits
-                value = struct.unpack(">d", struct.pack(">q", value))[0]
-            rows.append((value, xuid))
-        rows.sort(key=lambda row: (-row[0], row[1]))
-        ranking = [(rank + 1, xuid) for rank, (_, xuid) in enumerate(rows)]
+            if STAT_RATING in stats:
+                rows.append((0, -stat_number(stats[STAT_RATING]), xuid))
+            else:
+                rows.append((1, -stat_number(stats[min(stats)]), xuid))
+        rows.sort()  # scored rows first, highest score first, then the lower XUID
+        ranking = [(rank + 1, row[2]) for rank, row in enumerate(rows)]
         cached = (ranking, {xuid: rank for rank, xuid in ranking})
         if len(self.rankings) >= MAX_RANKINGS:
             del self.rankings[next(iter(self.rankings))]  # the least recently used
@@ -1118,13 +1160,16 @@ class Matchmaker:
     def board_total(self, board):
         return len(self.board_ranking(board))
 
-    def stat_row(self, req, board, xuid, tally, index, total, hresult=HRESULT_OK):
+    def stat_row(self, req, board, xuid, tally, index, total, hresult=HRESULT_OK, rank=None):
         """One row, one packet: 43 body bytes plus 11 per stat, 747 at most.
 
         STAT_READ and LEADERS already answer one row per packet (index and
-        total track them), so a 61-stat group-7 row needs no split."""
+        total track them), so a 61-stat group-7 row needs no split. A row with
+        no stats is the no-data shape: the game reads a stat entry left at
+        type 0 as nothing (ranking_row_to_profile_counters 0x29b590)."""
         ranking, ranks = tally
-        rank = ranks.get(xuid, 0)
+        if rank is None:
+            rank = ranks.get(xuid, 0)
         stats = self.stats.get((board, xuid), {})
         account = self.accounts.get(xuid)
         items = sorted(stats.items())[:MAX_STATS]
@@ -1153,6 +1198,15 @@ class Matchmaker:
         if self.online_at(sender, now) is None:
             return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED)
         ranking, ranks = self.board_tally(board)
+        if count and pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
+            # A player with no row on a record board still gets their own empty
+            # row, at the end of it. The game asks for its row this way, and with
+            # no row live_ranking_record_is_new_best (0x2b4ca0) answers 4 and its
+            # record is never written; with one it compares a zero score and
+            # writes. The row has no stats, which the game reads as no data. The
+            # other boards' pages would list it as a player with 0 points.
+            return [(header(STATROW) + nonce + self.stat_row(req, board, pivot, (ranking, ranks), 0, 1,
+                                                            rank=len(ranking) + 1), sender)]
         start = ranks.get(pivot, 0) if pivot != 0 else 0
         if start == 0:
             start = max(first, 1)
@@ -1247,6 +1301,28 @@ class Matchmaker:
                 skipped += 1
                 continue
             self.mutes.setdefault(owner, set()).add(muted)
+        for entry in entries("feedback"):
+            try:
+                xuid = xuids(entry["xuid"])[0]
+                types = {}
+                for kind, senders in entry["types"]:
+                    kind = int(kind)
+                    if not 0 <= kind <= 0xffffffff:
+                        raise ValueError("not a feedback type")
+                    if not isinstance(senders, list):
+                        raise TypeError("not a sender list")  # a string would unpack into digits
+                    senders = sorted(set(xuids(*senders)))[:MAX_FEEDBACK_COUNT]
+                    if senders:
+                        types[kind] = set(senders)
+                # The cap holds per target, so a second entry for one XUID counts too.
+                if len(self.feedback_kinds.get(xuid, set()) | set(types)) > MAX_FEEDBACK_KINDS:
+                    raise ValueError("too many feedback types")
+            except BAD_ENTRY:
+                skipped += 1
+                continue
+            for kind, senders in types.items():
+                self.feedback[(xuid, kind)] = senders
+                self.feedback_kinds.setdefault(xuid, set()).add(kind)
         for entry in entries("stats"):
             try:
                 stats = {(int(stat_id), int(kind), int(value)) for stat_id, kind, value in entry["stats"]}
@@ -1254,6 +1330,10 @@ class Matchmaker:
                 # A number the wire cannot carry would fail every read of the row: skip it here.
                 for item in stats:
                     STAT_ITEM.pack(*item)
+                    if item[1] not in (1, 2, 3) or not sortable_stat(item[1:]):
+                        raise ValueError("not a finite score")
+                if not stats:
+                    continue  # an empty row from an older store would take a board for nothing
                 STAT_WRITE_BODY.pack(0, board, xuid, 0)
             except BAD_ENTRY:
                 skipped += 1
@@ -1272,6 +1352,13 @@ class Matchmaker:
             """The wall clock's time for a time the loop clock gave."""
             return wall - max(0.0, now - seen)
 
+        def feedback_rows():
+            """Senders per target and type; MAX_FEEDBACK_KINDS bounds each target's list."""
+            by_target = {}
+            for (xuid, kind), senders in self.feedback.items():
+                by_target.setdefault(xuid, []).append([kind, sorted(senders)])
+            return [{"xuid": xuid, "types": sorted(types)} for xuid, types in sorted(by_target.items())]
+
         return {
             "version": 1,
             # "proof" is the name earlier stores gave this hash of the proof, so they still load.
@@ -1279,6 +1366,7 @@ class Matchmaker:
                           "gamertag": account.gamertag.decode("ascii", "replace"), "title": account.title,
                           "seen": heard(account.seen)}
                          for account in self.accounts.values()],
+            "feedback": feedback_rows(),
             "friends": sorted([first, second] for first, others in self.friends.items() for second in others
                               if first < second),
             "requests": sorted([source, target, heard(when)] for (source, target), when in self.requests.items()),
@@ -1336,7 +1424,7 @@ class Matchmaker:
                 f"friends {sum(len(others) for others in self.friends.values()) // 2}, "
                 f"requests {len(self.requests)}, invites {len(self.invites)}, "
                 f"mutes {sum(len(mutes) for mutes in self.mutes.values())}, "
-                f"stats {len(self.stats)}, feedback {sum(self.feedback.values())}, "
+                f"stats {len(self.stats)}, feedback {sum(len(senders) for senders in self.feedback.values())}, "
                 f"relayed {self.relayed} ({self.relayed_bytes // 1024} KiB), over the cap {self.over_cap}")
         self.relayed = self.relayed_bytes = self.over_cap = 0
         return line
