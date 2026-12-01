@@ -144,10 +144,17 @@ int main()
     // A waiter kept off the CPU past refreshes is handed each one it missed
     // (CRI refills its streams once per wake, issue #145), a few at most.
     constexpr uint64_t interval_ns = 1000000000u / 60u;
-    recomp_d3d_vblank_reset();
-    recomp_d3d_wait_vblank();
-    const uint64_t seen = last_deadline;
-    std::this_thread::sleep_for(60ms);  // three or four refreshes
+    uint64_t seen = 0;
+    // A loaded host (macOS CI) can oversleep past the four-refresh catch-up
+    // limit, which rightly resumes at the next refresh; sleep again then.
+    for (unsigned attempt = 0;; ++attempt) {
+        recomp_d3d_vblank_reset();
+        recomp_d3d_wait_vblank();
+        seen = last_deadline;
+        const auto slept = Clock::now();
+        std::this_thread::sleep_for(30ms);  // one or two refreshes
+        if (Clock::now() - slept < 60ms || attempt == 4) break;
+    }
     for (uint64_t i = 1; i <= 3; ++i) {
         recomp_d3d_wait_vblank();
         if (last_deadline != seen + i * interval_ns) {

@@ -168,8 +168,9 @@ static int read_socket(SOCKET handle, uint8_t *packet, size_t capacity, struct s
     FD_ZERO(&readable);
     FD_SET(handle, &readable);
     struct timeval timeout;
-    timeout.tv_sec = 0;
-    timeout.tv_usec = (long)milliseconds * 1000L;
+    /* macOS refuses a tv_usec of a second or more (EINVAL), so split it. */
+    timeout.tv_sec = (long)(milliseconds / 1000u);
+    timeout.tv_usec = (long)(milliseconds % 1000u) * 1000L;
     if (select((int)handle + 1, &readable, NULL, NULL, &timeout) <= 0) return -1;
     SocketLength length = sizeof *from;
     return (int)recvfrom(handle, (char *)packet, (int)capacity, 0, (struct sockaddr *)from, &length);
