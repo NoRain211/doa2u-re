@@ -384,6 +384,17 @@ static RecompLiveRequest counting_friends_enumerate(void *self)
     return refresh_inner->friends_enumerate(self);
 }
 
+static bool refresh_fails;
+
+static RecompLiveStatus refresh_poll(void *self, RecompLiveRequest id, uint32_t *hresult)
+{
+    if (refresh_fails) {
+        if (hresult != NULL) *hresult = 0x80004005u;
+        return RECOMP_LIVE_FAILED;
+    }
+    return refresh_inner->poll(self, id, hresult);
+}
+
 static uint32_t toggling_friends(void *self, RecompLiveFriend *out, uint32_t capacity)
 {
     const uint32_t count = refresh_inner->friends(self, out, capacity);
@@ -660,9 +671,11 @@ int main(void)
     refresh_backend = *refresh_inner;
     refresh_backend.friends_enumerate = counting_friends_enumerate;
     refresh_backend.friends = toggling_friends;
+    refresh_backend.poll = refresh_poll;
     refresh_queries = 0u;
     recomp_live_backend_set(&refresh_backend);
     recomp_live_pump(10000u);
+    check("pumping the clock alone asks nothing", refresh_queries == 0u);
     check("the open friend list asks again after a period", wait_task(enumerate_task) == TASK_RUNNING &&
         refresh_queries == 1u);
     check("the refreshed list is a result", wait_task(enumerate_task) == TASK_RESULTS);
@@ -678,6 +691,12 @@ int main(void)
     check("the next refreshed list arrives", wait_task(enumerate_task) == TASK_RESULTS &&
         call(thunk_friends_latest, (const uint32_t[]){0u, 100u, FRIENDS}, 3u) == 3u &&
         (peek32(FRIENDS + 0x1cu) & 0x10u) != 0u);
+    /* A refresh that fails after a list was handed over keeps the list. */
+    refresh_fails = true;
+    recomp_live_pump(30000u);
+    check("a later refresh asks", wait_task(enumerate_task) == TASK_RUNNING && refresh_queries == 3u);
+    check("a failed later refresh keeps the list", wait_task(enumerate_task) == TASK_RESULTS);
+    refresh_fails = false;
     recomp_live_backend_set(&presence_backend);
 
     check("friends finish", call1(thunk_friends_finish, enumerate_task) == 0u &&
