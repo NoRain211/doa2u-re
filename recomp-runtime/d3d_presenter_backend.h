@@ -30,6 +30,9 @@ unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *presenter);
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter);
 /* SDL_GPU only, for tests: whether the presenter may switch the window to scRGB. */
 bool d3d_backend_hdr_allowed(const RecompD3dPresenter *presenter);
+/* For tests: waits until the 2D art queued for xBRZ is drawn; the next draw of
+   each piece then swaps its larger copy in. */
+void d3d_backend_wait_upscales(RecompD3dPresenter *presenter);
 /* For tests: reads the motion vector (d3d_motion.h) the last frame wrote at
    host pixel x, y of the main target. False without one. */
 bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2]);
