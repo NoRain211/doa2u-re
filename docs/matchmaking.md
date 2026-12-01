@@ -333,7 +333,7 @@ finds the session (the in-session bit and XNKID that
 `XOnlineNotificationSetState` gets from `0x2a1340`, set by
 `online_session_join` on every join, which LOGON's heartbeat carries): both
 must name the same session that SESSION_PUT still holds, and both must have a
-live pair with its host. The presence is only the client's word, though, and
+live pair with its host when both are non-host members. The presence is only the client's word, though, and
 the server never sees a join, so membership is the host's: both must be in
 the last MEMBERS the session's host sent. The host's runner reads its game's
 own session table for it (`g_session_players`, `0xf096f8`, 8 slots of `0x5e`
@@ -351,8 +351,9 @@ endpoint and the pair's token, whichever side asks first, and then punch or
 relay; a punch carries that token instead of the socket's nonce, which stays
 with the server. The side that receives an LPEER it did not ask for CONNECTs
 back, so both sides have asked. The pairing is by the two XUIDs, lasts 10
-minutes past its last relayed packet, CONNECT to a player who still hosts,
-or heartbeat from a member the host's MEMBERS lists, and an address may open at most 16 (pairs others opened with its players do
+minutes past its last relayed packet or a CONNECT to a player who still hosts;
+a listed member's heartbeat keeps only that member's pair with the host alive.
+An address may open at most 16 (pairs others opened with its players do
 not count, nor do pairs between members of one session, so a lobby behind one
 router does not fill it); `--relay-only` zeroes both endpoints and sets the
 relay flag. Two lobby members who answer each other are a full pair, so a
