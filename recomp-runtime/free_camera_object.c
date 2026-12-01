@@ -2,11 +2,10 @@
 #include "free_camera_object.h"
 #include "runtime.h"
 
-/* Gives a camera object back level, which is what +0xDC held every frame
-   before the free camera had a roll of its own. */
-static void level(uint32_t object)
+#include <math.h>
+
+static void restore_roll(uint32_t object, float roll)
 {
-    const float roll = 0.0f;
     recomp_guest_store(object + RECOMP_FREE_CAMERA_OBJECT_ROLL, &roll, 4);
     recomp_guest_store(object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL, &roll, 4);
 }
@@ -29,10 +28,24 @@ void recomp_free_camera_object_store(uint32_t object, const float eye[3],
     recomp_guest_store(object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL, &roll, 4);
 }
 
-void recomp_free_camera_flight_leave(uint32_t *object, bool *started, uint32_t next)
+bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object, float *game_roll)
+{
+    float eye[3], target[3], fov, roll;
+    recomp_guest_load(eye, object + RECOMP_FREE_CAMERA_OBJECT_EYE, 12);
+    recomp_guest_load(target, object + RECOMP_FREE_CAMERA_OBJECT_TARGET, 12);
+    recomp_guest_load(&fov, object + RECOMP_FREE_CAMERA_OBJECT_FOV, 4);
+    recomp_guest_load(&roll, object + RECOMP_FREE_CAMERA_OBJECT_ROLL, 4);
+    if (!recomp_free_camera_begin(camera, eye, target, fov)) return false;
+    /* A non-finite roll would poison every frame the camera steps, so it starts level. */
+    camera->roll = isfinite(roll) ? roll : 0.0f;
+    *game_roll = camera->roll;
+    return true;
+}
+
+void recomp_free_camera_flight_leave(uint32_t *object, bool *started, float game_roll, uint32_t next)
 {
     /* `next` is another object or 0, never the one flown. */
-    if (*started) level(*object);
+    if (*started) restore_roll(*object, game_roll);
     *object = next;
     *started = false;
 }

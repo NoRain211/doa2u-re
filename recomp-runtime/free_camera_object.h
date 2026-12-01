@@ -2,6 +2,8 @@
 #ifndef DOA2U_RECOMP_FREE_CAMERA_OBJECT_H
 #define DOA2U_RECOMP_FREE_CAMERA_OBJECT_H
 
+#include "free_camera.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -10,10 +12,11 @@ extern "C" {
 #endif
 
 /* DOA2U keeps five camera objects of 0xCE0 bytes from 0x00805F70. The game's
-   camera logic sets the eye at +0x00, the target at +0x10, the vertical field
-   of view at +0x30 and the roll at +0x34 (both in radians), and keeps a
-   working copy at +0xA8, +0xB8, +0xD8 and +0xDC that 0x000399D0 builds the
-   frame's view and projection matrices from. */
+   camera logic sets the eye at +0x00, the target at +0x10 and the vertical
+   field of view at +0x30 (radians for the angles), and keeps a working copy at
+   +0xA8, +0xB8, +0xD8 and +0xDC that 0x000399D0 builds the frame's view and
+   projection matrices from. The roll at +0x34 may be the game's too: the free
+   camera restores what it held there whether or not the game writes one. */
 enum {
     RECOMP_FREE_CAMERA_OBJECT_FIRST = 0x00805F70u,
     RECOMP_FREE_CAMERA_OBJECT_STRIDE = 0x0CE0u,
@@ -34,13 +37,18 @@ enum {
 void recomp_free_camera_object_store(uint32_t object, const float eye[3],
     const float target[3], float fov, float roll);
 
+/* Starts the free camera from `object`'s eye, target, field of view and roll,
+   and sets `game_roll` to the roll the object held, for
+   recomp_free_camera_flight_leave. False when recomp_free_camera_begin refuses
+   the view. */
+bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object, float *game_roll);
+
 /* The object the free camera flies, kept where free_camera_adapter.c has it:
    `object` (0 for the next one built) and `started` (the next build writes the
-   free camera). An object the camera stops flying is given back level: the
-   game's camera logic never wrote a roll, so one the free camera wrote would
-   otherwise tilt the picture the game's own build draws. `next`, another
-   object or 0, is the one taken up after it. */
-void recomp_free_camera_flight_leave(uint32_t *object, bool *started, uint32_t next);
+   free camera). An object the camera stops flying gets `game_roll` back in its
+   roll, so the game's own build draws the roll it had. `next`, another object
+   or 0, is the one taken up after it. */
+void recomp_free_camera_flight_leave(uint32_t *object, bool *started, float game_roll, uint32_t next);
 
 #ifdef __cplusplus
 }

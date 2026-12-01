@@ -25,8 +25,8 @@
 
    DOA2U keeps five camera objects of 0xCE0 bytes from 0x00805F70; their
    layout and the free camera's writes to them are free_camera_object.c. The
-   game's camera logic sets the eye, target, vertical field of view and roll,
-   and keeps a working copy that the camera task (0x0003E490) builds with
+   game's camera logic sets the eye, target and vertical field of view, and
+   keeps a working copy that the camera task (0x0003E490) builds with
    0x000399D0 into the frame's view and projection matrices (+0x150, +0x190),
    rolled by its +0xDC. The same layout and build as DOA3's, compiled with SSE.
 
@@ -35,8 +35,8 @@
    wrapper puts the free camera's eye, target, field of view and roll in both
    places for that build and leaves them there, so the game also culls for the
    free camera. An object the camera leaves, by giving it back or by moving to
-   the next one, is given back level, since the game never wrote a roll there;
-   the game's camera logic then takes it over again.
+   the next one, gets back the roll it had when the camera took it up; the
+   game's camera logic then takes it over again.
 
    The free camera flies the first object built after it is taken up, again
    whenever the one it flies stops being built, and C or the X button moves
@@ -113,6 +113,7 @@ static struct {
     bool r3_held;             /* the right stick's click, last sample */
     uint64_t step_since;
     uint32_t object;          /* the camera object flown, 0 for the next built */
+    float game_roll;          /* the roll the flown object held when taken up */
     double stepped_seconds;   /* when the camera last stepped */
     RecompFreeCamera camera, home;
     RecompFreeCameraControls controls;
@@ -231,9 +232,9 @@ static double seconds_now(void)
 static void set_active(bool active)
 {
     state.active = active;
-    /* An object the camera leaves is given back level, whatever the reason:
+    /* An object the camera leaves is given back its roll, whatever the reason:
        giving the camera back or DOA ONLINE taking it away. */
-    recomp_free_camera_flight_leave(&state.object, &state.started, 0u);
+    recomp_free_camera_flight_leave(&state.object, &state.started, state.game_roll, 0u);
     state.aim_fighter = -1;
     /* A frozen scene keeps building the camera while it flies. */
     recomp_scene_freeze_keep(active ? CAMERA_TASK_FUNCTION : 0u);
@@ -454,11 +455,7 @@ static void frozen_frame(uint32_t frame)
 
 static bool begin_from(uint32_t object)
 {
-    float eye[3], target[3], fov;
-    recomp_guest_load(eye, object + RECOMP_FREE_CAMERA_OBJECT_EYE, 12);
-    recomp_guest_load(target, object + RECOMP_FREE_CAMERA_OBJECT_TARGET, 12);
-    recomp_guest_load(&fov, object + RECOMP_FREE_CAMERA_OBJECT_FOV, 4);
-    if (!recomp_free_camera_begin(&state.camera, eye, target, fov)) return false;
+    if (!recomp_free_camera_flight_begin(&state.camera, object, &state.game_roll)) return false;
     state.camera.speed *= SPEED_SCALE;
     state.home = state.camera;
     state.started = true;
@@ -515,7 +512,7 @@ static void camera_build(void)
         if (frame != state.built_frame) {
             /* The one flown was not built in the last frame that built any: take the next one built. */
             if (state.started && !(state.built_now & (1u << ((state.object - CAMERA_FIRST) / CAMERA_STRIDE)))) {
-                recomp_free_camera_flight_leave(&state.object, &state.started, 0u);
+                recomp_free_camera_flight_leave(&state.object, &state.started, state.game_roll, 0u);
             }
             state.built_last = state.built_now;
             state.built_now = 0;
@@ -526,7 +523,7 @@ static void camera_build(void)
     if (state.active && ours && state.started && state.cycle_pending && object == state.object) {
         state.cycle_pending = false;
         const uint32_t next = next_built(object);
-        if (next != object) recomp_free_camera_flight_leave(&state.object, &state.started, next);
+        if (next != object) recomp_free_camera_flight_leave(&state.object, &state.started, state.game_roll, next);
     }
     if (state.active && ours && (state.object == 0u || state.object == object)) {
         if (!state.started) begin_from(object);

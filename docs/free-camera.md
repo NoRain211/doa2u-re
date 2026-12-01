@@ -62,9 +62,10 @@ frame at its rendering size.
 ## How it works
 
 DOA2U keeps five camera objects of 0xCE0 bytes from `0x00805F70`. The game's
-camera logic sets each one's eye (+0x00), target (+0x10), vertical field of
-view (+0x30) and roll (+0x34), both in radians, and keeps a working copy of
-them at +0xA8, +0xB8, +0xD8 and +0xDC. The camera task (`0x0003E490`, task
+camera logic sets each one's eye (+0x00), target (+0x10) and vertical field of
+view (+0x30), in radians for the angles, and keeps a working copy of them at
++0xA8, +0xB8 and +0xD8, and the roll (+0x34) with a working copy at +0xDC. Whether
+the game writes +0x34 is not checked; the free camera restores it either way. The camera task (`0x0003E490`, task
 slot 11) builds the frame's view and projection matrices (+0x150, +0x190)
 from that copy with `0x000399D0`, which takes the object in ESI. This is the
 layout and build of DOA3's cameras (`0x0002A540` there), compiled with SSE
@@ -78,10 +79,12 @@ free camera's eye, target, field of view and roll in both places (the roll
 at +0x34 and +0xDC), then runs the lifted build (`sub_000399D0`). The game
 then builds its matrices, and culls, for the free camera. The direction a
 positive roll tips the picture was not checked in a run. An object the camera
-leaves, by giving the camera back or by moving to the next one, gets a level
-roll back in both places: the game's camera logic never wrote one, so the free
-camera's would otherwise tilt the picture the game's own build draws. When the
-camera is given back, the game's camera logic takes the object over again. The
+leaves, by giving the camera back or by moving to the next one, gets back the
+roll it held when the camera took it up, in both places, and the flight starts
+from that roll. The free camera restores it whether or not the game writes
++0x34, so the free camera's roll does not tilt the picture the game's own build
+draws. When the camera is given back, the game's camera logic takes the object
+over again. The
 flying itself is `recomp-runtime/free_camera.c`, shared with the DOA3 and
 DOAXBV ports; the game's camera objects are `free_camera_object.c` and what
 the pad and keys ask for is `free_camera_input.c`. `free_camera_test.c` tests

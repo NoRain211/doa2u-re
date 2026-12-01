@@ -157,11 +157,17 @@ int main(void)
     check(recomp_free_camera_begin(&camera, eye, above, 0.8f), "begin looking straight up");
     check(camera.pitch < 1.5708f, "a vertical view is clamped below straight up");
 
-    /* The game's camera objects: the free camera writes its roll into the
-       object and into the copy the build reads, and gives an object it leaves
-       back level, since the game never wrote a roll there. */
+    /* The game's camera objects. Flight starts from the roll the object holds,
+       and an object given back gets that roll again. */
     const uint32_t first_object = RECOMP_FREE_CAMERA_OBJECT_FIRST + 2u * RECOMP_FREE_CAMERA_OBJECT_STRIDE;
     const uint32_t next_object = RECOMP_FREE_CAMERA_OBJECT_FIRST + RECOMP_FREE_CAMERA_OBJECT_STRIDE;
+    RecompFreeCamera flown_camera;
+    float game_roll = 0.0f;
+    recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 0.3f);
+    check(recomp_free_camera_flight_begin(&flown_camera, first_object, &game_roll) &&
+        near(flown_camera.roll, 0.3f) && near(game_roll, 0.3f),
+        "flight starts from the roll the object holds");
+
     recomp_free_camera_object_store(first_object, eye, ahead, 0.8f, 0.7f);
     check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_EYE), 1.0f) &&
         near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_EYE), 1.0f),
@@ -176,11 +182,11 @@ int main(void)
     /* Flies the first object, then moves to the next built. */
     uint32_t flown = first_object;
     bool flying = true;
-    recomp_free_camera_flight_leave(&flown, &flying, next_object);
+    recomp_free_camera_flight_leave(&flown, &flying, game_roll, next_object);
     check(flown == next_object && !flying, "a switch takes the next object");
-    check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.0f) &&
-        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.0f),
-        "a switch levels the object it leaves behind");
+    check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.3f) &&
+        near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.3f),
+        "a switch restores the roll the object held");
     check(near(object_float(first_object + RECOMP_FREE_CAMERA_OBJECT_EYE), 1.0f),
         "leaving an object writes only the roll");
 
@@ -192,14 +198,14 @@ int main(void)
     /* Giving the camera back. */
     flown = next_object;
     flying = true;
-    recomp_free_camera_flight_leave(&flown, &flying, 0u);
+    recomp_free_camera_flight_leave(&flown, &flying, -0.2f, 0u);
     check(flown == 0u && !flying, "giving the camera back forgets the object");
-    check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.0f) &&
-        near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), 0.0f),
-        "giving the camera back levels the object it flew");
+    check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), -0.2f) &&
+        near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_BUILD_ROLL), -0.2f),
+        "giving the camera back restores the roll the object held");
 
     recomp_free_camera_object_store(next_object, eye, ahead, 0.8f, 0.5f);
-    recomp_free_camera_flight_leave(&flown, &flying, next_object);
+    recomp_free_camera_flight_leave(&flown, &flying, 0.0f, next_object);
     check(near(object_float(next_object + RECOMP_FREE_CAMERA_OBJECT_ROLL), 0.5f),
         "an object the camera did not fly keeps its roll");
 
