@@ -816,7 +816,8 @@ static void live_task_close(void)
             live_logon_task = NULL;
             live_online_changed(false);
             fprintf(stderr, "recomp live: logoff\n");
-        } else if (!task->complete) {
+        } else if (!task->complete && !(task->kind == LIVE_KIND_FRIENDS_ENUMERATE && task->delivered)) {
+            /* A friends enumerate that delivered keeps refreshing until the game closes it. */
             live_task_log(task, "closed before it finished", 0u);
         }
         live_task_release(task);
@@ -1084,11 +1085,13 @@ static uint32_t live_friends_poll(LiveTask *task)
             if (!task->delivered) {
                 task->complete = true;
                 task->final = live_task_hresult(hresult);
+                live_task_log(task, "failed", task->final);
                 return task->final;
             }
             task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
             return LIVE_TASK_RESULTS;
         }
+        if (!task->delivered) live_task_log(task, "done", 0u);
         task->delivered = true;
         task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
         return LIVE_TASK_RESULTS;
@@ -1099,6 +1102,7 @@ static uint32_t live_friends_poll(LiveTask *task)
         if (!task->delivered) {
             task->complete = true;
             task->final = LIVE_E_FAIL;
+            live_task_log(task, "could not start", 0u);
             return task->final;
         }
     }
@@ -1721,12 +1725,14 @@ static void live_stat_write(void)
                the game retries, and release this record's request, which is
                not in the task yet. */
             if (request != 0u && backend->release != NULL) backend->release(backend->self, request);
+            live_task_log(task, "could not start", 0u);
             live_task_release(task);
             kernel_return(4u, LIVE_E_FAIL);
             return;
         }
     }
     if (task->request_count == 0u) {
+        live_task_log(task, "could not start", 0u);
         live_task_release(task);
         kernel_return(4u, LIVE_E_INVALIDARG);
         return;
@@ -1766,6 +1772,7 @@ static void live_stat_read(void)
         const uint32_t board = live_u32(record + LIVE_STAT_BOARD);
         if (batch_count != 0u && (board != batch_board || batch_count >= RECOMP_LIVE_MAX_FRIENDS)) {
             if (!live_task_add(task, backend->stat_read(backend->self, batch_board, batch, batch_count))) {
+                live_task_log(task, "could not start", 0u);
                 live_task_release(task);
                 kernel_return(4u, LIVE_E_FAIL);
                 return;
@@ -1783,6 +1790,7 @@ static void live_stat_read(void)
     }
     if (batch_count != 0u) {
         if (!live_task_add(task, backend->stat_read(backend->self, batch_board, batch, batch_count))) {
+            live_task_log(task, "could not start", 0u);
             live_task_release(task);
             kernel_return(4u, LIVE_E_FAIL);
             return;
@@ -1791,6 +1799,7 @@ static void live_stat_read(void)
         task->record_span[task->request_count - 1u] = batch_count;
     }
     if (task->request_count == 0u) {
+        live_task_log(task, "could not start", 0u);
         live_task_release(task);
         kernel_return(4u, LIVE_E_INVALIDARG);
         return;
