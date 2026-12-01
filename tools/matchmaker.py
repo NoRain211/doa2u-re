@@ -41,6 +41,7 @@ MAX_RELAY = 1200
  FRIEND, FRIEND_OP, DONE, PUSH, MUTES, MUTELIST, FEEDBACK, STAT_WRITE, STAT_READ, STATROW, LEADERS) = range(12, 34)
 LIVE_RELAY = 34  # either player of a Live pair: destination virtual address, then one guest datagram
 CHALLENGE, NONCE = 35, 36  # before every LOGON: the server's nonce, which the LOGON answers
+MEMBERS = 37  # a host's list of who its game let into its session; nothing answers it
 MAX_PACKET = 1200  # every Live packet, both ways, except a LIVE_RELAY's larger body
 XUID_TYPE = 0x0009  # the XUID's type field; the rest is the first six bytes of the proof's hash
 LIVE_SECONDS = 20.0  # LOGON is the heartbeat every 5 s; this long silent is offline
@@ -65,6 +66,7 @@ MAX_STAT_WRITE = 64  # RECOMP_LIVE_MAX_STAT_ATTRS; group 7 writes 61
 MAX_STATS = 64  # kept per account and board; group 7 reads back 62
 MAX_BOARDS = 48  # distinct boards an account's stats may name; DOA2U uses 0..47
 MAX_FEEDBACK_KINDS = 16  # distinct feedback types one target may receive
+MAX_FEEDBACK_COUNT = 1 << 20  # senders one type of one target keeps, so a flood cannot grow the store
 MAX_RANKINGS = 256  # cached board rankings; the oldest makes room for a new board
 MAX_READ_STATS = 100  # xuids in one STAT_READ: a full friends list (RECOMP_LIVE_MAX_FRIENDS), 831 bytes
 MAX_LEADERS = 100  # RECOMP_LIVE_MAX_LEADER_ROWS
@@ -109,6 +111,8 @@ SESSION_DEL_BODY = struct.Struct(">I8s")
 SEARCH_BODY = struct.Struct(">IIH")  # request, procedure, filter length
 FIND_BODY = struct.Struct(">I8s")
 CONNECT_BODY = struct.Struct(">II")  # request, the other player's virtual address
+MEMBERS_BODY = struct.Struct(">I8sB")  # request, session id, count, then that many XUIDs
+MAX_MEMBERS = 8  # g_session_players' slots
 LPEER_BODY = struct.Struct(">I6s6s8sB")  # virtual address, public endpoint, LAN endpoint, pair token, relay
 RESULT_BODY = struct.Struct(">IIBB")  # request, hresult, index, total
 RESULT_ROW = struct.Struct(">8s16sQ16sI4IH")  # kid, key, host XUID, host gamertag, host address, slots, attributes
@@ -122,6 +126,22 @@ MUTES_BODY = struct.Struct(">I")  # request
 FEEDBACK_BODY = struct.Struct(">IQI")  # request, XUID, type
 STAT_WRITE_BODY = struct.Struct(">IIQB")  # request, board, XUID, count
 STAT_ITEM = struct.Struct(">HBq")  # stat id, type, value
+# The offline record boards (ranking groups 2 and 3 in g_board_group 0x7bf940:
+# Time Attack, the shortest victory and Survival), which the game reads its own
+# row from before it uploads a record.
+RECORD_BOARDS = frozenset({7, 8} | set(range(15, 31)))
+# The character usage and win rate pages (ranking subs 5 and 6 of group 0, 7
+# and 8 of group 1) read only rank 1 of boards 31-34 and 39-42
+# (live_ranking_page_decode_rows 0x2b6740). On Live an admin page summed every
+# player's row of 35-38 and 43-46 into them (live_ranking_page_update
+# 0x2b7110), so the server builds that row itself on each read.
+SUMMED_BOARDS = {31: 35, 32: 36, 33: 37, 34: 38, 39: 43, 40: 44, 41: 45, 42: 46}
+SUMMED_STATS = 30  # 0..14 the times each character was picked, 15..29 its wins
+# One row's count at most, so one account cannot pin a total at 0x7FFFFFFF. Rows are
+# client-written counters, so an account can still outweigh honest rows up to this cap.
+SUMMED_ROW_CAP = 0xFFFF
+STAT_DATE = 30  # the summed row's date, packed as (year<<16 | month<<8 | day)<<32 | hour<<16 | minute
+STAT_RATING = 0xFFFE  # -2, XONLINE_STAT_RATING: the score a board ranks by (ranking_write_stats_board 0x297e60)
 STAT_READ_BODY = struct.Struct(">IIB")  # request, board, count
 STATROW_BODY = struct.Struct(">IIBBIQ16sIB")  # request, hresult, index, total, board total, XUID, gamertag, rank, count
 LEADERS_BODY = struct.Struct(">IIQIB")  # request, board, pivot XUID, first rank, count
@@ -198,6 +218,17 @@ class Links(dict):
 def padded(text, size):
     """ASCII text in a fixed field, zeros after it."""
     return text[:size].ljust(size, b"\0")
+
+
+def stat_number(stat):
+    """A stat's (kind, value) as a number to compare: a type-3 value is a double's bits."""
+    kind, value = stat
+    return struct.unpack(">d", struct.pack(">q", value))[0] if kind == 3 else value
+
+
+def sortable_stat(stat):
+    """False for a type-3 value that is not a finite double: it cannot be ranked."""
+    return stat_number(stat) - stat_number(stat) == 0
 
 
 def printable(tag):
@@ -312,12 +343,18 @@ class LiveSession:
         self.kid, self.key, self.host, self.digest = kid, key, host, digest
         self.slots, self.attributes = list(slots), bytes(attributes)
         self.born = self.updated = now
+        self.members = frozenset()  # the XUIDs the host's MEMBERS last named
 
     @property
     def open(self):
         # The counts are XOnlineMatchSessionCreate's: public filled, public
         # open, private filled, private open. Only an open slot is joinable.
         return self.slots[1] > 0 or self.slots[3] > 0
+
+    @property
+    def public_open(self):
+        """True while a public slot is open: SEARCH lists public sessions, not invite-only ones."""
+        return self.slots[1] > 0
 
 
 class Invite:
@@ -364,9 +401,11 @@ class Matchmaker:
         self.stats_by_board = {}  # board -> the XUIDs with a row on it, so a ranking reads only its board
         self.boards_of = {}  # XUID -> the boards it has a row on, for MAX_BOARDS without a scan
         self.feedback_kinds = {}  # target XUID -> its feedback types, for MAX_FEEDBACK_KINDS
+        # (target XUID, type) -> the sender XUIDs that sent it, each counted once
         self.live_pairs = {}  # CONNECT pairs, by frozenset of two XUIDs, and when last used
         self.met = {}  # CONNECT pairs and when both first connected, which allows writing each other's stats
         self.rankings = {}  # each board's sorted ranking and XUID -> rank, until the board is written
+        self.summed = {}  # a summed board's source board -> its totals, until that board is written
         self.live_counts = {}  # Live packets per address since the last sweep
         self.connect_counts = {}  # CONNECTs per address since the last sweep
         self.account_counts, self.minute = {}, None  # new accounts each address registered this minute
@@ -432,8 +471,10 @@ class Matchmaker:
         for key in [key for key, when in self.met.items() if now - when > MET_SECONDS]:
             del self.met[key]
         # A session is only joinable while its host is online.
-        for kid in [kid for kid, session in self.sessions.items() if not online(session.host, now)]:
+        gone = {kid for kid, session in self.sessions.items() if not online(session.host, now)}
+        for kid in gone:
             del self.sessions[kid]
+        self.drop_session_invites(gone)  # an invite to a session that has ended joins nothing
         expired = [key for key, when in self.requests.items() if now - when > REQUEST_SECONDS]
         for key in expired:
             del self.requests[key]
@@ -458,7 +499,7 @@ class Matchmaker:
                   SEARCH: live_search_ok, FIND: live_find_ok, CONNECT: live_connect_ok,
                   FRIENDS: live_query_ok, FRIEND_OP: live_friend_op_ok, MUTES: live_query_ok,
                   FEEDBACK: live_feedback_ok, STAT_WRITE: live_stat_write_ok, STAT_READ: live_stat_read_ok,
-                  LEADERS: live_leaders_ok}
+                  LEADERS: live_leaders_ok, MEMBERS: live_members_ok}
         if len(data) > MAX_PACKET or not checks.get(kind, lambda body: False)(body):
             return []
         refresh, refused = self.check_cookie(sender, cookie, nonce, now)
@@ -558,7 +599,19 @@ class Matchmaker:
             return self.live_stat_write(body, nonce, sender, now)
         if kind == STAT_READ:
             return self.live_stat_read(body, nonce, sender, now)
+        if kind == MEMBERS:
+            return self.live_members(body, sender, now)
         return self.live_leaders(body, nonce, sender, now)
+
+    def live_members(self, body, sender, now):
+        """A host's session players, from the game's own table (g_session_players): the
+        only word on membership that is not the member's own. Anyone else's list is ignored."""
+        req, kid, count = MEMBERS_BODY.unpack_from(body)
+        me = self.online_at(sender, now)
+        session = self.sessions.get(kid)
+        if me is not None and session is not None and session.host is me:
+            session.members = frozenset(struct.unpack_from(f">{count}Q", body, MEMBERS_BODY.size))
+        return []
 
     def online_at(self, sender, now):
         account = self.by_endpoint.get(sender)
@@ -608,8 +661,17 @@ class Matchmaker:
         for mutes in self.mutes.values():
             mutes.discard(xuid)
         self.feedback_kinds.pop(xuid, None)
-        for key in [key for key in self.feedback if key[0] == xuid]:
-            del self.feedback[key]  # a feedback row has no sender, only this target
+        for (target, kind), senders in list(self.feedback.items()):
+            if target == xuid:
+                del self.feedback[(target, kind)]  # its rows go with it as the target
+                continue
+            senders.discard(xuid)  # and it no longer counts as a sender
+            if not senders:
+                del self.feedback[(target, kind)]
+                kinds = self.feedback_kinds.get(target, set())
+                kinds.discard(kind)
+                if not kinds:
+                    self.feedback_kinds.pop(target, None)
         for board in self.boards_of.pop(xuid, ()):
             self.stats.pop((board, xuid), None)
             rows = self.stats_by_board.get(board)
@@ -618,6 +680,7 @@ class Matchmaker:
                 if not rows:
                     del self.stats_by_board[board]
             self.rankings.pop(board, None)
+            self.summed.pop(board, None)
         for key in [key for key in self.live_pairs if xuid in key]:
             del self.live_pairs[key]
         self.met = {key: when for key, when in self.met.items() if xuid not in key}
@@ -708,11 +771,22 @@ class Matchmaker:
             given = self.taken_tag(wanted, xuid)
             if given is not None and given != account.gamertag:
                 account.gamertag, self.dirty = given, True
+        if account.endpoint is not None and account.nonce != nonce:
+            # Another socket nonce is another process at this account: the sessions
+            # the old one hosted cannot be reached any more, and without this they
+            # would outlive it as long as the new one heartbeats. A new source port
+            # with the same nonce is a NAT rebind of the same process, which keeps them.
+            self.end_sessions(account)
         if account.endpoint is not None and self.by_endpoint.get(account.endpoint) is account:
             del self.by_endpoint[account.endpoint]
         account.endpoint, account.nonce, account.seen = sender, nonce, now
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
+        session = self.sessions.get(kid) if state & PRESENCE_SESSION else None
+        if session is not None and account.xuid in session.members:
+            pair = self.live_pairs.get(frozenset((account.xuid, session.host.xuid)))
+            if pair is not None:
+                pair.used = now  # a member's heartbeat keeps its pair with the host, which membership needs
         self.by_endpoint[sender] = account
         return logged(HRESULT_OK, account.ina, account.gamertag)
 
@@ -751,19 +825,14 @@ class Matchmaker:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if kid == bytes(8):
             # A runner that quits logs off: its sessions go, and friends see it offline at once.
-            mine = {kid for kid, session in self.sessions.items() if session.host is me}
-            for kid in mine:
-                del self.sessions[kid]
-            for key in [key for key in self.invites.naming(me.xuid) if self.invites[key].kid in mine]:
-                del self.invites[key]
+            self.end_sessions(me)
             del self.by_endpoint[me.endpoint]
             me.endpoint = None
             return self.done(req, HRESULT_OK, sender, nonce)
         if session is None or session.host is not me:
             return self.done(req, E_INVALIDARG, sender, nonce)
         del self.sessions[kid]
-        for key in [key for key in self.invites.naming(me.xuid) if self.invites[key].kid == kid]:
-            del self.invites[key]
+        self.drop_session_invites({kid})
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def done(self, req, hresult, sender, nonce):
@@ -790,7 +859,7 @@ class Matchmaker:
         if me is None:
             return self.result(req, E_ACCESSDENIED, sender, nonce)
         rows = [session for session in self.sessions.values()
-                if session.digest == me.digest and session.open and session.host is not me]
+                if session.digest == me.digest and session.public_open and session.host is not me]
         rows.sort(key=lambda session: session.born, reverse=True)  # newest first
         return self.result(req, HRESULT_OK, sender, nonce, rows)
 
@@ -800,9 +869,35 @@ class Matchmaker:
         session = self.sessions.get(kid)
         if me is None:
             return self.result(req, E_ACCESSDENIED, sender, nonce)
-        if session is None:
-            return self.result(req, E_INVALIDARG, sender, nonce)
+        if session is None or not self.may_join(me, session):
+            return self.result(req, E_INVALIDARG, sender, nonce)  # an invite-only session stays hidden
         return self.result(req, HRESULT_OK, sender, nonce, [session])
+
+    def may_join(self, me, session):
+        """A public slot is open, me hosts it, or me holds a live invite to it from its host.
+        Presence is the client's word, so it never opens a session; FIND only joins, so a
+        player already in it does not need it."""
+        if session.public_open or session.host is me:
+            return True
+        invite = self.invites.get((session.host.xuid, me.xuid))
+        return invite is not None and invite.kid == session.kid and invite.answer in (None, 1)
+
+    def end_sessions(self, account):
+        """Deletes the sessions an account hosts, as its logoff or a new socket ends them."""
+        mine = {kid for kid, session in self.sessions.items() if session.host is account}
+        for kid in mine:
+            del self.sessions[kid]
+        self.drop_session_invites(mine)
+        return mine
+
+    def drop_session_invites(self, kids):
+        """Deletes every invite that names a session that has ended."""
+        if not kids:
+            return
+        gone = [key for key, invite in self.invites.items() if invite.kid in kids]
+        for key in gone:
+            del self.invites[key]
+        self.dirty = self.dirty or bool(gone)
 
     def hosts_session(self, account):
         """True when the account hosts a Live session from SESSION_PUT that is still alive."""
@@ -811,6 +906,31 @@ class Matchmaker:
     def live_pairs_at(self, address):
         """The Live pairs address opened; pairs others opened with its players do not count."""
         return sum(1 for pair in self.live_pairs.values() if pair.opener == address)
+
+    def session_siblings(self, first, second, now):
+        """True when both accounts are in one live session and each has a live pair with its host.
+
+        The game's presence names the session it is in: XOnlineNotificationSetState's
+        in-session bit and XNKID (0x2a1340, on logon and on each join), the key
+        online_session_join sets on every join, which the client's heartbeat carries.
+        A lobby's members then send to each other directly: the two fighters exchange
+        lockstep and input, and a spectator subscribes to a fighter's state stream,
+        and the host may not be fighting. Pairing with a host is not membership, so
+        a stranger who only CONNECTed the host, or a member of the host's other
+        session, does not qualify. The presence only finds the session: the server
+        never sees a join, so both must be in the players the host's own game lists
+        (MEMBERS), which a stranger naming the XNKID is not.
+        """
+        if not first.state & second.state & PRESENCE_SESSION or first.kid != second.kid:
+            return False
+        session = self.sessions.get(first.kid)
+        if session is None or not {first.xuid, second.xuid} <= session.members:
+            return False
+        for member in (first, second):
+            pair = self.live_pairs.get(frozenset((member.xuid, session.host.xuid)))
+            if pair is None or now - pair.used > PAIR_SECONDS:
+                return False
+        return True
 
     def live_connect(self, body, nonce, sender, now):
         req, ina = CONNECT_BODY.unpack(body)
@@ -823,19 +943,25 @@ class Matchmaker:
         key = frozenset((me.xuid, other.xuid))
         pair = self.live_pairs.get(key)
         hosting = self.hosts_session(other)
+        fresh = pair is None or now - pair.used > PAIR_SECONDS
         # An address is the other player's to learn only when they host a Live
-        # session, or when they connected here first: a joiner may connect back.
-        if (pair is None or now - pair.used > PAIR_SECONDS) and not hosting:
+        # session, when they connected here first (a joiner may connect back),
+        # or when both are in the same live session.
+        sibling = fresh and not hosting and self.session_siblings(me, other, now)
+        if fresh and not hosting and not sibling:
             return []
-        if key not in self.live_pairs and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
+        # The session bounds its members' pairs, so players behind one router
+        # in one lobby do not use up the address's cap on each other.
+        if key not in self.live_pairs and not sibling and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
             return []
-        if pair is None or now - pair.used > PAIR_SECONDS:
-            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), sender[0])
+        if fresh:
+            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
         if hosting:
             pair.used = now  # a CONNECT to a player who still hosts keeps the pair; one-sided repeats do not
-        pair.connected.add(me.xuid)
-        if len(pair.connected) == 2 and pair.met is None:
-            pair.met = now  # the first time both connected, which a repeat must not push later
+        if pair.met is None:
+            pair.connected.add(me.xuid)
+            if len(pair.connected) == 2:
+                pair.met = now  # the first time both connected, which a repeat must not push later
         if pair.met is not None:
             self.met[key] = pair.met  # fixed per pair, so a repeat cannot push it later, but a rematch can
         self.connects += 1
@@ -886,7 +1012,7 @@ class Matchmaker:
                 if other.state & PRESENCE_SESSION:
                     flags |= FRIEND_PLAYING
                     session = self.sessions.get(other.kid)
-                    if session is not None and session.open:
+                    if session is not None and session.open and self.may_join(me, session):
                         flags |= FRIEND_JOINABLE
             if (me.xuid, xuid) in self.requests:
                 flags |= FRIEND_SENT_REQUEST
@@ -998,15 +1124,20 @@ class Matchmaker:
 
     def live_feedback(self, body, nonce, sender, now):
         req, xuid, kind = FEEDBACK_BODY.unpack(body)
-        if self.online_at(sender, now) is None:
+        me = self.online_at(sender, now)
+        if me is None:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if xuid == 0 or xuid not in self.accounts:
             return self.done(req, E_INVALIDARG, sender, nonce)
         kinds = self.feedback_kinds.get(xuid, ())
         if kind not in kinds and len(kinds) >= MAX_FEEDBACK_KINDS:
             return self.done(req, E_INVALIDARG, sender, nonce)  # a new type past the target's cap
-        self.feedback_kinds.setdefault(xuid, set()).add(kind)
-        self.feedback[(xuid, kind)] = self.feedback.get((xuid, kind), 0) + 1  # counted, never stored
+        # Senders are kept in the store: a repeat from one sender, or a full set, changes nothing.
+        senders = self.feedback.setdefault((xuid, kind), set())
+        if me.xuid not in senders and len(senders) < MAX_FEEDBACK_COUNT:
+            senders.add(me.xuid)
+            self.feedback_kinds.setdefault(xuid, set()).add(kind)
+            self.dirty = True
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def live_stat_write(self, body, nonce, sender, now):
@@ -1022,9 +1153,14 @@ class Matchmaker:
         incoming = {}
         for index in range(count):
             stat_id, kind, value = STAT_ITEM.unpack_from(body, STAT_WRITE_BODY.size + index * STAT_ITEM.size)
-            if kind not in (1, 2, 3):
+            if kind not in (1, 2, 3) or not sortable_stat((kind, value)):
                 return self.done(req, E_INVALIDARG, sender, nonce)
             incoming[stat_id] = (kind, value)
+        if not incoming:
+            # The game sends an empty record for a board it has nothing on. It
+            # changes nothing and must not take one of the account's MAX_BOARDS:
+            # a row is a record, and a player with none reads as no data.
+            return self.done(req, HRESULT_OK, sender, nonce)
         if len(set(stats) | set(incoming)) > MAX_STATS:
             return self.done(req, E_FAIL, sender, nonce)
         if (board, xuid) not in self.stats and len(self.boards_of.get(xuid, ())) >= MAX_BOARDS:
@@ -1033,15 +1169,21 @@ class Matchmaker:
         self.stats_by_board.setdefault(board, set()).add(xuid)
         self.boards_of.setdefault(xuid, set()).add(board)
         self.rankings.pop(board, None)
+        self.summed.pop(board, None)
         self.dirty = True
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def board_ranking(self, board):
-        """(rank, XUID) from the highest value of the board's lowest stat id down, cached."""
+        """(rank, XUID) from the highest score down, cached."""
         return self.board_tally(board)[0]
 
     def board_tally(self, board):
-        """The board's ranking and XUID to rank, cached until that board is written."""
+        """The board's ranking and XUID to rank, cached until that board is written.
+
+        A board ranks by its score stat, STAT_RATING (-2), which the game writes on
+        every ranking board. The lowest id was ranked before and that is a profile
+        byte, not a score. A row whose write carried no score still appears, after
+        every scored row, by its lowest id as before."""
         cached = self.rankings.pop(board, None)
         if cached is not None:
             self.rankings[board] = cached  # most recently used last
@@ -1051,12 +1193,12 @@ class Matchmaker:
             stats = self.stats.get((board, xuid))
             if not stats or xuid not in self.accounts:
                 continue
-            kind, value = stats[min(stats)]
-            if kind == 3:  # the value is a double's bits
-                value = struct.unpack(">d", struct.pack(">q", value))[0]
-            rows.append((value, xuid))
-        rows.sort(key=lambda row: (-row[0], row[1]))
-        ranking = [(rank + 1, xuid) for rank, (_, xuid) in enumerate(rows)]
+            if STAT_RATING in stats:
+                rows.append((0, -stat_number(stats[STAT_RATING]), xuid))
+            else:
+                rows.append((1, -stat_number(stats[min(stats)]), xuid))
+        rows.sort()  # scored rows first, highest score first, then the lower XUID
+        ranking = [(rank + 1, row[2]) for rank, row in enumerate(rows)]
         cached = (ranking, {xuid: rank for rank, xuid in ranking})
         if len(self.rankings) >= MAX_RANKINGS:
             del self.rankings[next(iter(self.rankings))]  # the least recently used
@@ -1066,13 +1208,16 @@ class Matchmaker:
     def board_total(self, board):
         return len(self.board_ranking(board))
 
-    def stat_row(self, req, board, xuid, tally, index, total, hresult=HRESULT_OK):
+    def stat_row(self, req, board, xuid, tally, index, total, hresult=HRESULT_OK, rank=None):
         """One row, one packet: 43 body bytes plus 11 per stat, 747 at most.
 
         STAT_READ and LEADERS already answer one row per packet (index and
-        total track them), so a 61-stat group-7 row needs no split."""
+        total track them), so a 61-stat group-7 row needs no split. A row with
+        no stats is the no-data shape: the game reads a stat entry left at
+        type 0 as nothing (ranking_row_to_profile_counters 0x29b590)."""
         ranking, ranks = tally
-        rank = ranks.get(xuid, 0)
+        if rank is None:
+            rank = ranks.get(xuid, 0)
         stats = self.stats.get((board, xuid), {})
         account = self.accounts.get(xuid)
         items = sorted(stats.items())[:MAX_STATS]
@@ -1100,12 +1245,51 @@ class Matchmaker:
         req, board, pivot, first, count = LEADERS_BODY.unpack(body)
         if self.online_at(sender, now) is None:
             return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED)
+        if board in SUMMED_BOARDS and count:  # no row capacity gets the empty answer
+            return [(header(STATROW) + nonce + self.summed_row(req, board, first), sender)]
         ranking, ranks = self.board_tally(board)
+        if count and pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
+            # A player with no row on a record board still gets their own empty
+            # row, at the end of it. The game asks for its row this way, and with
+            # no row live_ranking_record_is_new_best (0x2b4ca0) answers 4 and its
+            # record is never written; with one it compares a zero score and
+            # writes. The row has no stats, which the game reads as no data. The
+            # other boards' pages would list it as a player with 0 points.
+            return [(header(STATROW) + nonce + self.stat_row(req, board, pivot, (ranking, ranks), 0, 1,
+                                                            rank=len(ranking) + 1), sender)]
         start = ranks.get(pivot, 0) if pivot != 0 else 0
         if start == 0:
             start = max(first, 1)
         rows = [xuid for _, xuid in ranking[start - 1:start - 1 + min(count, MAX_LEADERS)]]  # rank r is at r - 1
         return self.stat_rows(req, board, rows, sender, nonce)
+
+    def summed_row(self, req, board, first):
+        """Rank 1 of a summed board: each stat of every row on its source board
+        added up, dated now as the admin page dated its upload
+        (live_ranking_page_upload_own_row 0x2b6140). Every rank past 1 is empty."""
+        source = SUMMED_BOARDS[board]
+        totals = self.summed.get(source)
+        if totals is None:
+            totals = [0] * SUMMED_STATS
+            for xuid in self.stats_by_board.get(source, ()):
+                stats = self.stats.get((source, xuid), {})
+                if xuid not in self.accounts:
+                    continue
+                for stat_id in range(SUMMED_STATS):
+                    kind, value = stats.get(stat_id, (1, 0))
+                    if kind == 1 and value > 0:
+                        totals[stat_id] += min(value, SUMMED_ROW_CAP)
+            self.summed[source] = totals
+        total = 1 if any(totals) else 0
+        if total == 0 or max(first, 1) != 1:
+            return STATROW_BODY.pack(req, HRESULT_OK, 0, 0, total, 0, padded(b"", 16), 0, 0)
+        when = time.gmtime(self.wall())
+        items = [(stat_id, 1, min(value, 0x7FFFFFFF)) for stat_id, value in enumerate(totals)]  # a LONG each
+        items.append((STAT_DATE, 2, (when.tm_year << 16 | when.tm_mon << 8 | when.tm_mday) << 32 |
+                      when.tm_hour << 16 | when.tm_min))
+        items.append((STAT_RATING, 2, int(time.strftime("%Y%m%d%H%M%S", when))))
+        body = STATROW_BODY.pack(req, HRESULT_OK, 0, 1, 1, 0, padded(b"", 16), 1, len(items))
+        return body + b"".join(STAT_ITEM.pack(*item) for item in items)
 
     # --store: accounts and what outlives the process, in one JSON file.
 
@@ -1195,6 +1379,28 @@ class Matchmaker:
                 skipped += 1
                 continue
             self.mutes.setdefault(owner, set()).add(muted)
+        for entry in entries("feedback"):
+            try:
+                xuid = xuids(entry["xuid"])[0]
+                types = {}
+                for kind, senders in entry["types"]:
+                    kind = int(kind)
+                    if not 0 <= kind <= 0xffffffff:
+                        raise ValueError("not a feedback type")
+                    if not isinstance(senders, list):
+                        raise TypeError("not a sender list")  # a string would unpack into digits
+                    senders = sorted(set(xuids(*senders)))[:MAX_FEEDBACK_COUNT]
+                    if senders:
+                        types[kind] = set(senders)
+                # The cap holds per target, so a second entry for one XUID counts too.
+                if len(self.feedback_kinds.get(xuid, set()) | set(types)) > MAX_FEEDBACK_KINDS:
+                    raise ValueError("too many feedback types")
+            except BAD_ENTRY:
+                skipped += 1
+                continue
+            for kind, senders in types.items():
+                self.feedback[(xuid, kind)] = senders
+                self.feedback_kinds.setdefault(xuid, set()).add(kind)
         for entry in entries("stats"):
             try:
                 stats = {(int(stat_id), int(kind), int(value)) for stat_id, kind, value in entry["stats"]}
@@ -1202,6 +1408,10 @@ class Matchmaker:
                 # A number the wire cannot carry would fail every read of the row: skip it here.
                 for item in stats:
                     STAT_ITEM.pack(*item)
+                    if item[1] not in (1, 2, 3) or not sortable_stat(item[1:]):
+                        raise ValueError("not a finite score")
+                if not stats:
+                    continue  # an empty row from an older store would take a board for nothing
                 STAT_WRITE_BODY.pack(0, board, xuid, 0)
             except BAD_ENTRY:
                 skipped += 1
@@ -1220,6 +1430,13 @@ class Matchmaker:
             """The wall clock's time for a time the loop clock gave."""
             return wall - max(0.0, now - seen)
 
+        def feedback_rows():
+            """Senders per target and type; MAX_FEEDBACK_KINDS bounds each target's list."""
+            by_target = {}
+            for (xuid, kind), senders in self.feedback.items():
+                by_target.setdefault(xuid, []).append([kind, sorted(senders)])
+            return [{"xuid": xuid, "types": sorted(types)} for xuid, types in sorted(by_target.items())]
+
         return {
             "version": 1,
             # "proof" is the name earlier stores gave this hash of the proof, so they still load.
@@ -1227,6 +1444,7 @@ class Matchmaker:
                           "gamertag": account.gamertag.decode("ascii", "replace"), "title": account.title,
                           "seen": heard(account.seen)}
                          for account in self.accounts.values()],
+            "feedback": feedback_rows(),
             "friends": sorted([first, second] for first, others in self.friends.items() for second in others
                               if first < second),
             "requests": sorted([source, target, heard(when)] for (source, target), when in self.requests.items()),
@@ -1284,7 +1502,7 @@ class Matchmaker:
                 f"friends {sum(len(others) for others in self.friends.values()) // 2}, "
                 f"requests {len(self.requests)}, invites {len(self.invites)}, "
                 f"mutes {sum(len(mutes) for mutes in self.mutes.values())}, "
-                f"stats {len(self.stats)}, feedback {sum(self.feedback.values())}, "
+                f"stats {len(self.stats)}, feedback {sum(len(senders) for senders in self.feedback.values())}, "
                 f"relayed {self.relayed} ({self.relayed_bytes // 1024} KiB), over the cap {self.over_cap}")
         self.relayed = self.relayed_bytes = self.over_cap = 0
         return line
@@ -1308,6 +1526,13 @@ def live_put_ok(body):
 
 def live_del_ok(body):
     return len(body) == SESSION_DEL_BODY.size
+
+
+def live_members_ok(body):
+    if len(body) < MEMBERS_BODY.size:
+        return False
+    count = body[MEMBERS_BODY.size - 1]
+    return count <= MAX_MEMBERS and len(body) == MEMBERS_BODY.size + 8 * count
 
 
 def live_search_ok(body):

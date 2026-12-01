@@ -21,6 +21,7 @@ enum {
     TEAM_LIST = 0x008a3a24u,
     STORY_COSTUMES = 0x008a393cu,
     FIGHTER_COSTUME = 0x000c6b00u,
+    FIND_OPPONENT_COSTUME = 0x000c3ee0u,
     COSTUME_ID = 0x0011e570u,
     UNLOCKED_GROUPS = 0x0011e410u,
     SAME_COSTUME = 0x000c5490u,
@@ -90,6 +91,16 @@ void sub_000C6B00(void)
     recomp_runtime.registers.esp += 4u;
 }
 
+/* As battle_find_opponent_costume: the array entry of the character's bout, or 0. */
+void sub_000C3EE0(void)
+{
+    const uint8_t character = (uint8_t)arg8(1u);
+    recomp_runtime.registers.eax = 0u;
+    for (unsigned i = 0u; i < 7u; ++i)
+        if (opponents[i] == character) { recomp_runtime.registers.eax = story[i]; break; }
+    recomp_runtime.registers.esp += 4u;
+}
+
 /* The guest calls the hook makes: costumes from an unlocked group, the group
    count and the player-costume comparison. */
 void recomp_dispatch_indirect_site(
@@ -153,6 +164,25 @@ static uint32_t call_costume(uint8_t character, uint8_t index)
     function();
     if (recomp_runtime.registers.esp != STACK + 0x104u) {
         fprintf(stderr, "FAIL hook leaves ESP %08x\n", recomp_runtime.registers.esp);
+        ++failures;
+    }
+    return recomp_runtime.registers.eax & 0xffu;
+}
+
+/* Story's scenes ask by character alone. */
+static uint32_t call_find(uint8_t character)
+{
+    recomp_runtime.registers.esp = STACK + 0x100u;
+    *recomp_memory_u32(STACK + 0x100u) = 0xdeadbeefu;
+    *recomp_memory_u32(STACK + 0x104u) = character;
+    RecompFunction function = recomp_cpu_costume_lookup_manual(FIND_OPPONENT_COSTUME);
+    if (function == NULL) {
+        fprintf(stderr, "no find hook\n");
+        abort();
+    }
+    function();
+    if (recomp_runtime.registers.esp != STACK + 0x104u) {
+        fprintf(stderr, "FAIL find hook leaves ESP %08x\n", recomp_runtime.registers.esp);
         ++failures;
     }
     return recomp_runtime.registers.eax & 0xffu;
@@ -229,6 +259,43 @@ int main(void)
     opponents[index] = character;
     expect("online does not write",
         call_costume(character, index) == plain_pick && story[index] == 0xffu);
+
+    /* Character 9 is in no default bout, so a lookup finds only the one set here. */
+    const uint8_t scene_character = 9u, scene_plain = plain(9u);
+    /* A scene asking before the fight gets the run's pick, writes it back,
+       and the fight then agrees. The game's costume 2 is the plain pick here,
+       so the one unlocked group's costume tells the two apart. */
+    begin();
+    opponents[index] = scene_character;
+    story[index] = (uint8_t)(scene_plain + 1u);
+    expect("the scene gets the run's pick",
+        call_find(scene_character) == scene_plain && story[index] == scene_plain);
+    base_result = story[index];
+    expect("the fight agrees with the scene", call_costume(scene_character, index) == scene_plain);
+    /* With three groups the pick varies by run, but both hooks still agree. */
+    begin();
+    unlocked_groups = 3u;
+    opponents[index] = scene_character;
+    story[index] = scene_plain;
+    const uint32_t scene = call_find(scene_character);
+    base_result = story[index];
+    expect("both hooks make the same pick", story[index] == scene && call_costume(scene_character, index) == scene);
+
+    /* Not an opponent, another mode, or the default setting: the game's answer stands. */
+    begin();
+    story[index] = (uint8_t)(scene_plain + 1u);
+    expect("a character outside the list gets the game's 0", call_find(0x1au) == 0u);
+    begin();
+    battle_mode = 4u;
+    opponents[index] = scene_character;
+    story[index] = (uint8_t)(scene_plain + 1u);
+    expect("the scene hook is Story's only", call_find(scene_character) == scene_plain + 1u && story[index] == scene_plain + 1u);
+    begin();
+    recomp_cpu_costume_set_enabled(false);
+    opponents[index] = scene_character;
+    story[index] = (uint8_t)(scene_plain + 1u);
+    expect("the default setting leaves the scene alone",
+        call_find(scene_character) == scene_plain + 1u && story[index] == scene_plain + 1u);
 
     if (failures == 0) puts("cpu costume tests passed");
     return failures != 0;
