@@ -27,12 +27,18 @@ static const uint64_t kShoulders = 0xfedcba9876543210ull;
 static void writeGlyph(const fs::path &folder, const char *name, Uint8 red, Uint8 green, Uint8 blue)
 {
     SDL_Surface *surface = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_BGRA32);
-    if (surface == nullptr) return;
-    const SDL_Rect middle{16, 16, 32, 32};
-    SDL_FillSurfaceRect(surface, nullptr, 0u);
-    SDL_FillSurfaceRect(surface, &middle, SDL_MapSurfaceRGBA(surface, red, green, blue, 255));
-    SDL_SavePNG(surface, (folder / name).u8string().c_str());
-    SDL_DestroySurface(surface);
+    bool written = surface != nullptr;
+    if (written) {
+        const SDL_Rect middle{16, 16, 32, 32};
+        SDL_FillSurfaceRect(surface, nullptr, 0u);
+        SDL_FillSurfaceRect(surface, &middle, SDL_MapSurfaceRGBA(surface, red, green, blue, 255));
+        written = SDL_SavePNG(surface, (folder / name).u8string().c_str());
+        SDL_DestroySurface(surface);
+    }
+    if (!written) {
+        std::fprintf(stderr, "FAIL: writing the %s fixture: %s\n", name, SDL_GetError());
+        ++failures;
+    }
 }
 
 /* BGRA texel at x, y. */
@@ -82,8 +88,10 @@ int main()
     recomp_playstation_buttons_configure(folder.u8string(), art.u8string());
     expect("inactive first", !recomp_playstation_buttons_active());
     expect("inactive", !recomp_playstation_buttons_image(kFaces, 64u, 32u, image));
+    expect("not replacing while inactive", !recomp_playstation_buttons_replacing());
     recomp_playstation_buttons_set_active(true);
     expect("active", recomp_playstation_buttons_active());
+    expect("replacing with the built-in keys", recomp_playstation_buttons_replacing());
 
     /* A/B: Cross left, Circle right, at the guest texture's size. */
     expect("built-in faces", recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 32u, image));
@@ -114,7 +122,14 @@ int main()
     recomp_playstation_buttons_configure(folder.u8string(), none.u8string());
     expect("missing art", !recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 32u, image));
     expect("no art unknown key", !recomp_playstation_buttons_image(0x1111111111111111ull, 64u, 32u, image));
+    /* Cross alone does not draw the A/B prompt, which needs Circle too. */
+    const fs::path half = root / "cross-only";
+    fs::create_directories(half, error);
+    writeGlyph(half, "playstation_button_color_cross.png", 255, 0, 255);
+    recomp_playstation_buttons_configure(folder.u8string(), half.u8string());
+    expect("one glyph missing", !recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 32u, image));
     recomp_playstation_buttons_set_active(false);
+    expect("not replacing once inactive", !recomp_playstation_buttons_replacing());
 
     {
         std::ofstream file(folder / "playstation-buttons.txt", std::ios::binary);

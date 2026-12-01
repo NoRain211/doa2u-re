@@ -441,6 +441,8 @@ bool readPng(const fs::path &path, RecompTexturePackImage &image)
     }
     const uint32_t width = static_cast<uint32_t>(bgra->w), height = static_cast<uint32_t>(bgra->h);
     if (width == 0u || height == 0u || width > kMaxSide || height > kMaxSide) {
+        std::fprintf(stderr, "recomp texture pack: %s: %ux%u is empty or over %u pixels a side\n",
+            name.c_str(), width, height, static_cast<unsigned>(kMaxSide));
         SDL_DestroySurface(bgra);
         return false;
     }

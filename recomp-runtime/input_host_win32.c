@@ -189,8 +189,8 @@ bool recomp_input_host_playstation_pad(void)
     }
 }
 
-/* A PlayStation button's name on screen. LS, RS, the d-pad and the paddles
-   keep the names private/controller.json uses. */
+/* A PlayStation button's name on screen. The stick clicks are L3 and R3; the
+   d-pad and the paddles keep the names private/controller.json uses. */
 static const char *playstation_source_name(int source)
 {
     switch (source) {
@@ -212,6 +212,8 @@ static const char *playstation_source_name(int source)
     case PAD_RB: return "R1";
     case PAD_LT: return "L2";
     case PAD_RT: return "R2";
+    case PAD_LS: return "L3";
+    case PAD_RS: return "R3";
     default: return source >= 0 && source < PAD_SOURCES ? pad_sources[source].name : NULL;
     }
 }

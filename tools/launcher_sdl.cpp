@@ -788,7 +788,8 @@ struct Launcher {
 
         // Top bar: title and build state on the left, button prompts on the right. The short title
         // leaves the prompts room beside "NOT BUILT YET - UPDATE". A PlayStation pad shows Cross,
-        // Circle and L1/R1 art; without the files those prompts keep their names.
+        // Circle and L1/R1 art; without the files they are spelled O, X and L1/R1, short
+        // enough to leave the title room.
         text(kSide, (kTopH - 8) / 2, std::string("DOA2U - ") + (built ? "READY TO PLAY" : "NOT BUILT YET")
             + (pending.empty() ? "" : " - UPDATE"), kMuted);
         const bool ps = playstationPad();
@@ -796,10 +797,10 @@ struct Launcher {
         const float y = (kTopH - 8) / 2;
         float x = kWidth - kSide;
         promptLabel(x, y, "BACK");
-        promptPlate(x, y, ps ? "CIRCLE" : "B", ps ? circle : nullptr);
+        promptPlate(x, y, ps ? "O" : "B", ps ? circle : nullptr);
         x -= 16;
         promptLabel(x, y, "SELECT");
-        promptPlate(x, y, ps ? "CROSS" : "A", ps ? cross : nullptr);
+        promptPlate(x, y, ps ? "X" : "A", ps ? cross : nullptr);
         x -= 16;
         promptLabel(x, y, "CHANGE");
         promptPlate(x, y, "<>", nullptr);

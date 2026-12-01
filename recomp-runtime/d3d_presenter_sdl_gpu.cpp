@@ -1273,11 +1273,15 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
 
     /* A replacement image wins over the guest copy and over xBRZ. A PNG gets
        a generated host mip chain; a DDS keeps the levels it carries. A
-       PlayStation pad's built-in button art stands in when no pack image does. */
-    if (pack_key != 0u) {
+       PlayStation pad's built-in button art stands in when no pack image does,
+       or when the pack's fails, as it would once the pack rejected it. A dump
+       records the guest texture, so it skips the art. */
+    for (const bool from_pack : {true, false}) {
+        if (pack_key == 0u || (!from_pack && recomp_texture_pack_dumping())) break;
         RecompTexturePackImage replacement;
-        const bool from_pack = recomp_texture_pack_find(pack_key, replacement);
-        if (!from_pack) recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement);
+        if (from_pack ? !recomp_texture_pack_find(pack_key, replacement)
+                      : !recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement))
+            continue;
         if (!replacement.levels.empty() && replacement.width != 0u && replacement.height != 0u) {
             SDL_GPUTextureFormat replacement_format = SDL_GPU_TEXTUREFORMAT_INVALID;
             switch (replacement.format) {
@@ -1322,9 +1326,16 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
                     SDL_ReleaseGPUTexture(presenter->device, pack_texture);
                 }
             }
-            if (from_pack) recomp_texture_pack_reject(pack_key);
-            else std::fprintf(stderr, "recomp d3d presenter: PlayStation button art %016llx did not upload\n",
-                static_cast<unsigned long long>(pack_key));
+            if (from_pack) {
+                recomp_texture_pack_reject(pack_key);
+            } else {
+                static unsigned reported;
+                if (reported < 32u) {
+                    ++reported;
+                    std::fprintf(stderr, "recomp d3d presenter: PlayStation button art %016llx did not upload\n",
+                        static_cast<unsigned long long>(pack_key));
+                }
+            }
         }
     }
 

@@ -191,7 +191,8 @@ int main(int argc, char **argv)
         strcmp(recomp_input_host_source_label(true, pad_source("RT")), "R2") == 0);
     CHECK(strcmp(recomp_input_host_source_label(true, pad_source("Back")), "Share") == 0 &&
         strcmp(recomp_input_host_source_label(true, pad_source("Start")), "Options") == 0 &&
-        strcmp(recomp_input_host_source_label(true, pad_source("LS")), "LS") == 0);
+        strcmp(recomp_input_host_source_label(true, pad_source("LS")), "L3") == 0 &&
+        strcmp(recomp_input_host_source_label(true, pad_source("RS")), "R3") == 0);
     CHECK(strcmp(recomp_input_host_binding_label(RECOMP_INPUT_BIND_A), "Cross") == 0);
     CHECK(recomp_input_host_source(true, "Cross") == -1 &&
         recomp_input_host_source(true, "A") == pad_source("A"));

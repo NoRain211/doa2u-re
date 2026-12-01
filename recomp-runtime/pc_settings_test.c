@@ -246,7 +246,11 @@ static const char *host_bound(unsigned binding, bool pad)
 {
     return binding == RECOMP_INPUT_BIND_A ? (pad ? "LB" : "Space") : "W";
 }
-static const char *host_label(unsigned binding, bool pad) { return host_bound(binding, pad); }
+/* The screen name of a PlayStation pad, so the plates show it is label, not bound, that they draw. */
+static const char *host_label(unsigned binding, bool pad)
+{
+    return binding == RECOMP_INPUT_BIND_A && pad ? "L1" : host_bound(binding, pad);
+}
 static void host_listen(unsigned binding, bool pad) { ++rebinds; listened = binding; listened_pad = pad; }
 static bool host_listening(void) { return listening_now; }
 static void host_reset(bool pad) { reset_pad = pad; }
@@ -521,7 +525,7 @@ int main(void)
     hook(0x00096720u, &config, 1u);
     expect("device list", pad_type_seen == 4u && list_sprites == 0u && text_count == 4u &&
         ascii(texts[0].text) == 'K' && ascii(texts[1].text) == 'C' && texts[1].y > texts[0].y);
-    expect("plate names", ascii(texts[2].text) == 'L' && rd16(texts[2].text + 2u) == 'B' && ascii(texts[3].text) == 'W' &&
+    expect("plate names", ascii(texts[2].text) == 'L' && rd16(texts[2].text + 2u) == '1' && ascii(texts[3].text) == 'W' &&
         config_sprites == 2u && config_lines == 1u);
     /* A opens the plates; A on a plate listens on the chosen device. */
     confirm_pressed = 1u;
