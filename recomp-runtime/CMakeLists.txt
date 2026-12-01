@@ -475,8 +475,8 @@ else()
 endif()
 add_executable(recomp_d3d_vblank_test d3d_vblank.cpp xapi_clock.cpp d3d_vblank_test.cpp)
 add_test(NAME recomp-runtime-d3d-vblank COMMAND recomp_d3d_vblank_test)
-add_executable(recomp_d3d_framegen_schedule_test d3d_framegen_schedule.c d3d_framegen_schedule_test.c)
-add_test(NAME recomp-runtime-d3d-framegen-schedule COMMAND recomp_d3d_framegen_schedule_test)
+add_executable(recomp_d3d_motion_test d3d_motion_test.cpp)
+add_test(NAME recomp-runtime-d3d-motion COMMAND recomp_d3d_motion_test)
 add_executable(recomp_xapi_clock_test xapi_clock.cpp xapi_clock_test.cpp)
 add_test(NAME recomp-runtime-xapi-clock COMMAND recomp_xapi_clock_test)
 add_executable(recomp_synctest_test synctest.c guest_snapshot.c synctest_test.c)
@@ -555,11 +555,10 @@ set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp o
 if(WIN32)
     add_library(recomp_d3d_presenter STATIC
         d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp d3d_presenter_capture.cpp overlay_d3d11.cpp
-        d3d_framegen_schedule.c
         ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     # screenshot.c asks the shell for the Pictures folder.
-    target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid winmm
+    target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid
         recomp_keyboard recomp_imgui)
     set(_sdl_gpu_presenter recomp_d3d_presenter_vulkan)
     # Vulkan runs on the Direct3D 11 presenter's worker thread; macOS keeps its window on the main thread.
@@ -570,7 +569,6 @@ else()
 endif()
 add_library(${_sdl_gpu_presenter} STATIC
     d3d_presenter_sdl_gpu.cpp ${_sdl_gpu_wrapper} d3d_shader_compiler.cpp overlay_sdl_gpu.cpp
-    d3d_framegen_schedule.c
     ${RECOMP_PRESENTER_SHARED})
 target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard)
@@ -650,11 +648,6 @@ if(WIN32)
     set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)
-    # Renders a RECOMP_D3D_FRAMEGEN_CAPTURE offline (docs/frame-generation.md).
-    add_executable(recomp_d3d_framegen_replay d3d_framegen_replay.cpp xapi_clock.cpp d3d_card_model.c)
-    target_link_libraries(recomp_d3d_framegen_replay PRIVATE recomp_d3d_presenter_vulkan)
-    recomp_use_sdl3(recomp_d3d_framegen_replay)
-    recomp_use_shader_compiler(recomp_d3d_framegen_replay)
 endif()
 
 if(WIN32 OR SDL3_FOUND)
