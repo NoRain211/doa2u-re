@@ -1257,6 +1257,8 @@ class Matchmaker:
                     kind = int(kind)
                     if not 0 <= kind <= 0xffffffff:
                         raise ValueError("not a feedback type")
+                    if not isinstance(senders, list):
+                        raise TypeError("not a sender list")  # a string would unpack into digits
                     senders = sorted(set(xuids(*senders)))[:MAX_FEEDBACK_COUNT]
                     if senders:
                         types[kind] = set(senders)
