@@ -313,9 +313,9 @@ scene within 1%). Limits: only an HDR-on display with an NVIDIA driver was
 tried; the HDR-off, AMD and Linux or macOS paths are unchanged code but unseen.
 `PrintWindow` of a window on the scRGB swapchain reads about 1.8x brighter than
 Direct3D 11's, because it treats scRGB 1.0 as SDR white; compare windows with
-Graphics Capture, not `PrintWindow`. The overlay's pipeline is made once
-for the SDR swapchain's format, so it stays on the 8-bit image whichever
-swapchain shows it. The output is SDR content at SDR white, not HDR: there
+Graphics Capture, not `PrintWindow`. The overlay always draws on the 8-bit
+image, whichever swapchain shows it, and its pipeline is made again when that
+image's format changes (an SDR swapchain on another display may use another). The output is SDR content at SDR white, not HDR: there
 is no extra range.
 
 The device has 5849's embedded 24-byte surface headers and owner/binding
