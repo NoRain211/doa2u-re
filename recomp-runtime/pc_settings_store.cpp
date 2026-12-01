@@ -55,14 +55,16 @@ std::uint8_t nearest(int height)
 void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uint8_t choices[RECOMP_PC_SETTING_COUNT])
 {
     choices[RECOMP_PC_RESOLUTION] = nearest(integer(entries, "height", store.primaryHeight));
-    const int samples = integer(entries, "msaa", 32);
-    choices[RECOMP_PC_MSAA] = static_cast<std::uint8_t>(std::size(RECOMP_PC_SAMPLES) - 1u);
-    for (std::uint8_t i = 0u; i < std::size(RECOMP_PC_SAMPLES); ++i)
-        if (RECOMP_PC_SAMPLES[i] == samples) choices[RECOMP_PC_MSAA] = i;
+    // Most GPUs stop at 8x, so an older 16x or 32x shows as 8x.
+    const int samples = integer(entries, "msaa", 8);
+    choices[RECOMP_PC_MSAA] = 0u;
+    for (std::uint8_t i = 1u; i < std::size(RECOMP_PC_SAMPLES); ++i)
+        if (RECOMP_PC_SAMPLES[i] <= samples) choices[RECOMP_PC_MSAA] = i;
     choices[RECOMP_PC_SMAA] = boolean(entries, "smaa", true) ? 1u : 0u;
     const std::string sharpen = text(entries, "sharpen", "off");
     choices[RECOMP_PC_SHARPEN] = sharpen == "low" ? 1u : sharpen == "medium" ? 2u : sharpen == "high" ? 3u : 0u;
     choices[RECOMP_PC_AO] = boolean(entries, "ambientOcclusion", false) ? 1u : 0u;
+    choices[RECOMP_PC_LIGHTING] = text(entries, "lighting", "original") == "per-pixel" ? 1u : 0u;
     const std::string screen = text(entries, "screen", boolean(entries, "widescreen", true) ? "16:9" : "4:3");
     choices[RECOMP_PC_SCREEN] = RECOMP_PC_ULTRAWIDE; // any other W:H is an ultrawide shape
     for (std::uint8_t i = 0u; i < std::size(RECOMP_PC_SCREENS); ++i)
@@ -71,7 +73,6 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
         ? boolean(entries, "d3d12", false) ? 2u : 1u
         : 0u;
     choices[RECOMP_PC_VRR] = boolean(entries, "vrr", false) ? 1u : 0u;
-    choices[RECOMP_PC_FRAME_RATE] = text(entries, "frameRate", "original") == "display" ? 1u : 0u;
     choices[RECOMP_PC_AUDIO] = boolean(entries, "surround", false) ? 1u : 0u;
     choices[RECOMP_PC_INTRO] = boolean(entries, "skipIntro", false) ? 1u : 0u;
     choices[RECOMP_PC_UNLOCKS] = boolean(entries, "unlockAll", true) ? 0u : 1u;
@@ -151,6 +152,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     static const char *const SHARPENS[4] = {"off", "low", "medium", "high"};
     put(&entries, "sharpen", std::string("\"") + SHARPENS[choices[RECOMP_PC_SHARPEN] & 3u] + "\"");
     put(&entries, "ambientOcclusion", flag(choices[RECOMP_PC_AO] == 1u));
+    put(&entries, "lighting", choices[RECOMP_PC_LIGHTING] == 1u ? "\"per-pixel\"" : "\"original\"");
     const unsigned screen = choices[RECOMP_PC_SCREEN] % std::size(RECOMP_PC_SCREENS);
     put(&entries, "widescreen", flag(screen != 0u));
     /* An ultrawide shape already saved stays; choosing Ultrawide saves the monitor's. */
@@ -160,7 +162,6 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "vulkan", flag(choices[RECOMP_PC_RENDERER] != 0u));
     put(&entries, "d3d12", flag(choices[RECOMP_PC_RENDERER] == 2u));
     put(&entries, "vrr", flag(choices[RECOMP_PC_VRR] == 1u));
-    put(&entries, "frameRate", choices[RECOMP_PC_FRAME_RATE] == 1u ? "\"display\"" : "\"original\"");
     put(&entries, "surround", flag(choices[RECOMP_PC_AUDIO] == 1u));
     put(&entries, "skipIntro", flag(choices[RECOMP_PC_INTRO] == 1u));
     put(&entries, "unlockAll", flag(choices[RECOMP_PC_UNLOCKS] == 0u));
