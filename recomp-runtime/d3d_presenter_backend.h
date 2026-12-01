@@ -28,6 +28,9 @@ RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter);
 unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *presenter);
 /* For tests: waits for the boot precompile to finish, where destroy would stop it. */
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter);
+/* For tests: waits until the 2D art queued for xBRZ is drawn; the next draw of
+   each piece then swaps its larger copy in. */
+void d3d_backend_wait_upscales(RecompD3dPresenter *presenter);
 /* For tests: reads the motion vector (d3d_motion.h) the last frame wrote at
    host pixel x, y of the main target. False without one. */
 bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2]);

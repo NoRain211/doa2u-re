@@ -22,6 +22,8 @@ enum {
     RECOMP_NETPLAY_MAX_PACKET =
         RECOMP_NETPLAY_HEADER_BYTES + RECOMP_NETPLAY_MAX_PADS * RECOMP_NETPLAY_PAD_BYTES,
     RECOMP_NETPLAY_SYNC_FRAMES = 32u,
+    /* Frame sync spreads each frame it waits over this many frames. */
+    RECOMP_NETPLAY_SLEW_FRAMES = 4u,
     /* Desync checks a side keeps to compare with the other's newest. */
     RECOMP_NETPLAY_CHECKS = 8u,
     RECOMP_NETPLAY_TOKEN_BYTES = 8u, /* a socket's nonce and the matchmaker's cookie */
@@ -57,6 +59,9 @@ typedef struct RecompNetplay {
     /* Round trip: from a local pad's first send until the peer says it holds it. */
     uint64_t pad_sent_ms[RECOMP_NETPLAY_MAX_PADS];
     uint32_t pads_stamped;
+    /* When the peer's first packet came; a pad first sent before then would
+       time the peer's start-up, not the round trip. */
+    uint64_t contact_ms;
     uint32_t rtt_ms; /* smoothed over the last few samples */
     bool rtt_known;
     bool peer_left; /* the other runner said goodbye */
@@ -91,6 +96,18 @@ void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *session);
    two averaged advantages, which cancels the latency both of them include.
    Call once per new frame with the advantage that frame sent. */
 uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage);
+/* One frame of that wait, in `interval` ticks: banks a waiting frame's worth
+   and returns what this frame may add to the grid, a quarter frame at most
+   and never zero, so every wait drains. *slew keeps what is left. interval
+   must not be zero. */
+uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interval);
+/* The input delay for a round trip: enough that the other side predicts at
+   most the frames a rerun can hide within a 60 Hz frame. */
+uint32_t recomp_netplay_input_delay(uint32_t rtt_ms);
+/* RECOMP_ROLLBACK_DELAY: frames to fix the input delay at, capped at the
+   window. False for anything but a plain decimal number, so a negative or
+   malformed value keeps the adaptive delay instead. */
+bool recomp_netplay_parse_delay(const char *text, uint32_t *delay);
 /* Keeps this side's hash of a confirmed frame for its packets to carry. */
 void recomp_netplay_add_check(RecompNetplay *net, uint32_t frame, uint64_t hash);
 /* This side's hash for the frame of the other side's newest check (peer_check_frame);
