@@ -508,7 +508,8 @@ static void test_fight_pair_lockstep(void)
     set_slot(1u, RECORD_B);
     set_slot(2u, RECORD_C);
     set_slot(3u, RECORD_D);
-    /* Slot 0 carries the legacy local mark but is only a spectator. */
+    /* Slot 0 carries the legacy local mark, but the flag names the pair, so
+       slot 0 is not a fighter and the mark is ignored. */
     set_member(RECORD_A, spectator, spectator_ina, true);
     set_member(RECORD_B, other, other_ina, false);
     set_member(RECORD_C, first, first_ina, false);
@@ -544,6 +545,13 @@ static void test_fight_pair_lockstep(void)
     set_member(RECORD_B, local_fighter, local_ina, false);
     set_member(RECORD_C, spectator, spectator_ina, true);
     CHECK(!recomp_game_live_fight_pair(&local, &opponent));
+
+    /* A XUID on two records at different addresses names no one. */
+    set_lockstep_pair(first, local_fighter);
+    set_local_xuid(local_fighter);
+    set_member(RECORD_C, first, ina(10u, 0u, 0u, 9u), false);
+    CHECK(!recomp_game_live_fight_pair(&local, &opponent));
+    set_member(RECORD_C, spectator, spectator_ina, false);
 
     /* One participant is no longer in the table: no pair either, even though
        the slots alone would pair (slot 1 is marked local). */

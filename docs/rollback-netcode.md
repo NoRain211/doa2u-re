@@ -191,12 +191,14 @@ Limits of this stage:
 (`battle_online_round_start`) runs as on the Xbox, including its ready
 handshake. The rollback session starts on the first frame after it returns,
 as `RollbackMode::Live` in `netplay_session.cpp`, and replaces the game's
-delay-based lockstep for the rest of the match. The fighters are the game's
-own lockstep participants (their XUIDs in `g_lockstep_player0_id` and
-`g_lockstep_player1_id`, resolved through the session table), so a 3+ player
-lobby pairs the right two and a spectator, being neither, gets no rollback.
-While the lockstep flags do not mark that pair, the game itself takes session
-slots 0 and 1, and so does the runner.
+delay-based lockstep for the rest of the match. While bit 0 of the
+lockstep flags marks the game's lockstep participants, they are the fighters
+(their XUIDs in `g_lockstep_player0_id` and `g_lockstep_player1_id`, resolved
+through the session table), so a 3+ player lobby pairs the right two and a
+spectator, being neither, gets no rollback. While the flag is clear, the game
+itself takes session slots 0 and 1, and so does the runner, with the local
+fighter being the slot marked at `+0x2c` or holding the logged-on XUID; a
+spectator, outside those slots, matches neither.
 The player index comes from the two fighters' virtual addresses, which both
 sides read the same way.
 Either side's request to stop its lockstep rides a pad bit, so both sides end

@@ -48,18 +48,23 @@ static uint64_t read_xuid(uint32_t address)
     return xuid;
 }
 
-/* The virtual address of the session member with this XUID, or 0. */
+/* The virtual address of the session member with this XUID, or 0. A XUID on
+   two records with different addresses names no one: the two sides could pick
+   different records and swap the pads. */
 static uint32_t session_player_address(uint64_t xuid)
 {
     uint32_t count = *recomp_memory_u32(SESSION_PLAYER_COUNT);
     if (count > SESSION_SLOTS) count = SESSION_SLOTS;
+    uint32_t found = 0u;
     for (uint32_t slot = 0u; slot < count; ++slot) {
         const uint32_t member = *recomp_memory_u32(SESSION_PLAYERS + 4u * slot);
         if (member == 0u || read_xuid(member + SESSION_PLAYER_XUID) != xuid) continue;
         const uint32_t ina = *recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA);
-        if (ina != 0u) return ina;
+        if (ina == 0u || ina == found) continue;
+        if (found != 0u) return 0u;
+        found = ina;
     }
-    return 0u;
+    return found;
 }
 
 /* The pair the game's own lockstep picked, which in a 3+ player session need
@@ -134,6 +139,7 @@ bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent)
     /* Without the lockstep pair the game itself takes slots 0 and 1 as the
        fighters and the slot marked at +0x2c as the local one
        (online_get_local_player_slot 0x298f70), in a lobby of any size. A
-       spectator is in neither slot, so the slots name no local fighter. */
+       spectator sits outside slots 0 and 1, so neither slot carries its
+       marks and the slots name no local fighter. */
     return slot_fight_pair(local, opponent);
 }
