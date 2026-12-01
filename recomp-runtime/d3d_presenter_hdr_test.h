@@ -12,7 +12,11 @@ static bool testHdrAllowed()
         RecompD3dPresenter *presenter = nullptr;
         passed &= expect("create hdr", d3d_backend_create(&config, &presenter));
         if (presenter == nullptr) continue;
+#ifdef __APPLE__
+        const bool expected = false;  // Metal
+#else
         const bool expected = !off && !recomp_shader_dxil_requested();
+#endif
         if (d3d_backend_hdr_allowed(presenter) != expected) {
             std::fprintf(stderr, "FAIL scRGB allowed with RECOMP_D3D_HDR=%s\n", off ? "0" : "unset");
             passed = false;
