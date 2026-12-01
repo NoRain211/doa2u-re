@@ -1153,6 +1153,46 @@ int main(void)
     check("introductions do not evict a peer heard lately", recomp_live_transport_reachable(newest_ina));
     recomp_live_transport_unbind_rollback();
 
+    /* A frame that stalls past the probe window ends the lookup on the replies
+       it has: no later probe goes out, and one probe's answer is not a median. */
+    {
+        uint32_t qos_ina = ina_b;
+        RecompLiveQosEntry qos;
+        bool qos_done = false;
+        const uint64_t window_t0 = netplay_now_ms() + 300u;
+        while (read_socket(peer_socket, packet, sizeof packet, &source, 20u) >= 0) {} /* earlier traffic */
+        check("qos starts for a stalled frame", recomp_live_transport_qos_start(0u, &qos_ina, 1u));
+        recomp_live_transport_pump(window_t0);
+        (void)read_socket(peer_socket, packet, sizeof packet, &source, 1000u); /* the first probe */
+        recomp_live_transport_pump(window_t0 + 700u);
+        check("a stalled frame settles the lookup", recomp_live_transport_qos_results(0u, &qos, 1u, &qos_done) ==
+            1u && qos.state == RECOMP_LIVE_QOS_FALLBACK && qos_done && qos.probes_sent == 1u);
+        size = read_socket(peer_socket, packet, sizeof packet, &source, 50u);
+        check("and sends no probe after the window", size < 0 || !parse_guest(packet, (size_t)size, &from_ina,
+            &from_port, &payload, &payload_size) || parsed_kind != 3u);
+        recomp_live_transport_qos_stop(0u);
+    }
+
+    /* A paired peer forgotten after every probe went out is a no-reply entry,
+       not the shipped 50 ms. */
+    {
+        uint32_t qos_ina = ina_b;
+        RecompLiveQosEntry qos;
+        bool qos_done = false;
+        const uint64_t late_t0 = netplay_now_ms() + 300u;
+        check("qos starts for a late forget", recomp_live_transport_qos_start(0u, &qos_ina, 1u));
+        for (unsigned i = 0u; i < 5u; ++i) {
+            recomp_live_transport_pump(late_t0 + (uint64_t)i * 100u);
+            (void)read_socket(peer_socket, packet, sizeof packet, &source, 1000u); /* unanswered */
+        }
+        recomp_live_transport_forget(ina_b);
+        recomp_live_transport_pump(late_t0 + 500u);
+        check("a peer forgotten after its last probe is a no-reply entry",
+            recomp_live_transport_qos_results(0u, &qos, 1u, &qos_done) == 1u &&
+            qos.state == RECOMP_LIVE_QOS_NO_REPLY && qos_done && qos.probes_sent == 5u);
+        recomp_live_transport_qos_stop(0u);
+    }
+
     recomp_live_transport_forget(ina_b);
     check("a forgotten peer is not reachable", !recomp_live_transport_reachable(ina_b));
     recomp_live_transport_forget(0u);

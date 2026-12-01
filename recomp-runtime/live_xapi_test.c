@@ -1063,7 +1063,9 @@ int main(void)
         peek16(qos_entry1 + 2u) == 5u && peek16(qos_entry1 + 0x0eu) == 50u);
     check("a no-reply entry is complete with no RTT", guest[qos_entry2] == 1u &&
         peek16(qos_entry2 + 0x0eu) == 0xffffu);
-    check("qos measured handle releases", call1(thunk_qos_release, qos_measured) == 0u && qos_stops != 0u);
+    const unsigned qos_stops_before = qos_stops;
+    check("qos measured handle releases", call1(thunk_qos_release, qos_measured) == 0u &&
+        qos_stops == qos_stops_before + 1u);
 
     /* --- XNet identity, link and startup --- */
     check("link up", call0(thunk_link_status) == 0x0bu);

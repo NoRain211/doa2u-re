@@ -840,13 +840,19 @@ static void qos_tick(uint64_t now)
                     qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY);
                     continue;
                 }
-                if (now >= entry->next_ms) qos_probe(request, entry, peer, e, now);
+                if (now < entry->deadline_ms) {
+                    if (now >= entry->next_ms) qos_probe(request, entry, peer, e, now);
+                    continue;
+                }
+                /* A frame stalled past the window: settle on the replies in. */
+            } else if (peer == NULL && entry->received < LIVE_QOS_MIN_REPLIES) {
+                qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY); /* left after the last probe */
                 continue;
             }
             /* Every probe answered: the counts are final. Otherwise wait for
                the window to pass, so a slow last answer is not counted as
                loss, and even then one answer is not a median. */
-            if (entry->received == entry->sent) {
+            if (entry->sent == LIVE_QOS_PROBES && entry->received == entry->sent) {
                 qos_finish(entry, RECOMP_LIVE_QOS_ANSWERED);
             } else if (now >= entry->deadline_ms) {
                 qos_finish(entry, entry->received >= LIVE_QOS_MIN_REPLIES ? RECOMP_LIVE_QOS_ANSWERED
