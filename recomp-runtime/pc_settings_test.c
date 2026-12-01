@@ -739,10 +739,10 @@ int main(void)
     recomp_pc_settings_quick_draw();
     expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 5u + 5u);
     quick_press(0x1u);   /* Up: back to the first */
-    quick_press(0x1u);   /* and up again wraps to the last, which has two */
+    quick_press(0x1u);   /* and up again wraps to the last, HUD, which has three */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("up wraps", sounds == 3u && plates == 5u + 2u);
+    expect("up wraps", sounds == 3u && plates == 5u + 3u);
     quick_press(0x2u);   /* the first category again */
     plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
     right_x_max = 0;
