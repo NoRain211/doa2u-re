@@ -961,9 +961,11 @@ class LiveTest(unittest.TestCase):
     def test_a_malformed_feedback_store_entry_is_skipped(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "live.json")
-            # A sender XUID too big to carry, a type too big to carry and a bad target each skip their entry.
+            # A sender XUID too big to carry, a type too big to carry, senders that are not a list
+            # and a bad target each skip their entry.
             Path(path).write_text(json.dumps({"version": 1, "feedback": [
                                                   {"xuid": B, "types": [[2, [A]], [3, [2 ** 70]]]},
+                                                  {"xuid": B, "types": [[5, "123"]]},
                                                   {"xuid": A, "types": [[4, [B, B, A]]]},
                                                   {"xuid": B, "types": [[2 ** 40, [A]]]},
                                                   {"xuid": 2 ** 64, "types": []}]}), encoding="utf-8")
@@ -971,7 +973,7 @@ class LiveTest(unittest.TestCase):
             with contextlib.redirect_stderr(errors):
                 server = mm.Matchmaker(store=path, random_bytes=self.random)
             self.assertEqual(server.feedback, {(A, 4): {A, B}})  # repeated senders in an entry count once
-            self.assertIn("skipped 3 malformed entries", errors.getvalue())
+            self.assertIn("skipped 4 malformed entries", errors.getvalue())
 
     def test_a_loaded_feedback_set_keeps_only_so_many_senders(self):
         with tempfile.TemporaryDirectory() as folder:
