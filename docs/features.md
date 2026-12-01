@@ -50,8 +50,8 @@ has the short version.
   entry that opens the same page over the paused fight, and B returns to the
   pause menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices**,
-  **KO Replay**, **Music Volume**, **S.E. Volume** and **Voice Volume** change
-  at once, and so do **Resolution**, **MSAA**,
+  **KO Replay**, **Music Volume**, **S.E. Volume**, **Voice Volume** and
+  **Netplay Stats** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
   renderer; the others say they apply the next time the game starts. The three
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
@@ -73,6 +73,13 @@ has the short version.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
+- **Netplay stats.** PC SETTINGS' **Netplay Stats** row (off by default) puts
+  a small corner readout over a rollback fight: the pad ping, the rollback
+  window, the frames the newest rollback ran again and the most any ran again
+  in the last second, and whether the fight just waited a frame or more on the
+  other player ([details](rollback-netcode.md#netplay-stats)). It reads the
+  session's own numbers and draws over the picture, changing no game state,
+  input or traffic; online it applies at once.
 - **Hit voices.** DOA2U's fighters are silent when hit; with your own copy
   of Dead or Alive 4, drop its ISO on the launcher (or choose it with
   **Import DOA4 Voices** on its **AUDIO** page): it imports the disc's music for
@@ -124,15 +131,20 @@ has the short version.
   plays, and A there puts its own track back. Assignments are kept in
   `jukebox\assignments.txt`. The game's own sound is muted while a
   track plays; leaving the page returns to the main menu. Online the game
-  plays its own music. To add an album, choose **Import Disc** on the
-  launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3, DOA4 or
-  DOAX disc is imported; any other disc is used as the game's disc and
-  built), or run `python tools/import_soundtrack.py <ISO or extracted folder>`.
-  DOA3's and DOAX's tracks are ADX already and are copied; DOA4's are decoded
-  with ffmpeg (on Windows the import fetches one into `tools\ffmpeg`) and
-  encoded as ADX with their loops by `recomp_adx_encode` from the game's build.
-  Every album is then levelled to DOA2U's loudness with that encoder, so build
-  the game first. Albums
+  plays its own music. To add an album, choose **Import Disc** on the page
+  and pick the disc image in the file picker (it imports in the background,
+  and the album appears when it is done; on Linux and the Steam Deck the
+  picker needs an XDG desktop portal or zenity, and in exclusive fullscreen
+  it may open behind the game), choose **Import Disc** on the launcher's
+  **JUKEBOX** page, or drop the ISO on the launcher (a DOA3, DOA4 or DOAX
+  disc is imported; any other disc is used as the game's disc and built), or
+  run `python tools/import_soundtrack.py <ISO or extracted folder>`. A track
+  imported while the game runs can be assigned once the game restarts if it
+  is longer than every track the game started with. DOA3's and DOAX's tracks
+  are ADX already and are copied; DOA4's are decoded with ffmpeg (on Windows
+  the import fetches one into `toolsfmpeg`) and encoded as ADX with their
+  loops by `recomp_adx_encode` from the game's build. Every album is then
+  levelled to DOA2U's loudness with that encoder, so build the game first. Albums
   go to a `jukebox` folder beside the launcher (`jukebox\<album>`), with the
   music of each disc's movies (opening, endings, logos) taken out of the SFD
   files in its movie folders as well; the build adds DOA2U's own movies' music

@@ -30,6 +30,7 @@
 #include "live_session.h"
 #include "live_xapi.h"
 #include "netplay_session.h"
+#include "netplay_stats.h"
 #include "perf_overlay.h"
 #include "playstation_buttons.h"
 #include "rollback.h"
@@ -169,6 +170,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
+    case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -286,6 +288,8 @@ static void installPcSettings(bool online)
     recomp_hit_voice_set_choice(choices[RECOMP_PC_HIT_VOICES]);
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
+    /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
+    recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
         recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound};
@@ -812,6 +816,7 @@ static void bootGuest()
     recomp_input_adapter_set_source(sampleInput);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = recomp_perf_overlay;
+    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_NETPLAY] = recomp_netplay_stats_overlay;
     recomp_netplay_session_install(recomp_synctest_enabled());
     /* Live switches at the player's logon: the run starts offline, with the
        mods the player chose, until the game logs on. A Loopback or synctest
