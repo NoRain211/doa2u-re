@@ -878,7 +878,7 @@ id itself, under the row-change path's guard (an online select and a local
 side). Two runners in a Live single battle repeated the test: the joining side
 moved to The Miyama, pressed Up and confirmed with A, and the other side, which
 took no input, showed the same stepped variant; both fought on autumn Miyama
-and their guest RAM matched through frame 600. In the same runs, a pick left
+and their guest RAM matched through frame 600. In a separate timer-stage run, a pick left
 to the timer after a cursor move failed the frame-30 check for a separate
 reason, with or without this change: each pad's key-repeat latch (`+0x28` of
 its `g_pad_state` record) kept that side's last frontend press. Clearing it at
