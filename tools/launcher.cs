@@ -3,8 +3,8 @@
 // every Windows ships (.NET Framework 4):
 //   Launcher.exe builds the game from your Disc 2 ISO, picks resolution,
 //     anti-aliasing, SMAA, sharpening, ambient occlusion, widescreen, the
-//     renderer (Direct3D 11, Vulkan or Direct3D 12), VRR, the frame rate, the
-//     intro skip, 5.1 surround, the free camera and texture dumping, remembers them in
+//     renderer (Direct3D 11, Vulkan or Direct3D 12), VRR, the intro skip,
+//     5.1 surround, the free camera and texture dumping, remembers them in
 //     private\launcher.json, then plays. An ISO dropped on it, or chosen on
 //     the GAME page, starts the build.
 //   DOA2U.exe (PLAY_ONLY) plays with the saved settings.
@@ -286,7 +286,7 @@ class LauncherForm : Form
     const int W = 960, H = 540, TopH = 44, Side = 30, FadeY = 334;
     const int PanelW = 480, Inset = 20, TabY = TopH + 12, TabH = 26, ListY = TabY + TabH + 18, RowH = 36, InfoY = H - 64;
 
-    readonly Row resolution, msaa, smaa, sharpen, ao, screen, renderer, vrr, frameRate, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, chooseGame, updateRow, checkAtStart;
+    readonly Row resolution, msaa, smaa, sharpen, ao, screen, renderer, vrr, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, chooseGame, updateRow, checkAtStart;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a row on it; focus is on that row, or on the tabs when not inPage.
     int menu, row;
@@ -385,8 +385,6 @@ class LauncherForm : Form
             Names = new[] { "D3D 11", "Vulkan", "D3D 12" }, Default = 0,
             Index = !Game.Bool(settings, "vulkan", false) ? 0 : Game.Bool(settings, "d3d12", false) ? 2 : 1 };
         vrr = Choice("VRR", "For G-SYNC and FreeSync displays; a fixed-refresh display tears", new[] { "Off", "On" }, Game.Bool(settings, "vrr", false), 0);
-        frameRate = Choice("Frame rate", "Display adds generated frames at any multiple of 60 Hz from 120 Hz, other rates with VRR on D3D 11; about 8 to 15 ms more input delay; experimental",
-            new[] { "Original", "Display" }, Game.Str(settings, "frameRate", "original") == "display", 0);
         surround = Choice("Output", "5.1 plays the game's own surround mix", new[] { "Stereo", "5.1" }, Game.Bool(settings, "surround", false), 0);
         intro = Choice("Intro Movies", "Skip goes straight to the title screen at boot", new[] { "Play", "Skip" }, Game.Bool(settings, "skipIntro", false), 0);
         unlock = Choice("Unlocks", "Earn offers only what the profile has earned; Everything is never saved to it", new[] { "Everything", "Earn" }, !Game.Bool(settings, "unlockAll", true), 0);
@@ -414,7 +412,7 @@ class LauncherForm : Form
         importRow = new Row { Label = "Import Disc", Info = "Choose or drop your Dead or Alive 3 or 4 ISO to add its music; DOA4 adds the hit voices too", Action = "import" };
         pages = new[] {
             new Page { Name = "GAME", Info = BuildStatus(), Rows = new[] { new Row { Label = "Start Game", Info = "Saves these settings and starts the game", Action = "play" }, chooseGame, buildRow } },
-            new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, screen shape, renderer, VRR, frame rate and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, screen, renderer, vrr, frameRate, intro) },
+            new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, screen shape, renderer, VRR and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, screen, renderer, vrr, intro) },
             new Page { Name = "AUDIO", Info = "Choose the output, import DOA4 hit voices from your ISO, or edit your clips",
                 Rows = PageRows(surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; your existing clip selections are kept", Action = "voices" },
@@ -527,7 +525,7 @@ class LauncherForm : Form
             { "sharpen", Sharpens[sharpen.Index] },
             { "ambientOcclusion", ao.Index == 1 },
             { "widescreen", screen.Index != 0 }, { "screen", screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index] },
-            { "vulkan", renderer.Index != 0 }, { "d3d12", renderer.Index == 2 }, { "vrr", vrr.Index == 1 }, { "frameRate", frameRate.Index == 1 ? "display" : "original" }, { "skipIntro", intro.Index == 1 }, { "surround", surround.Index == 1 }, { "unlockAll", unlock.Index == 0 },
+            { "vulkan", renderer.Index != 0 }, { "d3d12", renderer.Index == 2 }, { "vrr", vrr.Index == 1 }, { "skipIntro", intro.Index == 1 }, { "surround", surround.Index == 1 }, { "unlockAll", unlock.Index == 0 },
             { "freeCamera", freeCamera.Index == 1 }, { "randomCpuCostumes", cpuCostumes.Index == 1 }, { "dedicationCard", dedication.Index == 0 }, { "textureDump", Dumps[textureDump.Index] },
             { "checkUpdates", checkAtStart.Index == 1 }, { "game_source", gameSource },
             { "lifeBarColour", lifeBarColour }, { "lifeBarCustom", lifeBarCustom }, { "hitVoices", voiceSetting.Index != 0 },
