@@ -1537,8 +1537,8 @@ static RecompLiveStat live_read_stat(uint32_t entry)
 static void live_stat_write(void)
 {
     const RecompLiveBackend *backend = live_backend();
-    const uint32_t requested = kernel_arg(1), records = kernel_arg(2), task_out = kernel_arg(4);
-    if (requested == 0u || records == 0u || task_out == 0u || backend == NULL || backend->stat_write == NULL) {
+    const uint32_t count = kernel_arg(1), records = kernel_arg(2), task_out = kernel_arg(4);
+    if (count == 0u || records == 0u || task_out == 0u || backend == NULL || backend->stat_write == NULL) {
         kernel_return(4u, LIVE_E_INVALIDARG);
         return;
     }
