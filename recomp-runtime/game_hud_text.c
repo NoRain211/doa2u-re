@@ -487,6 +487,9 @@ int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const Recomp
     if (!put_ascii(buffer, text)) return -1;
     Context context;
     context_save(&context);
+    /* Outside a frame nothing later rolls the queue back, so close one here. */
+    const bool own_frame = !frame.open && frame_open();
+    state_save();
     memset(recomp_memory(measure_state, MEASURE_BYTES), 0, MEASURE_BYTES);
     put_u32(measure_state + 0x00u, 0u);  /* charset 0 */
     put_u32(measure_state + 0x04u, buffer);
@@ -498,6 +501,8 @@ int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const Recomp
     const uint32_t arguments[2] = {measure_state, argument};
     guest_call(UI_TEXT_MEASURE, arguments, 2u);
     const float width720 = (float)recomp_runtime.fpu_stack[recomp_runtime.fpu_top & 7u];
+    state_restore();
+    if (own_frame) frame_close();
     context_restore(&context); /* pops the result off the x87 stack */
     if (!(width720 > 0.0f)) return 0;
     return (int)lrintf(width720 * 8.0f / 9.0f);

@@ -32,13 +32,13 @@ void releaseAoCopy(RecompD3dPresenter *presenter)
     presenter->segment.depth_copy = nullptr;
 }
 
-/* Ambient occlusion with MSAA: SDL_GPU can neither sample nor resolve a
+/* Ambient occlusion and motion vectors with MSAA: SDL_GPU can neither sample nor resolve a
    multisampled depth target, so draws into the main target and its depth
    write their depth to this second color target too, which runAo resolves.
    Null when it is not needed or the device cannot make it. */
 SDL_GPUTexture *aoDepthCopy(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth)
 {
-    if (!presenter->ao || presenter->msaa_count <= 1u || presenter->ao_copy_failed ||
+    if ((!presenter->ao && !presenter->motion.vectors) || presenter->msaa_count <= 1u || presenter->ao_copy_failed ||
         color != presenter->main_color || depth == nullptr || depth != presenter->main_depth) return nullptr;
     if (presenter->ao_copy != nullptr) return presenter->ao_copy;
     constexpr SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
@@ -83,7 +83,7 @@ void aoPrecompile(RecompD3dPresenter *presenter)
     presenter->precompile_stop = false;
     try {
         presenter->precompile = std::thread(precompileDrawShaders, presenter, presenter->scale != 1.0f,
-            presenter->msaa_count, presenter->fg_k != 0u, true);
+            presenter->msaa_count, true);
     } catch (const std::system_error &) {
         // They then compile on first use.
     }
@@ -278,7 +278,8 @@ bool runAo(RecompD3dPresenter *presenter)
 /* A draw that writes the scene's depth into the main target is the scene the
    occlusion covers. Everything else that follows one, before the frame ends,
    is a layer the game drew on top: run the pass before it so the HUD, menus,
-   fonts and full-screen effects keep their pixels. */
+   fonts and full-screen effects keep their pixels. In a fight the stage's
+   blended layer comes first, and the fighters drawn after it keep theirs. */
 bool aoSceneDraw(const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout)
 {
     return !draw.target.offscreen && !draw.target.no_depth && !draw.target.custom_depth &&
@@ -292,6 +293,9 @@ void aoDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawC
 {
     if (!presenter->ao) return;
     if (aoSceneDraw(draw, layout)) {
+        /* Stages are prelit; the fighters are lit, so a character on its own,
+           as in the character select portrait, is no scene. */
+        if (draw.directional.enabled) return;
         presenter->ao_scene = true;
         std::memcpy(presenter->ao_projection, draw.projection, sizeof presenter->ao_projection);
     } else if (presenter->ao_scene && !presenter->ao_done && !draw.target.offscreen) {
