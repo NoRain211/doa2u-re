@@ -1037,9 +1037,21 @@ shows English), in message numbers from `0x7000`.
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in
 `RECOMP_LAUNCHER_SETTINGS`), keeping every key they do not own; Unlocks,
-Dedication, the life bar, the fight HUD, hit voices, the KO replay and the
-display mode apply at once, as do CPU Costumes and the Free Camera offline
-(both are off while logged on to DOA ONLINE), and the others at the next launch.
+Dedication, the life bar, the fight HUD, hit voices, the KO replay, the three
+volume rows and the display mode apply at once, as do CPU Costumes and the Free
+Camera offline (both are off while logged on to DOA ONLINE), and the others at
+the next launch. The Audio category's **Music Volume**, **S.E. Volume** and
+**Voice Volume** are the game's own Options > Sound volumes, not launcher
+settings: 0 to 100 bytes in the profile (`g_profile_data` `+0x1a`, `+0x1b`,
+`+0x1c`) that the page reads as it draws and, as the game's page
+(`frontend_options_sound_update`, `0x11bfc0`) does, steps by 1 without
+wrapping and applies through the game's setters (`0xfd5d0`, `0xfe8b0`,
+`0xfe900`). The profile saves them: the game writes it at every match's start
+and end, and leaving the page writes it too. The game already applies them to
+its sound effects, voices and music, the Jukebox's tracks included, since they
+play through its own music stream. The Jukebox page's preview is the exception:
+it plays on its own output slot at the game's default music level (`jukebox.c`),
+so Music Volume does not change it.
 
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and

@@ -45,11 +45,15 @@ has the short version.
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
   back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
-  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices** and
-  **KO Replay** change at once, and so do **Resolution**, **MSAA**,
+  **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices**,
+  **KO Replay**, **Music Volume**, **S.E. Volume** and **Voice Volume** change
+  at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
-  renderer; the others say they apply the next time the game starts. Leaving
-  the page saves them for the launcher too.
+  renderer; the others say they apply the next time the game starts. The three
+  volume rows are the game's own Options > Sound volumes, 0 to 100, so they
+  always match the game's page; the game saves them in its profile, so the
+  launchers do not have them. Leaving the page saves the others for the
+  launcher too.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
