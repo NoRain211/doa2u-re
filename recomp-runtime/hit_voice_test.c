@@ -212,8 +212,9 @@ int main(void)
     timespec_get(&after, TIME_UTC);
     /* The first send is the 4000-frame lead plus what played since the grunt
        started, 48 frames a millisecond: at most the time hit() took, plus one. */
-    const double took_ms = (double)(after.tv_sec - before.tv_sec) * 1000.0 +
+    double took_ms = (double)(after.tv_sec - before.tv_sec) * 1000.0 +
         (double)(after.tv_nsec - before.tv_nsec) / 1e6;
+    if (took_ms < 0.0) took_ms = 0.0; /* the wall clock stepped back */
     expect("heavy base grunts", submits[1] >= 1u && first_bytes >= 4000u * 2u &&
         first_bytes <= (4000u + (unsigned)(took_ms * 48.0) + 1u) * 2u && resets[1] == 0u);
     for (unsigned i = 0u; i < 20u; ++i) hit(1u, 200u, 40u, 18u);
