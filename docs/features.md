@@ -58,6 +58,12 @@ has the short version.
   always match the game's page; the game saves them in its profile, so the
   launchers do not have them. Leaving the page saves the others for the
   launcher too.
+- **Last picks.** Character Select starts each controller on the character and
+  costume it last confirmed, in every offline mode that opens it, and Stage
+  Select starts on the last stage it confirmed. The picks are kept in
+  `private\last-picks.json`; they are applied offline only, so Live selection
+  keeps the game's defaults, and a costume the profile has not earned is not
+  preselected.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun

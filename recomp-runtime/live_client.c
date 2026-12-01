@@ -61,7 +61,12 @@ enum {
     LIVE_CONNECT_MS = 1000u,
     LIVE_CONNECT_GIVE_UP_MS = 60000u,
 
-    LIVE_REQUEST_SLOTS = 16u,
+    /* A full stat write (12 records) and a full stat read (12 board batches)
+       may be in flight with the friends refresh, a leaderboard and the detached
+       friend operations. Each pending request is resent every 500 ms, so all
+       32 resend at 64 packets a second, which leaves the matchmaker's 100 a
+       second room for first sends, heartbeats and CONNECTs. */
+    LIVE_REQUEST_SLOTS = 32u,
     LIVE_CONNECT_SLOTS = 8u, /* one per peer slot in live_transport.c */
     LIVE_GROUP_CHILDREN = 8u,
     LIVE_REMEMBERED_INVITES = 8u,

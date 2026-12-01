@@ -43,6 +43,7 @@ enum {
     STAGE_ROWS = 0x00df5f10u,
     STAGE_CURSOR = 0x00df57c4u, /* the row Left and Right move */
     STAGE_CONFIRMING = 0x00df57ceu, /* u16, set once a row is confirmed */
+    GAME_MODE = 0x00878392u,
     STAGE_PAD_PRESSED = 0x0087d268u, /* per pad: pressed edges, 0x30 apart */
     STAGE_TAG_MATCH = 0x0087d49du,
     FRONTEND_SELECTED_MODE = 0x00df57b4u, /* u32, 0x12 for the online scenes */
@@ -184,6 +185,44 @@ static uint32_t stage_entry(uint8_t entry)
     return STAGE_ENTRIES + entry * STAGE_ENTRY_SIZE;
 }
 
+/* stage_select_build_rows forces the tag list during a tag match. */
+static uint32_t stage_effective_list(uint32_t requested)
+{
+    return guest_byte(STAGE_TAG_MATCH) != 0u ? STAGE_TAG_LIST : requested;
+}
+
+/* The only caller of the row builder, stage_select_open_grid (0x1357a0),
+   asks for the tag list in a tag match and in game mode 8, else the regular one. */
+uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
+{
+    const uint32_t list = stage_effective_list(guest_byte(GAME_MODE) == 8u ? STAGE_TAG_LIST : STAGE_REGULAR_LIST);
+    const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
+    const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
+    for (uint8_t row = 0u; row < count; ++row) {
+        const uint32_t entry = stage_entry((uint8_t)(first + row));
+        for (uint32_t variant = 1u; variant <= 3u; ++variant)
+            if (guest_byte(entry + variant) == stage) return row;
+    }
+    if (miyama_stage(stage) &&
+        (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && frontend_online_select_enabled())))
+        return count; /* build_rows puts Miyama after the regular entries */
+    return 0xffu;
+}
+
+void recomp_stage_select_show_stage(uint8_t stage)
+{
+    if (!miyama_stage(stage)) return;
+    uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
+    miyama[1] = miyama[2] = miyama[3] = stage;
+}
+
+static RecompStageConfirmHook confirm_hook;
+
+void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook)
+{
+    confirm_hook = hook;
+}
+
 static uint8_t stage_row_entry(uint32_t row)
 {
     const uint32_t count = guest_byte(STAGE_ROW_COUNT);
@@ -192,8 +231,7 @@ static uint8_t stage_row_entry(uint32_t row)
 
 static void stage_select_build_rows(void)
 {
-    uint32_t list = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
-    if (guest_byte(STAGE_TAG_MATCH) != 0u) list = STAGE_TAG_LIST;
+    const uint32_t list = stage_effective_list(*recomp_memory_u32(recomp_runtime.registers.esp + 4u));
     const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
     const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
     const bool online = frontend_online_select_enabled();
@@ -342,6 +380,8 @@ static void stage_select_confirm_input(void)
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
     if (white_storm && !online) white_storm_apply(); /* online the game's own pick stands */
+    if (confirmed != 0u && confirm_hook != NULL)
+        confirm_hook(guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u));
     kernel_return(0u, confirmed);
 }
 
