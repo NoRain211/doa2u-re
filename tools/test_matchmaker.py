@@ -503,6 +503,119 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B_AT, later)), 2)
         self.assertNotEqual(self.server.live_pairs[frozenset((A, B))].token, old)
 
+    def join(self, sender, xuid, kid, now, proof=None):
+        """A member's heartbeat after joining: the game's presence names the session (0x2a1340)."""
+        self.logon(sender, xuid, proof=proof, now=now, state=mm.PRESENCE_SESSION | 3, kid=kid)
+
+    def members(self, kid, xuids, now, sender=A_AT):
+        """The host's MEMBERS: the players its game's session table holds (g_session_players)."""
+        body = mm.MEMBERS_BODY.pack(self.next_request(), kid, len(xuids)) + struct.pack(f">{len(xuids)}Q", *xuids)
+        self.assertEqual(self.send(live(mm.MEMBERS, body), sender, now), [])
+
+    def connector(self, xuids):
+        """CONNECT from a sender to a player by XUID."""
+        ina = {xuid: struct.unpack(">I", self.server.accounts[xuid].ina)[0] for xuid in xuids}
+        return lambda sender, target, now: self.send(
+            live(mm.CONNECT, connect_body(self.next_request(), ina[target])), sender, now)
+
+    def test_members_of_one_session_reach_each_other_without_hosting(self):
+        self.online()
+        kid = self.put(now=0.0)[2]  # A hosts the lobby
+        add = self.connector((A, B, C))
+
+        # B joins: its presence names the session, it asks the host and A answers,
+        # and the host's game lists it.
+        self.join(B_AT, B, kid, 0.0)
+        self.assertEqual(len(add(B_AT, A, 0.0)), 2)
+        self.assertEqual(len(add(A_AT, B, 0.1)), 2)
+        self.members(kid, [A, B], 0.1)
+        # C CONNECTs the host but is not in the session: pairing with a host is
+        # not membership, so neither may learn the other's address.
+        self.assertEqual(len(add(C_AT, A, 0.2)), 2)
+        self.assertEqual(add(C_AT, B, 0.25), [])
+        self.assertEqual(add(B_AT, C, 0.25), [])
+        # Nor is naming the session in its own presence: the host's game has not let C in.
+        self.join(C_AT, C, kid, 0.26)
+        self.assertEqual(add(C_AT, B, 0.27), [])
+        self.assertEqual(add(B_AT, C, 0.27), [])
+        # A list from anyone but the host is not taken.
+        self.members(kid, [A, B, C], 0.28, sender=B_AT)
+        self.assertEqual(add(C_AT, B, 0.29), [])
+        # A list longer than the game's 8 slots, or cut short, is malformed.
+        self.assertFalse(mm.live_members_ok(mm.MEMBERS_BODY.pack(1, kid, 9) + bytes(72)))
+        self.assertFalse(mm.live_members_ok(mm.MEMBERS_BODY.pack(1, kid, 2) + bytes(8)))
+        # C joins: the host's game lists it.
+        self.members(kid, [A, B, C], 0.3)
+
+        # B and C are now both members: they may pair, though neither hosts, and
+        # the pair becomes a full one when C answers.
+        answers = add(B_AT, C, 0.5)
+        self.assertEqual(sorted(to for _, to in answers), sorted([B_AT, C_AT]))
+        self.assertEqual(len(add(C_AT, B, 0.6)), 2)
+        self.assertIn(frozenset((B, C)), self.server.met)
+
+        # A lobby idle past PAIR_SECONDS: the members' heartbeats keep their host
+        # pairs, so a fresh pair between them still finds the membership.
+        del self.server.live_pairs[frozenset((B, C))]
+        later = 0.6
+        while later < mm.PAIR_SECONDS + 20.0:
+            later += 5.0
+            for sender, xuid in ((A_AT, A), (B_AT, B), (C_AT, C)):
+                self.join(sender, xuid, kid, later)
+            self.server.sweep(later)
+        self.assertEqual(len(add(B_AT, C, later)), 2)
+
+        # The host ending the session ends the membership: a fresh pair needs it again.
+        del self.server.live_pairs[frozenset((B, C))]
+        self.done(self.one(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), kid)), A_AT, 1.0,
+                           mm.DONE))
+        self.assertEqual(add(B_AT, C, 1.1), [])
+
+    def test_a_session_member_needs_a_pair_with_its_host(self):
+        self.online()
+        kid = self.put(now=0.0)[2]
+        add = self.connector((A, B, C))
+        self.join(B_AT, B, kid, 0.0)
+        self.assertEqual(len(add(B_AT, A, 0.0)), 2)
+        # C is in the host's list but never CONNECTed its host.
+        self.join(C_AT, C, kid, 0.1)
+        self.members(kid, [A, B, C], 0.1)
+        self.assertEqual(add(C_AT, B, 0.2), [])
+
+    def test_members_of_a_hosts_two_sessions_are_not_siblings(self):
+        self.online()
+        first = self.put(now=0.0)[2]
+        second = self.put(now=0.0)[2]
+        self.assertNotEqual(first, second)
+        add = self.connector((A, B, C))
+        self.join(B_AT, B, first, 0.0)
+        self.join(C_AT, C, second, 0.0)
+        self.members(first, [A, B], 0.0)
+        self.members(second, [A, C], 0.0)
+        self.assertEqual(len(add(B_AT, A, 0.1)), 2)
+        self.assertEqual(len(add(C_AT, A, 0.1)), 2)
+        self.assertEqual(add(B_AT, C, 0.2), [])
+
+    def test_members_behind_one_router_pair_past_the_address_cap(self):
+        router = "198.51.100.20"
+        fourth = proof_for(bytes((3,)) * 32)
+        d = xuid_for(fourth)
+        members = {B: ((router, 1001), None), C: ((router, 1002), None), d: ((router, 1003), fourth)}
+        self.logon(A_AT, A, now=0.0)
+        for xuid, (sender, proof) in members.items():
+            self.logon(sender, xuid, proof=proof, now=0.0)
+        kid = self.put(now=0.0)[2]
+        add = self.connector((A, B, C, d))
+        with mock.patch.object(mm, "PAIRS_PER_ADDRESS", 3):
+            for xuid, (sender, proof) in members.items():
+                self.join(sender, xuid, kid, 0.1, proof)
+                self.assertEqual(len(add(sender, A, 0.2)), 2)
+            self.members(kid, [A, *members], 0.2)
+            self.assertEqual(self.server.live_pairs_at(router), 3)  # the cap: the host pairs fill it
+            for first, second in ((B, C), (B, d), (C, d)):
+                self.assertEqual(len(add(members[first][0], second, 0.3)), 2)
+            self.assertEqual(self.server.live_pairs_at(router), 3)  # member pairs do not count
+
     def test_a_repeated_connect_does_not_extend_a_meeting(self):
         self.online()
         self.put(now=0.0)  # A hosts
@@ -1410,18 +1523,24 @@ class VectorClient:
         packet = packet[:mm.ASKED - mm.TOKEN] + self.cookie + packet[mm.ASKED:]
         return packet, self.hear(packet, now)
 
-    def logon(self, xuid, proof, now, state=0, kid=NO_KID):
+    def logon(self, xuid, proof, now, state=0, kid=NO_KID, heartbeat=False):
         """A whole logon, as live_client.c does it: CHALLENGE, again with the cookie when the
-        server asks, then LOGON under the same request id. Returns the packets and the answers."""
+        server asks, then LOGON under the same request id. Returns the packets and the answers.
+        A heartbeat's CHALLENGE is followed at once by MEMBERS, empty for a player in no session."""
         packet, answers = self.send(mm.CHALLENGE, mm.CHALLENGE_BODY.pack(0, xuid)[4:], now)
         requests = [packet]
+        challenge = self.request
+        if heartbeat:
+            members, heard = self.send(mm.MEMBERS, mm.MEMBERS_BODY.pack(0, NO_KID, 0)[4:], now)
+            assert heard == []
+            requests.append(members)
         if [answer[5] for answer in answers] == [mm.COOKIE]:  # the first ask, with no cookie
             packet, again = self.retry(packet, now)
             requests.append(packet)
             answers = answers + again
         assert answers[-1][5] == mm.NONCE
         _, known, nonce = mm.NONCE_BODY.unpack(answers[-1][mm.ASKED - mm.TOKEN:])
-        body = logon_body(self.request, xuid, proof, self.digest, TITLE, state, kid, self.tag,
+        body = logon_body(challenge, xuid, proof, self.digest, TITLE, state, kid, self.tag,
                           nonce if known else None)
         packet = mm.header(mm.LOGON) + self.nonce + self.cookie + body
         requests.append(packet)
@@ -1500,8 +1619,8 @@ def live_vectors():
         steps.append(entry)
         return answers
 
-    def step_logon(call, now, **presence):
-        requests, answers = a.logon(me, bytes.fromhex(identity["proof"]), now, **presence)
+    def step_logon(call, now, heartbeat=False, **presence):
+        requests, answers = a.logon(me, bytes.fromhex(identity["proof"]), now, heartbeat=heartbeat, **presence)
         entry = {"call": call, "kind": mm.LOGON, "requests": [packet.hex() for packet in requests],
                  "answers": [answer.hex() for answer in answers]}
         if presence:
@@ -1525,9 +1644,14 @@ def live_vectors():
          kid=kid_a.hex(), slots=[2, 6, 0, 0], attrs="33")
     now += 0.25
     # The heartbeat: the account is there now, so the LOGON answers the nonce with its key.
-    answers = step_logon("presence", now, state=0x13, kid=kid_a)
+    answers = step_logon("presence", now, heartbeat=True, state=0x13, kid=kid_a)
     assert [answer[5] for answer in answers] == [mm.NONCE, mm.LOGGED]
     assert answers[0][mm.ASKED - mm.TOKEN + 4] == 1
+    now += 0.25
+    # The host names who its game let in; nothing answers.
+    assert step("members", mm.MEMBERS, mm.MEMBERS_BODY.pack(0, kid_a, 2)[4:] + struct.pack(">2Q", me, C), now,
+                kid=kid_a.hex(), xuids=[me, C]) == []
+    assert server.sessions[kid_a].members == {me, C}
     now += 0.25
     step("search", mm.SEARCH, mm.SEARCH_BODY.pack(0, 0, 0)[4:], now, procedure=0, filters="")
     now += 0.25
