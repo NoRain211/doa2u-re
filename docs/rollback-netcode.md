@@ -206,9 +206,16 @@ records first, all 0x30 bytes of each: the key-repeat latch at `+0x28` keeps
 a side's last frontend press, so a stage chooser's last direction against the
 other side's A failed the frame-30 check. A direction held across the start
 stops auto-repeating until it is pressed again, and both players need a build
-that clears the whole record, which the netplay build check already requires.
-The player index comes from
-the two fighters' virtual addresses, which both sides read the same way.
+that clears the whole record, which the netplay build check already requires. While bit 0 of the
+lockstep flags marks the game's lockstep participants, they are the fighters
+(their XUIDs in `g_lockstep_player0_id` and `g_lockstep_player1_id`, resolved
+through the session table), so a 3+ player lobby pairs the right two and a
+spectator, being neither, gets no rollback. While the flag is clear, the game
+itself takes session slots 0 and 1, and so does the runner, with the local
+fighter being the slot marked at `+0x2c` or holding the logged-on XUID; a
+spectator, outside those slots, matches neither.
+The player index comes from the two fighters' virtual addresses, which both
+sides read the same way.
 Either side's request to stop its lockstep rides a pad bit, so both sides end
 the session on the same frame; what follows (results, win poses, the lobby)
 runs on the game's own Live messages, unsynced. A desync, a timeout or a
