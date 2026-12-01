@@ -146,12 +146,22 @@ RecompFunction recomp_free_camera_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+RecompFunction recomp_select_memory_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
 RecompFunction recomp_cpu_costume_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
 }
 RecompFunction recomp_combo_hud_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+RecompFunction recomp_game_hud_text_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;
@@ -182,6 +192,11 @@ RecompFunction recomp_menu_quit_lookup_manual(uint32_t address)
     return NULL;
 }
 RecompFunction recomp_story_roster_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+RecompFunction recomp_vs_cpu_lookup_manual(uint32_t address)
 {
     (void)address;
     return NULL;

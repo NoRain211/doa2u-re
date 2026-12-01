@@ -95,6 +95,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     const std::string display = text(entries, "displayMode", "borderless");
     choices[RECOMP_PC_DISPLAY_MODE] = display == "windowed" ? 0u : display == "fullscreen" ? 2u : 1u;
     choices[RECOMP_PC_NETPLAY_STATS] = boolean(entries, "netplayStats", false) ? 1u : 0u;
+    // The game's profile holds the volumes, not launcher.json; pc_settings.c reads them before showing them.
+    choices[RECOMP_PC_MUSIC_VOLUME] = choices[RECOMP_PC_EFFECTS_VOLUME] = choices[RECOMP_PC_VOICE_VOLUME] = 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)

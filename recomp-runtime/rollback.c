@@ -39,6 +39,14 @@ bool recomp_rollback_add_local(RecompRollbackSession *s, const RecompInputGamepa
     return true;
 }
 
+bool recomp_rollback_local_due(RecompRollbackSession *s, uint32_t input_delay)
+{
+    const RecompInputGamepad neutral = {0};
+    while (s->local_count < s->frame + input_delay)
+        if (!recomp_rollback_add_local(s, &neutral)) return false;
+    return s->local_count == s->frame + input_delay;
+}
+
 bool recomp_rollback_add_remote(RecompRollbackSession *s, const RecompInputGamepad *pad)
 {
     const uint32_t frame = s->remote_count;

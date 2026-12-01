@@ -62,6 +62,10 @@ struct RollbackRun {
     std::uint32_t sessions = 0u, lastRewind = 0u;
     std::uint32_t wait = 0u, paced = UINT32_MAX; // frame sync's next wait; last frame paced
     std::chrono::steady_clock::time_point next_frame{};
+    std::uint64_t slew = 0u; // frame sync's wait not yet added to the grid, in ns
+    // Live: frames this side's pads run after they are read (chooseDelay), once chosen.
+    std::uint32_t delay = 0u;
+    bool delayChosen = false;
     // Measured once per new frame and repeated while stalled, so a stall's
     // inflated advantage never reaches the peer's frame sync.
     std::int32_t advantage = 0;
@@ -77,6 +81,8 @@ struct RollbackRun {
     // Live: the round handshake's start request, and what the game's lockstep stop and a
     // vanished peer leave for the session's end.
     bool livePending = false, liveStopPending = false, liveLockstepStopped = false, liveAbandon = false;
+    // Live: the other player left or went quiet, so the game's own session ends with this one.
+    bool liveFailed = false;
     // Live: the last pads of a finished fight, repeated by the frame pump over
     // the frames that follow instead of sleeping on the frame thread.
     bool liveTail = false;
@@ -293,7 +299,8 @@ static std::uint32_t awaitFrontier(bool last)
             return target;
         }
         if (started) {
-            while (s.local_count <= s.frame) {
+            // One pad is read per frame and queued for frame + delay.
+            if (recomp_rollback_local_due(&s, rollback.delay)) {
                 RecompInputGamepad pad = localPad(s.local_count);
                 // Live: the game asked to stop its lockstep, so the request rides this side's next pad.
                 if (rollback.mode == RollbackMode::Live && rollback.liveStopPending) {
@@ -364,7 +371,6 @@ static void finishLiveSession()
     std::fprintf(stderr, "recomp live: frame %u reached after %u rollbacks "
         "(%u frames run again, %u waited, %u saves) in %.1f s\n",
         rollback.session.frame, rollback.rollbacks, rollback.replayed, rollback.waited, rollback.saves, seconds);
-    writeDump();
     // The other side may still need this side's last pads to reach the stop frame.
     // The frame pump repeats them from here (pumpLiveTail), so the frame thread is
     // not held for half a second.
@@ -379,6 +385,17 @@ static void finishLiveSession()
     rollback.livePending = rollback.liveStopPending = rollback.liveLockstepStopped = rollback.liveAbandon = false;
     rollback.pads[0] = rollback.pads[1] = RecompInputGamepad{};
     recomp_live_transport_session_end();
+    /* Live: the other player is gone, but nothing in the game has told it: its
+       own lockstep and Live pages would wait on a player that is not coming.
+       Queue the leave datagram a departing console sends, from the opponent's
+       virtual address. A desync or a failed rewind leaves both players
+       connected, and the game's lockstep carries the match on, so those do not
+       send it. */
+    if (rollback.liveFailed) recomp_live_transport_session_leave(rollback.net.peer_address);
+    rollback.liveFailed = false;
+    /* RECOMP_ROLLBACK_FLIP belongs to the session it was set for; a rematch must
+       not desync at the same test frame. */
+    rollback.flip = 0u;
     recomp_d3d8_set_present_suppressed(false);
     recomp_d3d8_set_gpu_work_suppressed(false);
     recomp_dsound_buffer_set_output_suppressed(false);
@@ -427,6 +444,8 @@ static void handBackToGame(void *, const char *stop_id)
 static bool failSession(RecompLiveEnd end)
 {
     static const RecompLiveEndOps ops = {nullptr, tellOpponent, stopRunner, handBackToGame};
+    if (rollback.mode == RollbackMode::Live && (end == RECOMP_LIVE_END_TIMEOUT || end == RECOMP_LIVE_END_PEER_LEFT))
+        rollback.liveFailed = true;
     return recomp_live_end_session(rollback.mode == RollbackMode::Live, end, &ops);
 }
 
@@ -465,6 +484,7 @@ static void resetNetplayCounters()
     net.pads_stamped = 0u;
     net.rtt_ms = 0u;
     net.rtt_known = false;
+    net.contact_ms = 0u;
     net.peer_left = false;
     std::memset(net.check_frames, 0, sizeof net.check_frames);
     std::memset(net.check_hashes, 0, sizeof net.check_hashes);
@@ -477,8 +497,13 @@ static void resetNetplayCounters()
    last pad before the session (the A that picked the rematch) and its edges,
    and frame 0 would turn them into a press on one side only. Clear the ports'
    and the session slots' records in g_pad_state (0xa94a70, 0x30 each: buttons,
-   held, pressed, released, analog and sticks below +0x24) and the four
-   players' copies in g_player_pads (0x87d260). FUN_000e9c90 fills each
+   held, pressed, released, repeated presses, analog buttons and sticks, at
+   +0x24 the D-pad as two axes, then at +0x28 the key-repeat latch, the last
+   new press, and at +0x2c its hold count; input_update_pad_state writes them
+   all) and the four
+   players' copies in g_player_pads (0x87d260). Left set, the latch keeps each
+   side's last frontend press, such as the stage chooser's last direction
+   against the other side's A. FUN_000e9c90 fills each
    fighter's 16 move slots as moves start, by the slot's type at 0x87d4a0:
    type 1 a vector (0x87a948, 0x10 each) and a float (0x878310), type 3 two
    vectors (0x877f00, 0x20 each) and a float (0x87ad80). The slots the last
@@ -487,13 +512,18 @@ static void resetNetplayCounters()
 static void clearSessionPads()
 {
     for (const std::uint32_t slot : {0u, 1u, 5u, 6u})
-        std::memset(recomp_memory(0x00a94a70u + slot * 0x30u, 0x24u), 0, 0x24u);
+        std::memset(recomp_memory(0x00a94a70u + slot * 0x30u, 0x30u), 0, 0x30u);
     for (std::uint32_t player = 0u; player < 4u; ++player)
-        std::memset(recomp_memory(0x0087d260u + player * 0x30u, 0x24u), 0, 0x24u);
+        std::memset(recomp_memory(0x0087d260u + player * 0x30u, 0x30u), 0, 0x30u);
     std::memset(recomp_memory(0x0087a948u, 0x200u), 0, 0x200u);
     std::memset(recomp_memory(0x00878310u, 0x80u), 0, 0x80u);
     std::memset(recomp_memory(0x00877f00u, 0x400u), 0, 0x400u);
     std::memset(recomp_memory(0x0087ad80u, 0x80u), 0, 0x80u);
+    /* g_spectator_view_mode: a spectator copies the host's broadcast view mode
+       here (spectator_apply_host_state, 0x100970) and only the watch state
+       zeroes it, so a fighter who last watched starts with the last one, and
+       the fight's draw and bone code branch on it. */
+    *recomp_memory(0x00875c10u, 1u) = 0u;
 }
 
 static void startLiveSession(std::uint32_t swap)
@@ -503,6 +533,7 @@ static void startLiveSession(std::uint32_t swap)
     rollback.liveStopPending = false;
     rollback.liveLockstepStopped = false;
     rollback.liveAbandon = false;
+    rollback.liveFailed = false;
     /* Live is the first mode where one runner plays several sessions in a row, so the
        match starts with its own counters, desync checks and pacing: a check frame that
        equals the last match's final comparison still compares, and the match's summary
@@ -528,12 +559,13 @@ static void startLiveSession(std::uint32_t swap)
     rollback.checkFrame = 0u;
     rollback.checkHash = 0u;
     rollback.wait = 0u;
+    rollback.slew = 0u;
+    rollback.delay = 0u;
+    rollback.delayChosen = false;
     // A later match counts its frames from 0 again, so the last session's packets must not
-    // reach it: drop what the route still holds, then start the counters fresh.
+    // reach it: the transport drops everything its queues and receive log still hold (the
+    // last match's lockstep too), then the counters start fresh.
     recomp_live_transport_session_begin();
-    RecompRollbackSession stale;
-    recomp_rollback_init(&stale, 0u);
-    for (int i = 0; i < 8; ++i) recomp_netplay_receive(&rollback.net, &stale);
     resetNetplayCounters();
     recomp_rollback_init(&s, 0u);
     s.window = 0u; // lockstep until the frontier opens it at frame 10
@@ -551,12 +583,34 @@ static void startLiveSession(std::uint32_t swap)
 static void scheduleFrame()
 {
     using namespace std::chrono;
-    constexpr steady_clock::duration interval = nanoseconds(1000000000 / 60);
+    // The grid's interval, and the nanosecond ticks the spread wait counts in.
+    constexpr std::uint64_t interval_ns = 1000000000u / 60u;
+    constexpr steady_clock::duration interval = nanoseconds(interval_ns);
     const steady_clock::time_point now = steady_clock::now();
     // Late frames may catch up by the two the presenter queues.
     rollback.next_frame = std::max(rollback.next_frame + interval, now - 2 * interval);
-    if (rollback.wait != 0u) rollback.next_frame = std::max(rollback.next_frame, now) + rollback.wait * interval;
+    // A wait is spread over the next frames, so it never shows as a held frame.
+    const std::uint64_t step = recomp_netplay_slew_step(&rollback.slew, rollback.wait, interval_ns);
     rollback.wait = 0u;
+    if (step != 0u) rollback.next_frame = std::max(rollback.next_frame, now) + nanoseconds(step);
+}
+
+/* Live: this side's pads run delay frames after they are read, so they reach
+   the other side before it must predict them. Chosen once, when the window
+   first opens: the lockstep frames before it timed the round trip. The slots
+   it opens are neutral pads. Each side picks its own, since every
+   pad is sent by its frame. RECOMP_ROLLBACK_DELAY fixes it instead. */
+static void chooseDelay()
+{
+    rollback.delayChosen = true;
+    std::uint32_t delay = rollback.net.rtt_known ? recomp_netplay_input_delay(rollback.net.rtt_ms) : 0u;
+    // A malformed or negative value keeps the adaptive delay rather than
+    // becoming zero or the cap.
+    if (const char *text = std::getenv("RECOMP_ROLLBACK_DELAY"); text != nullptr)
+        (void)recomp_netplay_parse_delay(text, &delay);
+    rollback.delay = delay;
+    std::fprintf(stderr, "recomp netplay: input delay %u frames from frame %u (round trip %u ms)\n",
+        rollback.delay, rollback.session.frame, rollback.net.rtt_ms);
 }
 
 /* In live rounds, a second with a visible hitch gets one log line that says
@@ -751,6 +805,7 @@ static void onRollbackFrame(std::uint32_t swap)
             // same frame on both sides; what follows (results, the return to the lobby) runs on
             // the game's own Live messages, unsynced.
             setWindow(recomp_live_window(recomp_game_round_live(), s.frame));
+            if (s.window != 0u && !rollback.delayChosen) chooseDelay();
             if (rollback.liveLockstepStopped && rollback.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: lockstep stopped, session ends at frame %u\n", s.frame);
                 rollback.stop = s.frame;
@@ -823,6 +878,7 @@ static void onRollbackFrame(std::uint32_t swap)
     recomp_d3d8_set_gpu_work_suppressed(rollback.hidden);
     recomp_dsound_buffer_set_output_suppressed(rollback.hidden);
     recomp_hit_voice_set_rollback_frame(s.frame, rollback.hidden);
+    if (rollback.mode == RollbackMode::Live) recomp_live_transport_frame_begin();
     recomp_rollback_run(&s, &rollback.pads[rollback.player], &rollback.pads[1u - rollback.player]);
     if (rollback.mode == RollbackMode::Live &&
         recomp_live_pads_carry_stop(rollback.pads[0].buttons, rollback.pads[1].buttons)) {
@@ -851,7 +907,6 @@ static bool readRollbackConfig()
     };
     number("RECOMP_ROLLBACK_START", rollback.start);
     number("RECOMP_ROLLBACK_FRAMES", rollback.stop);
-    rollback.dump = std::getenv("RECOMP_ROLLBACK_DUMP");
     rollback.mode = RollbackMode::Loopback;
     rollback.player = 1u;
     if (const char *frames = std::getenv("RECOMP_ROLLBACK_FRAMES"); frames == nullptr || *frames == '\0')
@@ -986,6 +1041,8 @@ void recomp_live_request_stop(void)
 
 bool recomp_netplay_session_read_env()
 {
+    // Live writes it on a desync, Loopback at its last frame.
+    rollback.dump = std::getenv("RECOMP_ROLLBACK_DUMP");
     // Live starts its sessions from the game's own pages, not from an env switch.
     if (rollback.mode == RollbackMode::Live) return true;
     return readRollbackConfig();
@@ -1037,6 +1094,28 @@ void recomp_netplay_session_set_vibration(std::uint32_t port, std::uint16_t left
     if (port == rollback.player && !rollback.hidden) recomp_input_host_set_vibration(0u, left, right);
 }
 
+/* A player's report of a stuck online screen needs to say which screen: one
+   line whenever the game mode, frontend scene, Live page, session size, match
+   role or lockstep flags change. */
+static void logLiveScreen()
+{
+    static RecompGameLiveScreen last;
+    static bool logged = false;
+    RecompGameLiveScreen now;
+    recomp_game_live_screen(&now);
+    if (logged && now.game_mode == last.game_mode && now.scene == last.scene &&
+        now.scene_table == last.scene_table && now.live_page == last.live_page &&
+        now.live_overlay == last.live_overlay && now.session_players == last.session_players &&
+        now.match_role == last.match_role && now.lockstep_flags == last.lockstep_flags)
+        return;
+    logged = true;
+    last = now;
+    std::fprintf(stderr, "recomp live: screen: mode %u, scene %u of 0x%08x, page %s, over it %s, %u in session, "
+        "role %u, lockstep 0x%02x\n", now.game_mode, now.scene, now.scene_table,
+        recomp_game_live_page_name(now.live_page), recomp_game_live_page_name(now.live_overlay),
+        now.session_players, now.match_role, now.lockstep_flags);
+}
+
 void recomp_netplay_session_on_swap()
 {
     pumpLiveTail();
@@ -1044,6 +1123,7 @@ void recomp_netplay_session_on_swap()
     const std::uint64_t now = netplay_now_ms(); /* the clock the transport stamps its peers with */
     recomp_live_transport_pump(now);
     recomp_live_pump(now);
+    logLiveScreen();
 }
 
 void recomp_netplay_session_exit()

@@ -2,6 +2,7 @@
 #include "pc_settings_store.h"
 #include "combo_hud.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -45,6 +46,7 @@ int main()
     store.primaryHeight = 1440;
     store.ultrawideShape = "3440:1440";
     std::uint8_t c[RECOMP_PC_SETTING_COUNT];
+    std::fill(std::begin(c), std::end(c), 0xffu); // every row must be set, the profile's volumes too
 
     // No file: the launchers' defaults (the display's height, 8x, SMAA on, 16:9, Everything).
     expect("missing file", !recomp_pc_settings_read(path, store, c));
@@ -52,7 +54,8 @@ int main()
         c[RECOMP_PC_SHARPEN] == 0u && c[RECOMP_PC_AO] == 0u && c[RECOMP_PC_LIGHTING] == 0u &&
         c[RECOMP_PC_SCREEN] == 1u && c[RECOMP_PC_RENDERER] == 0u && c[RECOMP_PC_INTRO] == 0u &&
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
-        c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u &&
+        c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u && c[RECOMP_PC_MUSIC_VOLUME] == 0u &&
+        c[RECOMP_PC_EFFECTS_VOLUME] == 0u && c[RECOMP_PC_VOICE_VOLUME] == 0u &&
         c[RECOMP_PC_NETPLAY_STATS] == 0u);
 
     // A launcher's file, with keys the page does not own.
