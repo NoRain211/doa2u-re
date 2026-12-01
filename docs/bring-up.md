@@ -988,7 +988,9 @@ wrapping and applies through the game's setters (`0xfd5d0`, `0xfe8b0`,
 `0xfe900`). The profile saves them: the game writes it at every match's start
 and end, and leaving the page writes it too. The game already applies them to
 its sound effects, voices and music, the Jukebox's tracks included, since they
-play through its own music stream.
+play through its own music stream. The Jukebox page's preview is the exception:
+it plays on its own output slot at the game's default music level (`jukebox.c`),
+so Music Volume does not change it.
 
 QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and
