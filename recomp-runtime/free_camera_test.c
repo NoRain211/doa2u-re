@@ -213,7 +213,7 @@ static void photo_tests(void)
     build();
     check(!recomp_free_camera_photo_active(), "the keyboard's B leaves while pad 2 drives");
     sample(0xffu, 0u);
-    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u, "a held B key stays from the pause menu");
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u, "a held B key stays from the game");
     key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
     sample(0u, 0u);
     sample_on(2u, 0u);
