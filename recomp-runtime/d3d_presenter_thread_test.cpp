@@ -2,9 +2,6 @@
 #include "d3d_presenter_backend.h"
 #include "d3d_card_model.h"
 #include "d3d_draw_model.h"
-#ifndef RECOMP_TEST_D3D11
-#include "d3d_framegen_capture.h"
-#endif
 #include "xapi_time_adapter.h"
 #include "d3d_draw_shader.h"
 #include "d3d_shader_compiler.h"
@@ -360,7 +357,6 @@ static bool testPrecompileBootShaders()
     _putenv_s("RECOMP_D3D_SCALE", "2");
     _putenv_s("RECOMP_D3D_MSAA", "4");
     _putenv_s("RECOMP_D3D_WIDESCREEN", "0");
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
     // One instruction writing o9, encoded as testBootProgramShaders does.
     RecompD3dBootProgram programs[1] = {};
     programs[0].fvf = 0x012u;
@@ -1087,6 +1083,8 @@ static bool testLighting()
     if (passed) std::puts("PASS native lighting, normal and premultiplied reflections, stage saturation and alpha endpoints");
     return passed;
 }
+
+#include "d3d_presenter_lighting_test.h"
 
 // mesh_uv: both blends read UV0 (coordinate mode 0), so stage 2 samples its red texel 0.
 static bool testReflectionStage2(bool alpha_kill = false, bool mesh_uv = false)
@@ -3574,21 +3572,25 @@ static unsigned framePixel(const std::vector<unsigned char> &pixels, unsigned x,
 }
 
 /* Ambient occlusion darkens the crease where a wall meets the floor and leaves
-   an open floor, the wall's flat middle and a later 2D draw alone. With live,
+   an open floor, the wall's flat middle, a fighter drawn after the stage's
+   blended layer and a later 2D draw alone. With live,
    a quality request turns it off by the third frame. */
 static bool testAmbientOcclusion(bool live)
 {
-    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH];
+    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], lit_path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "ao", 0, on_path) ||
         !GetTempFileNameA(folder, "ao", 0, off_path) ||
-        !GetTempFileNameA(folder, "ao", 0, msaa_path)) return false;
+        !GetTempFileNameA(folder, "ao", 0, msaa_path) ||
+        !GetTempFileNameA(folder, "ao", 0, lit_path)) return false;
+    bool lit = false;  // the floor and wall lit, as a character on its own: no scene
     // A floor and a wall at a right angle, then a pretransformed white band.
-    const auto drawScene = [](RecompD3dPresenter *presenter) {
+    const auto drawScene = [&lit](RecompD3dPresenter *presenter) {
         struct Vertex { float x, y, z; uint32_t color; };
         const Vertex floor[] = {{-4,-1,2,~0u}, {4,-1,2,~0u}, {4,-1,6,~0u}, {-4,-1,6,~0u}};
         const uint16_t floor_indices[] = {0,1,2, 0,2,3};
         const Vertex wall[] = {{-2,-1,3,~0u}, {2,-1,3,~0u}, {2,0.6f,3,~0u}, {-2,0.6f,3,~0u}};
         const uint16_t wall_indices[] = {0,1,2, 0,2,3};
+        const Vertex fighter[] = {{2.8f,-1,4,~0u}, {3.6f,-1,4,~0u}, {3.6f,0.6f,4,~0u}, {2.8f,0.6f,4,~0u}};
         const auto triangle = [](const void *vertices, size_t stride, const uint16_t *indices) {
             RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
             auto &draw = command.data.draw;
@@ -3620,8 +3622,21 @@ static bool testAmbientOcclusion(bool live)
         bool ok = expect("ao clear", d3d_backend_submit(presenter, &clear));
         auto floorDraw = triangle(floor, sizeof floor[0], floor_indices);
         auto wallDraw = triangle(wall, sizeof wall[0], wall_indices);
+        auto fighterDraw = triangle(fighter, sizeof fighter[0], wall_indices);
+        for (auto *draw : {&floorDraw.data.draw, &wallDraw.data.draw, &fighterDraw.data.draw}) {
+            draw->directional.enabled = lit;
+            const float white[] = {1, 1, 1, 0}, material[] = {1, 1, 1, 1};
+            std::memcpy(draw->directional.ambient_emissive, white, sizeof white);
+            std::memcpy(draw->directional.material_diffuse, material, sizeof material);
+        }
         ok &= expect("ao floor", d3d_backend_submit(presenter, &floorDraw));
         ok &= expect("ao wall", d3d_backend_submit(presenter, &wallDraw));
+        /* The stage's blended layer writes no depth and ends the scene; a
+           fighter standing on the floor after it keeps the game's shading. */
+        auto decal = floorDraw;
+        decal.data.draw.depth.depth_write_enable = false;
+        ok &= expect("ao decal", d3d_backend_submit(presenter, &decal));
+        ok &= expect("ao fighter", d3d_backend_submit(presenter, &fighterDraw));
         // A coverage probe after the scene must not run occlusion inside its query.
         auto probe = triangle(floor, sizeof floor[0], floor_indices).data.draw;
         probe.transform[0] = 0.0f;
@@ -3669,6 +3684,9 @@ static bool testAmbientOcclusion(bool live)
         _putenv_s("RECOMP_D3D_MSAA", "4");
         passed &= run(msaa_path, "1", "1", false);
         _putenv_s("RECOMP_D3D_MSAA", "");
+        lit = true;
+        passed &= run(lit_path, "1", "1", false);
+        lit = false;
     }
     std::vector<unsigned char> off, on;
     passed &= readFrame(off_path, off) && readFrame(on_path, on);
@@ -3679,7 +3697,7 @@ static bool testAmbientOcclusion(bool live)
     const unsigned flat_off = at(off, 160, 120), flat_on = at(on, 160, 120);
     const unsigned floor_off = at(off, 280, 175), floor_on = at(on, 280, 175);
     const unsigned band_off = at(off, 160, 50), band_on = at(on, 160, 50);
-    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u;
+    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u;
     const auto close = [](unsigned a, unsigned b) { return a + 2u >= b && a <= b + 2u; };
     if (live) {
         // A quality request turns it off by the third frame: back to baseline.
@@ -3688,6 +3706,12 @@ static bool testAmbientOcclusion(bool live)
     } else {
         passed &= crease_on + 8u < crease_off;  // the crease darkens
         passed &= close(flat_on, flat_off) && close(floor_on, floor_off);  // open surfaces stay
+        // The fighter's foot on the floor, rows 143..150 at x 288, stays as drawn.
+        for (unsigned y = 143u; y <= 150u; ++y) passed &= close(at(on, 288, y), at(off, 288, y));
+        std::vector<unsigned char> lit_frame;
+        passed &= readFrame(lit_path, lit_frame);
+        crease_lit = at(lit_frame, 160, 157);
+        passed &= close(crease_lit, crease_off);  // a lit scene alone takes none
         passed &= band_on == band_off && band_off > 200u;  // the later 2D layer is untouched
         std::vector<unsigned char> msaa;
         passed &= readFrame(msaa_path, msaa);
@@ -3702,10 +3726,135 @@ static bool testAmbientOcclusion(bool live)
     DeleteFileA(on_path);
     DeleteFileA(off_path);
     DeleteFileA(msaa_path);
+    DeleteFileA(lit_path);
     std::fprintf(passed ? stdout : stderr,
-        "%s ambient occlusion live=%d crease %u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u\n",
+        "%s ambient occlusion live=%d crease %u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u lit %u\n",
         passed ? "PASS" : "FAIL", live, crease_off, crease_on, flat_off, flat_on, floor_off, floor_on,
-        band_off, band_on, crease_msaa, flat_msaa, floor_msaa);
+        band_off, band_on, crease_msaa, flat_msaa, floor_msaa, crease_lit);
+    return passed;
+}
+
+/* With RECOMP_D3D_JITTER, four frames of a plane at depth 3: the first has no
+   history, so no motion; the second keeps the camera, so none either although
+   its jitter differs; the third moves the camera 0.3 right, which moves the
+   plane 16 pixels left, so each pixel's previous position is 16 pixels right;
+   the fourth draws no scene, so its vectors are zero again.
+   The jitter moves the picture too: the plane's left edge projects to
+   x = 159.6, so pixel 159 is uncovered in the first frame (phase 1, no x
+   offset) and covered in the second (phase 2, 0.25 px left). */
+static bool testMotionVectors(bool msaa)
+{
+    char folder[MAX_PATH], first_path[MAX_PATH], second_path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "mv", 0, first_path) ||
+        !GetTempFileNameA(folder, "mv", 0, second_path)) return false;
+    struct Vertex { float x, y, z; uint32_t color; };
+    static const Vertex plane[] = {{-0.0075f,-4,3,~0u}, {4,-4,3,~0u}, {4,4,3,~0u}, {-0.0075f,4,3,~0u}};
+    static const Vertex beside[] = {{-8,-1,3,~0u}, {-6,-1,3,~0u}, {-6,1,3,~0u}, {-8,1,3,~0u}};
+    static const uint16_t indices[] = {0,1,2, 0,2,3};
+    const auto drawFrame = [](RecompD3dPresenter *presenter, float camera_x, uint32_t swap) {
+        auto clear = clearCommand();
+        bool ok = expect("motion clear", d3d_backend_submit(presenter, &clear));
+        RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+        auto &draw = command.data.draw;
+        draw.fvf = 0x42u;
+        draw.vertex_stride = sizeof(Vertex);
+        draw.vertex_bytes = plane;
+        draw.index_bytes = indices;
+        draw.index_count = 6u;
+        draw.triangle_count = 2u;
+        draw.vertex_count = 4u;
+        draw.primitive_type = RECOMP_D3D_PT_TRIANGLELIST;
+        draw.cull_mode = RECOMP_D3D_CULL_NONE;
+        draw.blend.color_write_mask = 15u;
+        draw.depth.depth_test_enable = draw.depth.depth_write_enable = true;
+        draw.depth.depth_func = RECOMP_D3D_COMPARE_LESS_EQUAL;
+        draw.has_transform = true;
+        // Near 0.5 and far 100, after a view that moves the camera camera_x right.
+        float *m = draw.transform;
+        m[0] = m[5] = 1.0f;
+        m[10] = 100.0f / 99.5f;
+        m[11] = 1.0f;
+        m[12] = -camera_x;
+        m[14] = -0.5f * 100.0f / 99.5f;
+        m[15] = 0.0f;
+        std::memcpy(draw.view_projection, m, sizeof draw.view_projection);
+        /* First an off-screen scene draw and a 3D draw that writes no depth, as
+           a stage's glass draws before the fighters: the vectors wait for the plane. */
+        draw.vertex_bytes = beside;
+        ok &= expect("motion draw beside", d3d_backend_submit(presenter, &command));
+        draw.depth.depth_write_enable = false;
+        ok &= expect("motion draw unwritten", d3d_backend_submit(presenter, &command));
+        draw.depth.depth_write_enable = true;
+        draw.vertex_bytes = plane;
+        ok &= expect("motion draw", d3d_backend_submit(presenter, &command));
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5, swap};
+        ok &= expect("motion present", d3d_backend_submit(presenter, &present));
+        return ok;
+    };
+    const auto run = [&](const char *path, const char *at, float (&vectors)[4][2]) {
+        _putenv_s("RECOMP_D3D_JITTER", "1");
+        _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+        _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", at);
+        // An earlier test's quality request would otherwise reach this presenter's first present.
+        d3d_backend_set_quality(1.0f, msaa ? 4u : 1u, false, 0.0f, false);
+        RecompD3dPresenter *presenter = nullptr;
+        bool ok = expect("create motion", d3d_backend_create(&config, &presenter));
+        for (uint32_t frame = 0u; ok && frame < 4u; ++frame) {
+            if (frame == 3u) {
+                // No scene draw, as a menu: the last scene frame's vectors must not stay.
+                auto clear = clearCommand();
+                RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+                present.data.present = {5, frame + 1u};
+                ok &= expect("menu clear", d3d_backend_submit(presenter, &clear)) &&
+                    expect("menu present", d3d_backend_submit(presenter, &present));
+            } else {
+                ok &= drawFrame(presenter, frame == 2u ? 0.3f : 0.0f, frame + 1u);
+            }
+            if (!d3d_backend_motion_probe(presenter, 160u, 120u, vectors[frame])) {
+                std::fprintf(stderr, "FAIL motion probe frame %u\n", frame);
+                ok = false;
+            }
+        }
+        d3d_backend_destroy(&presenter);
+        return ok;
+    };
+    if (msaa) _putenv_s("RECOMP_D3D_MSAA", "4");
+    float first[4][2]{}, second[4][2]{};
+    bool passed = run(first_path, "1", first) && run(second_path, "2", second);
+    if (msaa) _putenv_s("RECOMP_D3D_MSAA", "");
+    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
+    const auto close = [](const float (&v)[2], float x, float y) {
+        return std::fabs(v[0] - x) < 0.05f && std::fabs(v[1] - y) < 0.05f;
+    };
+    passed &= first[0][0] == 0.0f && first[0][1] == 0.0f;
+    passed &= close(first[1], 0.0f, 0.0f) && close(first[2], 16.0f, 0.0f) && close(first[3], 0.0f, 0.0f);
+    // A frame dump's green at x, y: 24-bit rows, bottom-up, after the 54-byte headers.
+    const auto green = [](const char *path, unsigned x, unsigned y) {
+        unsigned char bgr[3]{};
+        if (FILE *file = std::fopen(path, "rb")) {
+            std::fseek(file, 54 + (239 - y) * 960 + x * 3, SEEK_SET);
+            if (std::fread(bgr, 1, 3, file) != 3) bgr[1] = 0u;
+            std::fclose(file);
+        }
+        return static_cast<unsigned>(bgr[1]);
+    };
+    unsigned edge_one = 0u, edge_two = 0u, inside_one = 0u, inside_two = 0u;
+    // MSAA covers pixel 159 partly in both frames; the vectors are what it checks.
+    if (!msaa) {
+        edge_one = green(first_path, 159u, 120u), edge_two = green(second_path, 159u, 120u);
+        inside_one = green(first_path, 160u, 120u), inside_two = green(second_path, 160u, 120u);
+        passed &= edge_one == 0x40u && edge_two == 0xffu && inside_one == 0xffu && inside_two == 0xffu;
+    }
+    _putenv_s("RECOMP_D3D_JITTER", "");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
+    DeleteFileA(first_path);
+    DeleteFileA(second_path);
+    std::fprintf(passed ? stdout : stderr,
+        "%s motion vectors msaa=%d first %.3f,%.3f still %.3f,%.3f moved %.3f,%.3f menu %.3f,%.3f edge %02x->%02x inside %02x/%02x\n",
+        passed ? "PASS" : "FAIL", msaa ? 1 : 0, first[0][0], first[0][1], first[1][0], first[1][1],
+        first[2][0], first[2][1], first[3][0], first[3][1], edge_one, edge_two, inside_one, inside_two);
     return passed;
 }
 
@@ -3860,1004 +4009,6 @@ static bool testResampledMsaaTarget()
     return passed;
 }
 
-/* Four real frames that each blend the previous one (GetBackBuffer(-1)) over
-   a new color, through a gamma ramp, with frame generation's slots presented
-   between them.
-   Returns false on an error; engaged reports frame generation's schedule, and
-   k and probe its first generated slot after the last frame. */
-static bool framegenFrames(bool framegen, const char *path, bool &engaged, unsigned &k, uint32_t (&probe)[3])
-{
-    _putenv_s("RECOMP_D3D_FRAMEGEN", framegen ? "1" : "");
-    _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
-    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "4");
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen", d3d_backend_create(&config, &presenter));
-    engaged = false;
-    k = 0u;
-    if (passed) {
-        RecompD3dPresenterCommand gamma{RECOMP_D3D_PRESENTER_COMMAND_GAMMA};
-        for (auto &channel : gamma.data.gamma)
-            for (unsigned i = 0u; i < 256u; ++i) channel[i] = static_cast<uint8_t>((i * i + 127u) / 255u);
-        passed &= expect("framegen gamma", d3d_backend_submit(presenter, &gamma));
-        const uint16_t indices[] = {0,1,2,3};
-        const float quad[4][7] = {{0,0,0,1,0,0,0}, {320,0,0,1,0,320,0},
-            {0,240,0,1,0,0,240}, {320,240,0,1,0,320,240}};
-        RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
-        auto &draw = command.data.draw;
-        draw.fvf = 0x144u;
-        draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
-        draw.index_count = draw.vertex_count = 4;
-        draw.triangle_count = 2;
-        draw.vertex_stride = sizeof quad[0];
-        draw.vertex_bytes = quad;
-        draw.index_bytes = indices;
-        draw.blend.color_write_mask = 15;
-        draw.blend.blend_enable = true;
-        draw.blend.src_factor = RECOMP_D3D_BLEND_CONSTANT_ALPHA;
-        draw.blend.dst_factor = RECOMP_D3D_BLEND_INV_CONSTANT_ALPHA;
-        draw.blend.op = RECOMP_D3D_BLEND_OP_ADD;
-        draw.blend.constant_color = 0x80000000u;
-        draw.has_texture = draw.texture_is_backbuffer = draw.texture_is_front_buffer = true;
-        draw.texture.format_byte = 0x12u;
-        draw.texture.bits_per_pixel = 32;
-        draw.texture.width = 320; draw.texture.height = 240; draw.texture.pitch = 1280;
-        draw.texture.linear = true;
-        draw.address_u = draw.address_v = 3;
-        draw.directional.stage_mode = true;
-        draw.directional.stage[0] = draw.directional.stage[3] = 1;
-        const uint32_t colors[4] = {0xffff0000u, 0xff00ff00u, 0xff0000ffu, 0xffffffffu};
-        for (uint32_t frame = 1u; frame <= 4u && passed; ++frame) {
-            auto clear = clearCommand();
-            clear.data.clear.color = colors[frame - 1u];
-            passed &= expect("framegen clear", d3d_backend_submit(presenter, &clear));
-            passed &= expect("framegen previous frame", d3d_backend_submit(presenter, &command));
-            RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
-            present.data.present = {5u, frame};
-            passed &= expect("framegen present", d3d_backend_submit(presenter, &present));
-            // Present due slots until the next frame, as the worker does while it waits.
-            const auto next = std::chrono::steady_clock::now() + std::chrono::microseconds(16667);
-            for (bool first = true; std::chrono::steady_clock::now() < next; first = false) {
-                const uint64_t until = d3d_backend_idle(presenter);
-                if (first && until != UINT64_MAX) engaged = true;
-                std::this_thread::sleep_for(std::chrono::microseconds(until == UINT64_MAX ? 1000u
-                    : static_cast<unsigned>((std::min)(until / 10u, uint64_t{1000u}))));
-            }
-        }
-        if (passed && engaged) k = d3d_backend_framegen_probe(presenter, 0u, probe);
-    }
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
-    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
-    return passed;
-}
-
-static std::vector<char> readFile(const std::string &path)
-{
-    std::vector<char> bytes;
-    if (FILE *file = std::fopen(path.c_str(), "rb")) {
-        char buffer[4096];
-        for (size_t got; (got = std::fread(buffer, 1, sizeof buffer, file)) != 0u;) bytes.insert(bytes.end(), buffer, buffer + got);
-        std::fclose(file);
-    }
-    return bytes;
-}
-
-// Frame generation must leave the real frames and the previous frame the guest samples unchanged.
-static bool testFramegenKeepsRealFrames()
-{
-    char folder[MAX_PATH], off[MAX_PATH], on[MAX_PATH];
-    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "fg0", 0, off) ||
-        !GetTempFileNameA(folder, "fg1", 0, on)) return false;
-    bool engaged_off = false, engaged = false;
-    unsigned k = 0u;
-    uint32_t probe[3]{};
-    bool passed = framegenFrames(false, off, engaged_off, k, probe) && framegenFrames(true, on, engaged, k, probe);
-    passed &= !engaged_off;
-    // Slot 0 crossfades real frames 3 and 4 at t = 1/k, before gamma.
-    if (passed && engaged) {
-        passed = k >= 2u;
-        for (unsigned shift = 0u; shift < 32u && passed; shift += 8u) {
-            const int a = static_cast<int>(probe[0] >> shift & 255u), b = static_cast<int>(probe[1] >> shift & 255u);
-            const int got = static_cast<int>(probe[2] >> shift & 255u);
-            const int want = static_cast<int>(std::lround(a + (b - a) / static_cast<double>(k)));
-            passed = std::abs(got - want) <= 1 && (shift == 24u || a != b);
-        }
-        if (!passed) {
-            std::fprintf(stderr, "FAIL framegen crossfade k=%u frame 3=%08x frame 4=%08x slot 0=%08x\n",
-                k, probe[0], probe[1], probe[2]);
-        }
-    }
-    for (unsigned i = 0u; i < 4u && passed; ++i) {
-        char suffix[16];
-        std::snprintf(suffix, sizeof suffix, ".%03u.bmp", i);
-        const std::vector<char> a = readFile(off + std::string(suffix)), b = readFile(on + std::string(suffix));
-        if (a.empty() || a != b) {
-            std::fprintf(stderr, "FAIL framegen real frame %u differs (%zu and %zu bytes)\n", i + 1u, a.size(), b.size());
-            passed = false;
-        }
-    }
-    for (unsigned i = 0u; i < 4u; ++i) {
-        char suffix[16];
-        std::snprintf(suffix, sizeof suffix, ".%03u.bmp", i);
-        DeleteFileA((off + std::string(suffix)).c_str());
-        DeleteFileA((on + std::string(suffix)).c_str());
-    }
-    DeleteFileA(off);
-    DeleteFileA(on);
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation keeps real frames and the previous frame and crossfades them\n"
-            : "PASS frame generation off matches; SKIP its schedule, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-/* A slot shown while a real frame's commands are open must not lose them. On a
-   slot's submit SDL's Vulkan backend moves the textures of fragmented memory:
-   targets released between kept ones leave holes, and more small targets
-   than one 16 MiB page of SDL's holds mark the holes' page to move. Each
-   frame then clears a kept target, lets the slots show, and draws the target. */
-static bool testFramegenKeepsOpenCommands()
-{
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen open commands", d3d_backend_create(&config, &presenter));
-    bool engaged = false;
-    uint32_t swap = 0u;
-    RecompD3dPresenterTarget target{};
-    target.offscreen = target.no_depth = true;
-    target.color.format_byte = 0x12u;
-    target.color.bits_per_pixel = 32u;
-    target.color.linear = true;
-    const auto clear = [&](uint32_t index, uint32_t size, uint32_t color) {
-        target.color.data = 0x100000u + index * 0x10000u;
-        target.color.width = target.color.height = size;
-        target.color.pitch = size * 4u;
-        auto command = clearCommand();
-        command.data.clear.target = target;
-        command.data.clear.clear_depth = false;
-        command.data.clear.color = color;
-        passed &= expect("framegen open commands clear", d3d_backend_submit(presenter, &command));
-    };
-    // Shows the due slots for one guest frame, as the worker does between a frame's records.
-    const auto idle = [&] {
-        const auto next = std::chrono::steady_clock::now() + std::chrono::microseconds(16667);
-        while (std::chrono::steady_clock::now() < next) {
-            const uint64_t until = d3d_backend_idle(presenter);
-            engaged |= until != UINT64_MAX;
-            std::this_thread::sleep_for(std::chrono::microseconds(until == UINT64_MAX ? 1000u
-                : static_cast<unsigned>((std::min)(until / 10u, uint64_t{1000u}))));
-        }
-    };
-    const auto present = [&] {
-        RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
-        command.data.present = {5u, ++swap};
-        passed &= expect("framegen open commands present", d3d_backend_submit(presenter, &command));
-    };
-    const auto frames = [&](unsigned count) {
-        for (unsigned i = 0u; i < count && passed; ++i) {
-            auto command = clearCommand();
-            passed &= expect("framegen open commands frame", d3d_backend_submit(presenter, &command));
-            present();
-            idle();
-        }
-    };
-    unsigned lost = 0u;
-    if (passed) {
-        frames(3u);
-        for (uint32_t i = 0u; i < 8u; ++i) clear(i, 96u, 0xff000000u);
-        frames(1u);
-        for (uint32_t i = 0u; i < 8u; i += 2u) {
-            passed &= expect("framegen open commands release",
-                d3d_backend_release_memory(presenter, 0x100000u + i * 0x10000u, 0x1000u, true));
-        }
-        frames(2u);
-        for (uint32_t i = 8u; i < 18u; ++i) clear(i, 700u, 0xff000000u);
-        const float quad[4][7] = {{0,0,0,1,0,0,0}, {320,0,0,1,0,96,0}, {0,240,0,1,0,0,96}, {320,240,0,1,0,96,96}};
-        const uint16_t indices[] = {0,1,2,3};
-        RecompD3dPresenterCommand composite{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
-        auto &draw = composite.data.draw;
-        draw.fvf = 0x144u;
-        draw.vertex_stride = sizeof quad[0];
-        draw.vertex_count = draw.index_count = 4u;
-        draw.triangle_count = 2u;
-        draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
-        draw.vertex_bytes = quad;
-        draw.index_bytes = indices;
-        draw.blend.color_write_mask = 15u;
-        draw.has_texture = true;
-        draw.address_u = draw.address_v = 3u;
-        draw.directional.stage_mode = true;
-        draw.directional.stage[0] = draw.directional.stage[3] = 1u;
-        for (uint32_t frame = 1u; frame <= 12u && passed && engaged; ++frame) {
-            const uint32_t color = 0xff000000u | frame * 0x140c07u;
-            auto command = clearCommand();
-            passed &= expect("framegen open commands frame", d3d_backend_submit(presenter, &command));
-            clear(1u, 96u, color);
-            idle();
-            draw.texture = target.color;
-            passed &= expect("framegen open commands draw", d3d_backend_submit(presenter, &composite));
-            present();
-            uint32_t probe[3]{};
-            if (passed && d3d_backend_framegen_probe(presenter, 0u, probe) == 0u) {
-                std::fprintf(stderr, "FAIL framegen open commands probe at frame %u\n", frame);
-                passed = false;
-            }
-            if (passed && ((probe[1] ^ color) & 0xffffffu) != 0u) {
-                std::fprintf(stderr, "FAIL framegen frame %u shows %06x, its target was cleared to %06x\n",
-                    frame, probe[1] & 0xffffffu, color & 0xffffffu);
-                ++lost;
-            }
-        }
-    }
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    passed = passed && lost == 0u;
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation's slots keep a real frame's open commands\n"
-            : "SKIP frame generation's open commands, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-/* Frame generation's flow test pictures: three octaves of hashed noise (2, 8
-   and 32 pixel cells), not periodic, defined for any coordinate. */
-static uint32_t flowNoise(int x, int y, uint32_t seed)
-{
-    unsigned sum = 0u;
-    for (int shift = 1; shift <= 5; shift += 2) {
-        uint32_t h = static_cast<uint32_t>(x >> shift) * 73856093u ^ static_cast<uint32_t>(y >> shift) * 19349663u ^
-            (seed + static_cast<uint32_t>(shift)) * 83492791u;
-        h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
-        sum += h & 255u;
-    }
-    return 0xff000000u | sum / 3u * 0x010101u;
-}
-
-struct FlowRect { int x0, y0, x1, y1; };
-static bool flowInside(FlowRect a, FlowRect b) { return a.x0 >= b.x0 && a.y0 >= b.y0 && a.x1 <= b.x1 && a.y1 <= b.y1; }
-static bool flowTouches(FlowRect a, FlowRect b) { return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1; }
-static FlowRect flowGrow(FlowRect r, int by) { return {r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by}; }
-static FlowRect flowMove(FlowRect r, int dx, int dy) { return {r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy}; }
-
-// A uniform patch in frame A, so moved in B, and a patch of B replaced by new noise.
-static const FlowRect kFlowUniform{224, 32, 288, 96}, kFlowChanged{32, 144, 96, 208};
-
-static uint32_t flowFrameA(int x, int y)
-{
-    return flowInside({x, y, x + 1, y + 1}, kFlowUniform) ? 0xff808080u : flowNoise(x, y, 1u);
-}
-
-// B is A moved by (dx, dy), except kFlowChanged.
-static uint32_t flowFrameB(int x, int y, int dx, int dy)
-{
-    return flowInside({x, y, x + 1, y + 1}, kFlowChanged) ? flowNoise(x, y, 7u) : flowFrameA(x - dx, y - dy);
-}
-
-/* Checks the fields of A then B moved by (dx, dy), 4 floats per 8x8 block:
-   - blocks at least 16 pixels from the edges and the two patches (in either
-     frame): forward motion within 0.5 pixel of (dx, dy), backward of
-     (-dx, -dy), both with confidence >= 0.75;
-   - blocks that lie 12 pixels inside the uniform patch in both frames, where
-     any motion matches: confidence < 0.5 both ways;
-   - blocks whose content is replaced (backward: the block lies in the changed
-     patch; forward: it lands there): confidence < 0.5. */
-static bool checkFlow(const std::vector<float> &fields, const unsigned size[2], int dx, int dy)
-{
-    const size_t stride = static_cast<size_t>(size[0]) * size[1] * 4u;
-    const FlowRect image{0, 0, 320, 240};
-    unsigned interior = 0u, uniform = 0u, changed = 0u, bad = 0u;
-    float worst_error = 0.0f, lowest = 1.0f, highest_uniform = 0.0f, highest_changed = 0.0f;
-    for (unsigned direction = 0u; direction < 2u; ++direction) {
-        const int sx = direction == 0u ? dx : -dx, sy = direction == 0u ? dy : -dy;
-        for (unsigned by = 0u; by < size[1]; ++by) {
-            for (unsigned bx = 0u; bx < size[0]; ++bx) {
-                const float *v = &fields[direction * stride + (static_cast<size_t>(by) * size[0] + bx) * 4u];
-                const FlowRect block{static_cast<int>(bx) * 8, static_cast<int>(by) * 8,
-                    static_cast<int>(bx) * 8 + 8, static_cast<int>(by) * 8 + 8};
-                const FlowRect landed = flowMove(block, sx, sy);
-                // In frame A's coordinates for the uniform patch, B's for the changed one.
-                const FlowRect in_a = direction == 0u ? block : landed, in_b = direction == 0u ? landed : block;
-                const FlowRect around = flowGrow(block, 16 + (std::max)(std::abs(dx), std::abs(dy)));
-                if (flowInside(around, image) && !flowTouches(around, kFlowUniform) &&
-                    !flowTouches(around, flowMove(kFlowUniform, dx, dy)) && !flowTouches(around, kFlowChanged) &&
-                    !flowTouches(around, flowMove(kFlowChanged, -dx, -dy))) {
-                    ++interior;
-                    const float error = std::hypot(v[0] - sx, v[1] - sy);
-                    worst_error = (std::max)(worst_error, error);
-                    lowest = (std::min)(lowest, v[2]);
-                    if (error > 0.5f || !(v[2] >= 0.75f)) {
-                        if (++bad <= 4u) std::fprintf(stderr, "FAIL flow (%d,%d) %s block %u,%u = (%.2f,%.2f) confidence %.2f\n",
-                            dx, dy, direction ? "backward" : "forward", bx, by, v[0], v[1], v[2]);
-                    }
-                }
-                if (flowInside(flowGrow(in_a, 12), kFlowUniform) &&
-                    flowInside(flowGrow(in_b, 12), flowMove(kFlowUniform, dx, dy))) {
-                    ++uniform;
-                    highest_uniform = (std::max)(highest_uniform, v[2]);
-                    if (!(v[2] < 0.5f) && ++bad <= 8u) std::fprintf(stderr, "FAIL flow (%d,%d) %s uniform block %u,%u confidence %.2f\n",
-                        dx, dy, direction ? "backward" : "forward", bx, by, v[2]);
-                }
-                if (flowInside(in_b, kFlowChanged)) {
-                    ++changed;
-                    highest_changed = (std::max)(highest_changed, v[2]);
-                    if (!(v[2] < 0.5f) && ++bad <= 8u) std::fprintf(stderr, "FAIL flow (%d,%d) %s changed block %u,%u confidence %.2f\n",
-                        dx, dy, direction ? "backward" : "forward", bx, by, v[2]);
-                }
-            }
-        }
-    }
-    std::printf("flow (%d,%d): %u interior blocks, worst error %.3f px, lowest confidence %.2f; "
-        "%u uniform blocks, highest confidence %.2f; %u changed blocks, highest confidence %.2f\n",
-        dx, dy, interior, worst_error, lowest, uniform, highest_uniform, changed, highest_changed);
-    return bad == 0u && interior >= 100u && uniform >= 4u && changed >= 16u;
-}
-
-// Draws picture (320x240 0xAARRGGBB) over the main target and presents it as a real frame.
-/* Draws picture over the 320x240 frame, then overlays, and presents it; shift
-   moves it by fractions of a texel, which needs linear filtering. */
-static bool flowFrame(RecompD3dPresenter *presenter, const std::vector<uint32_t> &picture, uint32_t address, uint32_t swap,
-    float shift_x = 0.0f, float shift_y = 0.0f, bool linear = false,
-    const std::vector<RecompD3dPresenterCommand> &overlays = {})
-{
-    const uint16_t indices[] = {0,1,2,3};
-    // Legacy pixel centers are integers: texel centers need the half texel.
-    const float u = 0.5f - shift_x, v = 0.5f - shift_y;
-    const float quad[4][7] = {{0,0,0,1,0,u,v}, {320,0,0,1,0,320+u,v},
-        {0,240,0,1,0,u,240+v}, {320,240,0,1,0,320+u,240+v}};
-    RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
-    auto &draw = command.data.draw;
-    draw.fvf = 0x144u;
-    draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
-    draw.index_count = draw.vertex_count = 4;
-    draw.triangle_count = 2;
-    draw.vertex_stride = sizeof quad[0];
-    draw.vertex_bytes = quad;
-    draw.index_bytes = indices;
-    draw.blend.color_write_mask = 15;
-    draw.has_texture = true;
-    draw.texture.format_byte = 0x12u;
-    draw.texture.bits_per_pixel = 32;
-    draw.texture.width = 320; draw.texture.height = 240; draw.texture.pitch = 1280;
-    draw.texture.linear = true;
-    draw.texture.data = address;
-    draw.texture_bytes = picture.data();
-    draw.texture_byte_count = static_cast<uint32_t>(picture.size() * 4u);
-    draw.point_min_filter = draw.point_mag_filter = !linear;
-    draw.address_u = draw.address_v = 3;
-    draw.directional.stage_mode = true;
-    draw.directional.stage[0] = draw.directional.stage[3] = 1;
-    RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
-    present.data.present = {5u, swap};
-    bool passed = expect("flow picture", d3d_backend_submit(presenter, &command));
-    for (const RecompD3dPresenterCommand &overlay : overlays) passed &= expect("flow overlay", d3d_backend_submit(presenter, &overlay));
-    return passed && expect("flow present", d3d_backend_submit(presenter, &present));
-}
-
-/* Block matching finds a known motion: B is A moved by 3,-2 (less than a
-   block) and by 13,9 (beyond the finest level's search radius of 2, so only
-   the pyramid finds it). Engages only where frame generation does. */
-static bool testFramegenFlow()
-{
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen flow", d3d_backend_create(&config, &presenter));
-    bool engaged = false;
-    std::vector<uint32_t> a(320u * 240u), b(a.size());
-    for (int y = 0; y < 240; ++y)
-        for (int x = 0; x < 320; ++x) a[static_cast<size_t>(y) * 320u + x] = flowFrameA(x, y);
-    const int shifts[2][2] = {{3, -2}, {13, 9}};
-    uint32_t swap = 0u;
-    for (unsigned i = 0u; i < 2u && passed; ++i) {
-        const int dx = shifts[i][0], dy = shifts[i][1];
-        for (int y = 0; y < 240; ++y)
-            for (int x = 0; x < 320; ++x) b[static_cast<size_t>(y) * 320u + x] = flowFrameB(x, y, dx, dy);
-        passed &= flowFrame(presenter, a, 0x100000u, ++swap) && flowFrame(presenter, b, 0x200000u + i * 0x100000u, ++swap);
-        unsigned size[2]{};
-        std::vector<float> fields(2u * 64u * 64u * 4u);
-        uint32_t probe[3]{};
-        if (passed && d3d_backend_framegen_flow(presenter, 0u, size, fields.data(), fields.size()) >= 0.0 &&
-            d3d_backend_framegen_probe(presenter, 0u, probe) != 0u) {
-            engaged = true;
-            // The history must hold the pictures' colors exactly (alpha is the vertex color's).
-            if (((probe[0] ^ a[120u * 320u + 160u]) | (probe[1] ^ b[120u * 320u + 160u])) & 0xffffffu) {
-                std::fprintf(stderr, "FAIL flow history %08x %08x, drew %08x %08x\n",
-                    probe[0], probe[1], a[120u * 320u + 160u], b[120u * 320u + 160u]);
-                passed = false;
-            }
-            passed = passed && size[0] == 40u && size[1] == 30u && checkFlow(fields, size, dx, dy);
-        }
-    }
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation's flow finds known motion and doubts what it cannot match\n"
-            : "SKIP frame generation's flow, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-// Frame A's gray level at (x, y) in pixels, between pixel centers bilinear.
-static double flowSampleA(double x, double y)
-{
-    const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
-    const double fx = x - x0, fy = y - y0;
-    const auto at = [](int px, int py) { return static_cast<double>(flowFrameA(px, py) & 255u); };
-    return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) +
-        (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
-}
-
-/* Generated frames follow known motion: at t = 1/4 and 1/2 between A and B =
-   A moved by 3,-2 and by 13,9, pixels away from the edges and the two patches
-   must show A moved by t of it, much closer than the crossfade does. Between
-   A and unrelated noise (a cut), every pixel must be A, so the cut lands with
-   the real frame. Engages only where frame generation does. */
-static bool testFramegenWarp()
-{
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen warp", d3d_backend_create(&config, &presenter));
-    bool engaged = false;
-    std::vector<uint32_t> a(320u * 240u), b(a.size()), out(a.size());
-    for (int y = 0; y < 240; ++y)
-        for (int x = 0; x < 320; ++x) a[static_cast<size_t>(y) * 320u + x] = flowFrameA(x, y);
-    const int shifts[3][2] = {{3, -2}, {13, 9}, {0, 0}};
-    uint32_t swap = 0u;
-    for (unsigned i = 0u; i < 3u && passed; ++i) {
-        const int dx = shifts[i][0], dy = shifts[i][1];
-        const bool cut = i == 2u;
-        for (int y = 0; y < 240; ++y) {
-            for (int x = 0; x < 320; ++x)
-                b[static_cast<size_t>(y) * 320u + x] = cut ? flowNoise(x, y, 9u) : flowFrameB(x, y, dx, dy);
-        }
-        passed &= flowFrame(presenter, a, 0x100000u, ++swap) && flowFrame(presenter, b, 0x500000u + i * 0x100000u, ++swap);
-        for (const double t : {0.25, 0.5}) {
-            unsigned size[2]{};
-            if (!passed || d3d_backend_framegen_generate(presenter, static_cast<float>(t), 1u, size, out.data(),
-                    out.size()) < 0.0) break;
-            engaged = true;
-            passed = size[0] == 320u && size[1] == 240u;
-            const FlowRect image{0, 0, 320, 240};
-            double warp_sum = 0.0, cross_sum = 0.0, warp_max = 0.0;
-            unsigned count = 0u, off = 0u;
-            for (int y = 0; y < 240 && passed; ++y) {
-                for (int x = 0; x < 320; ++x) {
-                    const size_t at = static_cast<size_t>(y) * 320u + x;
-                    const double got = out[at] & 255u, from = a[at] & 255u, to = b[at] & 255u;
-                    const double crossfade = from + (to - from) * t;
-                    if (cut) {
-                        off += std::fabs(got - from) > 1.0;
-                        continue;
-                    }
-                    const FlowRect around = flowGrow({x, y, x + 1, y + 1}, 16 + (std::max)(std::abs(dx), std::abs(dy)));
-                    if (!flowInside(around, image) || flowTouches(around, kFlowUniform) ||
-                        flowTouches(around, flowMove(kFlowUniform, dx, dy)) || flowTouches(around, kFlowChanged) ||
-                        flowTouches(around, flowMove(kFlowChanged, -dx, -dy))) continue;
-                    const double want = flowSampleA(x - t * dx, y - t * dy);
-                    warp_sum += std::fabs(got - want);
-                    warp_max = (std::max)(warp_max, std::fabs(got - want));
-                    cross_sum += std::fabs(crossfade - want);
-                    ++count;
-                }
-            }
-            if (cut) {
-                std::printf("warp cut t=%.2f: %u pixels differ from the earlier real frame by more than 1\n", t, off);
-                passed = passed && off == 0u;
-            } else {
-                const double warp = warp_sum / count, crossfade = cross_sum / count;
-                std::printf("warp (%d,%d) t=%.2f: %u pixels, mean error %.2f (max %.0f), crossfade %.2f\n",
-                    dx, dy, t, count, warp, warp_max, crossfade);
-                passed = passed && count >= 10000u && warp < 2.0 && warp * 8.0 < crossfade;
-            }
-            if (!passed) std::fprintf(stderr, "FAIL framegen warp (%d,%d) t=%.2f\n", dx, dy, t);
-        }
-    }
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation's warp follows known motion and holds the earlier frame at a cut\n"
-            : "SKIP frame generation's warp, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-// The larger green step to the right or below each pixel.
-static std::vector<int> flowSteps(const std::vector<int> &image, int w, int h)
-{
-    std::vector<int> steps(image.size(), 0);
-    for (int y = 0; y + 1 < h; ++y) {
-        for (int x = 0; x + 1 < w; ++x) {
-            const size_t at = static_cast<size_t>(y) * w + x;
-            steps[at] = (std::max)(std::abs(image[at + 1] - image[at]), std::abs(image[at + w] - image[at]));
-        }
-    }
-    return steps;
-}
-
-static std::vector<int> flowGreen(const std::vector<uint32_t> &pixels)
-{
-    std::vector<int> green(pixels.size());
-    for (size_t i = 0u; i < pixels.size(); ++i) green[i] = static_cast<int>(pixels[i] >> 8 & 255u);
-    return green;
-}
-
-// Pixels of a 2160x1620 picture with a step above the wanted one's within 3 pixels by more than 16, and the worst excess.
-static unsigned flowCutEdges(const std::vector<int> &steps, std::vector<int> wanted, int &worst)
-{
-    const int w = 2160, h = 1620;
-    std::vector<int> grown(wanted.size());
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                int most = 0;
-                for (int d = -3; d <= 3; ++d) {
-                    const int px = pass == 0 ? std::clamp(x + d, 0, w - 1) : x, py = pass == 1 ? std::clamp(y + d, 0, h - 1) : y;
-                    most = (std::max)(most, wanted[static_cast<size_t>(py) * w + px]);
-                }
-                grown[static_cast<size_t>(y) * w + x] = most;
-            }
-        }
-        wanted.swap(grown);
-    }
-    unsigned cut = 0u;
-    worst = 0;
-    for (int y = 16; y < h - 16; ++y) {
-        for (int x = 16; x < w - 16; ++x) {
-            const size_t at = static_cast<size_t>(y) * w + x;
-            worst = (std::max)(worst, steps[at] - wanted[at]);
-            cut += steps[at] > wanted[at] + 16;
-        }
-    }
-    return cut;
-}
-
-/* Generated frames cut no edges that neither the true in-between picture nor
-   the crossfade has. At flow scale 3 (main target 2160x1620) the frames are
-   drawn with linear filtering, so their own edges are soft. In the first
-   scene B is A moved by 3,-2 texels with kFlowChanged replaced, and the truth
-   is A moved by half of that. In the second, A slides by 4,-2 left of column
-   160 and by -2,4 right of it. Motion and trust taken in whole finest-level
-   pixels, or a pick trusted against the motion around it, leave hard-edged
-   patches. Engages only where frame generation does. */
-static bool testFramegenWarpEdges()
-{
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen warp edges", d3d_backend_create(&config, &presenter));
-    d3d_backend_set_quality(6.75f, 1u, false, 0.0f, false);
-    const int w = 2160, h = 1620;
-    std::vector<uint32_t> a(320u * 240u), b[2], truth_picture[2], out, from, to, truth;
-    for (std::vector<uint32_t> *picture : {&b[0], &b[1], &truth_picture[0], &truth_picture[1]}) picture->resize(a.size());
-    for (int y = 0; y < 240; ++y) {
-        for (int x = 0; x < 320; ++x) {
-            const size_t at = static_cast<size_t>(y) * 320u + x;
-            a[at] = truth_picture[0][at] = flowFrameA(x, y);
-            b[0][at] = flowFrameB(x, y, 3, -2);
-            b[1][at] = x < 160 ? flowFrameA(x - 4, y + 2) : flowFrameA(x + 2, y - 4);
-            truth_picture[1][at] = x < 160 ? flowFrameA(x - 2, y + 1) : flowFrameA(x + 1, y - 2);
-        }
-    }
-    const float truth_shift[2][2] = {{1.5f, -1.0f}, {0.0f, 0.0f}};
-    unsigned size[2]{};
-    bool wrong_size = false;
-    // False when frame generation does not engage, a failure once it has; a wrong size sets wrong_size.
-    const auto generate = [&](float t, std::vector<uint32_t> &pixels) {
-        pixels.assign(static_cast<size_t>(w) * h, 0u);
-        if (d3d_backend_framegen_generate(presenter, t, 1u, size, pixels.data(), pixels.size()) < 0.0) return false;
-        if (size[0] != static_cast<unsigned>(w) || size[1] != static_cast<unsigned>(h)) {
-            std::fprintf(stderr, "FAIL framegen warp edges made %ux%u, not %dx%d\n", size[0], size[1], w, h);
-            wrong_size = true;
-        }
-        return true;
-    };
-    RecompD3dPresenterCommand clear = clearCommand(), present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
-    present.data.present = {5u, 1u};
-    passed = passed && expect("edges clear", d3d_backend_submit(presenter, &clear)) &&
-        expect("edges present", d3d_backend_submit(presenter, &present));
-    bool engaged = false;
-    uint32_t swap = 1u;
-    for (unsigned scene = 0u; scene < 2u && passed; ++scene) {
-        passed = flowFrame(presenter, a, 0x100000u, ++swap, 0.0f, 0.0f, true) &&
-            flowFrame(presenter, b[scene], 0x200000u + scene * 0x100000u, ++swap, 0.0f, 0.0f, true);
-        if (!passed) break;
-        if (!generate(0.5f, out)) {
-            if (engaged) {
-                passed = false;
-                std::fprintf(stderr, "FAIL framegen warp edges stopped generating in scene %u\n", scene);
-            }
-            break;
-        }
-        engaged = true;
-        // generate(0) and generate(1) are the real frames themselves.
-        passed = generate(0.0f, from) && generate(1.0f, to) &&
-            flowFrame(presenter, truth_picture[scene], 0x400000u + scene * 0x100000u, ++swap,
-                truth_shift[scene][0], truth_shift[scene][1], true) && generate(1.0f, truth) && !wrong_size;
-        if (!passed) break;
-        std::vector<int> crossfade = flowGreen(from);
-        const std::vector<int> later = flowGreen(to);
-        for (size_t i = 0u; i < crossfade.size(); ++i) crossfade[i] = (crossfade[i] + later[i] + 1) / 2;
-        std::vector<int> wanted = flowSteps(crossfade, w, h);
-        const std::vector<int> true_steps = flowSteps(flowGreen(truth), w, h);
-        for (size_t i = 0u; i < wanted.size(); ++i) wanted[i] = (std::max)(wanted[i], true_steps[i]);
-        int worst = 0;
-        const unsigned cut = flowCutEdges(flowSteps(flowGreen(out), w, h), wanted, worst);
-        std::printf("warp edges scene %u at 2160x1620: %u pixels cut an edge more than 16 above the truth and crossfade, worst %d\n",
-            scene, cut, worst);
-        passed = cut == 0u;
-        if (!passed) std::fprintf(stderr, "FAIL framegen warp cuts edges in scene %u\n", scene);
-    }
-    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation's warp cuts no edges the truth and crossfade lack\n"
-            : "SKIP frame generation's warp edges, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-struct HudVertex {
-    float x, y, z, rhw;
-    uint32_t color;
-};
-
-// A pretransformed XYZRHW|DIFFUSE quad, blended over the scene by its alpha when blend.
-static RecompD3dPresenterCommand hudQuad(const HudVertex *quad, bool blend)
-{
-    static const uint16_t indices[] = {0,1,2,3};
-    RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
-    auto &draw = command.data.draw;
-    draw.fvf = 0x44u;
-    draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
-    draw.index_count = draw.vertex_count = 4;
-    draw.triangle_count = 2;
-    draw.vertex_stride = sizeof quad[0];
-    draw.vertex_bytes = quad;
-    draw.index_bytes = indices;
-    draw.blend.color_write_mask = 15;
-    draw.blend.blend_enable = blend;
-    draw.blend.src_factor = RECOMP_D3D_BLEND_SRC_ALPHA;
-    draw.blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
-    draw.blend.op = RECOMP_D3D_BLEND_OP_ADD;
-    return command;
-}
-
-/* The HUD mask keeps the 2D layer still and out of the scene. The scene (A,
-   then A moved by 13,9) is drawn full width, then a red 2D quad that does not
-   move, then a full-width quarter-black fade over both. At t = 1/4 and 1/2:
-   the red quad's pixels must be the nearer real frame (it does not move); no
-   scene pixel may take any of its red; and away from it, the faded scene must
-   still follow the motion (the fade spans the width, so it is a screen
-   effect, not HUD). Engages only where frame generation does. */
-static bool testFramegenHud()
-{
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen hud", d3d_backend_create(&config, &presenter));
-    const int dx = 13, dy = 9;
-    const FlowRect hud{128, 96, 192, 144};
-    std::vector<uint32_t> a(320u * 240u), b(a.size()), out, from, to;
-    for (int y = 0; y < 240; ++y) {
-        for (int x = 0; x < 320; ++x) {
-            a[static_cast<size_t>(y) * 320u + x] = flowFrameA(x, y);
-            b[static_cast<size_t>(y) * 320u + x] = flowFrameA(x - dx, y - dy);
-        }
-    }
-    const float x0 = static_cast<float>(hud.x0), y0 = static_cast<float>(hud.y0);
-    const float x1 = static_cast<float>(hud.x1), y1 = static_cast<float>(hud.y1);
-    const HudVertex red[4] = {{x0, y0, 0, 1, 0xffff0000u}, {x1, y0, 0, 1, 0xffff0000u},
-        {x0, y1, 0, 1, 0xffff0000u}, {x1, y1, 0, 1, 0xffff0000u}};
-    const HudVertex fade[4] = {{0, 0, 0, 1, 0x40000000u}, {320, 0, 0, 1, 0x40000000u},
-        {0, 240, 0, 1, 0x40000000u}, {320, 240, 0, 1, 0x40000000u}};
-    const std::vector<RecompD3dPresenterCommand> overlays = {hudQuad(red, false), hudQuad(fade, true)};
-    unsigned size[2]{};
-    const auto generate = [&](float t, std::vector<uint32_t> &pixels) {
-        pixels.assign(a.size(), 0u);
-        return d3d_backend_framegen_generate(presenter, t, 1u, size, pixels.data(), pixels.size()) >= 0.0 &&
-            size[0] == 320u && size[1] == 240u;
-    };
-    // The first real frame fills both frames' history, so the mask's first pair is A, A.
-    passed = passed && flowFrame(presenter, a, 0x100000u, 1u, 0.0f, 0.0f, false, overlays) &&
-        flowFrame(presenter, a, 0x100000u, 2u, 0.0f, 0.0f, false, overlays) &&
-        flowFrame(presenter, b, 0x200000u, 3u, 0.0f, 0.0f, false, overlays);
-    bool engaged = false;
-    if (passed && generate(0.0f, from) && generate(1.0f, to)) {
-        engaged = true;
-        const double faded = 1.0 - 64.0 / 255.0;
-        for (const double t : {0.25, 0.5}) {
-            const bool generated = generate(static_cast<float>(t), out);
-            unsigned moved = 0u, red_scene = 0u, count = 0u;
-            double warp_sum = 0.0, cross_sum = 0.0;
-            for (int y = 0; y < 240 && generated; ++y) {
-                for (int x = 0; x < 320; ++x) {
-                    const size_t at = static_cast<size_t>(y) * 320u + x;
-                    const int r = out[at] >> 16 & 255u, g = out[at] >> 8 & 255u, bl = out[at] & 255u;
-                    if (flowInside({x, y, x + 1, y + 1}, hud)) {
-                        for (unsigned shift : {0u, 8u, 16u}) {
-                            const double want = ((t < 0.5 ? from[at] : to[at]) >> shift) & 255u;
-                            if (std::fabs((out[at] >> shift & 255u) - want) > 1.0) {
-                                ++moved;
-                                break;
-                            }
-                        }
-                        continue;
-                    }
-                    red_scene += std::abs(r - g) > 2 || std::abs(bl - g) > 2;
-                    const FlowRect around = flowGrow({x, y, x + 1, y + 1}, 16 + dx);
-                    if (!flowInside(around, {0, 0, 320, 240}) || flowTouches(around, hud) ||
-                        flowTouches(around, kFlowUniform) || flowTouches(around, flowMove(kFlowUniform, dx, dy))) continue;
-                    const double want = flowSampleA(x - t * dx, y - t * dy) * faded;
-                    warp_sum += std::fabs(g - want);
-                    cross_sum += std::fabs((from[at] >> 8 & 255u) * (1 - t) + (to[at] >> 8 & 255u) * t - want);
-                    ++count;
-                }
-            }
-            const double warp = count ? warp_sum / count : 1e9, crossfade = count ? cross_sum / count : 0.0;
-            std::printf("hud t=%.2f: %u of %u HUD pixels off the nearer frame, %u scene pixels with its red; "
-                "faded scene %u pixels, mean error %.2f, crossfade %.2f\n",
-                t, moved, static_cast<unsigned>((hud.x1 - hud.x0) * (hud.y1 - hud.y0)), red_scene, count, warp, crossfade);
-            passed = passed && generated && moved == 0u && red_scene == 0u && count >= 5000u && warp < 2.0 && warp * 8.0 < crossfade;
-            if (!passed) std::fprintf(stderr, "FAIL framegen hud t=%.2f\n", t);
-        }
-    }
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation keeps the HUD still and out of the scene, and warps a fade\n"
-            : "SKIP frame generation's HUD mask, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-static bool fastForwardOn() { return true; }
-
-/* Generated frames never mix real frames that do not belong together. A fade
-   (A a quarter darker) and a white flash (A three quarters white) are not
-   cuts: their generated frames are the crossfade, not A. After frame
-   generation was off (fast-forward, or the frame clock of netplay and
-   rollback), after a real frame came late (a load), and after a quality
-   change, the next real frame C starts again: its generated frames are C,
-   with nothing of A. Engages only where frame generation does. */
-static bool testFramegenCuts()
-{
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen cuts", d3d_backend_create(&config, &presenter));
-    std::vector<uint32_t> a(320u * 240u), faded(a.size()), flash(a.size()), c(a.size()), out(a.size());
-    for (int y = 0; y < 240; ++y) {
-        for (int x = 0; x < 320; ++x) {
-            const size_t at = static_cast<size_t>(y) * 320u + x;
-            a[at] = flowFrameA(x, y);
-            const uint32_t gray = a[at] & 255u;
-            faded[at] = 0xff000000u | gray * 3u / 4u * 0x010101u;
-            flash[at] = 0xff000000u | (gray / 4u + 191u) * 0x010101u;
-            c[at] = flowNoise(x, y, 11u);
-        }
-    }
-    unsigned size[2]{};
-    const auto generate = [&](float t) {
-        return d3d_backend_framegen_generate(presenter, t, 1u, size, out.data(), out.size()) >= 0.0 &&
-            size[0] == 320u && size[1] == 240u;
-    };
-    uint32_t swap = 0u;
-    bool engaged = false;
-    const std::vector<uint32_t> *changes[2] = {&faded, &flash};
-    // A real frame over 25 ms late starts the history again; this one takes the first present's shader work.
-    passed = passed && flowFrame(presenter, a, 0x100000u, ++swap);
-    for (unsigned i = 0u; i < 2u && passed; ++i) {
-        const std::vector<uint32_t> &b = *changes[i];
-        passed = flowFrame(presenter, a, 0x100000u, ++swap) && flowFrame(presenter, b, 0x200000u + i * 0x100000u, ++swap);
-        for (const double t : {0.25, 0.5}) {
-            if (!passed || !generate(static_cast<float>(t))) break;
-            engaged = true;
-            unsigned off = 0u;
-            for (size_t at = 0u; at < a.size(); ++at) {
-                const double from = a[at] & 255u, to = b[at] & 255u;
-                off += std::fabs((out[at] & 255u) - (from + (to - from) * t)) > 2.0;
-            }
-            std::printf("framegen %s t=%.2f: %u pixels off the crossfade by more than 2\n", i ? "flash" : "fade", t, off);
-            passed = off <= a.size() / 100u;
-            if (!passed) std::fprintf(stderr, "FAIL framegen %s is taken for a cut\n", i ? "flash" : "fade");
-        }
-    }
-    /* A camera move of 48 pixels a real frame, beyond the cut test's reach:
-       the first such pair is held like a cut, the next one is not. */
-    std::vector<uint32_t> moved[2] = {a, a};
-    for (int y = 0; y < 240; ++y) {
-        for (int x = 0; x < 320; ++x) {
-            for (int step = 0; step < 2; ++step)
-                moved[step][static_cast<size_t>(y) * 320u + x] = flowFrameA(x - 48 * (step + 1), y);
-        }
-    }
-    passed = passed && flowFrame(presenter, a, 0x100000u, ++swap) && flowFrame(presenter, moved[0], 0x400000u, ++swap) &&
-        flowFrame(presenter, moved[1], 0x500000u, ++swap) && (!engaged || generate(0.5f));
-    if (passed && engaged) {
-        unsigned held = 0u;
-        for (size_t at = 0u; at < a.size(); ++at)
-            held += std::abs(static_cast<int>(out[at] & 255u) - static_cast<int>(moved[0][at] & 255u)) <= 1;
-        std::printf("framegen second fast pair: %u of %zu pixels equal the earlier real frame\n", held, a.size());
-        passed = held < a.size() / 2u;
-        if (!passed) std::fprintf(stderr, "FAIL framegen takes a fast camera move for a cut twice in a row\n");
-    }
-    const char *const restarts[4] = {"fast-forward", "frame clock", "late frame", "quality change"};
-    for (unsigned way = 0u; way < 4u && passed && engaged; ++way) {
-        passed = flowFrame(presenter, a, 0x100000u, ++swap);
-        if (way == 0u) recomp_xapi_fast_forward = fastForwardOn;
-        if (way == 1u) recomp_xapi_frame_clock_set_enabled(true);
-        if (way == 3u) d3d_backend_set_quality(1.0f, 2u, false, 0.0f, false);  // applied after the next real frame
-        if (way == 2u) {
-            d3d_backend_framegen_set_late_ns(25000000);
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
-        } else passed = passed && flowFrame(presenter, faded, 0x200000u, ++swap);
-        recomp_xapi_fast_forward = nullptr;
-        recomp_xapi_frame_clock_set_enabled(false);
-        passed = passed && flowFrame(presenter, c, 0x400000u, ++swap) && generate(0.25f);
-        d3d_backend_framegen_set_late_ns(INT64_MAX);
-        unsigned off = 0u;
-        // Away from the edges, which MSAA blends with the clear.
-        for (int y = 2; y < 238 && passed; ++y) {
-            for (int x = 2; x < 318; ++x) {
-                const size_t at = static_cast<size_t>(y) * 320u + x;
-                off += std::abs(static_cast<int>(out[at] & 255u) - static_cast<int>(c[at] & 255u)) > 2;
-            }
-        }
-        std::printf("framegen after a %s: %u pixels of the first generated frame off the new real frame\n", restarts[way], off);
-        passed = passed && off == 0u;
-        if (!passed) std::fprintf(stderr, "FAIL framegen mixes real frames across a %s\n", restarts[way]);
-    }
-    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation takes no fade or flash for a cut and starts again after a break\n"
-            : "SKIP frame generation's cuts, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-#ifndef RECOMP_TEST_D3D11
-/* RECOMP_D3D_FRAMEGEN_CAPTURE keeps what frame generation got for each real
-   frame; pushed into a new presenter, the capture gives the in-process
-   generated frames bit for bit: A twice, A moved by 13,9, then a cut to
-   noise, each under a still red HUD quad, and the gamma ramp it was shown
-   through. Engages only where frame generation does. */
-static bool testFramegenCapture()
-{
-    char folder[MAX_PATH], capture_dir[MAX_PATH];
-    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "fgc", 0, capture_dir)) return false;
-    DeleteFileA(capture_dir);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    _putenv_s("RECOMP_D3D_FRAMEGEN_CAPTURE", capture_dir);
-    std::vector<uint32_t> a(320u * 240u), b(a.size()), c(a.size());
-    for (int y = 0; y < 240; ++y) {
-        for (int x = 0; x < 320; ++x) {
-            const size_t at = static_cast<size_t>(y) * 320u + x;
-            a[at] = flowFrameA(x, y);
-            b[at] = flowFrameA(x - 13, y - 9);
-            c[at] = flowNoise(x, y, 11u);
-        }
-    }
-    const HudVertex red[4] = {{128, 96, 0, 1, 0xffff0000u}, {192, 96, 0, 1, 0xffff0000u},
-        {128, 144, 0, 1, 0xffff0000u}, {192, 144, 0, 1, 0xffff0000u}};
-    const std::vector<RecompD3dPresenterCommand> overlays = {hudQuad(red, false)};
-    const std::vector<uint32_t> *const frames[4] = {&a, &a, &b, &c};
-    const float slots[3] = {0.25f, 0.5f, 0.75f};
-    std::vector<std::vector<uint32_t>> expected, got;
-    const auto generate = [&](RecompD3dPresenter *presenter, std::vector<std::vector<uint32_t>> &into) {
-        for (const float t : slots) {
-            unsigned size[2]{};
-            into.emplace_back(a.size());
-            if (d3d_backend_framegen_generate(presenter, t, 1u, size, into.back().data(), a.size()) < 0.0) return false;
-        }
-        return true;
-    };
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create framegen capture", d3d_backend_create(&config, &presenter));
-    RecompD3dPresenterCommand gamma{RECOMP_D3D_PRESENTER_COMMAND_GAMMA};
-    for (auto &channel : gamma.data.gamma)
-        for (unsigned i = 0u; i < 256u; ++i) channel[i] = static_cast<uint8_t>((i * i + 127u) / 255u);
-    passed = passed && expect("framegen capture gamma", d3d_backend_submit(presenter, &gamma));
-    bool engaged = passed;
-    for (uint32_t i = 0u; i < 4u && passed && engaged; ++i) {
-        passed = flowFrame(presenter, *frames[i], 0x100000u * (i + 1u), i + 1u, 0.0f, 0.0f, false, overlays);
-        if (passed && i >= 2u) engaged = generate(presenter, expected);
-    }
-    d3d_backend_destroy(&presenter);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    _putenv_s("RECOMP_D3D_FRAMEGEN_CAPTURE", "");
-    FramegenCapture capture;
-    if (passed && engaged) {
-        passed = framegenCaptureOpen(capture_dir, capture) && capture.frames.size() == 4u &&
-            capture.width == 320u && capture.height == 240u &&
-            expect("create framegen replay", d3d_backend_create(&config, &presenter));
-        std::vector<uint32_t> picture;
-        std::vector<uint8_t> hud;
-        uint8_t ramp[3][256];
-        for (size_t i = 0u; i < capture.frames.size() && passed; ++i) {
-            passed = framegenCaptureLoad(capture, capture.frames[i], picture, hud, ramp) && capture.frames[i].gamma &&
-                std::memcmp(ramp, gamma.data.gamma, sizeof ramp) == 0 &&
-                d3d_backend_framegen_push(presenter, picture.data(), hud.data(), capture.frames[i].restart || i == 0u) &&
-                (i < 2u || generate(presenter, got));
-        }
-        d3d_backend_destroy(&presenter);
-        passed = passed && got == expected;
-        if (!passed) std::fprintf(stderr, "FAIL framegen capture replays the generated frames bit for bit\n");
-    }
-    for (const FramegenCaptureFrame &frame : capture.frames) {
-        for (const char *suffix : {"bgra", "hud", "gamma"}) {
-            char path[MAX_PATH + 32];
-            std::snprintf(path, sizeof path, "%s/%08u.%s", capture_dir, frame.frame, suffix);
-            DeleteFileA(path);
-        }
-    }
-    DeleteFileA((capture_dir + std::string("/framegen.txt")).c_str());
-    RemoveDirectoryA(capture_dir);
-    if (passed) {
-        std::printf(engaged ? "PASS frame generation's capture replays its generated frames bit for bit\n"
-            : "SKIP frame generation's capture, see the framegen unsupported line\n");
-    }
-    return passed;
-}
-
-/* RECOMP_FRAMEGEN_FLOW_BENCH=1: the flow's GPU time at 480 and 2160 (16:9),
-   from the fence wait of 200 extra flow runs less that of none. */
-static void benchFramegenFlow()
-{
-    if (!std::getenv("RECOMP_FRAMEGEN_FLOW_BENCH")) return;
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "1");
-    _putenv_s("RECOMP_D3D_WIDESCREEN", "1");
-    const RecompD3dPresenterConfig wide = {640u, 480u, config.color_format, config.depth_format};
-    for (const float scale : {1.0f, 1.5f, 4.5f}) {
-        RecompD3dPresenter *presenter = nullptr;
-        if (d3d_backend_create(&wide, &presenter) == RECOMP_D3D_PRESENTER_OK) {
-            d3d_backend_set_quality(scale, 1u, false, 0.0f, false);
-            for (uint32_t swap = 1u; swap <= 3u; ++swap) {
-                auto clear = clearCommand();
-                RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
-                present.data.present = {5u, swap};
-                d3d_backend_submit(presenter, &clear);
-                d3d_backend_submit(presenter, &present);
-            }
-            unsigned size[2]{};
-            double none = 1e9, runs = 1e9;
-            for (unsigned i = 0u; i < 5u; ++i) {
-                none = (std::min)(none, d3d_backend_framegen_flow(presenter, 0u, size, nullptr, 0u));
-                runs = (std::min)(runs, d3d_backend_framegen_flow(presenter, 200u, size, nullptr, 0u));
-            }
-            std::printf("flow bench scale %.1f: %ux%u blocks, %.4f ms per run (fence %.3f ms for none, %.3f for 200)\n",
-                scale, size[0], size[1], (runs - none) / 200.0, none, runs);
-            none = runs = 1e9;
-            for (unsigned i = 0u; i < 5u; ++i) {
-                none = (std::min)(none, d3d_backend_framegen_generate(presenter, 0.5f, 0u, size, nullptr, 0u));
-                runs = (std::min)(runs, d3d_backend_framegen_generate(presenter, 0.5f, 200u, size, nullptr, 0u));
-            }
-            std::printf("warp bench scale %.1f: %ux%u, %.4f ms per generated frame (fence %.3f ms for none, %.3f for 200)\n",
-                scale, size[0], size[1], (runs - none) / 200.0, none, runs);
-            // A HUD of 100 half-transparent 32x16 quads, a sixth of the 640x480 screen.
-            for (unsigned i = 0u; i < 100u; ++i) {
-                const float x = 16.0f + (i % 10u) * 60.0f, y = 16.0f + (i / 10u) * 44.0f;
-                const HudVertex quad[4] = {{x, y, 0, 1, 0x80ffffffu}, {x + 32, y, 0, 1, 0x80ffffffu},
-                    {x, y + 16, 0, 1, 0x80ffffffu}, {x + 32, y + 16, 0, 1, 0x80ffffffu}};
-                const RecompD3dPresenterCommand command = hudQuad(quad, true);
-                d3d_backend_submit(presenter, &command);
-            }
-            unsigned draws = 0u;
-            none = runs = 1e9;
-            for (unsigned i = 0u; i < 5u; ++i) {
-                none = (std::min)(none, d3d_backend_framegen_cover(presenter, 0u, &draws));
-                runs = (std::min)(runs, d3d_backend_framegen_cover(presenter, 200u, &draws));
-            }
-            std::printf("hud mask bench scale %.1f: %u draws, %.4f ms per real frame (fence %.3f ms for none, %.3f for 200)\n",
-                scale, draws, (runs - none) / 200.0, none, runs);
-        }
-        d3d_backend_destroy(&presenter);
-    }
-    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
-    _putenv_s("RECOMP_D3D_FRAMEGEN", "");
-    _putenv_s("RECOMP_D3D_WIDESCREEN", "");
-}
-#endif
-
 #if defined(_WIN32) && !defined(RECOMP_TEST_D3D11)
 /* Direct3D 12 takes only DXIL, so the shaders the game's first frames use and
    SMAA's three passes compile through SDL_shadercross and become SDL_GPU
@@ -4970,7 +4121,7 @@ int main()
         !testTicks() || !testFrameClockPacing() ||
         !testCapturedDraw() || !testMipSampler() || !testUncompressedMipChain() ||
         !testTextureBurst() || !testUpscaleSwap() || !testPointMinMagFilter() ||
-        !testLines() || !testLighting() ||
+        !testLines() || !testLighting() || !testPerPixelLighting() ||
         !testReflectionStage2() || !testReflectionStage2(true) || !testReflectionStage2(false, true) ||
         !testReflectionAddress(false) || !testReflectionAddress(true) || !testReflectionAddress(true, true) ||
         !testReflectionAddress(false, false, true) || !testReflectionAddress(true, false, false, true) ||
@@ -4991,15 +4142,8 @@ int main()
         !testVisibility() ||
         !testClose(false) || !testClose(true) || !testPresentDownscale() ||
         !testLiveQuality() || !testSharpen(false, true) ||
-        !testAmbientOcclusion(false) || !testAmbientOcclusion(true)) return 1;
-    // These tests push frames unpaced; only testFramegenCuts' late frame keeps the 25 ms rule.
-    d3d_backend_framegen_set_late_ns(INT64_MAX);
-    if (!testFramegenKeepsRealFrames() || !testFramegenKeepsOpenCommands() || !testFramegenFlow() ||
-        !testFramegenWarp() || !testFramegenWarpEdges() || !testFramegenHud() || !testFramegenCuts()) return 1;
-#ifndef RECOMP_TEST_D3D11
-    if (!testFramegenCapture()) return 1;
-    benchFramegenFlow();
-#endif
+        !testAmbientOcclusion(false) || !testAmbientOcclusion(true) ||
+        !testMotionVectors(false) || !testMotionVectors(true)) return 1;
     std::puts("PASS presenter render thread");
     return 0;
 }
