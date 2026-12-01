@@ -202,6 +202,12 @@ uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
         const uint32_t entry = stage_entry((uint8_t)(first + row));
         for (uint32_t variant = 1u; variant <= 3u; ++variant)
             if (guest_byte(entry + variant) == stage) return row;
+        /* An alt row's copy starts on the retail id, so a remembered other
+           variant is matched through the row's group. */
+        unsigned alt_count = 0u;
+        const uint8_t *alt = stage_alt_ids(guest_byte(entry + 1u), &alt_count);
+        for (unsigned i = 0u; alt != NULL && i < alt_count; ++i)
+            if (alt[i] == stage) return row;
     }
     if (miyama_stage(stage) &&
         (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && frontend_online_select_enabled())))
@@ -211,9 +217,18 @@ uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
 
 void recomp_stage_select_show_stage(uint8_t stage)
 {
-    if (!miyama_stage(stage)) return;
-    uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
-    miyama[1] = miyama[2] = miyama[3] = stage;
+    if (miyama_stage(stage)) {
+        uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
+        miyama[1] = miyama[2] = miyama[3] = stage;
+        return;
+    }
+    /* An alt row's variant, which stage_select_build_rows keeps offline. */
+    unsigned count = 0u;
+    const uint8_t *ids = stage_alt_ids(stage, &count);
+    if (ids == NULL) return;
+    const uint8_t entry = ids == AERIAL_STAGES ? AERIAL_ENTRY : OPERA_ENTRY;
+    uint8_t *alt = recomp_memory(stage_alt_entry(entry), STAGE_ENTRY_SIZE);
+    alt[1] = alt[2] = alt[3] = stage;
 }
 
 static RecompStageConfirmHook confirm_hook;
@@ -380,8 +395,9 @@ static void stage_select_confirm_input(void)
     if (white_storm && white_storm_x && confirmed != 0u)
         *recomp_memory(WHITE_STORM_VARIANT_ADDRESS, 1u) = 1u;
     if (white_storm && !online) white_storm_apply(); /* online the game's own pick stands */
-    if (confirmed != 0u && confirm_hook != NULL)
-        confirm_hook(guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u));
+    const uint8_t committed = guest_byte(stage_entry(stage_row_entry(guest_byte(STAGE_CURSOR))) + 1u);
+    if (confirmed != 0u && confirm_hook != NULL && committed != 0xffu) /* Random's row is no pick */
+        confirm_hook(committed);
     kernel_return(0u, confirmed);
 }
 

@@ -213,6 +213,14 @@ static int test_miyama_variants(void)
     if (kernel_page[1] != 64u || kernel_page[2] != 64u || kernel_page[3] != 64u) failed = "remembered variant";
     recomp_stage_select_show_stage(3u); /* not Miyama: the row keeps its variant */
     if (failed == NULL && kernel_page[1] != 64u) failed = "other stage leaves Miyama";
+    /* A remembered Aerial Gardens night or Great Opera calm, before its row's
+       copy holds it, still finds the row, and the grid opens on it. */
+    if (failed == NULL && (recomp_stage_select_row_for_stage(1u) != 4u ||
+        recomp_stage_select_row_for_stage(11u) != 9u)) failed = "alt variant row";
+    recomp_stage_select_show_stage(1u);
+    call_cdecl(0x001354a0u, 2u, 0u);
+    if (failed == NULL && (kernel_page[0x51] != 1u || kernel_page[1] != 64u)) failed = "remembered alt variant";
+    recomp_stage_select_show_stage(15u); /* back to day for the steps below */
     kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
     call_cdecl(0x001354a0u, 2u, 0u);
     stage_cursor = 21u; /* the Miyama row */
