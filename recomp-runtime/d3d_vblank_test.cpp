@@ -144,11 +144,22 @@ int main()
     // A waiter kept off the CPU past refreshes is handed each one it missed
     // (CRI refills its streams once per wake, issue #145), a few at most.
     constexpr uint64_t interval_ns = 1000000000u / 60u;
-    recomp_d3d_vblank_reset();
-    recomp_d3d_wait_vblank();
-    const uint64_t seen = last_deadline;
-    std::this_thread::sleep_for(60ms);  // three or four refreshes
-    for (uint64_t i = 1; i <= 3; ++i) {
+    uint64_t seen = 0;
+    // A loaded host (macOS CI) can oversleep past the catch-up limit (a next
+    // refresh within five intervals, 83 ms, of the one seen), which rightly
+    // resumes at the next refresh; sleep again then. The time counts from the
+    // refresh seen, on its clock, with 13 ms left for the first wait to start.
+    bool fits = false;
+    for (unsigned attempt = 0; attempt < 5 && !fits; ++attempt) {
+        recomp_d3d_vblank_reset();
+        recomp_d3d_wait_vblank();
+        seen = last_deadline;
+        std::this_thread::sleep_for(50ms);  // three refreshes
+        fits = recomp_xapi_performance_counter() - seen < 70000000u;
+    }
+    // A host that never fits reports a skip (77), not a pass, after the rest.
+    if (!fits) std::fprintf(stderr, "vblank: the host overslept every try; late-waiter check skipped\n");
+    for (uint64_t i = 1; fits && i <= 3; ++i) {
         recomp_d3d_wait_vblank();
         if (last_deadline != seen + i * interval_ns) {
             std::fprintf(stderr, "vblank: a late waiter lost missed refresh %llu\n",
@@ -182,5 +193,5 @@ int main()
         std::fprintf(stderr, "vblank: Present queued a flip on a pending refresh\n");
         return 1;
     }
-    return 0;
+    return fits ? 0 : 77;
 }
