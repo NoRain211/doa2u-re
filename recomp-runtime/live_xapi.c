@@ -693,10 +693,17 @@ static bool live_task_start(LiveTask *task, RecompLiveRequest request, uint32_t 
 static void live_xnet_startup(void) { kernel_return(1u, 0u); }
 static void live_wsa_startup(void) { kernel_return(2u, 0u); }
 static void live_xonline_startup(void) { kernel_return(1u, 0u); }
+static void live_logoff_backend(void)
+{
+    const RecompLiveBackend *backend = live_backend();
+    if (backend != NULL && backend->logoff != NULL) backend->logoff(backend->self);
+}
+
 static void live_xonline_cleanup(void)
 {
     live_notification_valid = false;
     live_members_valid = false;
+    live_logoff_backend();
     /* Logged off: every peer slot and route this account introduced is gone. */
     recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
@@ -814,6 +821,7 @@ static void live_task_close(void)
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
         if (task == live_logon_task) {
             live_logon_task = NULL;
+            live_logoff_backend();
             live_online_changed(false);
             fprintf(stderr, "recomp live: logoff\n");
         } else if (!task->complete && !(task->kind == LIVE_KIND_FRIENDS_ENUMERATE && task->delivered)) {

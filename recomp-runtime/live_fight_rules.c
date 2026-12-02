@@ -3,12 +3,16 @@
 
 #include "runtime.h" /* RECOMP_XBOX_RAM_SIZE */
 
+#include <string.h>
+
 /* A virtual address is 10.x.y.z in network order. Reading it as a host number
    would order the octets backwards on a little-endian host, so compare the
-   stored bytes as the number they spell. */
+   stored bytes as the number they spell, on any host. */
 static uint32_t address_number(uint32_t ina)
 {
-    return (ina >> 24) | ((ina >> 8) & 0x0000ff00u) | ((ina << 8) & 0x00ff0000u) | (ina << 24);
+    uint8_t b[4];
+    memcpy(b, &ina, sizeof b);
+    return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
 }
 
 unsigned recomp_live_player_index(uint32_t local_ina, uint32_t opponent_ina)

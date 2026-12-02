@@ -263,11 +263,12 @@ static struct {
 } live;
 
 /* A virtual address for the log. The peer table holds it as the matchmaker's
-   big-endian number (live_client.c reads it with get32be), first octet on top. */
+   network-order word the wire and the guest hold, first octet first in memory. */
 static void ina_text(uint32_t virtual_ina, char out[16])
 {
-    snprintf(out, 16, "%u.%u.%u.%u", (unsigned)(virtual_ina >> 24), (unsigned)(virtual_ina >> 16 & 0xffu),
-        (unsigned)(virtual_ina >> 8 & 0xffu), (unsigned)(virtual_ina & 0xffu));
+    uint8_t b[4];
+    memcpy(b, &virtual_ina, sizeof b);
+    snprintf(out, 16, "%u.%u.%u.%u", (unsigned)b[0], (unsigned)b[1], (unsigned)b[2], (unsigned)b[3]);
 }
 
 static unsigned log_type(const uint8_t *data, size_t size)
@@ -390,14 +391,11 @@ static void peer_ask(LivePeer *peer, uint64_t now)
     if (backend != NULL && backend->connect != NULL) backend->connect(backend->self, peer->virtual_ina);
 }
 
-/* A guest header's sender address is big-endian on the wire, as the
+/* A guest header's sender address is on the wire in network order, as the
    matchmaker writes it into LOGGED, LPEER and a relayed datagram. */
 static void put_ina(uint8_t *at, uint32_t virtual_ina)
 {
-    at[0] = (uint8_t)(virtual_ina >> 24);
-    at[1] = (uint8_t)(virtual_ina >> 16);
-    at[2] = (uint8_t)(virtual_ina >> 8);
-    at[3] = (uint8_t)virtual_ina;
+    memcpy(at, &virtual_ina, 4u);
 }
 
 /* Sends one guest datagram to one endpoint. */
@@ -651,7 +649,8 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
     if (size < GUEST_HEADER || memcmp(raw, GUEST_MAGIC, sizeof GUEST_MAGIC) != 0 ||
         (raw[4] != GUEST_VERSION && raw[4] != GUEST_PUNCH && raw[4] != GUEST_QOS))
         return;
-    uint32_t virtual_ina = (uint32_t)raw[5] << 24 | (uint32_t)raw[6] << 16 | (uint32_t)raw[7] << 8 | raw[8];
+    uint32_t virtual_ina;
+    memcpy(&virtual_ina, raw + 5u, 4u);
     uint16_t port;
     memcpy(&port, raw + 9u, 2u);
     if (virtual_ina == 0u || virtual_ina == live.local_ina) return;

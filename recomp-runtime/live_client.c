@@ -351,7 +351,7 @@ static bool build_connect(uint8_t *packet, size_t capacity, uint32_t id, uint32_
 {
     uint8_t *at = begin_request(LIVE_CONNECT, id, packet, capacity, LIVE_CONNECT_BYTES);
     if (at == NULL) return false;
-    put32be(at, virtual_ina);
+    memcpy(at, &virtual_ina, 4u); /* network order, as the wire carries it */
     return true;
 }
 
@@ -801,7 +801,7 @@ static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t si
         finish_request(slot, hresult);
         return;
     }
-    slot->virtual_ina = get32be(body + 8u);
+    memcpy(&slot->virtual_ina, body + 8u, 4u);
     if (body[12] > 15u) return;
     copy_tag(slot->gamertag, body + 13u);
     if (hresult == 0u) {
@@ -855,7 +855,7 @@ static void handle_result(LiveRequestState *slot, const uint8_t *body, size_t si
     memcpy(session->id.key, row + 8u, 16u);
     session->host.xuid = get64be(row + 24u);
     copy_tag(session->host.gamertag, row + 32u);
-    session->host.address.virtual_ina = get32be(row + 48u);
+    memcpy(&session->host.address.virtual_ina, row + 48u, 4u);
     session->host.address.port = LIVE_PORT;
     for (unsigned i = 0u; i < RECOMP_LIVE_SESSION_SLOTS; ++i) session->slots[i] = get32be(row + 52u + 4u * i);
     session->attributes_size = attributes_size;
@@ -996,7 +996,7 @@ static void handle_lpeer(const uint8_t *body, size_t size)
     if (size < LIVE_LPEER_BYTES) return;
     RecompLivePeerIntro intro;
     memset(&intro, 0, sizeof intro);
-    intro.virtual_ina = get32be(body);
+    memcpy(&intro.virtual_ina, body, 4u);
     memcpy(&intro.public_address, body + 4u, 4u);
     memcpy(&intro.public_port, body + 8u, 2u);
     memcpy(&intro.lan_address, body + 10u, 4u);
@@ -1044,7 +1044,8 @@ static void handle_heartbeat(const uint8_t *body)
         sign_out();
         return;
     }
-    const uint32_t virtual_ina = get32be(body + 8u);
+    uint32_t virtual_ina;
+    memcpy(&virtual_ina, body + 8u, 4u);
     if (virtual_ina == 0u || virtual_ina == live.virtual_ina) return;
     live.virtual_ina = virtual_ina;
     fill_address(&live.user);

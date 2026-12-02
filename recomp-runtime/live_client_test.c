@@ -26,6 +26,17 @@ static uint8_t test_cookie[8];
 static uint8_t asked[RECOMP_LIVE_PACKET_BYTES]; /* the transport's last request, for its one retry */
 static size_t asked_size;
 static uint32_t local_ina;
+
+/* A virtual address as the guest holds it: the number the wire carries
+   (10.1.0.3 is 0x0a010003), as four octets in order. */
+static uint32_t net_ina(uint32_t number)
+{
+    const uint8_t bytes[4] = {(uint8_t)(number >> 24), (uint8_t)(number >> 16), (uint8_t)(number >> 8),
+        (uint8_t)number};
+    uint32_t value;
+    memcpy(&value, bytes, sizeof value);
+    return value;
+}
 static RecompLivePeerIntro last_intro;
 static unsigned intro_count;
 
@@ -418,7 +429,7 @@ static void runStep(Step *step, uint64_t now)
     } else if (!strcmp(call, "find")) {
         request = backend->find(backend->self, step->kid);
     } else if (!strcmp(call, "connect")) {
-        backend->connect(backend->self, (uint32_t)step->ina);
+        backend->connect(backend->self, net_ina((uint32_t)step->ina));
     } else if (!strcmp(call, "friends")) {
         request = backend->friends_enumerate(backend->self);
     } else if (!strcmp(call, "friend_request")) {
@@ -459,7 +470,7 @@ static void runStep(Step *step, uint64_t now)
     }
     check(call, replay(step));
     if (strcmp(call, "connect") == 0) {
-        check("connect introduces the player", intro_count == 1u && last_intro.virtual_ina == (uint32_t)step->ina);
+        check("connect introduces the player", intro_count == 1u && last_intro.virtual_ina == net_ina((uint32_t)step->ina));
         return;
     }
     if (strcmp(call, "presence") == 0 || strcmp(call, "members") == 0) return; /* not requests the game polls */
@@ -467,8 +478,10 @@ static void runStep(Step *step, uint64_t now)
     check(call, done(request));
     if (!strcmp(call, "logon")) {
         RecompLiveUser user;
-        check("logon keeps the address", backend->local_user(backend->self, &user) && local_ina == 0x0a010003u &&
-            user.address.virtual_ina == 0x0a010003u && user.address.port == 1000u && user.address.mac[1] == 0x50u);
+        check("logon keeps the address", backend->local_user(backend->self, &user) && local_ina == net_ina(0x0a010003u) &&
+            user.address.virtual_ina == net_ina(0x0a010003u) && user.address.port == 1000u && user.address.mac[1] == 0x50u);
+        const uint8_t ten_1_0_3[4] = {10u, 1u, 0u, 3u};
+        check("the logon address holds 10.1.0.3 in order", memcmp(&user.address.virtual_ina, ten_1_0_3, 4u) == 0);
     } else if (!strcmp(call, "session_create") || !strcmp(call, "session_update")) {
         uint8_t kid[8] = {0u};
         if (step->has_kid) memcpy(kid, step->kid, 8u);
@@ -611,7 +624,7 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     check("a new XUID registers with its proof", captured_count == 2u && captured[1][5] == LIVE_LOGON &&
         read32be(captured[1] + MATCH_ASKED) == read32be(captured[0] + MATCH_ASKED) &&
         memcmp(captured[1] + MATCH_ASKED + 12u, copy.proof, sizeof copy.proof) == 0);
-    check("the logon answer names the player", done(request) && local_ina == 0x0a010009u);
+    check("the logon answer names the player", done(request) && local_ina == net_ina(0x0a010009u));
     backend->release(backend->self, request);
     /* 5 s on, the heartbeat is a logon of its own: its CHALLENGE goes again
        until the NONCE comes, and its LOGON answers that nonce. MEMBERS goes
@@ -633,7 +646,7 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     check("a heartbeat answers the nonce with its key", captured_count == 4u && captured[3][5] == LIVE_LOGON &&
         captured_size[3] == MATCH_ASKED + 140u && recomp_live_hmac(copy.key, message, sizeof message, answer) &&
         memcmp(captured[3] + MATCH_ASKED + 12u, answer, sizeof answer) == 0);
-    check("a heartbeat answer is adopted", local_ina == 0x0a01000au);
+    check("a heartbeat answer is adopted", local_ina == net_ina(0x0a01000au));
     /* A NONCE said again finds the heartbeat done, and nothing more goes out until the next one. */
     uint8_t nonce[21];
     memset(nonce, 0x5a, sizeof nonce);
@@ -648,6 +661,11 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     const unsigned before = forget_calls;
     backend->logoff(backend->self);
     check("a logoff forgets every peer", forget_calls == before + 1u && forget_ina == 0u);
+    /* A signed-off client sends no more heartbeats. */
+    captured_count = 0u;
+    recomp_live_client_tick(60000u);
+    recomp_live_client_tick(120000u);
+    check("a logoff stops the heartbeat", captured_count == 0u);
     recomp_live_client_detach();
 }
 
@@ -828,7 +846,7 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     backend->release(backend->self, logon);
 
     captured_count = 0u;
-    backend->connect(backend->self, 0x0a010002u);
+    backend->connect(backend->self, net_ina(0x0a010002u));
     check("the first datagram asks for a pairing", captured_count == 1u && captured[0][5] == LIVE_CONNECT &&
         read32be(captured[0] + MATCH_ASKED) != 0u && read32be(captured[0] + MATCH_ASKED + 4u) == 0x0a010002u);
     const uint32_t id = read32be(captured[0] + MATCH_ASKED);
@@ -848,13 +866,13 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     put32be(body, 0x0a010002u);
     feed_body(LIVE_LPEER, body, 25u); /* LPEER */
     check("the pair's LPEER reaches the transport",
-        intro_count == intros + 1u && last_intro.virtual_ina == 0x0a010002u);
+        intro_count == intros + 1u && last_intro.virtual_ina == net_ina(0x0a010002u));
     captured_count = 0u;
     recomp_live_client_tick(4000u);
     check("the LPEER alone does not end the connect", captured_kind(LIVE_CONNECT) == 1u &&
         read32be(captured[0] + MATCH_ASKED) == id);
     /* Hearing the other player does. */
-    heard_inas[0] = 0x0a010002u;
+    heard_inas[0] = net_ina(0x0a010002u);
     captured_count = 0u;
     recomp_live_client_tick(5000u);
     check("hearing the player ends the connect", captured_kind(LIVE_CONNECT) == 0u);
@@ -874,7 +892,7 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     recomp_live_client_tick(6100u);
     check("and repeats it while it is unanswered", captured_kind(LIVE_CONNECT) == 1u);
     feed_body(LIVE_LPEER, body, 25u); /* the answer to this side's CONNECT: the same introduction */
-    heard_inas[1] = 0x0a010004u;
+    heard_inas[1] = net_ina(0x0a010004u);
     captured_count = 0u;
     recomp_live_client_tick(8000u);
     check("an answered host does not ask again", captured_kind(LIVE_CONNECT) == 0u);
@@ -882,7 +900,7 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     /* The transport asks again when a player it sends to falls silent: a fresh
        request id, since the old answer may name a dead endpoint. */
     captured_count = 0u;
-    backend->connect(backend->self, 0x0a010002u);
+    backend->connect(backend->self, net_ina(0x0a010002u));
     check("a silent player is asked for again", captured_count == 1u && captured_kind(LIVE_CONNECT) == 1u &&
         read32be(captured[0] + MATCH_ASKED + 4u) == 0x0a010002u && read32be(captured[0] + MATCH_ASKED) != id);
 
@@ -918,7 +936,7 @@ static void checkHeartbeatRefused(const RecompLiveIdentity *identity)
     captured_count = 0u;
     const RecompLiveRequest request = backend->logon(backend->self);
     answer_logon(false, 0u, 0x0a010009u);
-    check("the refused heartbeat test logs on", done(request) && local_ina == 0x0a010009u);
+    check("the refused heartbeat test logs on", done(request) && local_ina == net_ina(0x0a010009u));
     backend->release(backend->self, request);
     const unsigned before = forget_calls;
     captured_count = 0u;

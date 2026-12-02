@@ -300,15 +300,24 @@ static size_t match_relay(uint8_t *out, const uint8_t nonce[8], const uint8_t *b
     return 14u + size;
 }
 
+/* A virtual address in network order, as the number the matchmaker's LOGGED
+   answer and LPEER spell it (10.0.0.1 is 0x0a000001): the octets in memory
+   order, whatever the host. */
+static uint32_t net_ina(uint32_t number)
+{
+    const uint8_t bytes[4] = {(uint8_t)(number >> 24), (uint8_t)(number >> 16), (uint8_t)(number >> 8),
+        (uint8_t)number};
+    uint32_t value;
+    memcpy(&value, bytes, sizeof value);
+    return value;
+}
+
 /* The guest datagram a second runner's transport would put on the wire. */
 static size_t guest_wire(uint8_t *out, uint32_t virtual_ina, uint16_t port, const uint8_t *data, size_t size)
 {
     memcpy(out, "D2GD", 4u);
     out[4] = 1u;
-    out[5] = (uint8_t)(virtual_ina >> 24); /* big-endian, as the transport sends it */
-    out[6] = (uint8_t)(virtual_ina >> 16);
-    out[7] = (uint8_t)(virtual_ina >> 8);
-    out[8] = (uint8_t)virtual_ina;
+    memcpy(out + 5u, &virtual_ina, 4u); /* network order, as the transport sends it */
     memcpy(out + 9u, &port, 2u);
     if (size != 0u) memcpy(out + GUEST_HEADER, data, size);
     return GUEST_HEADER + size;
@@ -338,7 +347,7 @@ static bool parse_live_relay(const uint8_t *packet, size_t size, uint32_t *desti
         packet[5] != LIVE_RELAY_KIND)
         return false;
     const uint8_t *body = packet + MATCH_ASKED;
-    *destination = (uint32_t)body[0] << 24 | (uint32_t)body[1] << 16 | (uint32_t)body[2] << 8 | body[3];
+    memcpy(destination, body, 4u);
     return parse_guest(body + 4u, size - MATCH_ASKED - 4u, virtual_ina, port, payload, payload_size);
 }
 
@@ -366,7 +375,7 @@ static bool parse_guest(const uint8_t *packet, size_t size, uint32_t *virtual_in
         (packet[4] != 1u && packet[4] != 2u && packet[4] != 3u))
         return false;
     parsed_kind = packet[4];
-    *virtual_ina = (uint32_t)packet[5] << 24 | (uint32_t)packet[6] << 16 | (uint32_t)packet[7] << 8 | packet[8];
+    memcpy(virtual_ina, packet + 5u, 4u);
     memcpy(port, packet + 9u, 2u);
     *payload = packet + GUEST_HEADER;
     *payload_size = size - GUEST_HEADER;
@@ -577,15 +586,15 @@ int main(void)
         return 1;
     }
 #endif
-    /* Virtual addresses are the numbers the matchmaker's LOGGED answer and
-       LPEER carry (10.0.0.1 is 0x0a000001). */
-    const uint32_t ina_a = 0x0a000001u; /* 10.0.0.1, this runner */
-    const uint32_t ina_b = 0x0a000002u; /* the other player */
-    const uint32_t ina_c = 0x0a000003u; /* a relayed player */
-    const uint32_t ina_d = 0x0a000004u; /* an endpoint nobody answers */
-    const uint32_t ina_e = 0x0a000005u; /* no endpoint at all */
-    const uint32_t ina_f = 0x0a000006u; /* an address nobody introduced */
-    const uint32_t ina_g = 0x0a000007u; /* re-paired while this side missed the LPEER */
+    /* Virtual addresses are 10.x.y.z in network order, as the guest holds
+       them; net_ina spells one from the matchmaker's number. */
+    const uint32_t ina_a = net_ina(0x0a000001u); /* 10.0.0.1, this runner */
+    const uint32_t ina_b = net_ina(0x0a000002u); /* the other player */
+    const uint32_t ina_c = net_ina(0x0a000003u); /* a relayed player */
+    const uint32_t ina_d = net_ina(0x0a000004u); /* an endpoint nobody answers */
+    const uint32_t ina_e = net_ina(0x0a000005u); /* no endpoint at all */
+    const uint32_t ina_f = net_ina(0x0a000006u); /* an address nobody introduced */
+    const uint32_t ina_g = net_ina(0x0a000007u); /* re-paired while this side missed the LPEER */
 
     struct sockaddr_in server_address, peer_address, client_endpoint, intruder_address;
     memset(&client_endpoint, 0, sizeof client_endpoint);
@@ -593,6 +602,10 @@ int main(void)
         !bind_loopback(&intruder_socket, &intruder_address)) {
         fprintf(stderr, "FAIL loopback sockets\n");
         return 1;
+    }
+    {
+        const uint8_t ten_0_0_1[4] = {10u, 0u, 0u, 1u};
+        check("a virtual address is its octets in order", memcmp(&ina_a, ten_0_0_1, 4u) == 0);
     }
     /* What live_xapi.c would install: a backend whose only Live-to-transport
        call occurs here, the pairing request. */
@@ -702,6 +715,8 @@ int main(void)
     check("the punch names this player", size > 0 && parse_guest(packet, (size_t)size, &from_ina, &from_port,
         &payload, &payload_size) && from_ina == ina_a && payload_size == 8u && parsed_kind == 2u &&
         memcmp(payload, PAIR_TOKEN, sizeof PAIR_TOKEN) == 0);
+    check("and sends its address as 10.0.0.1 on the wire", size > 8 && packet[5] == 10u && packet[6] == 0u &&
+        packet[7] == 0u && packet[8] == 1u);
 
     /* The same introduction again says nothing new: a punch already under way
        must not start over (the next one is due 100 ms after the last). */
@@ -1230,7 +1245,7 @@ int main(void)
     uint8_t newest_token[8] = {0u};
     for (unsigned i = 0u; i < 9u; ++i) {
         memset(&intro, 0, sizeof intro);
-        intro.virtual_ina = 0x0a000010u + i;
+        intro.virtual_ina = net_ina(0x0a000010u + i);
         intro.public_address = peer_address.sin_addr.s_addr;
         intro.public_port = peer_address.sin_port;
         for (unsigned b = 0u; b < sizeof intro.token; ++b) intro.token[b] = (uint8_t)(0x40u + i + b);
@@ -1246,7 +1261,7 @@ int main(void)
     /* Strangers' introductions cannot push out a peer heard just now. */
     for (unsigned i = 0u; i < 8u; ++i) {
         memset(&intro, 0, sizeof intro);
-        intro.virtual_ina = 0x0a000050u + i;
+        intro.virtual_ina = net_ina(0x0a000050u + i);
         intro.public_address = peer_address.sin_addr.s_addr;
         intro.public_port = peer_address.sin_port;
         for (unsigned b = 0u; b < sizeof intro.token; ++b) intro.token[b] = (uint8_t)(0x90u + i + b);
@@ -1303,7 +1318,7 @@ int main(void)
     /* A paired peer forgotten before its path opens has left: no reply, not
        the 50 ms a never-paired search result keeps. */
     {
-        const uint32_t leaving_ina = 0x0a000060u;
+        const uint32_t leaving_ina = net_ina(0x0a000060u);
         memset(&intro, 0, sizeof intro);
         intro.virtual_ina = leaving_ina;
         intro.public_address = htonl(INADDR_LOOPBACK);
@@ -1322,7 +1337,7 @@ int main(void)
     /* A slot the game only sent to, still waiting for its LPEER, never paired:
        losing it keeps the shipped 50 ms. */
     {
-        const uint32_t asked_ina = 0x0a000061u;
+        const uint32_t asked_ina = net_ina(0x0a000061u);
         RecompLiveQosEntry qos[1];
         bool qos_done = false;
         check("a send claims a slot", recomp_live_transport_guest_send(asked_ina, port_1000,
@@ -1336,7 +1351,7 @@ int main(void)
     }
     /* Its LPEER arriving after the start pairs it: losing it then is no reply. */
     {
-        const uint32_t late_ina = 0x0a000062u;
+        const uint32_t late_ina = net_ina(0x0a000062u);
         RecompLiveQosEntry qos[1];
         bool qos_done = false;
         check("a send claims a slot for a late introduction", recomp_live_transport_guest_send(late_ina, port_1000,
@@ -1362,34 +1377,34 @@ int main(void)
     uint8_t older_token[8] = {51u, 52u, 53u, 54u, 55u, 56u, 57u, 58u};
     uint8_t newer_token[8] = {61u, 62u, 63u, 64u, 65u, 66u, 67u, 68u};
     memset(&intro, 0, sizeof intro);
-    intro.virtual_ina = 0x0a000030u;
+    intro.virtual_ina = net_ina(0x0a000030u);
     intro.public_address = peer_address.sin_addr.s_addr;
     intro.public_port = peer_address.sin_port;
     memcpy(intro.token, older_token, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     spin_ms(2u);
-    intro.virtual_ina = 0x0a000031u;
+    intro.virtual_ina = net_ina(0x0a000031u);
     memcpy(intro.token, newer_token, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     spin_ms(2u);
-    size = (int)punch_wire(packet, 0x0a000030u, port_1000, SOCKET_NONCE);
+    size = (int)punch_wire(packet, net_ina(0x0a000030u), port_1000, SOCKET_NONCE);
     send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
     for (unsigned i = 0u; i < 7u; ++i) {
         memset(&intro, 0, sizeof intro);
-        intro.virtual_ina = 0x0a000040u + i;
+        intro.virtual_ina = net_ina(0x0a000040u + i);
         intro.public_address = peer_address.sin_addr.s_addr;
         intro.public_port = peer_address.sin_port;
         for (unsigned b = 0u; b < sizeof intro.token; ++b) intro.token[b] = (uint8_t)(0x70u + i + b);
         recomp_live_transport_peer(&intro);
     }
-    size = (int)punch_wire(packet, 0x0a000031u, port_1000, newer_token);
+    size = (int)punch_wire(packet, net_ina(0x0a000031u), port_1000, newer_token);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
-    size = (int)punch_wire(packet, 0x0a000030u, port_1000, older_token);
+    size = (int)punch_wire(packet, net_ina(0x0a000030u), port_1000, older_token);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
-    check("a rejected datagram is not activity", recomp_live_transport_reachable(0x0a000031u) &&
-        !recomp_live_transport_reachable(0x0a000030u));
+    check("a rejected datagram is not activity", recomp_live_transport_reachable(net_ina(0x0a000031u)) &&
+        !recomp_live_transport_reachable(net_ina(0x0a000030u)));
 
     recomp_live_transport_close();
     check("a closed transport receives nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
