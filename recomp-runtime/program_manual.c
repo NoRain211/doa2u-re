@@ -5,6 +5,7 @@
 #include "d3d8_resource_adapter.h"
 #include "d3d8_draw_adapter.h"
 #include "combo_hud.h"
+#include "hold_feedback.h"
 #include "story_roster.h"
 #include "vs_cpu.h"
 #include "hit_voice.h"
@@ -273,6 +274,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_combo_hud_lookup_manual(guest_address);
     /* The game-font HUD text module's flush hook (game_hud_text.c). */
     if (function == NULL) function = recomp_game_hud_text_lookup_manual(guest_address);
+    /* Sparring's hold verdict (hold_feedback.c). */
+    if (function == NULL) function = recomp_hold_feedback_lookup_manual(guest_address);
     /* The fighters' hit grunts and KO cries (hit_voice.c). */
     if (function == NULL) function = recomp_hit_voice_lookup_manual(guest_address);
     /* The Dynamic KO replay's last pass (ko_replay.c). */

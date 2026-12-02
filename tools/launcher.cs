@@ -353,7 +353,7 @@ class LauncherForm : Form
     // A notice (build progress, a refused action) replaces the information text until the next input.
     string notice;
     string gameSource;
-    string lifeBarColour, lifeBarCustom, hitVoiceVolume, koReplay, fightHud, displayMode; bool hitVoices, frameData, netplayStats; // chosen in the game's PC Settings; kept as saved
+    string lifeBarColour, lifeBarCustom, hitVoiceVolume, koReplay, fightHud, displayMode; bool hitVoices, holdFeedback, frameData, netplayStats; // chosen in the game's PC Settings; kept as saved
     readonly string savedShape; // a saved 21:9 "W:H", or null
     bool built = File.Exists(Game.Runner);
     Process build;
@@ -487,6 +487,7 @@ class LauncherForm : Form
             Index = !hitVoices ? 0 : hitVoiceVolume == "quiet" ? 1 : hitVoiceVolume == "loud" ? 3 : 2 };
         koReplay = Game.Str(settings, "koReplay", "dynamic");
         fightHud = Game.Str(settings, "fightHud", Game.Bool(settings, "comboHud", true) ? "both" : "original"); // comboHud came first
+        holdFeedback = Game.Bool(settings, "holdFeedback", false);
         displayMode = Game.Str(settings, "displayMode", "borderless"); // the game's PC SETTINGS row
         frameData = Game.Bool(settings, "frameData", false); // the game's PC SETTINGS row, kept as saved
         netplayStats = Game.Bool(settings, "netplayStats", false); // a rollback fight's corner readout, off by default
@@ -615,6 +616,7 @@ class LauncherForm : Form
             { "checkUpdates", checkAtStart.Index == 1 }, { "game_source", gameSource },
             { "lifeBarColour", lifeBarColour }, { "lifeBarCustom", lifeBarCustom }, { "hitVoices", voiceSetting.Index != 0 },
             { "hitVoiceVolume", voiceSetting.Index == 1 ? "quiet" : voiceSetting.Index == 3 ? "loud" : "normal" }, { "koReplay", koReplay }, { "fightHud", fightHud },
+            { "holdFeedback", holdFeedback },
             { "displayMode", displayMode }, { "frameData", frameData },
             { "netplayStats", netplayStats } };
     }

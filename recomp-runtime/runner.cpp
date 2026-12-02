@@ -10,6 +10,7 @@
 #include "free_camera_adapter.h"
 #include "combo_hud.h"
 #include "game_hud_text.h"
+#include "hold_feedback.h"
 #include "hit_voice.h"
 #include "jukebox.h"
 #include "mod_loader.h"
@@ -168,6 +169,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
         break;
     case RECOMP_PC_HIT_VOICES: if (!pcHudLocked) recomp_hit_voice_set_choice(choice); break;
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
+    case RECOMP_PC_HOLD_FEEDBACK: if (!pcHudLocked) recomp_hold_feedback_set_enabled(choice == 1u); break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
@@ -296,6 +298,7 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_life_bar_colour(choices[RECOMP_PC_LIFE_BAR], recomp_pc_settings_custom_life_bar(launcherSettings));
     recomp_hit_voice_set_choice(choices[RECOMP_PC_HIT_VOICES]);
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);
+    recomp_hold_feedback_set_enabled(!online && choices[RECOMP_PC_HOLD_FEEDBACK] == 1u);
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     recomp_combo_hud_set_frame_data(choices[RECOMP_PC_FRAME_DATA] == 1u);
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
@@ -321,9 +324,10 @@ static void installPcSettings(bool online)
         recomp_combo_hud_set_enabled(false);
         recomp_combo_hud_set_life_bar_colour(0u, 0u);
         recomp_hit_voice_set_choice(0u);
+        recomp_hold_feedback_set_enabled(false);
         // A change to these rows waits for the next start, and pcSettingChanged leaves them alone.
         for (unsigned setting : {RECOMP_PC_FIGHT_HUD, RECOMP_PC_LIFE_BAR, RECOMP_PC_HIT_VOICES,
-                 RECOMP_PC_FRAME_DATA})
+                 RECOMP_PC_FRAME_DATA, RECOMP_PC_HOLD_FEEDBACK})
             recomp_pc_settings_set_live(setting, false);
     }
 }
@@ -521,6 +525,7 @@ static void setOnlineMode(bool online)
     recomp_cpu_costume_set_online(online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
+    recomp_hold_feedback_set_online(online);
     // Frame data is a Sparring tool and has no place over a Live fight.
     recomp_combo_hud_set_frame_data_online(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
@@ -528,7 +533,8 @@ static void setOnlineMode(bool online)
     recomp_menu_quit_set_jukebox(online ? nullptr : recomp_jukebox_request_page);
     // Online, those rows apply when Live leaves DOA ONLINE, or at the next start
     // for a run that stays online; offline they apply at once.
-    for (unsigned setting : {RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_FRAME_DATA}) {
+    for (unsigned setting : {RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_FRAME_DATA,
+                            RECOMP_PC_HOLD_FEEDBACK}) {
         recomp_pc_settings_set_live(setting, !online);
         recomp_pc_settings_set_after_online(setting, online && liveSwitchable);
     }
@@ -850,6 +856,7 @@ static void bootGuest()
     recomp_runner_assets_reset();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
+    recomp_hold_feedback_install();
     installPcSettings(online);
     setOnlineMode(online); /* before the Jukebox install, which applies the saved assignments */
     recomp_jukebox_install(online);

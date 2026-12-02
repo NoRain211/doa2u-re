@@ -389,6 +389,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DEDICATION) && recomp_pc_settings_applies_now(RECOMP_PC_FIGHT_HUD) &&
         recomp_pc_settings_applies_now(RECOMP_PC_MUSIC_VOLUME) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_VOLUME) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_HOLD_FEEDBACK) &&
         recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_STATS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_LIGHTING) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
@@ -598,10 +599,10 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 4u && ascii(label_lists[1][0]) == 'L' &&
+    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 5u && ascii(label_lists[1][0]) == 'L' &&
         ascii(label_lists[1][1]) == 'F' && ascii(label_lists[1][2]) == 'N' && ascii(label_lists[1][3]) == 'F' &&
-        ascii(values[1]) == 'D' &&
-        layout_walked == 8u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data */
+        ascii(label_lists[1][4]) == 'H' && ascii(values[1]) == 'D' && ascii(values[4]) == 'O' &&
+        layout_walked == 10u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off */
     /* Into HUD's rows: Netplay Stats steps from Off to On and the host hears it. */
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -625,7 +626,7 @@ int main(void)
     expect("back to the hud categories", rd16(CURSORS + 2u) == 4u);
     expect("leave draw", rd32(0x0067afa0u + 4u * 19u) != draw);
     hook(rd32(0x0067af50u + 4u * 19u), &context, 1u);
-    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 8u * 28u) == 0u); /* HUD's 4 rows and values, then the end */
+    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 10u * 28u) == 0u); /* HUD's 5 rows and values, then the end */
 
     /* Back on the categories leaves Options for the main menu and saves. */
     const unsigned pc_left_before = left_options;
@@ -839,7 +840,7 @@ int main(void)
     expect("no options list while leaving", left_options == leaving);
     hook(0x0011afd0u, none, 0u);
     expect("options init clears jukebox", options_inits == 2u);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 4u); /* HUD, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 5u); /* HUD, the category it left on */
 
     /* QUICK SETTINGS over a fight: it reads the host's buttons, as the pause
        menu's pad, and draws through the pause menu's plates, header, text and

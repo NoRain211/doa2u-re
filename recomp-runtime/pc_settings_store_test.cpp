@@ -97,6 +97,15 @@ int main()
         again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u &&
         again[RECOMP_PC_FRAME_DATA] == 1u);
 
+    // Hold Feedback is off unless the launcher's file asked for it.
+    expect("hold feedback default", c[RECOMP_PC_HOLD_FEEDBACK] == 0u);
+    write(path, "{\"holdFeedback\":true}");
+    expect("hold feedback read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_HOLD_FEEDBACK] == 1u);
+    again[RECOMP_PC_HOLD_FEEDBACK] = 0u;
+    recomp_pc_settings_write(path, store, again);
+    expect("hold feedback written", read(path).find("\"holdFeedback\":false") != std::string::npos);
+    expect("hold feedback round trip", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_HOLD_FEEDBACK] == 0u);
+
     // A life bar colour saves by name and reads back.
     c[RECOMP_PC_LIFE_BAR] = 10u;
     recomp_pc_settings_write(path, store, c);

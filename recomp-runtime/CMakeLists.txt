@@ -321,6 +321,8 @@ add_test(NAME recomp-runtime-game-hud-text COMMAND recomp_game_hud_text_test)
 if(NOT MSVC)
     target_link_libraries(recomp_combo_hud_test PRIVATE m)
 endif()
+add_executable(recomp_hold_feedback_test hold_feedback.c hold_feedback_test.c)
+add_test(NAME recomp-runtime-hold-feedback COMMAND recomp_hold_feedback_test)
 add_executable(recomp_ko_replay_test ko_replay.c ko_replay_test.c)
 add_test(NAME recomp-runtime-ko-replay COMMAND recomp_ko_replay_test)
 add_executable(recomp_pc_settings_store_test pc_settings_store.cpp settings_file.cpp pc_settings_store_test.cpp)
@@ -918,7 +920,7 @@ if(RECOMP_PROGRAM_DIR)
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
         game_hud_text.c
-        hit_voice.c ko_replay.c
+        hit_voice.c ko_replay.c hold_feedback.c
         unlock_profile.c pc_settings.c button_config.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c jukebox_import.c
         fight_menu.c

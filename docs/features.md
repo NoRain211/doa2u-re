@@ -50,9 +50,9 @@ has the short version.
   back). In an offline fight, the pause menu also has a **QUICK SETTINGS**
   entry that opens the same page over the paused fight, and B returns to the
   pause menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
-  **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**, **Hit Voices**,
-  **KO Replay**, **Music Volume**, **S.E. Volume**, **Voice Volume** and
-  **Netplay Stats** change at once, and so do **Resolution**, **MSAA**,
+  **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**,
+  **Hold Feedback**, **Hit Voices**, **KO Replay**, **Music Volume**,
+  **S.E. Volume**, **Voice Volume** and **Netplay Stats** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
   renderer; the others say they apply the next time the game starts. The three
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
@@ -68,6 +68,14 @@ has the short version.
   `private\last-picks.json`; they are applied offline only, so Live selection
   keeps the game's defaults, and a costume the profile has not earned is not
   preselected.
+- **Hold feedback in Sparring.** When P1 tries a hold, a brief line says
+  whether it caught the attack and, on a miss, which hold the attack needed:
+  **High**, **Middle Punch**, **Middle Kick** or **Low**, read from the catch
+  rows of P1's own character for the attack's height and type (the game's six
+  hold motions make these four holds). A catch adds the game's timing grade:
+  **Late - Hi Counter**, **Late - Counter** or **Early Hold**. PC SETTINGS'
+  **Hold Feedback** row turns it on; it is off by default and off while logged
+  on to DOA ONLINE.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
