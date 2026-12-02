@@ -614,7 +614,7 @@ int main(void)
     recomp_combo_hud_set_frame_data(false);
     recomp_combo_hud_set_frame_data(true);
     memset(&s, 0, sizeof s);
-    s.started[0] = 1u; s.move[0] = 0x10u; s.state[0] = 3u;
+    s.started[0] = 1u; s.move[0] = 0x10u; s.state[0] = 3u; s.record[0][0] = 10u;
     SAMPLE();
     s.damage[1] = 7u; s.state[1] = 8u;
     SAMPLE();
