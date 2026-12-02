@@ -159,7 +159,10 @@ static void reset_tracking(RecompGuestSnapshots *s)
 #elif defined(RECOMP_LINUX_WRITE_WATCH)
     /* Init only enables write_watch for a block with a slot, and the caller
        owns the block until it frees it. */
-    if (s->write_watch) (void)write_protect(ram_slots[ram_slot(s->ram)].uffd, s->ram, s->size);
+    if (s->write_watch) {
+        const int slot = ram_slot(s->ram);
+        if (slot >= 0 && ram_slots[slot].uffd >= 0) (void)write_protect(ram_slots[slot].uffd, s->ram, s->size);
+    }
 #else
     (void)s;
 #endif

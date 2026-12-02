@@ -85,7 +85,8 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         net->peer_left = true;
         return true;
     }
-    if (size < RECOMP_NETPLAY_HEADER_BYTES || get32(packet) != MAGIC) return false;
+    if (size < RECOMP_NETPLAY_HEADER_BYTES || size > RECOMP_NETPLAY_MAX_PACKET || get32(packet) != MAGIC)
+        return false;
     const uint32_t count = packet[20];
     if (packet[33] != NETPLAY_VERSION || count > RECOMP_NETPLAY_MAX_PADS) return false;
     /* The runs must add up to the count and fill the packet exactly. */
@@ -270,10 +271,12 @@ static void send_session(const RecompNetplay *net, const uint8_t *packet, size_t
 void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *s, int32_t advantage)
 {
     uint8_t packet[RECOMP_NETPLAY_MAX_PACKET];
+    const size_t size = recomp_netplay_encode(net, s, advantage, packet);
+    const uint32_t sent_end = get32(packet + 16) + packet[20];
     const uint64_t now = netplay_now_ms();
-    for (; net->pads_stamped < s->local_count; ++net->pads_stamped)
+    for (; net->pads_stamped < sent_end; ++net->pads_stamped)
         net->pad_sent_ms[net->pads_stamped % RECOMP_NETPLAY_MAX_PADS] = now;
-    send_session(net, packet, recomp_netplay_encode(net, s, advantage, packet));
+    send_session(net, packet, size);
 }
 
 void recomp_netplay_send_goodbye(const RecompNetplay *net)

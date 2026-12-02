@@ -394,17 +394,17 @@ bool recomp_rollback_ring_load(uint32_t frame)
         return false;
     }
     if (!snapshots_restorable(saved)) return false;
-    /* Check the RAM can rewind before any module is restored, so a refusal
-       leaves the host as it was. */
+    /* Rewind guest RAM before restoring host modules: recomp_snapshots_load
+       fails only before touching RAM, so a refusal leaves both unchanged. */
     if (ram_live != NULL && (ring_ram.ram == NULL || back > ring_ram.depth)) {
         fprintf(stderr, "recomp rollback: guest RAM cannot rewind %zu saves\n", back);
         return false;
     }
-    load_snapshot(saved);
     if (ram_live != NULL && !recomp_snapshots_load(&ring_ram, back)) {
         fprintf(stderr, "recomp rollback: guest RAM rewind failed\n");
         return false;
     }
+    load_snapshot(saved);
     ring_newest = index;
     ring_count -= back;
     return true;

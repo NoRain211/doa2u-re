@@ -81,7 +81,8 @@ bool recomp_snapshots_hash(RecompGuestSnapshots *snapshots, const RecompRamRange
 bool recomp_snapshots_hash_ranges(const uint8_t *ram, size_t size, const RecompRamRange *kept,
     size_t kept_count, const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash);
 /* Forgets every save point and takes the current RAM as the first, as init
-   does, but keeps the allocated buffers. */
+   does, keeping the shadow and snapshot-ring buffers (any full-RAM hash cache
+   is dropped). */
 void recomp_snapshots_reset(RecompGuestSnapshots *snapshots);
 void recomp_snapshots_free(RecompGuestSnapshots *snapshots);
 

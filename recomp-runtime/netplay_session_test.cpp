@@ -132,10 +132,8 @@ void recomp_hit_voice_set_rollback_frame(std::uint32_t frame, bool replaying)
 }
 
 // Spinning here is the pacing wait; a frame that never becomes ready is a hang, not a 15 s timeout.
-static unsigned sleeps;
 void recomp_d3d_sleep_until(long long)
 {
-    ++sleeps;
     if (std::chrono::steady_clock::now() - frameStarted > std::chrono::seconds(5)) raiseHang();
 }
 

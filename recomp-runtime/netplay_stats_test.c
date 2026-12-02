@@ -211,7 +211,7 @@ int main(void)
     /* A stall seen while the row is off shows the moment it is turned on, with the current ping. */
     recomp_netplay_stats_set_enabled(false);
     sample.window = 4u;
-    sample.blocked_ms = 30.0;
+    sample.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
     sample.ping_known = true;
     sample.ping_ms = 55u;
     recomp_netplay_stats_overlay(NULL);
@@ -219,7 +219,7 @@ int main(void)
     sample.ping_ms = 61u;
     reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("off formats and draws nothing", texts == 0u);
+    expect("off formats and draws nothing", rects == 0u && texts == 0u && submits == 0u);
     recomp_netplay_stats_set_enabled(true);
     recomp_netplay_stats_overlay(NULL);
     expect("on shows a stall seen while off", strcmp(drawn[3], "NET STALL") == 0 &&

@@ -161,11 +161,36 @@ int main(void)
         memcpy(bad, packet, size);
         bad[33] ^= 1u; // another version
         refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size);
+        memcpy(bad, packet, size);
+        memcpy(bad, "D2RB", 4u); // v1 magic must be rejected outright
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size);
+        // An exact 61-run packet exceeds RECOMP_NETPLAY_MAX_PACKET even though count <= 64.
+        uint8_t oversized[RECOMP_NETPLAY_HEADER_BYTES + 61u * RECOMP_NETPLAY_RUN_BYTES];
+        memcpy(oversized, packet, RECOMP_NETPLAY_HEADER_BYTES);
+        oversized[20] = 61u;
+        for (size_t r = 0u; r < 61u; ++r) {
+            uint8_t *run = oversized + RECOMP_NETPLAY_HEADER_BYTES + r * RECOMP_NETPLAY_RUN_BYTES;
+            memset(run, 0, RECOMP_NETPLAY_RUN_BYTES);
+            run[0] = 1u;
+        }
+        refused &= !recomp_netplay_decode(&dst_net, &dst, oversized, sizeof oversized);
         check("malformed runs refused", refused);
         check("malformed runs change nothing", memcmp(&before, &dst, sizeof dst) == 0 &&
             dst_net.peer_seen == false && dst_net.peer_count == 0u);
         check("the intact packet still decodes", recomp_netplay_decode(&dst_net, &dst, packet, size) &&
             dst.remote_count == 4u && dst.remote[3].thumb_ly == 0x3000);
+        // When distinct pads spill past one packet, send stamps only what went out.
+        RecompRollbackSession split;
+        RecompNetplay split_net;
+        open_window(&split);
+        memset(&split_net, 0, sizeof split_net);
+        split_net.socket = (uintptr_t)INVALID_SOCKET;
+        for (uint16_t i = 0u; i < RECOMP_NETPLAY_MAX_PADS; ++i) {
+            const RecompInputGamepad g = pad(i, 0);
+            recomp_rollback_add_local(&split, &g);
+        }
+        recomp_netplay_send(&split_net, &split, 0);
+        check("split send stamps only emitted pads", split_net.pads_stamped == 60u);
     }
 
     // The ack trims what the next packet repeats.
