@@ -2,9 +2,11 @@
 #include "hold_feedback.h"
 #include "game_hud_text.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Sparring's COM ACTION presets and the game's own hold resolver. Per side s
    the fight record is at 0x87ae30 + 0x94 s (+0x21 character data index,
@@ -27,7 +29,15 @@
    returns 1 in al when the hold starts a reversal. fighter_hold_timing_grade (0x109b10)
    grades the hold's age at the catch: under 4 frames 1 (late, 1.5x damage),
    over 10 frames 3 (early, 1x), else 2 (1.25x); the grade lands in
-   g_hold_timing_grade (0xdf38e8) for the attacker. */
+   g_hold_timing_grade (0xdf38e8) for the attacker.
+
+   Over a Live fight the local player's side is judged, as fight_hud_draw_side
+   (0xb36a0) finds it: online_get_player0_side (0x299fa0) ^
+   online_get_local_player_slot (0x298f70) ^ 1. Both read the lockstep's copy
+   while g_online_lockstep_flags (0xf0a548) bit 0 is set, else the session's:
+   player 0's side is bit 3 of 0xf09754, and the local slot is 1 when session
+   player 0's record (pointer at 0xf192a8) has its local byte at +0x2c set, 0
+   for player 1's (0xf192ac). */
 enum {
     SIDE_RECORD = 0x0087ae30u,       /* g_match_side_setup */
     SIDE_STRIDE = 0x94u,
@@ -50,6 +60,14 @@ enum {
     SHOW_FRAMES = 120u,
     SPARRING = 9u,
     SPARRING_TRAINING = 10u,
+    LOCKSTEP_FLAGS = 0x00f0a548u,    /* g_online_lockstep_flags */
+    SESSION_PLAYER0_FLAGS = 0x00f09754u,
+    SESSION_PLAYER_RECORDS = 0x00f192a8u, /* g_session_player_record_ptrs */
+    SESSION_PLAYER_LOCAL = 0x2cu,
+    LOCKSTEP_PLAYER0_SIDE = 0x00f1a1a4u, /* g_lockstep_player0_side */
+    LOCKSTEP_PLAYER_IDS = 0x00f1a190u, /* g_lockstep_player0_id, then player 1's: 8 bytes each */
+    LOCAL_XUID = 0x00f191f4u,         /* g_local_xuid */
+    NO_SIDE = 0xffu,
 };
 /* The message sits in 640x480 overlay pixels, centred, from y 344 down: under Sparring's own HUD,
    clear of the life bars, the combo counter and the frame data panel below it. */
@@ -65,15 +83,20 @@ static const unsigned char hold_kind[RECOMP_HOLD_MOVES] = {
 };
 
 /* The attempt the fight resolver is looking at this frame; the message it
-   left behind is what the overlay shows. */
-static struct {
-    bool enabled;
-    bool online;          /* logged on to DOA ONLINE: no feedback */
+   left behind is what the overlay shows. A rollback rewinds it with the fight
+   (recomp_hold_feedback_state_save), so a frame run again judges once. */
+typedef struct HoldMessage {
     bool judged;          /* the current attack already got its verdict */
     bool caught;
     unsigned expected;
     int grade;
     unsigned frames;      /* game frames the message has left */
+} HoldMessage;
+
+static struct {
+    bool enabled;
+    bool online;          /* logged on to DOA ONLINE: only over a rollback fight */
+    HoldMessage message;
 } state;
 
 static bool trace(void)
@@ -242,35 +265,81 @@ static bool sparring(void)
     return mode == SPARRING || mode == SPARRING_TRAINING;
 }
 
-static void reset_message(void)
+/* Offline, Sparring and its Training; logged on, a Live fight on rollback.
+   A fight the game keeps on its own lockstep shows nothing. */
+static bool shown(void)
 {
-    state.frames = 0u;
-    state.judged = false;
+    return state.online ? recomp_live_rollback_active() : sparring();
 }
 
-/* Only P1's holds are judged: the message has one place on screen and the
-   other side may be the CPU. The resolver runs once a game frame for each
-   side, so side 0's call also counts the message's frames down. */
+/* An unset (zero) local XUID matches no lockstep player. */
+static bool local_xuid_is(uint32_t id)
+{
+    static const uint8_t none[8];
+    const uint8_t *local = recomp_memory(LOCAL_XUID, 8u);
+    return memcmp(local, none, sizeof none) != 0 && memcmp(local, recomp_memory(id, 8u), 8u) == 0;
+}
+
+/* A session player's local byte; an unset or stale record pointer is not local. */
+static bool session_player_local(unsigned player)
+{
+    const uint32_t record = peek32(SESSION_PLAYER_RECORDS + 4u * player, 0u);
+    return in_ram(record, SESSION_PLAYER_LOCAL + 1u) && peek8(record + SESSION_PLAYER_LOCAL, 0u) != 0u;
+}
+
+/* The side whose holds are judged: P1 offline, where the other side may be
+   the CPU, and the local player's side online (see the top comment). */
+static unsigned judged_side(void)
+{
+    if (!state.online) return 0u;
+    unsigned player0_side, slot;
+    if ((peek8(LOCKSTEP_FLAGS, 0u) & 1u) != 0u) {
+        player0_side = peek32(LOCKSTEP_PLAYER0_SIDE, 0u) & 1u;
+        if (local_xuid_is(LOCKSTEP_PLAYER_IDS)) slot = 1u;
+        else if (local_xuid_is(LOCKSTEP_PLAYER_IDS + 8u)) slot = 0u;
+        else return NO_SIDE;
+    } else {
+        player0_side = (peek8(SESSION_PLAYER0_FLAGS, 0u) >> 3) & 1u;
+        if (session_player_local(0u)) slot = 1u;
+        else if (session_player_local(1u)) slot = 0u;
+        else return NO_SIDE; /* a spectator */
+    }
+    return player0_side ^ slot ^ 1u;
+}
+
+static void reset_message(void)
+{
+    state.message.frames = 0u;
+    state.message.judged = false;
+}
+
+/* One side's holds are judged (judged_side): the message has one place on
+   screen. The resolver runs once a game frame for each side, so the judged
+   side's call also counts the message's frames down. */
 static void hold_reversal_try(void)
 {
     const unsigned side = *recomp_memory_u32(recomp_runtime.registers.esp + 4u) & 0xffu;
-    if (side != 0u) {
+    /* Outside Sparring or the Live fight the message goes, and no fighter data is read. */
+    if (!state.enabled || !shown()) {
+        reset_message();
         sub_0010FE30();
         return;
     }
-    const bool live = state.enabled && !state.online && sparring();
-    if (!live) state.frames = 0u;
-    else if (state.frames != 0u) --state.frames;
-    unsigned category = NO_CATEGORY;
-    uint32_t move = 0u;
-    const bool attempt = live && hold_attempt(side, &category, &move);
-    sub_0010FE30();
-    if (!attempt) {
-        state.judged = false;
+    if (side != judged_side()) {
+        sub_0010FE30();
         return;
     }
-    if (state.judged) return; /* this attack's verdict already showed */
-    state.judged = true;
+    if (state.message.frames != 0u) --state.message.frames;
+    unsigned category = NO_CATEGORY;
+    uint32_t move = 0u;
+    const bool attempt = hold_attempt(side, &category, &move);
+    sub_0010FE30();
+    if (!attempt) {
+        state.message.judged = false;
+        return;
+    }
+    if (state.message.judged) return; /* this attack's verdict already showed */
+    state.message.judged = true;
     const bool caught = (recomp_runtime.registers.eax & 0xffu) == 1u;
     uint16_t holds[RECOMP_HOLD_MOVES][6];
     if (!hold_table(side, holds)) return;
@@ -284,13 +353,13 @@ static void hold_reversal_try(void)
         if (trace()) fprintf(stderr, "recomp hold feedback: blocked move 0x%02x cat %u\n", (unsigned)move, category);
         return;
     }
-    state.caught = caught;
-    state.expected = recomp_hold_feedback_expected(holds, category);
-    state.grade = grade;
-    state.frames = SHOW_FRAMES;
+    state.message.caught = caught;
+    state.message.expected = recomp_hold_feedback_expected(holds, category);
+    state.message.grade = grade;
+    state.message.frames = SHOW_FRAMES;
     if (trace()) {
         fprintf(stderr, "recomp hold feedback: %s move 0x%02x cat %u expected %u grade %d\n",
-            caught ? "caught" : "missed", (unsigned)move, category, state.expected, grade);
+            caught ? "caught" : "missed", (unsigned)move, category, state.message.expected, grade);
         for (unsigned hold = 0u; hold < RECOMP_HOLD_MOVES; ++hold)
             fprintf(stderr, "recomp hold feedback: hold 0x%02x rows %04x %04x %04x %04x %04x %04x\n",
                 HOLD_FIRST + hold, holds[hold][0], holds[hold][1], holds[hold][2], holds[hold][3],
@@ -301,11 +370,11 @@ static void hold_reversal_try(void)
 /* The module's draw callback, once per presented frame just before the game's own 2D flush. */
 static void draw_message(void)
 {
-    if (!state.enabled || state.online || state.frames == 0u) return;
-    /* The resolver counts the frames down; leaving Sparring ends the message. */
+    if (!state.enabled || state.message.frames == 0u) return;
+    /* The resolver counts the frames down; leaving Sparring or the Live fight ends the message. */
     const char *lines[2] = {NULL, NULL};
-    if (!sparring() || !recomp_hold_feedback_message(state.caught, state.expected, state.grade, lines)) {
-        state.frames = 0u;
+    if (!shown() || !recomp_hold_feedback_message(state.message.caught, state.message.expected, state.message.grade, lines)) {
+        state.message.frames = 0u;
         return;
     }
     RecompHudTextStyle style;
@@ -315,7 +384,7 @@ static void draw_message(void)
     const int step = recomp_hud_text_height(style.scale);
     if (step < 0) return; /* the game's font is not loaded yet */
     (void)recomp_hud_text_draw(lines[0], CENTRE_X, LINE_Y,
-        state.caught ? RECOMP_HUD_TEXT_POSITIVE : RECOMP_HUD_TEXT_NEGATIVE, &style);
+        state.message.caught ? RECOMP_HUD_TEXT_POSITIVE : RECOMP_HUD_TEXT_NEGATIVE, &style);
     if (lines[1] != NULL) (void)recomp_hud_text_draw(lines[1], CENTRE_X, LINE_Y + step, RECOMP_HUD_TEXT_LABEL, &style);
 }
 
@@ -338,6 +407,10 @@ void recomp_hold_feedback_set_online(bool online)
     state.online = online;
     if (online) reset_message();
 }
+
+size_t recomp_hold_feedback_state_size(void) { return sizeof(HoldMessage); }
+void recomp_hold_feedback_state_save(void *saved) { memcpy(saved, &state.message, sizeof state.message); }
+void recomp_hold_feedback_state_restore(const void *saved) { memcpy(&state.message, saved, sizeof state.message); }
 
 RecompFunction recomp_hold_feedback_lookup_manual(uint32_t guest_address)
 {
