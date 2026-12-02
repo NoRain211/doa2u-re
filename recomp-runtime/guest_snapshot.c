@@ -294,6 +294,7 @@ bool recomp_snapshots_hash(RecompGuestSnapshots *s, const RecompRamRange *ignore
 bool recomp_snapshots_hash_ranges(const uint8_t *ram, size_t size, const RecompRamRange *kept,
     size_t kept_count, const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash)
 {
+    if (ram == NULL || hash == NULL) return false;
     uint64_t sum = 0u;
     size_t next = 0u; /* the first page not yet hashed; kept is sorted */
     for (size_t k = 0u; k < kept_count; ++k) {

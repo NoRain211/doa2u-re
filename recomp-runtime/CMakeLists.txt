@@ -510,7 +510,7 @@ add_executable(recomp_rollback_test rollback.c rollback_test.c)
 add_test(NAME recomp-runtime-rollback COMMAND recomp_rollback_test)
 add_executable(recomp_netplay_test netplay.c netplay_names.c rollback.c netplay_test.c)
 if(WIN32)
-    target_link_libraries(recomp_netplay_test PRIVATE ws2_32)
+    target_link_libraries(recomp_netplay_test PRIVATE ws2_32 bcrypt)
 endif()
 add_test(NAME recomp-runtime-netplay COMMAND recomp_netplay_test)
 add_executable(recomp_netplay_profile_test netplay_profile.cpp netplay_profile_test.cpp)
@@ -522,7 +522,7 @@ add_test(NAME recomp-runtime-netplay-profile COMMAND recomp_netplay_profile_test
 add_executable(recomp_live_transport_test netplay.c rollback.c live_transport.c
     live_transport_test.c)
 if(WIN32)
-    target_link_libraries(recomp_live_transport_test PRIVATE ws2_32)
+    target_link_libraries(recomp_live_transport_test PRIVATE ws2_32 bcrypt)
 endif()
 add_test(NAME recomp-runtime-live-transport COMMAND recomp_live_transport_test)
 
