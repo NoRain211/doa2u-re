@@ -3,6 +3,7 @@
 #include "xbox_memory_layout.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { TEST_ESP = 0x8000u, TEST_STATS = 0x9000u, TEST_BASE = 0xa000u, TEST_SIZE = 0xa004u };
@@ -114,5 +115,40 @@ int recomp_kernel_memory_test(void)
     check("final available budget", after[2], before[2]);
     check("final virtual committed", after[3], before[3]);
     check("final virtual reserved", after[4], before[4]);
+
+    /* High-water snapshot round-trip: stale tail bytes must not break _equal,
+       mutated trailing slots must be cleared on restore, and trimming a freed
+       trailing slot keeps saves comparable. */
+    const size_t state_size = recomp_kernel_memory_state_size();
+    void *saved = malloc(state_size), *again = malloc(state_size), *mutated = malloc(state_size);
+    check("state buffers", saved != NULL && again != NULL && mutated != NULL, 1u);
+    if (saved != NULL && again != NULL && mutated != NULL) {
+        const uint32_t keep = CALL(14u, 0x1000u);
+        const uint32_t drop = CALL(14u, 0x1000u);
+        check("snapshot keep allocation", keep != 0u, 1u);
+        check("snapshot drop allocation", drop != 0u, 1u);
+        CALL(17u, drop); /* leaves a trailing freed slot for save() to trim */
+        memset(saved, 0xaa, state_size);
+        recomp_kernel_memory_state_save(saved);
+        memset(again, 0x55, state_size);
+        recomp_kernel_memory_state_save(again);
+        check("poisoned saves compare equal",
+            recomp_kernel_memory_state_equal(saved, again, state_size), 1u);
+        const uint32_t extra = CALL(14u, 0x2000u);
+        check("extra allocation after save", extra != 0u, 1u);
+        memset(mutated, 0x33, state_size);
+        recomp_kernel_memory_state_save(mutated);
+        check("mutated state differs",
+            recomp_kernel_memory_state_equal(saved, mutated, state_size), 0u);
+        recomp_kernel_memory_state_restore(saved);
+        memset(again, 0x77, state_size);
+        recomp_kernel_memory_state_save(again);
+        check("restored state saves back equal",
+            recomp_kernel_memory_state_equal(saved, again, state_size), 1u);
+        CALL(17u, keep);
+    }
+    free(saved);
+    free(again);
+    free(mutated);
     return passed;
 }

@@ -1211,6 +1211,7 @@ int main(void)
             recomp_d3d8_state_restore(visibility_state);
             /* The packed visibility arrays leave the rest of the block stale. */
             unsigned char *again = malloc(recomp_d3d8_state_size());
+            passed &= expect("visibility state copy buffer allocated", again != NULL);
             if (again != NULL) {
                 memset(again, 0xaa, recomp_d3d8_state_size());
                 recomp_d3d8_state_save(again);

@@ -1178,11 +1178,10 @@ bool recomp_kernel_thread_state_restorable(const void *state)
        that was replaced. */
     for (unsigned i = 0u; i < MAX_THREADS; ++i) {
         void *saved_fiber = NULL;
-        if (i < in->thread_count) {
-            GuestThread saved;
-            memcpy(&saved, in->data + i * sizeof saved, sizeof saved);
-            saved_fiber = saved.native_fiber;
-        }
+        if (i < in->thread_count)
+            memcpy(&saved_fiber,
+                in->data + i * sizeof(GuestThread) + offsetof(GuestThread, native_fiber),
+                sizeof saved_fiber);
         if (saved_fiber != threads[i].native_fiber) {
             fprintf(stderr, "recomp thread: thread %u fiber changed since the save\n", i);
             return false;

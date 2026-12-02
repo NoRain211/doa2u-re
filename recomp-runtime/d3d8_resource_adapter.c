@@ -56,7 +56,7 @@ size_t recomp_d3d8_resource_state_size(void) { return sizeof(ResourceState); }
 void recomp_d3d8_resource_state_save(void *state)
 {
     ResourceState *out = state;
-    /* Padding and the texture while unused stay zero, so stale bytes never reach SyncTest's compare. */
+    /* Zero header padding and unused inline_texture; the tail past owned_count stays stale and _equal skips it. */
     memset(out, 0, offsetof(ResourceState, owned));
     if (inline_texture_active) out->inline_texture = inline_texture;
     out->inline_texture_active = inline_texture_active;

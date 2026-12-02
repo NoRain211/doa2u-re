@@ -41,7 +41,7 @@ typedef struct Allocation {
 } Allocation;
 
 static Allocation allocations[MAX_ALLOCATIONS];
-/* One past the last slot ever filled; every slot from here on is zero. */
+/* One past the highest non-empty slot; every slot from here on is zero. */
 static size_t allocation_high_water;
 
 void recomp_kernel_memory_reset(void)

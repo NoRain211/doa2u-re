@@ -137,6 +137,7 @@ uint32_t recomp_d3d8_swap_caller(void)
 
 static void visibility_resolve(uint32_t index, uint32_t pixels)
 {
+    if (index >= visibility_high_water) visibility_high_water = index + 1u;
     visibility_value[index] = pixels * visibility_scale[index];
     visibility_valid[index] = 1u;
     if (visibility_pending_result[index] != 0u) --visibility_pending_count;
