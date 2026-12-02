@@ -624,7 +624,7 @@ void recomp_pc_settings_quick_input(void)
         return;
     }
     const int setting = setting_at(*cursor);
-    if (setting < 0) return;
+    if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show */
     uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
     const uint16_t before = *value;
     if ((pressed & 0x40004u) != 0u) *value = (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
@@ -680,19 +680,25 @@ void recomp_pc_settings_quick_draw(void)
         host.draw_plate(right_x, BAR_Y + (int)row * ROW_H, ROW_W, chosen);
         const int setting = setting_at(row);
         if (setting < 0) continue;
-        const uint32_t label = text_in(language, MSG_ROWS + (unsigned)setting);
+        uint32_t label, value;
+        if (setting >= PC_ROWS) {
+            label = port_label((unsigned)setting - PORT_ROW);
+            value = port_value((unsigned)setting - PORT_ROW);
+        } else {
+            const uint16_t choice = u16(values + 2u * (unsigned)setting);
+            label = text_in(language, MSG_ROWS + (unsigned)setting);
+            value = text_in(language, value_message((unsigned)setting) + (choice < CHOICES[setting] ? choice : 0u));
+        }
         if (label != 0u)
             host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
-        const uint16_t choice = u16(values + 2u * (unsigned)setting);
-        const uint32_t value = text_in(language, value_message((unsigned)setting) +
-            (choice < CHOICES[setting] ? choice : 0u));
         if (value != 0u)
             host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
     }
     drawing_pc = false;
+    memset(recomp_memory(port_text, 2u * 2u * PORT_TEXT * PORTS), 0, 2u * 2u * PORT_TEXT * PORTS);
 
     uint32_t help;
-    if (on_categories) {
+    if (on_categories || setting_at(cursor) >= PC_ROWS) {
         help = text_in(language, MSG_CATEGORY_HELP + category);
     } else {
         const int setting = setting_at(cursor);
