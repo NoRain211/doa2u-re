@@ -21,6 +21,7 @@
 #include "button_config.h"
 #include "runner_assets.h"
 #include "menu_quit.h"
+#include "fight_menu.h"
 #include "pc_settings_store.h"
 #include "input_adapter.h"
 #include "input_host_win32.h"
@@ -289,7 +290,9 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
-    const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr};
+    const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
+        recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
+        recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound};
     recomp_pc_settings_install(&host, choices);
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
@@ -313,6 +316,16 @@ static void installPcSettings(bool online)
             recomp_pc_settings_set_live(setting, false);
     }
 }
+
+/* The fight pause menu's PHOTO MODE and QUICK SETTINGS: the free camera and
+   the PC Settings page, the way their modules already know them. */
+static bool fightPhotoAvailable() { return recomp_free_camera_available(); }
+static void fightPhotoEnter(uint32_t port) { recomp_free_camera_enter_photo(true, port); }
+static bool fightQuickOpen() { return recomp_pc_settings_quick_open(); }
+static void fightQuickInput() { recomp_pc_settings_quick_input(); }
+static void fightQuickDraw() { recomp_pc_settings_quick_draw(); }
+static bool fightQuickActive() { return recomp_pc_settings_quick_active(); }
+static void fightQuickClose() { recomp_pc_settings_quick_close(); }
 
 /* Dedication card shown each time the staff roll starts, unless the PC
    SETTINGS row hides it. The BMP is a private input named by
@@ -507,6 +520,9 @@ static void setOnlineMode(bool online)
         recomp_pc_settings_set_after_online(setting, online && liveSwitchable);
     }
 }
+
+// A synctest or rollback replay rewinds the guest but not the page over the paused fight.
+static bool fightQuickAvailable() { return !onlineApplied; }
 
 static void applyOnlineSwitch()
 {
@@ -824,6 +840,12 @@ static void bootGuest()
     installPcSettings(online);
     setOnlineMode(online); /* before the Jukebox install, which applies the saved assignments */
     recomp_jukebox_install(online);
+    /* PHOTO MODE leaves photo mode to the pause menu; QUICK SETTINGS is page
+       19 over the paused fight. Both entries exist offline only. */
+    recomp_free_camera_set_photo_exit(recomp_fight_menu_reopen_pause);
+    const RecompFightMenuHost fightMenu{fightPhotoAvailable, fightPhotoEnter, fightQuickOpen,
+        fightQuickInput, fightQuickDraw, fightQuickActive, fightQuickClose, fightQuickAvailable};
+    recomp_fight_menu_install(&fightMenu);
     staffrollOffsets.clear();
     recomp_menu_quit_set_pc_settings(recomp_pc_settings_request_page);
     recomp_menu_quit_install();

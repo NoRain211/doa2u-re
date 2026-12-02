@@ -291,6 +291,36 @@ static void make_layout(void)
     }
 }
 
+/* The pause menu's drawing, as QUICK SETTINGS asks for it. */
+static int chosen_x;
+static unsigned plates, chosen_plates, titles, title_width, descriptions, left_texts, centred_texts, right_texts;
+static void quick_plate(int x, int y, int width, bool selected)
+{
+    (void)y; (void)width;
+    ++plates;
+    chosen_plates += selected;
+    if (selected) chosen_x = x;
+}
+static void quick_title(int x, int y, int width, uint32_t text) { (void)x; (void)y; (void)text; ++titles; title_width = (unsigned)width; }
+static int right_x_max;
+static void quick_text(uint32_t text, int x, int y, bool bright, unsigned align)
+{
+    (void)text; (void)y; (void)bright;
+    if (align == 2u) { ++right_texts; if (x > right_x_max) right_x_max = x; }
+    else align == 0u ? ++left_texts : ++centred_texts;
+}
+static void quick_description(uint32_t text) { (void)text; ++descriptions; }
+static uint32_t quick_buttons_value, last_sound;
+static unsigned sounds;
+static uint32_t quick_buttons(void) { return quick_buttons_value; }
+static void quick_sound(unsigned id) { last_sound = id; ++sounds; }
+static void quick_press(uint32_t buttons)
+{
+    quick_buttons_value = buttons;
+    recomp_pc_settings_quick_input();
+    quick_buttons_value = 0u;
+}
+
 int main(void)
 {
     recomp_runtime.registers.esp = STACK;
@@ -684,6 +714,73 @@ int main(void)
     hook(0x0011afd0u, none, 0u);
     expect("options init clears jukebox", options_inits == 2u);
     expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 3u); /* HUD, the category it left on */
+
+    /* QUICK SETTINGS over a fight: it reads the host's buttons, as the pause
+       menu's pad, and draws through the pause menu's plates, header, text and
+       description. */
+    const RecompPcSettingsHost quick_host = {host_changed, host_closed, NULL,
+        quick_plate, quick_title, quick_text, quick_description, quick_buttons, quick_sound};
+    recomp_pc_settings_install(&quick_host, choices);
+    static const recomp_utf16 quick_title_text[] = u"QUICK SETTINGS";
+    const recomp_utf16 *const quick_titles[6] = {quick_title_text, quick_title_text, quick_title_text,
+        quick_title_text, quick_title_text, quick_title_text};
+    recomp_runner_text_set(RECOMP_RUNNER_TEXT_FIGHT_QUICK, quick_titles);
+    wr16(0x008783b8u, 640u);
+    expect("quick opens", recomp_pc_settings_quick_open() && recomp_pc_settings_quick_active());
+    quick_press(0x4u);   /* Left does nothing on the categories */
+    plates = chosen_plates = titles = descriptions = left_texts = centred_texts = right_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    const int category_x = chosen_x;
+    expect("left stays on the categories", chosen_plates == 1u && plates == 5u + 5u && titles == 1u &&
+        title_width > 0x1000u && descriptions == 1u && left_texts == 5u && centred_texts == 5u && right_texts == 5u &&
+        sounds == 0u);
+    quick_press(0x2u);   /* Down: the next category, drawn with its five settings */
+    plates = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 5u + 5u);
+    quick_press(0x1u);   /* Up: back to the first */
+    quick_press(0x1u);   /* and up again wraps to the last, HUD, which has three */
+    plates = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("up wraps", sounds == 3u && plates == 5u + 3u);
+    quick_press(0x2u);   /* the first category again */
+    plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
+    right_x_max = 0;
+    quick_press(0x8u);   /* Right goes in */
+    recomp_pc_settings_quick_draw();
+    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 5u + 5u && descriptions == 1u);
+    expect("values end inside the plate", right_x_max == chosen_x + 0x17c0 - 0x100);
+    const unsigned mode = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
+    changed_setting = 99u;
+    quick_press(0x8u);   /* Right again steps the row's value */
+    expect("right steps a value", recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE) != mode &&
+        changed_setting == RECOMP_PC_DISPLAY_MODE && last_sound == 0x23u);
+    quick_press(0x4u);   /* and Left steps it back */
+    expect("left steps back", recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE) == mode);
+    quick_press(0x4u);   /* wrapping to the last choice */
+    const unsigned wrapped = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
+    expect("steps wrap", wrapped == (mode + 2u) % 3u);
+    const unsigned sounds_before = sounds;
+    quick_press(0x110u); /* confirm on a setting changes nothing, as PC SETTINGS' */
+    expect("confirm on a setting", recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE) == wrapped &&
+        recomp_pc_settings_quick_active() && sounds == sounds_before);
+    quick_press(0x1u);   /* Up wraps the cursor in the settings */
+    plates = chosen_plates = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("cursor in the settings", chosen_plates == 1u && chosen_x > category_x);
+    quick_press(0x20u);  /* Back returns to the categories, then closes */
+    expect("back to categories", recomp_pc_settings_quick_active() && last_sound == 0x29u);
+    closed = 0u;
+    quick_press(0x20u);
+    expect("back closes and saves", !recomp_pc_settings_quick_active() && closed == 1u);
+    expect("confirm enters a category", recomp_pc_settings_quick_open() &&
+        (quick_press(0x110u), last_sound == 0x24u));
+    quick_press(0x20u);
+    closed = 0u;
+    quick_press(0x20u);
+    expect("an untouched page saves nothing", !recomp_pc_settings_quick_active() && closed == 0u);
+    quick_buttons_value = 0x110u;
+    expect("no input once closed", (recomp_pc_settings_quick_input(), !recomp_pc_settings_quick_active()));
     return fails == 0 ? 0 : 1;
 }
 

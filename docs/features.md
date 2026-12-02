@@ -27,8 +27,10 @@ has the short version.
 - **Controllers.** Xbox, PlayStation and other SDL3 controllers, and the
   keyboard for player 1.
 - **Free camera.** Take the game's camera in fights and cutscenes and fly it
-  anywhere, freeze the scene, hide the HUD and save screenshots. Turn it on in
-  the launcher; see [free camera](free-camera.md).
+  anywhere, freeze the scene, hide the HUD and save screenshots. Taking it up
+  is photo mode: the scene freezes and the HUD goes. Offline fights also have
+  a **PHOTO MODE** entry in the game's own pause menu while the free camera
+  is on. Turn it on in the launcher; see [free camera](free-camera.md).
 - **Launcher.** `Launcher.exe` picks resolution, anti-aliasing, sharpening,
   ambient occlusion, per-pixel lighting, widescreen, the renderer, VRR, an
   optional intro-movie skip, 5.1 surround, the unlock setting, random CPU
@@ -44,7 +46,9 @@ has the short version.
   like the game's option pages: **Display**, **Graphics**, **Audio**,
   **Gameplay** and **HUD** are listed on the left, and the selected
   category's settings are on the right (A or right goes into them, B comes
-  back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
+  back). In an offline fight, the pause menu also has a **QUICK SETTINGS**
+  entry that opens the same page over the paused fight, and B returns to the
+  pause menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Hit Voices**,
   **KO Replay**, **Music Volume**, **S.E. Volume**, **Voice Volume** and
   **Netplay Stats** change at once, and so do **Resolution**, **MSAA**,

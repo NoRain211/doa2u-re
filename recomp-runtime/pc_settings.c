@@ -76,6 +76,8 @@ enum {
     JB_ROWS = RECOMP_JUKEBOX_ROWS,
     JB_TEXT = 64,                  /* UTF-16 units per label or value buffer */
     JB_HELP = 160,
+
+    SCREEN_WIDTH = 0x008783b8u,    /* u16, the menus' width */
 };
 
 /* A page layout is a record per row (x 0x10a), then one per row with a value
@@ -327,6 +329,8 @@ static bool drawing_pc;          /* page 19's own draw is running */
 static bool pc_requested;        /* the main menu's PC SETTINGS asked for page 19 */
 static bool jukebox_mode;        /* page 19 shows the Jukebox, not PC Settings */
 static bool from_menu;           /* page 19 opened by the main menu: back leaves Options */
+static bool quick;               /* page 19 shows over the paused fight */
+static bool quick_dirty;         /* its rows changed: save on close */
 static uint32_t jb_values;       /* guest u16 per Jukebox row: its choice */
 static uint32_t jb_layout;       /* guest layout of the Jukebox's rows */
 static uint32_t jb_labels, jb_texts, jb_help; /* guest UTF-16 buffers */
@@ -341,13 +345,14 @@ static uint32_t call1(RecompFunction function, uint32_t a) { return kernel_call_
 
 static unsigned game_language(void) { return kernel_call_lifted(sub_000212E0, NULL, 0u) & 0xffu; }
 
-/* A message's text in the game's language. */
-static uint32_t text_for(unsigned message)
+/* A message's text in a language, and in the game's. */
+static uint32_t text_in(unsigned language, unsigned message)
 {
     uint32_t text = 0u;
-    recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_PC + message, game_language(), &text);
+    recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_PC + message, language, &text);
     return text;
 }
+static uint32_t text_for(unsigned message) { return text_in(game_language(), message); }
 
 static uint32_t put_text(uint32_t buffer, unsigned size, const char *text);
 
@@ -493,6 +498,165 @@ static void refresh_jukebox(void)
 
 void recomp_pc_settings_request_page(void) { pc_requested = true; }
 
+/* ---- QUICK SETTINGS over the paused fight ----------------------------- */
+
+static void play_sound(unsigned id)
+{
+    if (host.sound != NULL) host.sound(id);
+}
+
+bool recomp_pc_settings_quick_active(void) { return quick; }
+void recomp_pc_settings_quick_close(void)
+{
+    if (quick && quick_dirty && host.closed != NULL) host.closed(host.context);
+    quick = false;
+    quick_dirty = false;
+}
+
+bool recomp_pc_settings_quick_open(void)
+{
+    if (values == 0u) return false;
+    /* The main menu's Jukebox, left with Back, leaves the flag up until
+       Options starts again; a fight can come first. */
+    jukebox_mode = false;
+    quick = true;
+    quick_dirty = false;
+    category = 0u;
+    on_categories = true;
+    set_u16(CURSORS + 2u, 0u);
+    reset_layout();
+    reset_category_layout();
+    refresh_shown();
+    fprintf(stderr, "recomp pc settings: quick page open\n");
+    return true;
+}
+
+/* The page's input, as pc_input and category_input read the game's: up and
+   down move (wrapping), right or confirm goes into a category, left and right
+   step a setting (wrapping), and back goes out a level. The host's buttons are
+   the pause menu's, from the pad of whoever paused, with the game's hold-repeat. */
+void recomp_pc_settings_quick_input(void)
+{
+    if (!quick || host.buttons == NULL) return;
+    const uint32_t pressed = host.buttons();
+    uint16_t *cursor = recomp_memory_u16(CURSORS + 2u);
+    const unsigned rows = on_categories ? CATEGORIES : category_rows(category);
+    if (rows == 0u) return;
+    if ((pressed & 0x10001u) != 0u) {
+        *cursor = (uint16_t)((*cursor + rows - 1u) % rows);
+        play_sound(0x23u);
+    } else if ((pressed & 0x20002u) != 0u) {
+        *cursor = (uint16_t)((*cursor + 1u) % rows);
+        play_sound(0x23u);
+    }
+    if (*cursor >= rows) *cursor = 0u;
+    if (on_categories) {
+        if (*cursor != category) {
+            category = *cursor;
+            reset_layout();
+            refresh_shown();
+        }
+        if ((pressed & 0x220u) != 0u) {
+            if (host.closed != NULL && quick_dirty) host.closed(host.context);
+            quick = false;
+            quick_dirty = false;
+            play_sound(0x29u);
+        } else if ((pressed & 0x80008u) != 0u) {
+            on_categories = false;
+            *cursor = 0u;
+            play_sound(0x23u);
+        } else if ((pressed & 0x110u) != 0u) {
+            on_categories = false;
+            *cursor = 0u;
+            play_sound(0x24u);
+        }
+        return;
+    }
+    if ((pressed & 0x220u) != 0u) {
+        on_categories = true;
+        *cursor = (uint16_t)category;
+        play_sound(0x29u);
+        return;
+    }
+    const int setting = setting_at(*cursor);
+    if (setting < 0) return;
+    uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
+    const uint16_t before = *value;
+    if ((pressed & 0x40004u) != 0u) *value = (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
+    else if ((pressed & 0x80008u) != 0u) *value = (uint16_t)((*value + 1u) % CHOICES[setting]);
+    if (*value != before) {
+        play_sound(0x23u);
+        quick_dirty = true;
+        if (host.changed != NULL) host.changed((unsigned)setting, *value, host.context);
+    }
+}
+
+/* The page drawn with the pause menu's own plates and text (fight_menu.c), so
+   it keeps the game's look over the frozen fight. */
+void recomp_pc_settings_quick_draw(void)
+{
+    enum {
+        CAT_W = 0xC80,        /* the category column's plate, 200 px */
+        ROW_W = 0x17C0,       /* the settings column's plate, 380 px */
+        GAP = 0x180,          /* between the columns, 24 px */
+        ROW_H = 0x1a0,        /* its row height, 26 px */
+        BAR_Y = 0xa90,
+        TEXT_Y = 0xae0,
+        TITLE_Y = 0x8f0,      /* the PAUSED plate */
+        LEFT_TEXT = 0x640,    /* the category plate's middle */
+        RIGHT_LABEL = 0x100,   /* a label starts 16 px in, and a value ends 16 px before the edge */
+    };
+    if (!quick) return;
+    if (host.draw_plate == NULL || host.draw_title == NULL || host.draw_text == NULL ||
+        host.draw_description == NULL)
+        return;
+    const unsigned language = game_language();
+    const int cx = ((int)u16(SCREEN_WIDTH) >> 1) << 4;
+    const int left_x = cx - (CAT_W + ROW_W + GAP) / 2;
+    const int right_x = left_x + CAT_W + GAP;
+    uint32_t string = 0u;
+    if (recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_FIGHT_QUICK, language, &string))
+        host.draw_title(left_x + 0x10, TITLE_Y, CAT_W + GAP + ROW_W, string);
+
+    drawing_pc = true;
+    drawing_categories = true;
+    for (unsigned row = 0u; row < CATEGORIES; ++row) {
+        const bool chosen = on_categories && row == category;
+        host.draw_plate(left_x, BAR_Y + (int)row * ROW_H, CAT_W, chosen);
+        const uint32_t label = text_in(language, MSG_CATEGORIES + row);
+        if (label != 0u)
+            host.draw_text(label, left_x + LEFT_TEXT, TEXT_Y + (int)row * ROW_H, row == category, 1u);
+    }
+    drawing_categories = false;
+    const unsigned rows = page_rows();
+    const uint16_t cursor = u16(CURSORS + 2u);
+    for (unsigned row = 0u; row < rows; ++row) {
+        const bool chosen = !on_categories && row == cursor;
+        host.draw_plate(right_x, BAR_Y + (int)row * ROW_H, ROW_W, chosen);
+        const int setting = setting_at(row);
+        if (setting < 0) continue;
+        const uint32_t label = text_in(language, MSG_ROWS + (unsigned)setting);
+        if (label != 0u)
+            host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
+        const uint16_t choice = u16(values + 2u * (unsigned)setting);
+        const uint32_t value = text_in(language, value_message((unsigned)setting) +
+            (choice < CHOICES[setting] ? choice : 0u));
+        if (value != 0u)
+            host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
+    }
+    drawing_pc = false;
+
+    uint32_t help;
+    if (on_categories) {
+        help = text_in(language, MSG_CATEGORY_HELP + category);
+    } else {
+        const int setting = setting_at(cursor);
+        help = text_in(language, MSG_HELP + (setting < 0 ? HELP_NEXT
+            : live[setting] ? HELP_NOW : after_online[setting] ? HELP_LEAVE : HELP_NEXT));
+    }
+    if (help != 0u) host.draw_description(help);
+}
+
 void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t choices[RECOMP_PC_SETTING_COUNT])
 {
     host = with != NULL ? *with : (RecompPcSettingsHost){0};
@@ -510,6 +674,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     layout = recomp_runner_alloc(28u * LAYOUT_RECORDS + 4u, 4u);
     category_layout = recomp_runner_alloc(28u * CATEGORIES + 4u, 4u);
     probe = recomp_runner_alloc(4u, 4u);
+    quick = false;
     for (unsigned row = 0u; row < PC_ROWS; ++row)
         set_u16(values + 2u * row, choices[row] < CHOICES[row] ? choices[row] : 0u);
 
@@ -701,7 +866,7 @@ static void row_count_alias(void) { row_count(sub_0011AD10); }
 static void options_init(void)
 {
     if (jukebox_mode) recomp_jukebox_page_closed(); /* releases its mute */
-    jukebox_mode = from_menu = false;
+    jukebox_mode = from_menu = quick = false;
     sub_0011AFD0();
 }
 
