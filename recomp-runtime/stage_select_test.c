@@ -220,6 +220,10 @@ static int test_miyama_variants(void)
     recomp_stage_select_show_stage(1u);
     call_cdecl(0x001354a0u, 2u, 0u);
     if (failed == NULL && (kernel_page[0x51] != 1u || kernel_page[1] != 64u)) failed = "remembered alt variant";
+    recomp_stage_select_show_stage(11u);
+    call_cdecl(0x001354a0u, 2u, 0u);
+    if (failed == NULL && kernel_page[0x69] != 11u) failed = "remembered opera variant";
+    recomp_stage_select_show_stage(10u);
     recomp_stage_select_show_stage(15u); /* back to day for the steps below */
     kernel_page[1] = kernel_page[2] = kernel_page[3] = 18u;
     call_cdecl(0x001354a0u, 2u, 0u);
