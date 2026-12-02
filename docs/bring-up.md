@@ -1206,6 +1206,54 @@ run again) dumped guest RAM identical to the same run with the demo off for
 Sparring's bottom right corner; `=2` shows it in every scene; `=3` adds the
 host-text line and the ASCII rows.
 
+The fight's own pause menu is separate from those pages: `pause_menu_begin`
+(`0xdb2f0`) points `g_pause_menu_list` at one hardcoded list of action ids for the
+mode and stores its length in `g_pause_menu_count`; `pause_menu_page_update`
+(`0xdb400`) moves the position in `g_pause_menu_position` and switches on the selected
+id, and `0xb9900` draws PAUSED, a label and a small bar per entry. Offline,
+`fight_menu.c` appends two ids the switch ignores, `0xd` PHOTO MODE and `0xe`
+QUICK SETTINGS, to that list (`pause_menu_open` `0xdbb50` tail-jumps into
+`0xdb2f0` past the manual lookup, so the list is extended after the open as
+well), draws their labels and bars in the menu's own font, and replaces the
+description line the game has only for its own ids. A confirm on PHOTO MODE
+closes the menu as CONTINUE does and takes up the free camera in photo mode,
+driven by the pausing pad, and leaving photo mode puts the pause menu back up;
+a confirm on QUICK SETTINGS shows PC Settings' page 19 over the paused fight
+and B returns to the pause menu. The page draws with the pause menu's own
+row plates, blue selection bar, PAUSED-style header plate and description
+line (`recomp_fight_menu_plate`, `_title`, `_text`, `_description`; the
+frontend's option-page bars are sprites a fight does not load), with
+categories left, the category's settings right and the pause menu's row
+height. The fight HUD (`fight_hud_draw` `0xba120`, called by
+`fight_screen_update` `0x97c90` apart from the pause menu) is skipped while it
+is up. The page's update keeps the game's
+own page update running behind it with the pad held still, since the pause
+menu's frame expects its turn. Online the list is left exactly as the game
+built it, and a synctest or rollback run lists neither entry, since its
+replays rewind the guest but not the page.
+
+The entries follow the game's own menu in two more ways. The game reads one
+pad, `g_player_controller_slot[g_pause_menu_player]`, and ignores the other three, so
+`recomp_fight_menu_buttons` does too, and QUICK SETTINGS reads its input from
+it: confirm and back are `0x110` and `0x220`. The game's list takes only
+fresh presses, from that pad's pressed word (`g_pad_pressed_buttons`,
+`0xa94a78`, `0x30` bytes a pad), taking the d-pad's bits 0 to 3 or, while the stick is held
+(`g_pad_state`, `0xa94a70`, bits 16 to 19), the stick's bits 16 to 19. The page
+reads the repeat word beside it (`0xa94a80`, set by `input_update_pad_state`,
+`0xfa760`: a fresh press, then a held direction again `0x14` frames later and
+every 5 frames after), under the same d-pad or stick rule, so a held direction
+steps a value as the frontend's pages do. The
+page's input follows PC SETTINGS' (`0x11b8d0`, `0x11bca0`, `0x11b9f0` and
+`0x11bda0` read the frontend's pad slots and state, so a fight cannot call
+them): up and down wrap, left and right step a setting and wrap, confirm or
+right goes into a category, and back goes out a level; confirm on a setting
+does nothing. The list is laid out again when the Free Camera setting changes
+while the menu is up, so PHOTO MODE appears or goes at once and the cursor
+stays on the row it was on. `0xb9900`, `0xba120` and `0xb7840` end in a plain
+`RET` whose result their callers ignore (the first two are called with three
+and one argument and cleaned up by the caller), so the skipped draws return
+as `kernel_return_caller_cleanup(0)`.
+
 Both features' guest data lives in the runner's asset area (256 KiB at
 `0x03f00000`, below the startup stack), which `runner_assets.c` hands out at
 each boot. It also owns their sprites, a group past the game's `0x1a5`

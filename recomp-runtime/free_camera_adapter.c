@@ -111,6 +111,17 @@ static struct {
     /* The left shoulder's hold, and its right stick use during that hold. */
     RecompFreeCameraShoulder shoulder;
     bool r3_held;             /* the right stick's click, last sample */
+    /* Photo mode: the camera taken, the scene frozen, the HUD hidden, and a
+       help strip the saved shot leaves out. Back or Escape leaves it. */
+    bool photo, photo_from_pause, photo_leave;
+    /* B left photo mode and is still down: the game must not see it pressed,
+       or the pause menu that comes back would take it as Back. */
+    bool photo_b_held;
+    /* The same for the keyboard's B key while another pad drives. */
+    bool key_b_held;
+    /* The pad that drives the camera: the pausing player's in photo mode from
+       the pause menu, else 0. It stays until a B that left is let go. */
+    uint32_t port;
     uint64_t step_since;
     uint32_t object;          /* the camera object flown, 0 for the next built */
     RecompFreeCameraGameRoll game_roll; /* the flown object's rolls when taken up */
@@ -128,8 +139,9 @@ static struct {
        build of any object; RECOMP_FREE_CAMERA_DRIFT=right,up,forward,turn,pitch
        holds those controls (each -1 to 1) from then on;
        RECOMP_FREE_CAMERA_FREEZE_AT=<frame> freezes the scene at that
-       presented frame. */
-    unsigned long take_at, freeze_at, builds;
+       presented frame; RECOMP_FREE_CAMERA_PHOTO_EXIT_AT=<frame> leaves photo
+       mode at it, as Back does. */
+    unsigned long take_at, freeze_at, photo_exit_at, builds;
     bool drifting;
     RecompFreeCameraControls drift;
 } state = {.enabled = -1, .aim_fighter = -1, .controller_hints = -1};
@@ -143,6 +155,8 @@ static bool enabled(void)
         state.take_at = at ? strtoul(at, NULL, 10) : 0;
         const char *freeze = getenv("RECOMP_FREE_CAMERA_FREEZE_AT");
         state.freeze_at = freeze ? strtoul(freeze, NULL, 10) : 0;
+        const char *photo_exit = getenv("RECOMP_FREE_CAMERA_PHOTO_EXIT_AT");
+        state.photo_exit_at = photo_exit ? strtoul(photo_exit, NULL, 10) : 0;
         const char *drift = getenv("RECOMP_FREE_CAMERA_DRIFT");
         if (drift) {
             float v[5] = {0};
@@ -153,6 +167,18 @@ static bool enabled(void)
         }
     }
     return state.enabled != 0;
+}
+
+/* The pause menu takes the menu back once photo mode leaves; the runner wires
+   this to fight_menu.c. It runs from the camera build, inside the camera task,
+   which is a safe place to call the game's pause menu. */
+static void (*photo_exit_hook)(void);
+
+static void clear_photo(void)
+{
+    state.photo = false;
+    state.photo_from_pause = false;
+    state.photo_leave = false;
 }
 
 static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks);
@@ -210,6 +236,43 @@ void recomp_free_camera_set_online(bool online)
 }
 
 bool recomp_free_camera_enabled(void) { return enabled() && !state.online; }
+bool recomp_free_camera_available(void) { return enabled() && !state.online && state.installed; }
+bool recomp_free_camera_photo_active(void) { return state.photo; }
+
+bool recomp_free_camera_enter_photo(bool from_pause, uint32_t port)
+{
+    if (!recomp_free_camera_available()) return false;
+    state.port = port < RECOMP_INPUT_PORT_COUNT ? port : 0u;
+    state.photo = true;
+    state.photo_from_pause = from_pause;
+    state.photo_leave = false;
+    if (!state.active) set_active(true);
+    /* Entry freezes the scene and hides the fight's HUD, panel and bars. The
+       help strip is the runtime's, so the saved shot leaves it out. */
+    recomp_scene_freeze_set(true);
+    recomp_scene_freeze_set_overlay_hidden(true);
+    hint_panel();
+    fprintf(stderr, "recomp free camera: photo mode on%s\n", from_pause ? " from the pause menu" : "");
+    return true;
+}
+
+void recomp_free_camera_set_photo_exit(void (*hook)(void))
+{
+    photo_exit_hook = hook;
+}
+
+/* Called from the camera build: gives the camera back and, from the pause
+   menu's entry, puts the pause menu up again. */
+static void leave_photo(void)
+{
+    const bool from_pause = state.photo_from_pause;
+    state.photo = false;
+    state.photo_leave = false;
+    state.photo_from_pause = false;
+    if (state.active) set_active(false);
+    fprintf(stderr, "recomp free camera: photo mode off\n");
+    if (from_pause && photo_exit_hook != NULL) photo_exit_hook();
+}
 
 static float stick(int16_t value)
 {
@@ -239,6 +302,7 @@ static void set_active(bool active)
     /* A frozen scene keeps building the camera while it flies. */
     recomp_scene_freeze_keep(active ? CAMERA_TASK_FUNCTION : 0u);
     if (!active) {
+        clear_photo();
         recomp_scene_freeze_set(false);
         recomp_scene_freeze_set_overlay_hidden(false);
         RecompOverlayText empty;
@@ -254,8 +318,8 @@ static void hint_panel(void)
 {
     RecompOverlayText text;
     recomp_overlay_clear(&text);
-    if (state.active && !recomp_scene_freeze_overlay_hidden()) {
-        recomp_overlay_set_title(&text, "Free camera");
+    if (state.active && (state.photo || !recomp_scene_freeze_overlay_hidden())) {
+        recomp_overlay_set_title(&text, state.photo ? "Photo mode" : "Free camera");
         if (state.started) {
             recomp_overlay_add_line(&text, "Camera %u%s", (state.object - CAMERA_FIRST) / CAMERA_STRIDE + 1u,
                 recomp_scene_freeze_active() ? "   Frozen" : "   Running");
@@ -274,7 +338,22 @@ static void hint_panel(void)
             recomp_overlay_add_line(&text, "FOV %3d deg  [%s]", (int)lroundf(fov * 57.29578f), bar);
             recomp_overlay_add_line(&text, "Roll %3d deg", (int)lroundf(state.camera.roll * 57.29578f));
         }
-        if (state.controller_hints <= 0) {
+        if (state.photo) {
+            if (state.controller_hints > 0) {
+                recomp_overlay_set_hint(&text, "Sticks fly  LT/RT down/up  A fast  X camera  Y reset\n"
+                    "F12 or D-pad right saves the shot  B leaves");
+            } else {
+                /* The key bound to B leaves, so it no longer changes the FOV. */
+                const int b_key = recomp_input_host_bound(RECOMP_INPUT_BIND_B, false);
+                const char *b_name = b_key == 0x1b ? NULL : recomp_input_host_source_name(false, b_key);
+                char hint[RECOMP_OVERLAY_HINT_SIZE];
+                snprintf(hint, sizeof hint, "WASD fly  Q/E down/up  arrows look  %s  P freeze\n"
+                    "F12 saves the shot  H hides  %s%sEsc leaves",
+                    b_key == 'X' ? "Z FOV" : b_key == 'Z' ? "X FOV" : "Z/X FOV",
+                    b_name != NULL ? b_name : "", b_name != NULL ? " or " : "");
+                recomp_overlay_set_hint(&text, hint);
+            }
+        } else if (state.controller_hints <= 0) {
             recomp_overlay_set_hint(&text, "WASD fly  Q/E down/up  arrows or right-drag look  Z/X FOV\n"
                 "Shift fast  Ctrl slow  C camera  R reset  [/] roll  \\ fighter\n"
                 "P freeze  . step  H hide  F12 screenshot  F1 off");
@@ -321,13 +400,34 @@ static bool any_key(void)
    comes apart from the pad, since the input host keeps it from the game. */
 static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
 {
-    if (port != 0u) {
+    /* A driving pad that went away hands the camera back to port 0, in photo
+       mode or after it, so the keyboard can still leave. */
+    if (state.port != 0u && !recomp_input_host_pad_connected(state.port)) {
+        state.port = 0u;
+        state.photo_b_held = state.key_b_held;
+        state.key_b_held = false;
+    }
+    if (port != state.port) {
+        /* Port 0 carries the keyboard: with another pad driving, the key
+           bound to B still leaves photo mode, and stays from the game while
+           held after. */
+        if (port == 0u) {
+            RecompInputGamepad keys;
+            recomp_input_host_keyboard_buttons(&keys);
+            const bool key_b = pressed(&keys, RECOMP_INPUT_ANALOG_B);
+            if (state.photo && key_b) {
+                state.photo_leave = true;
+                state.key_b_held = true;
+            }
+            if (state.key_b_held && !key_b) state.key_b_held = false;
+            if (state.key_b_held) g->analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+        }
         if (state.active) memset(g, 0, sizeof *g);
         return;
     }
-    /* Not flying, the game still gets the keys' buttons. */
+    /* Not flying, the game still gets the keys' buttons. Only port 0 has them. */
     RecompInputGamepad raw = *g;
-    leave_out_keys(g);
+    if (port == 0u) leave_out_keys(g);
     const bool r3 = (stick_clicks & XBOX_RIGHT_THUMB) != 0u;
     bool any_pad = g->buttons != 0u || stick_clicks != 0u || stick(g->thumb_lx) || stick(g->thumb_ly) ||
         stick(g->thumb_rx) || stick(g->thumb_ry);
@@ -343,8 +443,17 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     const bool r3_press = r3 && !state.r3_held;
     state.r3_held = r3;
     const bool toggle_keys = KEY(F1) || KEY(GRAVE);
-    if ((toggle_keys && !state.toggle_held) || r3_press) set_active(!state.active);
+    if ((toggle_keys && !state.toggle_held) || r3_press) {
+        if (state.photo || state.active) state.photo_leave = true;
+        else recomp_free_camera_enter_photo(false, 0u);
+    }
     state.toggle_held = toggle_keys;
+
+    /* Photo mode leaves with Back (B) or Escape, and gives the camera back.
+       B is read from before the keys' buttons were left out, so the key that
+       presses it (X by default, otherwise zoom out) leaves too. */
+    if (state.photo && (KEY(ESCAPE) || pressed(&raw, RECOMP_INPUT_ANALOG_B))) state.photo_leave = true;
+    if (state.photo && pressed(&raw, RECOMP_INPUT_ANALOG_B)) state.photo_b_held = true;
 
     /* The keys and the d-pad the camera reads itself, gathered before the pad
        goes back to the game below: they do nothing while it is away. */
@@ -398,7 +507,17 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     /* Sampled while the camera is away too, so a drag never spans it. */
     float dx, dy;
     const bool dragging = recomp_input_host_mouse_drag(&dx, &dy);
-    if (!state.active) { *g = raw; return; }
+    if (!state.active) {
+        if (state.photo_b_held && raw.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u) state.photo_b_held = false; /* fully up */
+        if (state.photo_b_held) raw.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+        else if (state.port != 0u) {
+            state.port = 0u;
+            state.photo_b_held = state.key_b_held; /* a key B still down stays from the game */
+            state.key_b_held = false;
+        }
+        *g = raw;
+        return;
+    }
 
     const bool cycle = KEY(C) || pressed(g, RECOMP_INPUT_ANALOG_X);
     if (cycle && !state.cycle_held) state.cycle_pending = true;
@@ -460,7 +579,9 @@ static void frozen_frame(uint32_t frame)
 {
     (void)frame;
     RecompInputGamepad pad;
-    recomp_input_host_sample(0u, &pad);
+    recomp_input_host_sample(state.port, &pad);
+    /* The keyboard rides on port 0's sample, and finds an unplugged driver. */
+    if (state.port != 0u) recomp_input_host_sample(0u, &pad);
     hint_panel();
 }
 
@@ -496,6 +617,13 @@ static void camera_build(void)
         sub_000399D0();
         return;
     }
+    /* Photo mode left last sample: hand the camera back, thaw and restore the
+       HUD, and, from the pause menu's entry, bring the pause menu back. */
+    if (state.photo_leave) {
+        leave_photo();
+        sub_000399D0();
+        return;
+    }
     const uint32_t object = recomp_runtime.registers.esi;
     ++state.builds;
     if (state.take_at && state.builds == state.take_at && !state.active) set_active(true);
@@ -505,6 +633,13 @@ static void camera_build(void)
         recomp_scene_freeze_set(true);
         const char *hide = getenv("RECOMP_FREE_CAMERA_HIDE");
         if (hide && *hide == '1') recomp_scene_freeze_set_overlay_hidden(true);
+    }
+    /* Test hook: RECOMP_FREE_CAMERA_PHOTO_EXIT_AT=<frame> leaves photo mode at
+       that presented frame, as Back or Escape does. */
+    if (state.photo_exit_at != 0u && recomp_d3d8_swap_counter() >= state.photo_exit_at && state.photo) {
+        state.photo_exit_at = 0u;
+        state.photo_leave = true;
+        fprintf(stderr, "recomp free camera: leaving photo mode at frame %u\n", recomp_d3d8_swap_counter());
     }
     /* Test hook: RECOMP_FREE_CAMERA_TEST_AT=<frame> requests a screenshot and
        turns the camera to the next fighter. */
