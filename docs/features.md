@@ -44,7 +44,8 @@ has the short version.
 - **PC Settings in the game.** The main menu has a **PC SETTINGS** entry
   beside **JUKEBOX** and **QUIT GAME**. It opens a page drawn and translated
   like the game's option pages: **Display**, **Graphics**, **Audio**,
-  **Gameplay** and **HUD** are listed on the left, and the selected
+  **Gameplay**, **HUD** and **Controllers** are listed on the left, and the
+  selected
   category's settings are on the right (A or right goes into them, B comes
   back). In an offline fight, the pause menu also has a **QUICK SETTINGS**
   entry that opens the same page over the paused fight, and B returns to the
@@ -57,7 +58,10 @@ has the short version.
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
   always match the game's page; the game saves them in its profile, so the
   launchers do not have them. Leaving the page saves the others for the
-  launcher too.
+  launcher too. **Controllers** only shows which
+  controller is on each player: **P1** is the keyboard until a controller
+  takes it, and the others read **None** until one is plugged in. It follows
+  pads being plugged in and removed.
 - **Last picks.** Character Select starts each controller on the character and
   costume it last confirmed, in every offline mode that opens it, and Stage
   Select starts on the last stage it confirmed. The picks are kept in
@@ -213,17 +217,33 @@ fullscreen, borderless or exclusive as **Display Mode** in the game's **PC
 SETTINGS** page chooses.
 
 To rebind, open **Options**, **Controller**, **Rebind**. This opens the game's
-Button Config screen with **Keyboard** and **Controller** in its left list.
-Choose one, pick a button's plate, press A, then press the new key or
-controller button; a press on the other device cancels. The key or button
-swaps with the Xbox button that had it. Left/Right turns the plates to Up,
-Down, Left, Right, Start and Back. **Default** restores that device's
-defaults, B goes back, and leaving the screen saves. Controller buttons apply
-to every controller.
+Button Config screen with **Keyboard**, **All Controllers** and each connected
+controller, by name, in its left list. (With four controllers the six entries
+scroll as the cursor passes the last row.) Choose one, pick a button's plate,
+press A, then press the new key or controller button on that device; a press
+on the keyboard (for a controller) or on a controller (for the keyboard)
+cancels. The key or button swaps with the Xbox button that had it. Left/Right
+turns the plates to Up, Down, Left, Right, Start and Back. **Default** restores
+that device's defaults, B goes back, and leaving the screen saves. A
+controller's buttons belong to its model, so two pads of one model share them,
+they come back when it is plugged in again, and they change at once.
+**All Controllers** edits the shared buttons, which every model you have not
+rebound uses; there, a press on any controller sets the button, and **Default**
+puts the shared buttons back to the built-in ones. **Default** on a single
+controller drops its own buttons, so it uses the shared ones again.
 
 Rebind saves to `private/keyboard.json` and `private/controller.json`, which
 you can also write by hand with the buttons to change, for example
 `{"a": "Space", "b": "Ctrl", "start": "Tab"}` or `{"a": "LB", "white": "A"}`.
+The buttons in `controller.json` are the shared ones, for controllers of a
+model with none of its own. A model's own are under `"controllers"`, keyed
+by its vendor and product ids in lower-case hex (or `guid:` and SDL's GUID for
+a pad that reports neither), which the session log shows when the pad is
+plugged in (`gamepad 'Xbox One Controller' (045e:02ff)`):
+`{"a": "LB", "controllers": {"054c:0ce6": {"a": "B", "b": "A"}}}`. A button a
+model's entry leaves out starts as the shared one; once a model has its own
+buttons, changes to All Controllers do not reach it until **Default** drops
+them. Older files, with the shared buttons alone, work as they are.
 Buttons are up, down, left, right, start, back, a, b, x, y, white, black,
 ltrig and rtrig; keys are A-Z, 0-9, F1-F9, F12, Up, Down, Left, Right, Enter,
 Backspace, Space, Tab, Shift, Ctrl and Esc; controller buttons are A, B, X and

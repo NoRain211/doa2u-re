@@ -143,6 +143,44 @@ static struct {
     {"ltrig", 0, RECOMP_INPUT_ANALOG_LTRIG, {'E', PAD_LT}}, {"rtrig", 0, RECOMP_INPUT_ANALOG_RTRIG, {'R', PAD_RT}},
 };
 
+/* Each controller model's own pad bindings, which a pad finds by the identity
+   it had when it was opened; without one it uses the shared set above. */
+typedef struct { char id[RECOMP_INPUT_PAD_ID_MAX]; int source[RECOMP_INPUT_BIND_COUNT]; } PadSet;
+static PadSet **pad_sets; /* each set stays put, so a caller's pointer survives a later model */
+static unsigned pad_set_count, pad_set_capacity;
+static char pad_ids[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_ID_MAX];
+/* SDL frees its name string with the pad, so the menus get this copy. */
+static char pad_names[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_NAME_MAX];
+static bool test_unplugged(void);
+
+/* SDL frees a pad's handle when it closes it, so one thread owns the handles:
+   the first that samples, the game's. Only it opens, closes, reads and rumbles
+   them; the menus that run there see the pad set change only between samples.
+   Another thread gets no input, and the copied names and ids are safe anywhere.
+   Only a sample claims them (claim); before one, nothing reads or rumbles. */
+static SDL_ThreadID pad_thread;
+
+static bool pad_owner(bool claim)
+{
+    static bool warned;
+    const SDL_ThreadID self = SDL_GetCurrentThreadID();
+    lock_bindings();
+    if (pad_thread == 0) {
+        if (!claim) {
+            unlock_bindings();
+            return false;
+        }
+        pad_thread = self;
+    }
+    const bool owner = pad_thread == self;
+    const bool warn = !owner && !warned;
+    if (warn) warned = true;
+    unlock_bindings();
+    if (warn) fprintf(stderr, "recomp input: pads belong to thread %llu; thread %llu gets no input\n",
+        (unsigned long long)pad_thread, (unsigned long long)self);
+    return owner;
+}
+
 const char *recomp_input_host_source_name(bool pad, int source)
 {
     if (pad) return source >= 0 && source < PAD_SOURCES ? pad_sources[source].name : NULL;
@@ -161,37 +199,39 @@ static SDL_Gamepad *active_pad(void)
     return NULL;
 }
 
-static SDL_GamepadType active_pad_type(void)
+static SDL_GamepadType pad_type(SDL_Gamepad *pad)
 {
 #ifdef RECOMP_INPUT_TEST_PAD_TYPE
     /* input_host_win32_test's virtual pads carry no PS3/PS4/PS5 identity. */
     const char *fake = getenv("RECOMP_TEST_PAD_TYPE");
-    if (fake != NULL) {
+    if (fake != NULL && pad != NULL) {
         if (strcmp(fake, "ps3") == 0) return SDL_GAMEPAD_TYPE_PS3;
         if (strcmp(fake, "ps4") == 0) return SDL_GAMEPAD_TYPE_PS4;
         if (strcmp(fake, "ps5") == 0) return SDL_GAMEPAD_TYPE_PS5;
         if (strcmp(fake, "xbox") == 0) return SDL_GAMEPAD_TYPE_XBOX360;
     }
 #endif
-    SDL_Gamepad *pad = active_pad();
     return pad != NULL ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN;
+}
+
+static SDL_GamepadType active_pad_type(void)
+{
+    return pad_type(active_pad());
+}
+
+static bool playstation_type(SDL_GamepadType type)
+{
+    return type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
 }
 
 bool recomp_input_host_playstation_pad(void)
 {
-    switch (active_pad_type()) {
-    case SDL_GAMEPAD_TYPE_PS3:
-    case SDL_GAMEPAD_TYPE_PS4:
-    case SDL_GAMEPAD_TYPE_PS5:
-        return true;
-    default:
-        return false;
-    }
+    return playstation_type(active_pad_type());
 }
 
 /* A PlayStation button's name on screen. The stick clicks are L3 and R3; the
    d-pad and the paddles keep the names private/controller.json uses. */
-static const char *playstation_source_name(int source)
+static const char *playstation_source_name(SDL_GamepadType type, int source)
 {
     switch (source) {
     case PAD_A: return "Cross";
@@ -200,14 +240,14 @@ static const char *playstation_source_name(int source)
     case PAD_Y: return "Triangle";
     case PAD_BACK:
         /* Each pad family prints its own Back button. */
-        switch (active_pad_type()) {
+        switch (type) {
         case SDL_GAMEPAD_TYPE_PS3: return "Select";
         case SDL_GAMEPAD_TYPE_PS4: return "Share";
         case SDL_GAMEPAD_TYPE_PS5: return "Create";
         default: return pad_sources[PAD_BACK].name;
         }
     case PAD_START:
-        return active_pad_type() == SDL_GAMEPAD_TYPE_PS3 ? "Start" : "Options";
+        return type == SDL_GAMEPAD_TYPE_PS3 ? "Start" : "Options";
     case PAD_LB: return "L1";
     case PAD_RB: return "R1";
     case PAD_LT: return "L2";
@@ -220,8 +260,16 @@ static const char *playstation_source_name(int source)
 
 const char *recomp_input_host_source_label(bool pad, int source)
 {
-    if (pad && recomp_input_host_playstation_pad()) return playstation_source_name(source);
+    const SDL_GamepadType type = active_pad_type();
+    if (pad && playstation_type(type)) return playstation_source_name(type, source);
     return recomp_input_host_source_name(pad, source);
+}
+
+const char *recomp_input_host_port_source_label(uint32_t port, int source)
+{
+    const SDL_GamepadType type = port < RECOMP_INPUT_PORT_COUNT ? pad_type(pads[port]) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    if (playstation_type(type)) return playstation_source_name(type, source);
+    return recomp_input_host_source_name(true, source);
 }
 
 const char *recomp_input_host_binding_label(unsigned binding)
@@ -277,6 +325,121 @@ void recomp_input_host_load_bindings(bool pad, const int sources[RECOMP_INPUT_BI
         for (size_t j = 0; j < RECOMP_INPUT_BIND_COUNT; ++j)
             if (!given[i] && given[j] && bindings[i].source[pad] == bindings[j].source[pad]) bindings[i].source[pad] = -1;
     unlock_bindings();
+}
+
+/* With the lock held. */
+static int *find_pad_set(const char *id)
+{
+    for (unsigned i = 0u; i < pad_set_count; ++i)
+        if (strcmp(pad_sets[i]->id, id) == 0) return pad_sets[i]->source;
+    return NULL;
+}
+
+/* With the lock held: the model's set, copied from the shared one if it has none. */
+static int *own_pad_set(const char *id)
+{
+    if (id == NULL || id[0] == '\0' || strlen(id) >= RECOMP_INPUT_PAD_ID_MAX) return NULL;
+    int *set = find_pad_set(id);
+    if (set != NULL) return set;
+    if (pad_set_count == pad_set_capacity) {
+        PadSet **grown = realloc(pad_sets, (pad_set_capacity + 8u) * sizeof *grown);
+        if (grown == NULL) return NULL;
+        pad_sets = grown;
+        pad_set_capacity += 8u;
+    }
+    PadSet *added = calloc(1u, sizeof *added);
+    if (added == NULL) return NULL;
+    strcpy(added->id, id);
+    pad_sets[pad_set_count++] = added;
+    set = added->source;
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) set[i] = bindings[i].source[1];
+    return set;
+}
+
+/* Each binding's host pad button for the pad on a port, read once per sample. */
+static void snapshot_pad_sources(uint32_t port, int sources[RECOMP_INPUT_BIND_COUNT])
+{
+    load_bindings();
+    lock_bindings();
+    const int *set = pad_ids[port][0] != '\0' ? find_pad_set(pad_ids[port]) : NULL;
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) sources[i] = set != NULL ? set[i] : bindings[i].source[1];
+    unlock_bindings();
+}
+
+bool recomp_input_host_pad_id(uint32_t port, char id[RECOMP_INPUT_PAD_ID_MAX])
+{
+    lock_bindings();
+    const bool present = port < RECOMP_INPUT_PORT_COUNT && pad_ids[port][0] != '\0' &&
+        !(port == 0u && test_unplugged());
+    strcpy(id, present ? pad_ids[port] : "");
+    unlock_bindings();
+    return present;
+}
+
+int recomp_input_host_pad_bound(unsigned binding, const char *pad_id)
+{
+    load_bindings();
+    if (binding >= RECOMP_INPUT_BIND_COUNT) return -1;
+    lock_bindings();
+    const int *set = pad_id != NULL ? find_pad_set(pad_id) : NULL;
+    const int source = set != NULL ? set[binding] : bindings[binding].source[1];
+    unlock_bindings();
+    return source;
+}
+
+bool recomp_input_host_pad_bind(unsigned binding, const char *pad_id, int source)
+{
+    load_bindings();
+    if (binding >= RECOMP_INPUT_BIND_COUNT) return false;
+    if (source < 0) source = bindings[binding].defaults[1];
+    bool bound = false;
+    lock_bindings();
+    int *set = recomp_input_host_source_name(true, source) != NULL ? own_pad_set(pad_id) : NULL;
+    if (set != NULL) {
+        for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
+            if (set[i] == source) set[i] = set[binding];
+        set[binding] = source;
+        bound = true;
+    }
+    unlock_bindings();
+    return bound;
+}
+
+void recomp_input_host_pad_reset(const char *pad_id)
+{
+    lock_bindings();
+    for (unsigned i = 0u; pad_id != NULL && i < pad_set_count; ++i) {
+        if (strcmp(pad_sets[i]->id, pad_id) != 0) continue;
+        free(pad_sets[i]);
+        pad_sets[i] = pad_sets[--pad_set_count];
+        break;
+    }
+    unlock_bindings();
+}
+
+bool recomp_input_host_pad_load(const char *pad_id, const int sources[RECOMP_INPUT_BIND_COUNT],
+    const bool given[RECOMP_INPUT_BIND_COUNT])
+{
+    load_bindings();
+    lock_bindings();
+    int *set = own_pad_set(pad_id);
+    for (size_t i = 0; set != NULL && i < RECOMP_INPUT_BIND_COUNT; ++i)
+        if (given[i]) set[i] = sources[i];
+    /* A source given to one button leaves the button that had it by default. */
+    for (size_t i = 0; set != NULL && i < RECOMP_INPUT_BIND_COUNT; ++i)
+        for (size_t j = 0; j < RECOMP_INPUT_BIND_COUNT; ++j)
+            if (!given[i] && given[j] && set[i] == set[j]) set[i] = -1;
+    unlock_bindings();
+    return set != NULL;
+}
+
+bool recomp_input_host_pad_set_id(unsigned index, char id[RECOMP_INPUT_PAD_ID_MAX])
+{
+    lock_bindings();
+    const bool found = index < pad_set_count;
+    strcpy(id, found ? pad_sets[index]->id : "");
+    unlock_bindings();
+    return found;
 }
 
 const char *recomp_input_host_binding_name(unsigned binding)
@@ -354,6 +517,27 @@ static bool test_unplugged(void)
 /* SDL starts lazily on the guest thread that polls it. There is no SDL event
    loop; SDL_UpdateGamepads pumps it. A new gamepad takes the lowest free port
    and keeps it until it disconnects. */
+/* The identity of an open pad, for recomp_input_host_pad_id. */
+static void pad_identity(SDL_Gamepad *pad, SDL_JoystickID joystick, char id[RECOMP_INPUT_PAD_ID_MAX])
+{
+    const unsigned vendor = SDL_GetGamepadVendor(pad), product = SDL_GetGamepadProduct(pad);
+    if (vendor != 0u || product != 0u) {
+        snprintf(id, RECOMP_INPUT_PAD_ID_MAX, "%04x:%04x", vendor, product);
+        return;
+    }
+    char guid[33];
+    SDL_GUIDToString(SDL_GetGamepadGUIDForID(joystick), guid, sizeof guid);
+    snprintf(id, RECOMP_INPUT_PAD_ID_MAX, "guid:%s", guid);
+}
+
+static void set_pad_id(uint32_t port, const char *id, const char *name)
+{
+    lock_bindings();
+    strcpy(pad_ids[port], id);
+    snprintf(pad_names[port], RECOMP_INPUT_PAD_NAME_MAX, "%s", name);
+    unlock_bindings();
+}
+
 static void update_pads(void)
 {
     static bool initialized;
@@ -373,6 +557,7 @@ static void update_pads(void)
         if (pads[port] != NULL && !SDL_GamepadConnected(pads[port])) {
             SDL_CloseGamepad(pads[port]);
             pads[port] = NULL;
+            set_pad_id(port, "", "");
         }
     }
     int count = 0;
@@ -390,8 +575,12 @@ static void update_pads(void)
         if (!open && free_port < RECOMP_INPUT_PORT_COUNT) {
             pads[free_port] = SDL_OpenGamepad(ids[i]);
             if (pads[free_port] != NULL) {
-                fprintf(stderr, "recomp input: gamepad '%s' on port=%u\n",
-                    SDL_GetGamepadName(pads[free_port]), (unsigned)free_port);
+                char pad_id[RECOMP_INPUT_PAD_ID_MAX];
+                pad_identity(pads[free_port], ids[i], pad_id);
+                const char *name = SDL_GetGamepadName(pads[free_port]);
+                set_pad_id(free_port, pad_id, name != NULL ? name : "");
+                fprintf(stderr, "recomp input: gamepad '%s' (%s) on port=%u\n",
+                    name != NULL ? name : "", pad_id, (unsigned)free_port);
             }
         }
     }
@@ -406,7 +595,7 @@ void recomp_input_host_set_vibration(
     static uint32_t traced[RECOMP_INPUT_PORT_COUNT];
     uint32_t motors = (uint32_t)left_motor << 16 | right_motor;
 
-    if (port >= RECOMP_INPUT_PORT_COUNT || pads[port] == NULL) {
+    if (port >= RECOMP_INPUT_PORT_COUNT || !pad_owner(false) || pads[port] == NULL) {
         return;
     }
     /* SDL sends only changed values and keeps a held value alive. */
@@ -472,10 +661,10 @@ static int16_t up_axis(SDL_Gamepad *gamepad, SDL_GamepadAxis axis)
     return down == INT16_MIN ? INT16_MAX : (int16_t)-down;
 }
 
-static void read_pad(SDL_Gamepad *host, RecompInputGamepad *gamepad)
+static void read_pad(uint32_t port, SDL_Gamepad *host, RecompInputGamepad *gamepad)
 {
     int sources[RECOMP_INPUT_BIND_COUNT];
-    snapshot_sources(true, sources);
+    snapshot_pad_sources(port, sources);
     if (SDL_GetGamepadButton(host, SDL_GAMEPAD_BUTTON_LEFT_STICK)) gamepad->buttons |= XBOX_LEFT_THUMB;
     if (SDL_GetGamepadButton(host, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) gamepad->buttons |= XBOX_RIGHT_THUMB;
     for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
@@ -519,10 +708,11 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad)
         return false;
     }
     memset(gamepad, 0, sizeof *gamepad);
+    if (!pad_owner(true)) return false;
     update_pads();
     SDL_Gamepad *host = port == 0u && test_unplugged() ? NULL : pads[port];
     if (host != NULL) {
-        read_pad(host, gamepad);
+        read_pad(port, host, gamepad);
     }
     if (port != 0u) {
         /* The keyboard drives port 0 only. */
@@ -554,13 +744,28 @@ bool recomp_input_host_pad_connected(uint32_t port)
 {
     if (port >= RECOMP_INPUT_PORT_COUNT) return false;
     if (port == 0u && test_unplug_file() != NULL) return !test_unplugged();
-    return pads[port] != NULL;
+    lock_bindings();
+    const bool present = pad_ids[port][0] != '\0';
+    unlock_bindings();
+    return present;
+}
+
+bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_INPUT_PAD_NAME_MAX])
+{
+    name[0] = '\0';
+    if (port >= RECOMP_INPUT_PORT_COUNT || (port == 0u && test_unplugged())) return false;
+    lock_bindings();
+    const bool present = pad_ids[port][0] != '\0';
+    strcpy(name, present ? pad_names[port] : "");
+    unlock_bindings();
+    return present;
 }
 
 int recomp_input_host_take_press(bool pad)
 {
     static bool was[2][RECOMP_INPUT_KEY_COUNT];
     int found = -1;
+    if (!pad_owner(false)) return -1; /* the edge state below is the owner's */
     const int count = pad ? PAD_SOURCES : RECOMP_INPUT_KEY_COUNT;
     const bool keys = focused() || test_focused();
     for (int source = 0; source < count; ++source) {
@@ -570,6 +775,19 @@ int recomp_input_host_take_press(bool pad)
             down = down || (pads[port] != NULL && source_value(pads[port], source) > RECOMP_INPUT_ANALOG_DOWN);
         if (down && !was[pad][source] && found < 0) found = source;
         was[pad][source] = down;
+    }
+    return found;
+}
+
+int recomp_input_host_take_press_on(uint32_t port)
+{
+    static bool was[RECOMP_INPUT_PORT_COUNT][PAD_SOURCES];
+    int found = -1;
+    if (port >= RECOMP_INPUT_PORT_COUNT || !pad_owner(false)) return -1;
+    for (int source = 0; source < PAD_SOURCES; ++source) {
+        const bool down = pads[port] != NULL && source_value(pads[port], source) > RECOMP_INPUT_ANALOG_DOWN;
+        if (down && !was[port][source] && found < 0) found = source;
+        was[port][source] = down;
     }
     return found;
 }

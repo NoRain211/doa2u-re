@@ -189,6 +189,14 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     }
 }
 
+// The menus keep the pointer for a draw; each thread has its own copy.
+static const char *hostPadName(unsigned port)
+{
+    static thread_local char names[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_NAME_MAX];
+    return port < RECOMP_INPUT_PORT_COUNT && recomp_input_host_pad_name(port, names[port]) ? names[port] : nullptr;
+}
+static const char *pcPadName(unsigned port, void *) { return hostPadName(port); }
+
 static void pcSettingsClosed(void *)
 {
     if (launcherSettings.empty()) return;
@@ -292,13 +300,13 @@ static void installPcSettings(bool online)
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
-        recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound};
+        recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName};
     recomp_pc_settings_install(&host, choices);
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
-        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save};
+        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();

@@ -80,6 +80,9 @@ typedef struct RecompPcSettingsHost {
        NULL buttons leaves the page without input. */
     uint32_t (*buttons)(void);
     void (*sound)(unsigned id);
+    /* The host's name for the controller on a player port, or NULL for none;
+       the Controllers category shows it. Read as the page draws. */
+    const char *(*pad_name)(unsigned port, void *context);
 } RecompPcSettingsHost;
 
 /* Call at each boot, after the XBE is loaded and before the game runs: puts

@@ -1093,13 +1093,25 @@ reading the page's layout (`0x90ad0`, page 8's records 26 apart), labels and
 values (`0x910a0`, `0x91370`) and row count, all answered for page 19 by the
 runner. Its input moves through the rows (`0x11b8d0`), steps the selected
 value as the game's pages do (`0x11b9f0`) and goes back (`0x11bca0`). The
-settings are grouped in five categories. Their list is drawn first, through
+settings are grouped in six categories. Their list is drawn first, through
 the same three calls with its own layout at x `0x24` and no values;
 `0x91440` right-aligns every label at x `0x1d4`, so while it draws the list
 `0x978e0` moves each label to the list's bar (`0x1d4 - 0x10a + 0x24`). The
 renderers only compare their cursor with each row, so the list without the
 focus gets one no row matches. Text is UTF-16 in five languages (Japanese
 shows English), in message numbers from `0x7000`.
+
+The last category, Controllers, has four read-only rows, one per player port:
+their labels (`P1` to `P4`) and values (the host's name for the pad on that
+port, `recomp_input_host_pad_name`, a copy kept under the bindings lock) are written into a guest buffer as the
+page draws, and the buffer is cleared as the draw ends, so a host's controllers
+never rest in guest memory and rollback and SyncTest see none of them. The
+game's thread owns the host pads (it samples first, and only a sample claims
+them; another thread gets no input), and it draws the page too, so the pad set cannot change during a draw. A name
+is cut to what the game's font and the value column take
+(`controller_names.c`); a port with no pad reads Keyboard (port 0) or None,
+and a pad with no usable name reads Controller. The value draw gets no cursor
+there, so the rows show no arrows.
 
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in
@@ -1273,7 +1285,25 @@ settings files keep the Xbox names. Options, Controller, Rebind opens the
 game's Button Config screen on the keys and host pad buttons
 (`button_config.c`, `rebind.cpp`), which
 `rebind.cpp` loads from and saves to the files `RECOMP_KEYBOARD_SETTINGS` and
-`RECOMP_CONTROLLER_SETTINGS` name (`settings_file.cpp`). `--input-start-pulse-at <poll>` sends a one-sample Start edge through
+`RECOMP_CONTROLLER_SETTINGS` name (`settings_file.cpp`). Pad bindings are one
+shared set and a set for each controller model, found by the identity the pad
+had when SDL opened it: its vendor and product ids (`045e:028e`), or its GUID
+when it reports neither. The GUID alone would also carry the driver and bus, so
+a pad that Windows moves from XInput to HID would lose its set. A pad
+looks its set up as each sample is read (`read_pad`), before the sample reaches
+the netplay session or the game, so rollback and SyncTest see the same pad
+state as before; the per-pad lookups live in host memory, and the sets persist
+in the controller file. The Rebind device list is the game's five-row list (a
+pad type other than 4), which is as tall as it gets: its items are the
+keyboard, All Controllers (the shared set) and each connected controller by
+name, and with four controllers the six items scroll through the five rows as
+the cursor leaves them (`move_list`). The names are in a draw buffer that holds
+them only while the list draws. The controller file keeps the shared set at the
+top and the models' under `"controllers"`; an older runner skips that key with
+a log line. A model's set starts as a copy of the shared set and is saved
+whole, so later shared changes do not reach it.
+
+`--input-start-pulse-at <poll>` sends a one-sample Start edge through
 ordinary controller sampling; it can be repeated up to four times. The bounded
 probe accepts the same option. Input scripts do not alter game-owned state.
 The runner and bounded probe also accept `--input-analog-pulse-at <poll>

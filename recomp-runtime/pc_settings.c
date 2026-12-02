@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pc_settings.h"
 #include "button_config.h"
+#include "controller_names.h"
+#include "input_model.h"
 #include "kernel_abi.h"
 #include "runner_assets.h"
 #include "jukebox.h"
@@ -37,7 +39,11 @@
 enum {
     PC_PAGE = 19,
     PC_ROWS = RECOMP_PC_SETTING_COUNT,
-    CATEGORIES = 5,
+    CATEGORIES = 6,
+    CONTROLLERS = CATEGORIES - 1,  /* the category of the controller rows */
+    PORTS = RECOMP_INPUT_PORT_COUNT,
+    PORT_ROW = PC_ROWS,            /* the controller rows stand in the setting list after the settings */
+    PORT_TEXT = 32,                /* UTF-16 units per controller row label or value buffer */
     SHOWN = 6,                     /* the most settings a category holds */
     CATEGORY_X = 0x24,             /* the category bars' x; the settings' are at 0x10a */
     LABEL_X = 0x1d4,               /* where 0x91440 right-aligns a label, 0xca past its bar */
@@ -130,6 +136,7 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
     {RECOMP_PC_UNLOCKS, RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_KO_REPLAY, RECOMP_PC_INTRO,
      RECOMP_PC_DEDICATION},
     {RECOMP_PC_LIFE_BAR, RECOMP_PC_FIGHT_HUD, RECOMP_PC_NETPLAY_STATS, -1, -1, -1},
+    {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, -1, -1},
 };
 static bool live[PC_ROWS], after_online[PC_ROWS];
 enum { MAX_CHOICES = 18, HELP_NOW = 0, HELP_NEXT = 1, HELP_LEAVE = 2, HELPS = 3 };
@@ -140,6 +147,7 @@ typedef struct Language {
     const recomp_utf16 *help[HELPS];
     const recomp_utf16 *categories[CATEGORIES];
     const recomp_utf16 *category_help[CATEGORIES];
+    const recomp_utf16 *devices[3]; /* what a controller row shows: Keyboard, None, Controller */
 } Language;
 
 /* The labels of RECOMP_PC_HEIGHTS, RECOMP_PC_SAMPLES, RECOMP_PC_SHARPNESS and
@@ -166,12 +174,14 @@ static const Language LANGUAGES[5] = {
      {u"Takes effect immediately.",
       u"Takes effect the next time the game starts.",
       u"Takes effect when you leave DOA ONLINE."},
-     {u"Display", u"Graphics", u"Audio", u"Gameplay", u"HUD"},
+     {u"Display", u"Graphics", u"Audio", u"Gameplay", u"HUD", u"Controllers"},
      {u"Display mode, resolution, screen shape and renderer.",
       u"Anti-aliasing, sharpening, ambient occlusion and lighting.",
       u"Audio output, volumes and hit voices.",
       u"Unlocks, CPU costumes, free camera, KO replay, intro movies and dedication.",
-      u"Life bar colour, fight HUD and netplay stats."}},
+      u"Life bar colour, fight HUD and netplay stats.",
+      u"The controller playing each player. The keyboard also plays player 1."},
+     {u"Keyboard", u"None", u"Controller"}},
     {{u"R\u00e9solution", u"MSAA", u"SMAA", u"Nettet\u00e9", u"Occlusion ambiante", u"\u00c9clairage", u"\u00c9cran", u"Rendu", u"VRR", u"Sortie audio",
       u"Vid\u00e9os d'intro", u"D\u00e9blocages", u"Costumes CPU", u"Cam\u00e9ra libre", u"D\u00e9dicace",
       u"Barre de vie", u"Affichage combat", u"Voix des coups", u"Replay K.O.", u"Mode d'affichage",
@@ -185,12 +195,14 @@ static const Language LANGUAGES[5] = {
       {0}, {0}, {0}, {u"Non", u"Oui"}},
      {u"Pris en compte imm\u00e9diatement.", u"Pris en compte au prochain lancement du jeu.",
       u"Pris en compte en quittant DOA ONLINE."},
-     {u"Affichage", u"Graphismes", u"Audio", u"Jeu", u"Interface"},
+     {u"Affichage", u"Graphismes", u"Audio", u"Jeu", u"Interface", u"Manettes"},
      {u"Mode d'affichage, r\u00e9solution, format et rendu.",
       u"Anticr\u00e9nelage, nettet\u00e9, occlusion ambiante et \u00e9clairage.",
       u"Sortie audio, volumes et voix des coups.",
       u"D\u00e9blocages, costumes CPU, cam\u00e9ra libre, replay K.O., intro et d\u00e9dicace.",
-      u"Couleur de la barre de vie, affichage du combat et statistiques r\u00e9seau."}},
+      u"Couleur de la barre de vie, affichage du combat et statistiques r\u00e9seau.",
+      u"La manette de chaque joueur. Le clavier joue aussi le joueur 1."},
+     {u"Clavier", u"Aucune", u"Manette"}},
     {{u"Aufl\u00f6sung", u"MSAA", u"SMAA", u"Sch\u00e4rfe", u"Umgebungsverdeckung", u"Beleuchtung", u"Bildschirm", u"Renderer", u"VRR", u"Audioausgabe",
       u"Intro-Videos", u"Freischaltungen", u"CPU-Kost\u00fcme", u"Freie Kamera", u"Widmung",
       u"Lebensleiste", u"Kampfanzeige", u"Treffer-Stimmen", u"K.O.-Wiederholung", u"Anzeigemodus",
@@ -204,12 +216,14 @@ static const Language LANGUAGES[5] = {
       {0}, {0}, {0}, {u"Aus", u"Ein"}},
      {u"Wirkt sofort.", u"Wirkt beim n\u00e4chsten Spielstart.",
       u"Wirkt beim Verlassen von DOA ONLINE."},
-     {u"Anzeige", u"Grafik", u"Audio", u"Spiel", u"HUD"},
+     {u"Anzeige", u"Grafik", u"Audio", u"Spiel", u"HUD", u"Controller"},
      {u"Anzeigemodus, Aufl\u00f6sung, Bildformat und Renderer.",
       u"Kantengl\u00e4ttung, Sch\u00e4rfe, Umgebungsverdeckung und Beleuchtung.",
       u"Audioausgabe, Lautst\u00e4rken und Treffer-Stimmen.",
       u"Freischaltungen, CPU-Kost\u00fcme, freie Kamera, K.O.-Wiederholung, Intro und Widmung.",
-      u"Farbe der Lebensleiste, Kampfanzeige und Netzwerk-Statistik."}},
+      u"Farbe der Lebensleiste, Kampfanzeige und Netzwerk-Statistik.",
+      u"Der Controller jedes Spielers. Die Tastatur spielt auch Spieler 1."},
+     {u"Tastatur", u"Keine", u"Controller"}},
     {{u"Risoluzione", u"MSAA", u"SMAA", u"Nitidezza", u"Occlusione ambientale", u"Illuminazione", u"Schermo", u"Renderer", u"VRR", u"Uscita audio",
       u"Filmati iniziali", u"Sblocchi", u"Costumi CPU", u"Telecamera libera", u"Dedica",
       u"Barra vita", u"HUD combattimento", u"Voci dei colpi", u"Replay K.O.", u"Modalit\u00e0 schermo",
@@ -224,12 +238,14 @@ static const Language LANGUAGES[5] = {
      {u"Effettivo immediatamente.",
       u"Effettivo al prossimo avvio del gioco.",
       u"Effettivo all'uscita da DOA ONLINE."},
-     {u"Schermo", u"Grafica", u"Audio", u"Gioco", u"HUD"},
+     {u"Schermo", u"Grafica", u"Audio", u"Gioco", u"HUD", u"Controller"},
      {u"Modalit\u00e0 schermo, risoluzione, formato e renderer.",
       u"Antialiasing, nitidezza, occlusione ambientale e illuminazione.",
       u"Uscita audio, volumi e voci dei colpi.",
       u"Sblocchi, costumi CPU, telecamera libera, replay K.O., filmati iniziali e dedica.",
-      u"Colore della barra vita, HUD combattimento e statistiche rete."}},
+      u"Colore della barra vita, HUD combattimento e statistiche rete.",
+      u"Il controller di ogni giocatore. La tastiera gioca anche il giocatore 1."},
+     {u"Tastiera", u"Nessuno", u"Controller"}},
     {{u"Resoluci\u00f3n", u"MSAA", u"SMAA", u"Nitidez", u"Oclusi\u00f3n ambiental", u"Iluminaci\u00f3n", u"Pantalla", u"Renderizador", u"VRR", u"Salida de audio",
       u"V\u00eddeos de inicio", u"Desbloqueos", u"Trajes CPU", u"C\u00e1mara libre", u"Dedicatoria",
       u"Barra de vida", u"HUD de combate", u"Voces de golpes", u"Repetici\u00f3n K.O.", u"Modo de pantalla",
@@ -244,12 +260,14 @@ static const Language LANGUAGES[5] = {
      {u"Se aplica de inmediato.",
       u"Se aplica la pr\u00f3xima vez que inicies el juego.",
       u"Se aplica al salir de DOA ONLINE."},
-     {u"Pantalla", u"Gr\u00e1ficos", u"Audio", u"Juego", u"HUD"},
+     {u"Pantalla", u"Gr\u00e1ficos", u"Audio", u"Juego", u"HUD", u"Mandos"},
      {u"Modo de pantalla, resoluci\u00f3n, formato y renderizador.",
       u"Antialiasing, nitidez, oclusi\u00f3n ambiental e iluminaci\u00f3n.",
       u"Salida de audio, vol\u00famenes y voces de golpes.",
       u"Desbloqueos, trajes CPU, c\u00e1mara libre, repetici\u00f3n K.O., v\u00eddeos de inicio y dedicatoria.",
-      u"Color de la barra de vida, HUD de combate y estad\u00edsticas de red."}},
+      u"Color de la barra de vida, HUD de combate y estad\u00edsticas de red.",
+      u"El mando de cada jugador. El teclado tambi\u00e9n juega como jugador 1."},
+     {u"Teclado", u"Ninguno", u"Mando"}},
 };
 
 /* The game's language (0x212e0): Japanese, English, French, German, Italian, Spanish. */
@@ -259,13 +277,14 @@ static const Language *language_text(unsigned language)
 }
 
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
-   one after another, then the help lines, the categories and their help. */
+   one after another, then the help lines, the categories and their help, and
+   what a controller row shows when it has no name. */
 enum {
     VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2,
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_HELP = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORIES = MSG_HELP + HELPS, MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
-    MSG_COUNT = MSG_CATEGORY_HELP + CATEGORIES
+    MSG_DEVICES = MSG_CATEGORY_HELP + CATEGORIES, MSG_COUNT = MSG_DEVICES + 3
 };
 _Static_assert(RECOMP_RUNNER_TEXT_PC + MSG_COUNT <= RECOMP_RUNNER_TEXT_BUTTON_CONFIG, "PC text stays below the next module's");
 
@@ -309,7 +328,8 @@ static const recomp_utf16 *message_text(const Language *text, unsigned message)
     }
     if (message < MSG_CATEGORIES) return text->help[message - MSG_HELP];
     if (message < MSG_CATEGORY_HELP) return text->categories[message - MSG_CATEGORIES];
-    return text->category_help[message - MSG_CATEGORY_HELP];
+    if (message < MSG_DEVICES) return text->category_help[message - MSG_CATEGORY_HELP];
+    return text->devices[message - MSG_DEVICES];
 }
 
 /* ---- State -------------------------------------------------------- */
@@ -334,6 +354,7 @@ static bool quick_dirty;         /* its rows changed: save on close */
 static uint32_t jb_values;       /* guest u16 per Jukebox row: its choice */
 static uint32_t jb_layout;       /* guest layout of the Jukebox's rows */
 static uint32_t jb_labels, jb_texts, jb_help; /* guest UTF-16 buffers */
+static uint32_t port_text;       /* guest UTF-16 buffers: PORTS labels, then PORTS values */
 
 /* ---- Guest helpers -------------------------------------------------- */
 
@@ -435,8 +456,10 @@ static int setting_at(unsigned row)
 static void refresh_shown(void)
 {
     sync_volumes();
-    for (unsigned row = 0u; row < category_rows(category); ++row)
-        set_u16(shown + 2u * row, u16(values + 2u * (unsigned)setting_at(row)));
+    for (unsigned row = 0u; row < category_rows(category); ++row) {
+        const int setting = setting_at(row);
+        set_u16(shown + 2u * row, setting < PC_ROWS ? u16(values + 2u * (unsigned)setting) : 0u);
+    }
 }
 
 /* The category's records, 26 apart, then the end word; also restarts the
@@ -489,6 +512,24 @@ static uint32_t put_text(uint32_t buffer, unsigned size, const char *text)
     }
     set_u16(buffer + 2u * n, 0u);
     return buffer;
+}
+
+/* The controller rows: a player's label, and the name of what plays it. The
+   game reads the text as it draws, and the buffers are cleared after, so
+   the host's controllers never rest in guest memory. */
+static uint32_t port_label(unsigned port)
+{
+    const char label[3] = {'P', (char)('1' + port), 0};
+    return put_text(port_text + 2u * PORT_TEXT * port, PORT_TEXT, label);
+}
+
+static uint32_t port_value(unsigned port)
+{
+    char name[RECOMP_CONTROLLER_NAME_MAX + 1];
+    const char *pad = host.pad_name != NULL ? host.pad_name(port, host.context) : NULL;
+    if (pad != NULL && recomp_controller_name(pad, name))
+        return put_text(port_text + 2u * PORT_TEXT * (PORTS + port), PORT_TEXT, name);
+    return text_for(MSG_DEVICES + (pad != NULL ? 2u : port == 0u ? 0u : 1u));
 }
 
 static void refresh_jukebox(void)
@@ -675,6 +716,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     category_layout = recomp_runner_alloc(28u * CATEGORIES + 4u, 4u);
     probe = recomp_runner_alloc(4u, 4u);
     quick = false;
+    port_text = recomp_runner_alloc(2u * 2u * PORT_TEXT * PORTS, 4u);
     for (unsigned row = 0u; row < PC_ROWS; ++row)
         set_u16(values + 2u * row, choices[row] < CHOICES[row] ? choices[row] : 0u);
 
@@ -780,7 +822,7 @@ static void pc_input(void)
         return;
     }
     const int setting = setting_at(row);
-    if (setting < 0) return;
+    if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show */
     sync_volumes();
     const uint32_t value = values + 2u * (unsigned)setting;
     const uint16_t before = u16(value);
@@ -921,7 +963,7 @@ static void help(void)
         args[0] = 0u;
         args[1] = 0u;
         const int setting = setting_at(row);
-        message = RECOMP_RUNNER_TEXT_PC + (on_categories ? MSG_CATEGORY_HELP + category : MSG_HELP +
+        message = RECOMP_RUNNER_TEXT_PC + (on_categories || setting >= PC_ROWS ? MSG_CATEGORY_HELP + category : MSG_HELP +
             (setting < 0 ? HELP_NEXT : live[setting] ? HELP_NOW : after_online[setting] ? HELP_LEAVE : HELP_NEXT));
     } else {
         message = recomp_button_config_help(page, row, args);
@@ -977,6 +1019,11 @@ static void page_text(void)
             return;
         }
         const int setting = setting_at(key == PC_PAGE ? kernel_arg(2u) : key - VALUE_KIND);
+        if (setting >= PC_ROWS && (key == PC_PAGE || (key >= VALUE_KIND && key < VALUE_KIND + SHOWN))) {
+            const unsigned port = (unsigned)setting - PORT_ROW;
+            kernel_return_caller_cleanup(key == PC_PAGE ? port_label(port) : port_value(port));
+            return;
+        }
         if (key == PC_PAGE && setting >= 0) {
             kernel_return_caller_cleanup(text_for(MSG_ROWS + (unsigned)setting));
             return;
@@ -1037,13 +1084,15 @@ static void pc_page_draw(uint32_t visible)
     const uint32_t row_cursor = jukebox_mode || !on_categories ? cursor : NO_CURSOR, mask = (1u << rows_shown) - 1u;
     const uint32_t rows[4] = {PC_PAGE, row_cursor, fade, visible};
     kernel_call_lifted(sub_00091440, rows, 4u);
-    const uint32_t value_args[6] = {PC_PAGE, row_cursor, fade, mask, jukebox_mode ? jb_values : shown, visible};
+    const uint32_t value_cursor = !jukebox_mode && category == CONTROLLERS ? NO_CURSOR : row_cursor;
+    const uint32_t value_args[6] = {PC_PAGE, value_cursor, fade, mask, jukebox_mode ? jb_values : shown, visible};
     kernel_call_lifted(sub_00093270, value_args, 6u);
     /* (context, layout, value mask, cursor, rows, visible): the bars and the
        cursor slide out from the left while visible and back while not. */
     const uint32_t mark[6] = {context, jukebox_mode ? jb_layout : layout, mask, row_cursor, rows_shown, visible};
     const uint32_t eax = kernel_call_lifted(sub_00090F00, mark, 6u);
     drawing_pc = false;
+    memset(recomp_memory(port_text, 2u * 2u * PORT_TEXT * PORTS), 0, 2u * 2u * PORT_TEXT * PORTS);
     kernel_return_caller_cleanup(eax);
 }
 static void pc_draw(void) { pc_page_draw(1u); }
