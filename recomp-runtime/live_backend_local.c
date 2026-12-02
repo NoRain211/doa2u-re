@@ -16,7 +16,6 @@ enum {
     LOCAL_SESSIONS = 8,
     LOCAL_REQUESTS = 32,
     LOCAL_STAT_ROWS = 64,
-    LOCAL_STAT_VALUE_BYTES = 8,
     /* The title this build is, from the certificate in the executable; the
        seeded friends play it so the same-title invite and join paths apply. */
     LOCAL_TITLE_ID = 0x54430006,
@@ -70,7 +69,6 @@ typedef struct LocalState {
     uint8_t presence_kid[8];
     LocalStatRow stats[LOCAL_STAT_ROWS];
     unsigned stat_count;
-    uint32_t connects;
 } LocalState;
 
 static LocalState local;
@@ -224,22 +222,37 @@ static LocalStatRow *local_stat_row(uint32_t board, uint64_t xuid, bool create)
     return row;
 }
 
-static int64_t local_stat_value(const LocalStatRow *row)
+enum { LOCAL_STAT_RATING = 0xfffe }; /* -2: the score a board ranks by, as tools/matchmaker.py does */
+
+/* A row with a rating ranks first by it; one without ranks after every rated
+   row by its lowest stat id, as board_tally() in tools/matchmaker.py does. */
+static bool local_stat_key(const LocalStatRow *row, int64_t *value)
 {
-    return row != NULL && row->stat_count != 0u ? row->stats[0].value : 0;
+    const RecompLiveStat *best = NULL;
+    for (unsigned i = 0u; i < row->stat_count; ++i) {
+        if (row->stats[i].id == LOCAL_STAT_RATING) {
+            *value = row->stats[i].value;
+            return true;
+        }
+        if (best == NULL || row->stats[i].id < best->id) best = &row->stats[i];
+    }
+    *value = best != NULL ? best->value : 0;
+    return false;
 }
 
 static int local_rank_compare(const void *left, const void *right)
 {
     const LocalStatRow *a = *(const LocalStatRow *const *)left;
     const LocalStatRow *b = *(const LocalStatRow *const *)right;
-    const int64_t av = local_stat_value(a), bv = local_stat_value(b);
+    int64_t av, bv;
+    const bool a_rated = local_stat_key(a, &av), b_rated = local_stat_key(b, &bv);
+    if (a_rated != b_rated) return a_rated ? -1 : 1;
     if (av != bv) return av < bv ? 1 : -1; /* higher scores first */
     if (a->xuid != b->xuid) return a->xuid < b->xuid ? -1 : 1;
     return 0;
 }
 
-/* Board order by the first stat's value, as RANKINGS shows it. */
+/* Board order by the rating stat, as RANKINGS shows it. */
 static unsigned local_rank_board(uint32_t board, const LocalStatRow **rows, unsigned capacity)
 {
     unsigned count = 0u;
@@ -471,7 +484,7 @@ static uint32_t local_results(void *self, RecompLiveRequest id, RecompLiveSessio
             if (!local.session_used[i]) continue;
             const RecompLiveSession *session = &local.sessions[i];
             if (session->host.xuid == local.users[local.local_index].xuid) continue;
-            if (session->slots[1] + session->slots[3] == 0u) continue; /* open slots only */
+            if (session->slots[1] == 0u) continue; /* a public slot open, as the matchmaker's SEARCH lists */
             out[count++] = *session;
         }
     } else if (request->kind == LOCAL_REQUEST_FIND) {
@@ -485,7 +498,6 @@ static void local_connect(void *self, uint32_t virtual_ina)
 {
     (void)self;
     (void)virtual_ina;
-    ++local.connects;
 }
 
 /* --- friends --- */
@@ -622,6 +634,9 @@ static RecompLiveRequest local_stat_write(void *self, uint32_t board, uint64_t x
 {
     (void)self;
     if (xuid == 0u || stats == NULL) return local_other_request(0x80004005u);
+    /* The game sends an empty record for a board it has nothing on; it changes
+       nothing and must not take a row. */
+    if (count == 0u) return local_other_request(0u);
     LocalStatRow *row = local_stat_row(board, xuid, true);
     if (row == NULL) return local_other_request(0x80004005u);
     for (uint32_t i = 0u; i < count; ++i) {
@@ -660,10 +675,15 @@ static uint32_t local_stat_results(void *self, RecompLiveRequest id, RecompLiveL
         unsigned count = 0u;
         for (uint32_t i = 0u; i < request->xuid_count && count < capacity; ++i) {
             LocalStatRow *row = local_stat_row(request->board, request->xuids[i], false);
-            if (row == NULL) continue;
             RecompLiveLeaderRow *result = &out[count++];
             memset(result, 0, sizeof *result);
-            result->xuid = row->xuid;
+            result->xuid = request->xuids[i];
+            if (row == NULL) {
+                /* No data is a row with no stats and rank 0, not a missing row. */
+                const int user = local_user_at(result->xuid);
+                if (user >= 0) local_copy_tag(result->gamertag, local.users[user].gamertag);
+                continue;
+            }
             local_copy_tag(result->gamertag, row->gamertag);
             result->rank = local_rank_of(request->board, row->xuid);
             result->stat_count = row->stat_count;

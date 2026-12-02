@@ -1529,6 +1529,14 @@ int main(void)
     check("continue unknown", call1(thunk_task_continue, 0x12345678u) == E_INVALIDARG);
     check("logon results unknown", call1(thunk_logon_results, 0x12345678u) == E_INVALIDARG);
 
+    /* A reset leaves no task and no guest pool address behind. */
+    check("a feedback task starts for the reset", call(thunk_feedback, feedback_args, 8u) == 0u);
+    const uint32_t reset_task = peek32(TASK_OUT);
+    check("the logon users array is set before the reset", call0(thunk_logon_users) != 0u);
+    recomp_live_xapi_reset();
+    check("a reset forgets the logon users array", call0(thunk_logon_users) == 0u);
+    check("a reset forgets the tasks", call1(thunk_task_continue, reset_task) == E_INVALIDARG);
+
     recomp_live_backend_set(NULL);
     check("live is off again", recomp_live_lookup(thunk_get_users) == NULL);
     if (failures != 0) fprintf(stderr, "%d failure(s)\n", failures);

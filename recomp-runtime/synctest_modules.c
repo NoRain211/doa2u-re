@@ -9,6 +9,7 @@
 #include "fiber_adapter.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
+#include "live_xapi.h"
 #include "mwply_adapter.h"
 #include "program_manual.h"
 #include "runtime.h"
@@ -264,4 +265,5 @@ void recomp_reset_runtime_modules(void)
     recomp_program_lookup_reset();
     recomp_input_adapter_reset();
     recomp_xapi_frame_clock_reset();
+    recomp_live_xapi_reset();
 }

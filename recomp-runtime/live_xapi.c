@@ -3,20 +3,12 @@
 #include "live_backend.h"
 #include "live_transport.h"
 #include "kernel_abi.h"
+#include "platform_random.h"
 
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <bcrypt.h>
-#elif defined(__APPLE__)
-#include <stdlib.h>
-#else
-#include <sys/random.h>
-#endif
 
 /* live_transport.c owns the peer table; a logoff forgets every route it holds.
    The fallback at the bottom of this file covers the targets that link this
@@ -45,16 +37,13 @@ enum {
     LIVE_USER_RECORD_BYTES = 0x70,
     LIVE_LOGON_USERS = 4, /* XOnlineLogon takes one user per controller */
     LIVE_USER_XUID = 0x00,
-    LIVE_USER_FLAGS = 0x08,
     LIVE_USER_GAMERTAG = 0x0c,
-    LIVE_USER_HRESULT = 0x6c,
 
     LIVE_SEARCH_RECORD_BYTES = 0x2f4,
     LIVE_SEARCH_KID = 0x04,
     LIVE_SEARCH_XNADDR = 0x0c,
     LIVE_SEARCH_KEY = 0x30,
     LIVE_SEARCH_SLOTS = 0x40,
-    LIVE_SEARCH_GATE = 0x50,
     LIVE_SEARCH_ATTRIBUTES = 0x54,
     LIVE_SEARCH_HEADER_BYTES = LIVE_SEARCH_ATTRIBUTES,
 
@@ -73,7 +62,6 @@ enum {
        online_find_match_session_from_id). */
     LIVE_FRIEND_RECORD_BYTES = 0x56,
     LIVE_FRIEND_XUID = 0x00,
-    LIVE_FRIEND_KIND = 0x08, /* matched against the mutelist's kind, low 2 bits */
     LIVE_FRIEND_GAMERTAG = 0x0c,
     LIVE_FRIEND_FLAGS = 0x1c,
     LIVE_FRIEND_KID = 0x28,
@@ -113,7 +101,6 @@ enum {
        as the library leaves it. */
     LIVE_LEADER_ROW_BYTES = 0x2c,
     LIVE_LEADER_ROW_XUID = 0x00,
-    LIVE_LEADER_ROW_RANK = 0x08,
     LIVE_LEADER_ROW_GAMERTAG = 0x0c,
     LIVE_LEADER_GAMERTAG_UNITS = 16,
 
@@ -131,8 +118,6 @@ enum {
     LIVE_QOS_PROBES_RECEIVED = 0x04, /* cProbesRecv; sent - received is the loss */
     LIVE_QOS_MIN_RTT = 0x0c,       /* wRttMinInMsecs */
     LIVE_QOS_MEDIAN_RTT = 0x0e,    /* wRttMedInMsecs */
-    LIVE_QOS_UP_BITS = 0x10,       /* dwUpBitsPerSec, left 0: not measured */
-    LIVE_QOS_DOWN_BITS = 0x14,     /* dwDnBitsPerSec, left 0 */
     LIVE_QOS_COMPLETE = 0x01,
     LIVE_QOS_CONTACTED = 0x02,
     LIVE_QOS_MISSING_RTT_MS = 0xffff, /* what the game reads as "no quality" */
@@ -275,6 +260,7 @@ static uint64_t live_now_ms; /* the frame pump's clock, for the friends refresh 
 static uint32_t live_search_scratch;
 static uint32_t live_search_pointers;
 static uint32_t live_qos_pool;
+static uint32_t live_logon_copy; /* the guest copy of the logon users array */
 /* One guest handle per slot. The transport probes for the same slot number,
    and the guest's XNQOS is filled in place as the answers come back. */
 static struct {
@@ -589,8 +575,10 @@ static uint32_t live_task_poll_stat_write(LiveTask *task)
     if (failure != 0u) {
         task->final = failure;
         live_task_drop_requests(task);
+        live_task_log(task, "failed", task->final);
     } else {
         task->final = live_task_finished(task);
+        live_task_log(task, "done", 0u);
     }
     return task->final;
 }
@@ -708,6 +696,31 @@ static void live_xonline_cleanup(void)
     recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
 }
+/* The runtime reset frees the guest pool allocations these point into, so a
+   reboot in the same process must not reuse them. */
+void recomp_live_xapi_reset(void)
+{
+    const RecompLiveBackend *backend = live_backend();
+    for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i)
+        if (live_tasks[i].handle != 0u) live_task_release(&live_tasks[i]);
+    for (unsigned i = 0u; i < LIVE_DETACHED_REQUESTS; ++i) {
+        if (live_detached[i] != 0u && backend != NULL && backend->release != NULL)
+            backend->release(backend->self, live_detached[i]);
+        live_detached[i] = 0u;
+        live_detached_names[i] = NULL;
+    }
+    memset(live_qos_slots, 0, sizeof live_qos_slots);
+    live_logon_task = NULL;
+    live_logon_users = 0u;
+    live_logon_slot = 0u;
+    live_logon_copy = 0u;
+    live_search_scratch = 0u;
+    live_search_pointers = 0u;
+    live_qos_pool = 0u;
+    live_notification_valid = false;
+    live_members_valid = false;
+    live_member_count = 0u;
+}
 static void live_xnet_cleanup(void) { kernel_return(0u, 0u); }
 static void live_wsa_cleanup(void) { kernel_return(0u, 0u); }
 static void live_link_status(void) { kernel_return(0u, 0x0bu); } /* up, 100 Mbit, full duplex */
@@ -743,19 +756,18 @@ static void live_logon(void)
     }
     /* The game's four-user array is on its stack (online_logon 0x29f7e0), and the
        retail library copies it: XOnlineGetLogonUsers must return a copy that lasts. */
-    static uint32_t logon_copy;
-    if (live_scratch(&logon_copy, LIVE_LOGON_USERS * LIVE_USER_RECORD_BYTES) == 0u) {
+    if (live_scratch(&live_logon_copy, LIVE_LOGON_USERS * LIVE_USER_RECORD_BYTES) == 0u) {
         kernel_return(5u, LIVE_E_FAIL);
         return;
     }
     uint8_t copy[LIVE_LOGON_USERS * LIVE_USER_RECORD_BYTES];
     live_load(copy, users, sizeof copy);
-    live_store(logon_copy, copy, sizeof copy);
-    live_logon_users = logon_copy;
+    live_store(live_logon_copy, copy, sizeof copy);
+    live_logon_users = live_logon_copy;
     live_logon_slot = 0u;
     for (unsigned i = 0u; i < 4u; ++i) {
         uint64_t xuid = 0u;
-        live_load(&xuid, logon_copy + i * LIVE_USER_RECORD_BYTES, sizeof xuid);
+        live_load(&xuid, live_logon_copy + i * LIVE_USER_RECORD_BYTES, sizeof xuid);
         if (xuid != 0u) {
             live_logon_slot = i;
             break;
@@ -1730,20 +1742,12 @@ static void live_stat_write(void)
                32), and the backend cannot be asked for its free slots first.
                Records before this one may already have sent their first packet;
                releasing them only stops their resends. Report the failure so
-               the game retries, and release this record's request, which is
-               not in the task yet. */
-            if (request != 0u && backend->release != NULL) backend->release(backend->self, request);
+               the game retries. */
             live_task_log(task, "could not start", 0u);
             live_task_release(task);
             kernel_return(4u, LIVE_E_FAIL);
             return;
         }
-    }
-    if (task->request_count == 0u) {
-        live_task_log(task, "could not start", 0u);
-        live_task_release(task);
-        kernel_return(4u, LIVE_E_INVALIDARG);
-        return;
     }
     live_set_u32(task_out, task->handle);
     live_task_log(task, "starts", 0u);
@@ -1805,12 +1809,6 @@ static void live_stat_read(void)
         }
         task->record_first[task->request_count - 1u] = batch_first;
         task->record_span[task->request_count - 1u] = batch_count;
-    }
-    if (task->request_count == 0u) {
-        live_task_log(task, "could not start", 0u);
-        live_task_release(task);
-        kernel_return(4u, LIVE_E_INVALIDARG);
-        return;
     }
     live_set_u32(task_out, task->handle);
     live_task_log(task, "starts", 0u);
@@ -2343,21 +2341,7 @@ static void live_xnet_random(void)
     const uint32_t buffer = kernel_arg(1), size = kernel_arg(2);
     if (size != 0u) {
         uint8_t *out = recomp_memory(buffer, size);
-#ifdef _WIN32
-        if (BCryptGenRandom(NULL, out, size, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) memset(out, 0, size);
-#elif defined(__APPLE__)
-        arc4random_buf(out, size);
-#else
-        size_t got = 0u;
-        while (got < size) {
-            const ssize_t count = getrandom(out + got, size - got, 0);
-            if (count <= 0) {
-                memset(out + got, 0, size - got);
-                break;
-            }
-            got += (size_t)count;
-        }
-#endif
+        if (!recomp_platform_random_bytes(out, size)) memset(out, 0, size);
     }
     kernel_return(2u, 0u);
 }

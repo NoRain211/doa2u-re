@@ -1222,6 +1222,41 @@ static void checkLocalBackend(void)
         rows[0].xuid == 0x0009000000a1b2c4ull && rows[0].rank == 2u && rows[1].rank == 3u);
     local->release(local->self, request);
 
+    /* A board ranks by the rating stat (-2) first, then by the lowest stat id
+       for rows without one, as board_tally() in tools/matchmaker.py does. */
+    const uint64_t ann = 0x0009000000a1b2c3ull, bob = 0x0009000000a1b2c4ull, cara = 0x0009000000a1b2c5ull;
+    const RecompLiveStat ann_stats[2] = {{1u, 2u, 100}, {0xfffeu, 2u, 5}};
+    const RecompLiveStat bob_stats[1] = {{1u, 2u, 1000}};
+    const RecompLiveStat cara_stats[1] = {{0xfffeu, 2u, 9}};
+    local->release(local->self, local->stat_write(local->self, 3u, ann, ann_stats, 2u));
+    local->release(local->self, local->stat_write(local->self, 3u, bob, bob_stats, 1u));
+    local->release(local->self, local->stat_write(local->self, 3u, cara, cara_stats, 1u));
+    request = local->leader_enumerate(local->self, 3u, 0u, 1u, 3u);
+    check("the local board ranks by the rating, unrated rows last", request != 0u &&
+        local->stat_results(local->self, request, rows, 8u) == 3u &&
+        rows[0].xuid == cara && rows[1].xuid == ann && rows[2].xuid == bob);
+    local->release(local->self, request);
+
+    /* An empty write changes nothing and takes no row. */
+    uint32_t hresult = 1u;
+    request = local->stat_write(local->self, 5u, ann, ann_stats, 0u);
+    check("an empty local stat write succeeds", request != 0u &&
+        local->poll(local->self, request, &hresult) == RECOMP_LIVE_DONE && hresult == 0u);
+    local->release(local->self, request);
+    request = local->leader_enumerate(local->self, 5u, 0u, 1u, 3u);
+    check("an empty local stat write makes no row", request != 0u &&
+        local->leader_total(local->self, request) == 0u);
+    local->release(local->self, request);
+
+    /* A player with no row reads as a row with no stats and rank 0. */
+    const uint64_t asked[2] = {ann, 0x1234ull};
+    request = local->stat_read(local->self, 5u, asked, 2u);
+    check("a missing xuid reads as an empty row", request != 0u &&
+        local->stat_results(local->self, request, rows, 8u) == 2u &&
+        rows[0].xuid == ann && rows[0].stat_count == 0u && rows[0].rank == 0u &&
+        rows[1].xuid == 0x1234ull && rows[1].stat_count == 0u && rows[1].rank == 0u);
+    local->release(local->self, request);
+
     /* A full request table refuses a create without using up a session slot:
        two of the eight slots hold the seed, so six creates still fit. */
     RecompLiveRequest filled[64];
