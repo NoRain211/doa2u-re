@@ -39,7 +39,17 @@ int recomp_kernel_file_test(void)
     recomp_kernel_file_state_save(empty);
     const uint32_t kept = recomp_kernel_open_readonly(path, NULL);
     passed &= check("open", kept != 0u);
+    /* The snapshot packs the open handles, so stale bytes past them must not matter. */
+    memset(open, 0xaa, recomp_kernel_file_state_size());
     recomp_kernel_file_state_save(open);
+    void *again = malloc(recomp_kernel_file_state_size());
+    passed &= check("second state buffer", again != NULL);
+    if (!passed) goto done;
+    memset(again, 0x55, recomp_kernel_file_state_size());
+    recomp_kernel_file_state_save(again);
+    passed &= check("equal saves compare equal", recomp_kernel_file_state_equal(open, again, 0u));
+    passed &= check("open and empty differ", !recomp_kernel_file_state_equal(open, empty, 0u));
+    free(again);
 
     /* A handle opened after the save is dropped; nothing is lost. */
     const uint32_t later = recomp_kernel_open_readonly(path, NULL);

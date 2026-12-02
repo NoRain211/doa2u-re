@@ -18,6 +18,8 @@ typedef struct OwnedResource {
     uint32_t allocation;
 } OwnedResource;
 static OwnedResource owned[OWNED_SLOTS];
+/* One past the last used slot; every slot from here on is zero. */
+static uint32_t owned_high_water;
 static bool inline_texture_active;
 static RecompD3dTextureDesc inline_texture;
 
@@ -34,16 +36,19 @@ void recomp_d3d8_resource_reset(void)
         }
     }
     memset(owned, 0, sizeof owned);
+    owned_high_water = 0u;
     inline_texture_active = false;
 }
 
 /* Guest RAM holds the headers and the pool their storage. A rewind that kept
    this table as it was would stop on a resource whose release it undoes, and
-   list twice one whose creation runs again. */
+   list twice one whose creation runs again. Only the slots below the high-water
+   mark are saved; the rest of the block is stale, so compare with _equal. */
 typedef struct ResourceState {
-    OwnedResource owned[OWNED_SLOTS];
     RecompD3dTextureDesc inline_texture;
-    bool inline_texture_active;
+    uint32_t inline_texture_active;
+    uint32_t owned_count;
+    OwnedResource owned[OWNED_SLOTS];
 } ResourceState;
 
 size_t recomp_d3d8_resource_state_size(void) { return sizeof(ResourceState); }
@@ -52,18 +57,30 @@ void recomp_d3d8_resource_state_save(void *state)
 {
     ResourceState *out = state;
     /* Padding and the texture while unused stay zero, so stale bytes never reach SyncTest's compare. */
-    memset(out, 0, sizeof *out);
-    memcpy(out->owned, owned, sizeof owned);
+    memset(out, 0, offsetof(ResourceState, owned));
     if (inline_texture_active) out->inline_texture = inline_texture;
     out->inline_texture_active = inline_texture_active;
+    out->owned_count = owned_high_water;
+    memcpy(out->owned, owned, owned_high_water * sizeof *owned);
 }
 
 void recomp_d3d8_resource_state_restore(const void *state)
 {
     const ResourceState *in = state;
-    memcpy(owned, in->owned, sizeof owned);
+    if (in->owned_count < owned_high_water)
+        memset(owned + in->owned_count, 0, (owned_high_water - in->owned_count) * sizeof *owned);
+    owned_high_water = in->owned_count;
+    memcpy(owned, in->owned, owned_high_water * sizeof *owned);
     inline_texture = in->inline_texture;
-    inline_texture_active = in->inline_texture_active;
+    inline_texture_active = in->inline_texture_active != 0u;
+}
+
+bool recomp_d3d8_resource_state_equal(const void *left, const void *right, size_t size)
+{
+    const ResourceState *a = left, *b = right;
+    (void)size;
+    return memcmp(a, b, offsetof(ResourceState, owned)) == 0 &&
+        memcmp(a->owned, b->owned, a->owned_count * sizeof *a->owned) == 0;
 }
 
 static OwnedResource *ownership(uint32_t header)
@@ -79,6 +96,7 @@ static bool own(uint32_t header, uint32_t allocation)
     for (uint32_t i = 0u; i < OWNED_SLOTS; ++i) {
         if (owned[i].header == 0u) {
             owned[i] = (OwnedResource){header, allocation};
+            if (i >= owned_high_water) owned_high_water = i + 1u;
             return true;
         }
     }
@@ -100,6 +118,7 @@ static void destroy(uint32_t resource)
     if (entry->allocation != 0u) recomp_kernel_free_pool(entry->allocation);
     recomp_kernel_free_pool(resource);
     *entry = (OwnedResource){0};
+    while (owned_high_water != 0u && owned[owned_high_water - 1u].header == 0u) --owned_high_water;
 }
 
 static uint32_t reference(uint32_t resource, bool release)

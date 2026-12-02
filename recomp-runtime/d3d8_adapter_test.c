@@ -1179,6 +1179,8 @@ int main(void)
         unsigned char *visibility_state = malloc(recomp_d3d8_state_size());
         passed &= expect("visibility snapshot allocated", visibility_state != NULL);
         if (visibility_state != NULL) {
+            /* Like SyncTest's blocks, start with padding no save writes. */
+            memset(visibility_state, 0, recomp_d3d8_state_size());
             passed &= call(0x3457c0u, arguments, 0u, NULL);
             passed &= call(0x345860u, arguments, 1u, NULL);
             visibility_complete = false;
@@ -1207,6 +1209,17 @@ int main(void)
             passed &= expect("live visibility value advances",
                 recomp_runtime.registers.eax == 0u && *recomp_memory_u32(OUTPUT) == 608u);
             recomp_d3d8_state_restore(visibility_state);
+            /* The packed visibility arrays leave the rest of the block stale. */
+            unsigned char *again = malloc(recomp_d3d8_state_size());
+            if (again != NULL) {
+                memset(again, 0, recomp_d3d8_state_size());
+                /* The visibility arrays come last; poison what the save leaves stale. */
+                memset(again + recomp_d3d8_state_size() - 100000u, 0xaa, 100000u);
+                recomp_d3d8_state_save(again);
+                passed &= expect("restored state saves back equal",
+                    recomp_d3d8_state_equal(visibility_state, again, recomp_d3d8_state_size()));
+                free(again);
+            }
             visibility_queried = 0u;
             *recomp_memory_u32(OUTPUT) = EAX_SENTINEL;
             passed &= call(0x344450u, arguments, 3u, NULL);

@@ -212,7 +212,7 @@ int main(void)
     vertex = invoke(0x346140u, 96u, 0u, 0u, 0u, 0u);
     CHECK(invoke(0x347ec0u, vertex, 0u, 0u, 0u, 0u) == 0u);
     recomp_d3d8_resource_state_save(after);
-    CHECK(memcmp(saved, after, state_size) == 0);
+    CHECK(recomp_d3d8_resource_state_equal(saved, after, state_size));
     free(saved);
 
     texture(TEXTURE + 32u, 0x10001u, 0u, 0u);
