@@ -94,7 +94,8 @@ has the short version.
   critical stun shows **Cr**, with no number, as Free Step Dodge's frame data
   does. A number on hit and a strike knockdown have so far been seen only in
   tests. In a DOA ONLINE Live rollback fight the panel shows near the
-  bottom of the screen, under the hold feedback.
+  bottom of the screen, under the hold feedback; that placement has not yet
+  been checked in a real Live fight.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.

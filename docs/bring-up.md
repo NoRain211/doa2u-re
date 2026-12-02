@@ -1146,7 +1146,7 @@ side is judged instead, found as `fight_hud_draw_side` (`0xb36a0`) finds it:
 `g_online_lockstep_flags` `0xf0a548` bit 0 is set, else the session's). A
 spectator, an unset or out-of-RAM session record pointer, and an unset (zero)
 local XUID get none. Outside Sparring or the Live fight the resolver hook
-reads nothing and clears the message. The attack's category is the
+reads no fighter, move or hold data, and clears the message. The attack's category is the
 attacker's section 2 at `0x18 + slot * 0x24`, slot from
 `fighter_motion_hit_slot` (`0x108c00`): 0 and 1 high punch and kick, 2 middle
 punch, 3 middle kick, 4 and 5 low punch and kick. A slot of `0xff`, a null or

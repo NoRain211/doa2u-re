@@ -319,7 +319,7 @@ static void reset_message(void)
 static void hold_reversal_try(void)
 {
     const unsigned side = *recomp_memory_u32(recomp_runtime.registers.esp + 4u) & 0xffu;
-    /* Outside Sparring or the Live fight the message goes, and nothing is read. */
+    /* Outside Sparring or the Live fight the message goes, and no fighter data is read. */
     if (!state.enabled || !shown()) {
         reset_message();
         sub_0010FE30();
