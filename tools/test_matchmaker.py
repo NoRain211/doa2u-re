@@ -615,6 +615,18 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(invite(B), 0)  # updating an existing invite at the cap still succeeds
         self.assertEqual(self.server.invites.sent_by(A), mm.MAX_FRIENDS)
 
+    def test_a_players_friend_requests_stop_at_the_friend_cap(self):
+        self.online()
+        for index in range(mm.MAX_FRIENDS - 1):
+            self.server.requests[(A, 1 << 62 | index)] = 0.0
+        ask = lambda xuid: self.outcome(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 1, xuid)), A_AT, 1.0)
+        self.assertEqual(ask(B), 0)  # the 100th is the last
+        self.assertEqual(self.server.requests.sent_by(A), mm.MAX_FRIENDS)
+        self.assertEqual(ask(C), mm.E_FAIL)
+        self.assertNotIn((A, C), self.server.requests)
+        self.assertEqual(ask(B), 0)  # re-sending an existing request at the cap still succeeds
+        self.assertEqual(self.server.requests.sent_by(A), mm.MAX_FRIENDS)
+
     def test_connect_pairs_a_host_and_a_joiner_and_feeds_the_live_relay(self):
         self.online()
         self.put(now=0.0)  # A hosts, so B may learn A's address

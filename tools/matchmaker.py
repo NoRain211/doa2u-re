@@ -1172,7 +1172,7 @@ class Matchmaker:
                 del self.requests[(xuid, me.xuid)]
                 self.add_friend(me.xuid, xuid)
             else:
-                if self.requests.sent_by(me.xuid) >= MAX_FRIENDS:
+                if (me.xuid, xuid) not in self.requests and self.requests.sent_by(me.xuid) >= MAX_FRIENDS:
                     return self.done(req, E_FAIL, sender, nonce)
                 self.requests[(me.xuid, xuid)] = now
             self.dirty = True
