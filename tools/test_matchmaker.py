@@ -264,8 +264,7 @@ class LiveTest(unittest.TestCase):
                                  b"F%d" % index, TITLE)
             account.ina = self.server.next_ina()
             account.seen = 10.0
-            self.server.accounts[account.xuid] = account
-            self.server.by_ina[account.ina] = account
+            self.server.add_account(account)
 
     def test_logon_registers_an_account_and_gives_a_virtual_address(self):
         req, hresult, ina, length, tag = self.logon()
@@ -293,7 +292,7 @@ class LiveTest(unittest.TestCase):
     def test_a_digit_suffix_never_makes_a_banned_gamertag(self):
         self.fill_accounts(8)
         for index, tag in enumerate((b"148", b"1481", b"1482", b"1483", b"1484", b"1485", b"1486", b"1487")):
-            self.server.accounts[1 << 60 | index].gamertag = tag
+            self.server.set_gamertag(self.server.accounts[1 << 60 | index], tag)
         self.assertEqual(self.logon(tag=b"148")[4][:4], b"1489")  # not 1488
 
     def test_a_logon_must_carry_the_xuid_of_its_proof(self):
@@ -473,6 +472,44 @@ class LiveTest(unittest.TestCase):
         rows = self.search(sender, now=now, procedure=mm.SEARCH_PROCEDURE, filters=search_filters(*slots))
         return [row[4][0] for row in rows if row[4] is not None]
 
+    def test_a_search_stops_at_one_page_of_the_newest_sessions(self):
+        self.online()
+        for index in range(mm.MAX_RESULTS + 5):
+            kid = struct.pack(">Q", index + 1)
+            self.server.add_session(mm.LiveSession(kid, bytes(16), self.server.accounts[A], BUILD, (1, 7, 0, 0),
+                                                   b"", float(index)))
+        rows = self.search(B_AT, now=1.0)
+        self.assertEqual([struct.unpack(">Q", row[4][0])[0] for row in rows],
+                         list(range(mm.MAX_RESULTS + 5, 5, -1)))  # newest first, 25 of 30
+        self.assertEqual({row[3] for row in rows}, {mm.MAX_RESULTS})
+
+    def test_the_gamertag_and_session_indexes_follow_accounts_and_sessions(self):
+        self.logon(A_AT, A, tag=b"KASUMI")
+        self.assertEqual(self.logon(B_AT, B, tag=b"kasumi")[4][:7], b"kasumi1")  # a name is taken whatever its case
+        self.logon(C_AT, C, tag=b"HAYATE")
+        self.assertEqual(self.server.tags_lower, {b"kasumi": {A}, b"kasumi1": {B}, b"hayate": {C}})
+        kid = self.put(now=2.0)[2]
+        self.assertEqual(self.server.sessions_by_host, {A: {kid}})
+        self.assertTrue(self.server.hosts_session(self.server.accounts[A]))
+        self.assertFalse(self.server.hosts_session(self.server.accounts[B]))
+        self.send(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), kid)), A_AT, 3.0)
+        self.assertEqual(self.server.sessions_by_host, {})
+        self.assertFalse(self.server.hosts_session(self.server.accounts[A]))
+        # An evicted account frees its name and takes its sessions with it.
+        self.put(now=4.0)
+        victim = self.server.accounts[A]
+        victim.seen = -mm.LIVE_SECONDS - 1.0
+        self.assertTrue(self.server.evict_account(100.0))
+        self.assertNotIn(b"kasumi", self.server.tags_lower)
+        self.assertEqual((self.server.sessions, self.server.sessions_by_host), ({}, {}))
+        # A store reload fills the index too.
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            self.server.store, self.server.dirty = path, True
+            self.server.save(1.0)
+            self.assertEqual(mm.Matchmaker(store=path, random_bytes=self.random).tags_lower,
+                             {b"kasumi1": {B}, b"hayate": {C}})
+
     def test_optimatch_lists_only_the_sessions_whose_settings_it_asks_for(self):
         self.online()
         narrow = self.put(now=0.0, attrs=attributes(first=2, second=1, ranks=(5, 12), voice=1, language=3))[2]
@@ -564,6 +601,18 @@ class LiveTest(unittest.TestCase):
                                       A_AT, 0.6), 0)  # revoked
         self.assertEqual(found(B_AT, 0.7), mm.E_INVALIDARG)
 
+    def test_a_hosts_invites_stop_at_the_friend_cap(self):
+        self.online()
+        kid = self.put(now=0.0)[2]
+        for index in range(mm.MAX_FRIENDS - 1):
+            self.server.invites[(A, 1 << 62 | index)] = mm.Invite(kid, None, 0.0)
+        invite = lambda xuid: self.outcome(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, xuid, kid=kid)),
+                                           A_AT, 1.0)
+        self.assertEqual(invite(B), 0)  # the 100th is the last
+        self.assertEqual(self.server.invites.sent_by(A), mm.MAX_FRIENDS)
+        self.assertEqual(invite(C), mm.E_FAIL)
+        self.assertNotIn((A, C), self.server.invites)
+
     def test_connect_pairs_a_host_and_a_joiner_and_feeds_the_live_relay(self):
         self.online()
         self.put(now=0.0)  # A hosts, so B may learn A's address
@@ -571,7 +620,7 @@ class LiveTest(unittest.TestCase):
         answers = dict((to, packet) for packet, to in
                        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B_AT, 0.0))
         self.assertEqual(sorted(answers), sorted([A_AT, B_AT]))
-        pair = self.server.live_pairs[frozenset((A, B))]
+        pair = self.server.live_pairs[mm.pair_key(A, B)]
         tokens = set()
         for to, packet in answers.items():
             other = A if to == B_AT else B
@@ -618,9 +667,9 @@ class LiveTest(unittest.TestCase):
         self.logon(A_AT, A, now=later)  # its packet sweeps the expired pair away
         self.logon(B_AT, B, now=later)
         self.put(now=later)  # A hosts again
-        self.assertNotIn(frozenset((A, B)), self.server.live_pairs)
+        self.assertNotIn(mm.pair_key(A, B), self.server.live_pairs)
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B_AT, later)), 2)
-        self.assertNotEqual(self.server.live_pairs[frozenset((A, B))].token, old)
+        self.assertNotEqual(self.server.live_pairs[mm.pair_key(A, B)].token, old)
 
     def join(self, sender, xuid, kid, now, proof=None):
         """A member's heartbeat after joining: the game's presence names the session (0x2a1340)."""
@@ -675,7 +724,7 @@ class LiveTest(unittest.TestCase):
 
         # A lobby idle past PAIR_SECONDS: the members' heartbeats keep their host
         # pairs, so a fresh pair between them still finds the membership.
-        del self.server.live_pairs[frozenset((B, C))]
+        del self.server.live_pairs[mm.pair_key(B, C)]
         later = 0.6
         while later < mm.PAIR_SECONDS + 20.0:
             later += 5.0
@@ -685,7 +734,7 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(len(add(B_AT, C, later)), 2)
 
         # The host ending the session ends the membership: a fresh pair needs it again.
-        del self.server.live_pairs[frozenset((B, C))]
+        del self.server.live_pairs[mm.pair_key(B, C)]
         self.done(self.one(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), kid)), A_AT, 1.0,
                            mm.DONE))
         self.assertEqual(add(B_AT, C, 1.1), [])
@@ -741,7 +790,7 @@ class LiveTest(unittest.TestCase):
         ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
         ina_b = struct.unpack(">I", self.server.accounts[B].ina)[0]
         self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, 0.0)
-        pair = self.server.live_pairs[frozenset((A, B))]
+        pair = self.server.live_pairs[mm.pair_key(A, B)]
         self.assertIsNone(pair.met)
         self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_b)), A_AT, 0.0)
         self.assertEqual(pair.met, 0.0)
@@ -794,7 +843,7 @@ class LiveTest(unittest.TestCase):
         ina_b = struct.unpack(">I", self.server.accounts[B].ina)[0]
         # Others' pairs with A fill nothing of A's own allowance.
         for index in range(mm.PAIRS_PER_ADDRESS):
-            self.server.live_pairs[frozenset((A, 1 << 61 | index))] = mm.LivePair(0.0, bytes(8), "192.0.2.200")
+            self.server.live_pairs[mm.pair_key(A, 1 << 61 | index)] = mm.LivePair(0.0, bytes(8), "192.0.2.200")
         self.assertEqual(self.server.live_pairs_at(A_AT[0]), 0)
         self.put(sender=B_AT, now=0.5)  # B hosts; A may still join it
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_b)), A_AT, 1.0)), 2)
@@ -807,7 +856,7 @@ class LiveTest(unittest.TestCase):
         self.put(now=0.0)  # A hosts
         ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
         self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, 0.0)
-        pair = self.server.live_pairs[frozenset((A, B))]
+        pair = self.server.live_pairs[mm.pair_key(A, B)]
         later = 30.0
         self.logon(A_AT, A, now=later)  # the sweep drops the old session
         self.logon(B_AT, B, now=later)
@@ -829,7 +878,7 @@ class LiveTest(unittest.TestCase):
         ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
         answers = dict((to, packet) for packet, to in
                        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, 0.0))
-        token = self.server.live_pairs[frozenset((A, B))].token
+        token = self.server.live_pairs[mm.pair_key(A, B)].token
         for packet in answers.values():
             _, public, lan, peer_token, relay = mm.LPEER_BODY.unpack_from(packet, mm.ASKED - mm.TOKEN)
             self.assertEqual((public, lan, relay), (bytes(6), bytes(6), 1))
@@ -861,7 +910,7 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.send(live_relaying(ina[A]), B_AT, 1.0, cookie=bytes(mm.TOKEN)),
                          [(mm.header(mm.COOKIE) + nonce(B_AT) + self.server.cookie(B_AT, 0), B_AT)])
         # Bad magic, an unknown kind and a body too short for a datagram are dropped.
-        for datagram in (guest(magic=b"XXXX"), guest(version=3), guest()[:10]):
+        for datagram in (guest(magic=b"XXXX"), guest(version=0), guest(version=4), guest()[:10]):
             self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", ina[A]) + datagram), B_AT, 1.0), [])
         # A pair's own direction cap drops, and a repeated cookie still answers.
         forwarded = sum(len(self.send(live_relaying(ina[A]), B_AT, 1.5))
@@ -872,6 +921,32 @@ class LiveTest(unittest.TestCase):
         expected = punch[:5] + self.server.accounts[B].ina + punch[9:]
         self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", ina[A]) + punch), B_AT, 2.6),
                          [(mm.header(mm.RELAY) + nonce(A_AT) + expected, A_AT)])
+        # A QoS probe (kind 3) does too, in both directions: without it a relayed lobby never gets a ping.
+        probe = guest(version=3, payload=bytes(8))
+        for sender, to, claimed in ((B_AT, A_AT, ina[A]), (A_AT, B_AT, ina[B])):
+            expected = probe[:5] + self.server.accounts[B if sender == B_AT else A].ina + probe[9:]
+            self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", claimed) + probe), sender, 3.6),
+                             [(mm.header(mm.RELAY) + nonce(to) + expected, to)])
+
+    def test_the_cached_cookie_follows_the_epoch_and_the_endpoint(self):
+        self.online()
+        self.put(now=0.0)
+        ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, 0.0)
+        self.assertEqual(len(self.send(live_relaying(ina_a), B_AT, 1.0)), 1)  # caches epoch 0's cookie
+        later = mm.COOKIE_SECONDS + 1.0
+        self.logon(A_AT, A, now=later)
+        self.logon(B_AT, B, now=later)
+        stale = self.server.cookie(B_AT, 0)  # last epoch's cookie is still taken, with a fresh one sent back
+        answers = self.send(live_relaying(ina_a), B_AT, later, cookie=stale)
+        self.assertEqual([packet[5] for packet, _ in answers], [mm.RELAY, mm.COOKIE])
+        self.assertEqual(answers[1][0][-mm.TOKEN:], self.server.cookie(B_AT, 1))
+        self.assertEqual(self.server.accounts[B].cookie_cache[0], 1)
+        # Moved to another port, B is told its new cookie, not the old endpoint's cached one.
+        moved = (B_AT[0], B_AT[1] + 1)
+        self.assertEqual(self.logon(moved, B, now=later)[1], 0)
+        answers = self.send(live_relaying(ina_a), moved, later, cookie=bytes(mm.TOKEN))
+        self.assertEqual(answers, [(mm.header(mm.COOKIE) + nonce(moved) + self.server.cookie(moved, 1), moved)])
 
     def test_friends_requests_answers_removal_and_push(self):
         self.online()
@@ -1513,7 +1588,7 @@ class LiveTest(unittest.TestCase):
         self.server.stats_by_board[1] = {victim, keeper}
         self.server.boards_of[victim] = {1}
         self.server.board_ranking(1)  # its cached rank names it
-        self.server.live_pairs[frozenset((victim, newest))] = mm.LivePair(0.0, bytes(8))
+        self.server.live_pairs[mm.pair_key(victim, newest)] = mm.LivePair(0.0, bytes(8))
         self.server.met[frozenset((victim, newest))] = 0.0
         proof = proof_for(bytes((200,)) * 32)
         self.assertEqual(self.logon(xuid=xuid_for(proof), proof=proof, tag=b"NEW", now=20.0)[1], 0)
@@ -1537,7 +1612,7 @@ class LiveTest(unittest.TestCase):
         self.assertNotIn(victim, self.server.boards_of)
         self.assertNotIn(1, self.server.rankings)  # rebuilt without the victim
         self.assertEqual(self.server.board_ranking(1), [])
-        self.assertNotIn(frozenset((victim, newest)), self.server.live_pairs)
+        self.assertNotIn(mm.pair_key(victim, newest), self.server.live_pairs)
         self.assertNotIn(frozenset((victim, newest)), self.server.met)
 
     def test_a_full_account_table_with_everyone_online_refuses_a_new_account(self):
@@ -1826,6 +1901,27 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(Path(path).read_bytes(), good)  # the last good file
             self.assertEqual(os.listdir(folder), ["live.json"])  # and no temporary file beside it
             self.assertTrue(self.server.dirty)  # the next save tries again
+
+    def test_serve_saves_off_the_packet_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            self.server = mm.Matchmaker(lambda: 1, store=path, random_bytes=self.random, inline_save=False)
+            self.logon(now=1.0)
+            self.logon(now=100.0)  # long past STORE_SECONDS, and still no write on the packet's thread
+            self.assertFalse(os.path.exists(path))
+            self.assertTrue(self.server.dirty)
+            asyncio.run(mm.save_store(self.server, asyncio.Lock(), 100.0))
+            self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8"))["accounts"][0]["xuid"], A)
+            self.assertEqual((self.server.dirty, self.server.stored), (False, 100.0))
+            # A failed write keeps the change to try again.
+            self.server.dirty = True
+            errors = io.StringIO()
+            with mock.patch.object(mm.os, "replace", side_effect=OSError("no space")), \
+                    contextlib.redirect_stderr(errors):
+                asyncio.run(mm.save_store(self.server, asyncio.Lock(), 200.0))
+            self.assertIn(f"matchmaker: cannot write {path}", errors.getvalue())
+            self.assertEqual((self.server.dirty, self.server.stored), (True, 100.0))
+            self.assertEqual(os.listdir(folder), ["live.json"])
 
     def test_a_store_write_does_not_write_through_a_stale_temp_path(self):
         with tempfile.TemporaryDirectory() as folder:
