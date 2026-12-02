@@ -264,6 +264,8 @@ static void repeatPads(std::chrono::steady_clock::time_point &sent)
     sent = now;
 }
 
+static std::uint32_t inputDelay();
+
 /* At the newest frame: gathers pads until the frame may run or a rewind is
    due, and returns the frame to load or RECOMP_ROLLBACK_NONE. */
 static std::uint32_t awaitFrontier(bool last)
@@ -306,7 +308,7 @@ static std::uint32_t awaitFrontier(bool last)
         }
         if (started) {
             // One pad is read per frame and queued for frame + delay.
-            if (recomp_rollback_local_due(&s, rollback.delay)) {
+            if (recomp_rollback_local_due(&s, inputDelay())) {
                 RecompInputGamepad pad = localPad(s.local_count);
                 // Live: the game asked to stop its lockstep, so the request rides this side's next pad.
                 if (rollback.mode == RollbackMode::Live && rollback.liveStopPending) {
@@ -612,6 +614,17 @@ static void scheduleFrame()
    first opens: the lockstep frames before it timed the round trip. The slots
    it opens are neutral pads. Each side picks its own, since every
    pad is sent by its frame. RECOMP_ROLLBACK_DELAY fixes it instead. */
+/* The delay this frame's pad is queued at. Lockstep frames (each round's
+   start and KO, where the announcer plays) wait for the other side's pad, so
+   at a delay of 0 each one ran half a round trip late and the game and its
+   audio slowed. Their pads go out early instead; the slots that opens are
+   neutral, and a live round's smaller delay reads no pad until it catches up. */
+static std::uint32_t inputDelay()
+{
+    if (!networked() || rollback.session.window != 0u || !rollback.net.rtt_known) return rollback.delay;
+    return std::max(rollback.delay, recomp_netplay_lockstep_delay(rollback.net.rtt_ms));
+}
+
 static void chooseDelay()
 {
     rollback.delayChosen = true;

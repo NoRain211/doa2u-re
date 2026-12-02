@@ -397,6 +397,15 @@ instead: a plain decimal number is used up to 8, and a larger one takes 8;
 anything else, including a negative value, keeps the adaptive delay. The log
 names the delay and the round trip it came from.
 
+Lockstep frames, from each KO through the next round's intro, run no frame
+before the other side's pad for it arrives. At delay 0 each one ran half a
+round trip late: on a 15 ms link one KO stretch of 191 frames waited 1.4 s,
+and the game and its announcer played at about 70% speed. Once the round trip
+is known, lockstep frames queue their pads at least half the round trip in
+frames, rounded up, plus one ahead, at most 8. The slots that opens are
+neutral pads, which those frames do not read, and when a live round resumes
+at a smaller delay no pad is read until its frames catch up.
+
 Two runners on one machine, each in its own hardlinked play folder, started
 at swap 3000 and stopped at frame 900 with every pad confirmed. The lossy
 link went through a relay that delayed each packet ±20% and dropped some:

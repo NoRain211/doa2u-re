@@ -165,6 +165,12 @@ int main(void)
     check("delay by round trip", recomp_netplay_input_delay(34u) == 1u && recomp_netplay_input_delay(100u) == 2u &&
         recomp_netplay_input_delay(101u) == 3u);
     check("delay capped", recomp_netplay_input_delay(500u) == 4u && recomp_netplay_input_delay(UINT32_MAX) == 4u);
+    // Lockstep: every pad is sent ahead by half the round trip plus a frame.
+    check("lockstep delay", recomp_netplay_lockstep_delay(0u) == 1u && recomp_netplay_lockstep_delay(15u) == 2u &&
+        recomp_netplay_lockstep_delay(33u) == 2u && recomp_netplay_lockstep_delay(34u) == 3u &&
+        recomp_netplay_lockstep_delay(100u) == 4u);
+    check("lockstep delay capped", recomp_netplay_lockstep_delay(500u) == RECOMP_ROLLBACK_WINDOW &&
+        recomp_netplay_lockstep_delay(UINT32_MAX) == RECOMP_ROLLBACK_WINDOW);
     // RECOMP_ROLLBACK_DELAY: a plain number fixes it, capped at the window;
     // negative or malformed text keeps the adaptive delay.
     uint32_t override = 2u;
