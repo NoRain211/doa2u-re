@@ -204,8 +204,79 @@ static int failed_save_hash(void)
 }
 #endif
 
+/* The hash of the kept spans alone is the whole-RAM hash with the rest read as zero, bit for bit. */
+static int hash_ranges(void)
+{
+    static uint8_t ram[PAGES * PAGE];
+    for (size_t i = 0u; i < sizeof ram; ++i) ram[i] = (uint8_t)(i * 2654435761u >> 13);
+    /* Sorted: two spans in one page, a whole page, one wholly inside an ignored span,
+       and one whose bytes all go. */
+    const RecompRamRange kept[] = {{3 * PAGE + 100, 5 * PAGE + 50}, {5 * PAGE + 60, 5 * PAGE + 200},
+        {9 * PAGE, 10 * PAGE}, {20 * PAGE + 8, 20 * PAGE + 16}, {30 * PAGE, 31 * PAGE}};
+    const RecompRamRange own[] = {{3 * PAGE + 300, 3 * PAGE + 400}, {4 * PAGE, 5 * PAGE},
+        {9 * PAGE + 4, 9 * PAGE + 8}, {20 * PAGE + 8, 20 * PAGE + 16}, {30 * PAGE, 31 * PAGE}};
+    RecompRamRange ignored[16];
+    size_t count = 0u, from = 0u, next_own = 0u;
+    for (size_t i = 0u; i < sizeof kept / sizeof *kept; ++i) {
+        if (kept[i].start > from) ignored[count++] = (RecompRamRange){from, kept[i].start};
+        while (next_own < sizeof own / sizeof *own && own[next_own].start < kept[i].stop)
+            ignored[count++] = own[next_own++];
+        from = kept[i].stop;
+    }
+    ignored[count++] = (RecompRamRange){from, RAM_SIZE};
+    uint64_t direct = 0u;
+    if (!recomp_snapshots_hash_ranges(ram, RAM_SIZE, kept, sizeof kept / sizeof *kept, own,
+            sizeof own / sizeof *own, &direct)) {
+        return fail("hash ranges", "kept spans");
+    }
+    if (direct != fresh_hash(ram, ignored, count)) return fail("hash ranges", "differs from the whole-RAM hash");
+    ram[3 * PAGE + 350] ^= 1u; /* ignored */
+    ram[100 * PAGE] ^= 1u;     /* outside */
+    uint64_t again = 0u;
+    if (!recomp_snapshots_hash_ranges(ram, RAM_SIZE, kept, sizeof kept / sizeof *kept, own,
+            sizeof own / sizeof *own, &again) || again != direct) {
+        return fail("hash ranges", "a byte that is not kept changed the hash");
+    }
+    ram[3 * PAGE + 101] ^= 1u;
+    if (!recomp_snapshots_hash_ranges(ram, RAM_SIZE, kept, sizeof kept / sizeof *kept, own,
+            sizeof own / sizeof *own, &again) || again == direct) {
+        return fail("hash ranges", "a kept byte did not change the hash");
+    }
+    const RecompRamRange past = {RAM_SIZE - 8u, RAM_SIZE + 8u};
+    return recomp_snapshots_hash_ranges(ram, RAM_SIZE, &past, 1u, NULL, 0u, &again)
+        ? fail("hash ranges", "a span past the end was hashed") : 0;
+}
+
+/* A reset keeps the buffers and starts the history from the current RAM. */
+static int reset(void)
+{
+    static uint8_t ram[PAGES * PAGE];
+    RecompGuestSnapshots s;
+    uint64_t hash = 0u;
+    if (!recomp_snapshots_init(&s, ram, sizeof ram, false, 2u)) return fail("reset", "init");
+    ram[PAGE] = 1u;
+    if (!recomp_snapshots_save(&s) || !recomp_snapshots_hash(&s, NULL, 0u, &hash)) return fail("reset", "save");
+    uint8_t *shadow = s.shadow;
+    ram[2 * PAGE] = 2u;
+    recomp_snapshots_reset(&s);
+    if (s.shadow != shadow || s.depth != 0u || recomp_snapshots_load(&s, 1u)) return fail("reset", "history kept");
+    ram[3 * PAGE] = 3u;
+    if (!recomp_snapshots_load(&s, 0u) || ram[3 * PAGE] != 0u || ram[2 * PAGE] != 2u) {
+        return fail("reset", "load did not return to the reset RAM");
+    }
+    ram[4 * PAGE] = 4u;
+    uint64_t later = 0u;
+    if (!recomp_snapshots_save(&s) || !recomp_snapshots_load(&s, 1u) || ram[4 * PAGE] != 0u ||
+        !recomp_snapshots_hash(&s, NULL, 0u, &later) || later != fresh_hash(ram, NULL, 0u)) {
+        return fail("reset", "save and load after a reset");
+    }
+    recomp_snapshots_free(&s);
+    return 0;
+}
+
 int main(void)
 {
+    if (hash_ranges() != 0 || reset() != 0) return 1;
 #ifdef _WIN32
     if (failed_save_hash() != 0) return 1;
 #endif

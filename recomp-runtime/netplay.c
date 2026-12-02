@@ -193,6 +193,16 @@ void recomp_netplay_close(RecompNetplay *net)
     net->socket = (uintptr_t)INVALID_SOCKET;
 }
 
+void recomp_netplay_reset_session(RecompNetplay *net)
+{
+    const RecompNetplay kept = *net;
+    memset(net, 0, sizeof *net);
+    net->socket = kept.socket;
+    net->peer_address = kept.peer_address;
+    net->peer_port = kept.peer_port;
+    net->match = kept.match;
+}
+
 void netplay_send_raw(const RecompNetplay *net, uint32_t address, uint16_t port,
     const uint8_t *packet, size_t size)
 {

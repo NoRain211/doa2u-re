@@ -57,6 +57,11 @@ static double snapshot_ms, check_ms;
 static unsigned settle_retries;
 static bool from_settle;
 
+/* The module table changed since the ring's blocks were sized. */
+static bool ring_layout_changed;
+/* ring_ram holds the last session's saves; its first save restarts it from live RAM. */
+static bool ring_ram_reset_due;
+
 enum { SETTLE_FRAMES = 60u, SETTLE_RETRIES = 3u };
 
 static double now_ms(void)
@@ -126,6 +131,7 @@ void recomp_synctest_set_modules(const RecompSyncTestModule *table, size_t count
     memcpy(modules, table, count * sizeof *table);
     module_count = count;
     allocated = false;
+    ring_layout_changed = true;
     phase = PHASE_IDLE;
 }
 
@@ -136,6 +142,7 @@ void recomp_synctest_set_extra_state(
     extra_save = save;
     extra_restore = restore;
     allocated = false;
+    ring_layout_changed = true;
 }
 
 void recomp_synctest_set_guest_ram(uint8_t *data, size_t size, bool write_watch)
@@ -331,6 +338,15 @@ static RecompGuestSnapshots ring_ram;
 bool recomp_rollback_ring_init(size_t frames)
 {
     if (frames == 0u || frames == SIZE_MAX) return false;
+    /* A rematch has the same frames and RAM, so it keeps the last session's
+       blocks and 64 MB shadow instead of allocating and faulting them in again. */
+    if (ring != NULL && ring_size == frames + 1u && !ring_layout_changed &&
+        (ring_ram.ram == NULL || (ring_ram.ram == ram_live && ring_ram.size == ram_size &&
+            ring_ram.slot_count == frames))) {
+        ring_newest = ring_count = 0u;
+        ring_ram_reset_due = ring_ram.ram != NULL;
+        return true;
+    }
     /* A second session in one process replaces the first one's ring. */
     for (size_t i = 0u; ring != NULL && i < ring_size; ++i) free_snapshot(&ring[i]);
     free(ring);
@@ -340,6 +356,7 @@ bool recomp_rollback_ring_init(size_t frames)
     for (size_t i = 0u; i < ring_size; ++i) allocate_snapshot(&ring[i]);
     recomp_snapshots_free(&ring_ram);
     ring_newest = ring_count = 0u;
+    ring_layout_changed = ring_ram_reset_due = false;
     return true;
 }
 
@@ -347,9 +364,14 @@ bool recomp_rollback_ring_save(uint32_t frame)
 {
     bool saved = true;
     if (ram_live != NULL) {
-        saved = ring_ram.ram == NULL
-            ? recomp_snapshots_init(&ring_ram, ram_live, ram_size, ram_write_watch, ring_size - 1u)
-            : recomp_snapshots_save(&ring_ram);
+        if (ring_ram.ram == NULL) {
+            saved = recomp_snapshots_init(&ring_ram, ram_live, ram_size, ram_write_watch, ring_size - 1u);
+        } else if (ring_ram_reset_due) {
+            recomp_snapshots_reset(&ring_ram); /* the first save point, as init takes it */
+            ring_ram_reset_due = false;
+        } else {
+            saved = recomp_snapshots_save(&ring_ram);
+        }
     }
     ring_newest = (ring_newest + 1u) % ring_size;
     save_snapshot(&ring[ring_newest]);
@@ -372,19 +394,29 @@ bool recomp_rollback_ring_load(uint32_t frame)
         return false;
     }
     if (!snapshots_restorable(saved)) return false;
+    /* Check the RAM can rewind before any module is restored, so a refusal
+       leaves the host as it was. */
+    if (ram_live != NULL && (ring_ram.ram == NULL || back > ring_ram.depth)) {
+        fprintf(stderr, "recomp rollback: guest RAM cannot rewind %zu saves\n", back);
+        return false;
+    }
     load_snapshot(saved);
     if (ram_live != NULL && !recomp_snapshots_load(&ring_ram, back)) {
         fprintf(stderr, "recomp rollback: guest RAM rewind failed\n");
-        exit(2);
+        return false;
     }
     ring_newest = index;
     ring_count -= back;
     return true;
 }
 
-bool recomp_rollback_ring_hash(const RecompRamRange *ignored, size_t count, uint64_t *hash)
+bool recomp_rollback_ring_hash_kept(const RecompRamRange *kept, size_t kept_count,
+    const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash)
 {
-    return ring_ram.ram != NULL && recomp_snapshots_hash(&ring_ram, ignored, count, hash);
+    /* Live RAM equals the newest save's shadow when the frame saved, and a
+       confirmed frame that skipped its save needs none. */
+    return ram_live != NULL &&
+        recomp_snapshots_hash_ranges(ram_live, ram_size, kept, kept_count, ignored, ignored_count, hash);
 }
 
 RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)

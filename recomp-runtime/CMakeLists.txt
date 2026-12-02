@@ -551,7 +551,7 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 # WP4, rollback for Live fights: the stop bit, the fight-only hash ranges, the
 # player index and the fight hooks, over fake guest pages. netplay_session.cpp
 # and the game's own bodies are stubbed inside the test.
-add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c live_fight_test.c)
+add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c guest_snapshot.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
 # The Live log's screen read (game_state.c) over a synthetic guest RAM.

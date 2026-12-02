@@ -71,6 +71,16 @@ bool recomp_snapshots_load(RecompGuestSnapshots *snapshots, size_t back);
    when those differ. False when out of memory. */
 bool recomp_snapshots_hash(RecompGuestSnapshots *snapshots, const RecompRamRange *ignored,
     size_t count, uint64_t *hash);
+/* The same hash as recomp_snapshots_hash over `ram` with everything outside
+   the sorted, non-overlapping `kept` spans and inside `ignored` read as zero,
+   but computed from the kept pages alone. Needs no snapshot and no cache, so
+   a caller that hashes a few pages need not save first. False when a kept span
+   lies past `size`. */
+bool recomp_snapshots_hash_ranges(const uint8_t *ram, size_t size, const RecompRamRange *kept,
+    size_t kept_count, const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash);
+/* Forgets every save point and takes the current RAM as the first, as init
+   does, but keeps the allocated buffers. */
+void recomp_snapshots_reset(RecompGuestSnapshots *snapshots);
 void recomp_snapshots_free(RecompGuestSnapshots *snapshots);
 
 #ifdef __cplusplus

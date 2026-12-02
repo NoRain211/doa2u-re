@@ -291,6 +291,57 @@ bool recomp_snapshots_hash(RecompGuestSnapshots *s, const RecompRamRange *ignore
     return true;
 }
 
+bool recomp_snapshots_hash_ranges(const uint8_t *ram, size_t size, const RecompRamRange *kept,
+    size_t kept_count, const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash)
+{
+    uint64_t sum = 0u;
+    size_t next = 0u; /* the first page not yet hashed; kept is sorted */
+    for (size_t k = 0u; k < kept_count; ++k) {
+        if (kept[k].start >= kept[k].stop) continue;
+        if (kept[k].stop > size) return false;
+        for (size_t page = kept[k].start / PAGE > next ? kept[k].start / PAGE : next;
+             page * PAGE < kept[k].stop; ++page) {
+            next = page + 1u;
+            const size_t offset = page * PAGE;
+            bool whole = false;
+            for (size_t i = 0u; i < ignored_count && !whole; ++i)
+                whole = ignored[i].start <= offset && ignored[i].stop >= offset + PAGE;
+            if (whole) continue; /* a constant 0, as in rehash_page */
+            uint8_t masked[PAGE] = {0};
+            for (size_t i = 0u; i < kept_count; ++i) {
+                const size_t start = kept[i].start > offset ? kept[i].start : offset;
+                const size_t stop = kept[i].stop < offset + PAGE ? kept[i].stop : offset + PAGE;
+                if (start < stop) memcpy(masked + (start - offset), ram + start, stop - start);
+            }
+            for (size_t i = 0u; i < ignored_count; ++i) {
+                const size_t start = ignored[i].start > offset ? ignored[i].start : offset;
+                const size_t stop = ignored[i].stop < offset + PAGE ? ignored[i].stop : offset + PAGE;
+                if (start < stop) memset(masked + (start - offset), 0, stop - start);
+            }
+            sum += page_hash(masked, page);
+        }
+    }
+    *hash = sum;
+    return true;
+}
+
+void recomp_snapshots_reset(RecompGuestSnapshots *s)
+{
+    for (size_t i = 0u; i < s->slot_count; ++i) s->records[i].count = 0u;
+    s->newest = s->slot_count - 1u;
+    s->depth = 0u;
+    /* Reset before copying: a write in between is only reported, never lost. */
+    reset_tracking(s);
+    memcpy(s->shadow, s->ram, s->size);
+    /* The page hashes belong to the old shadow. */
+    free(s->page_hashes);
+    free(s->hash_stale);
+    s->page_hashes = NULL;
+    s->hash_stale = NULL;
+    s->hash = 0u;
+    s->hash_ignored_count = 0u;
+}
+
 void recomp_snapshots_free(RecompGuestSnapshots *s)
 {
     if (s->records != NULL) {

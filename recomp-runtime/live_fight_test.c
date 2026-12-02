@@ -212,6 +212,44 @@ static void test_hash_ranges(void)
     CHECK(recomp_live_hash_ignored(NULL, RECOMP_SNAPSHOT_HASH_RANGES) == 0u);
 }
 
+/* The check hashes the fight's pages directly; it must equal the sum over a
+   whole-RAM snapshot with the ignored ranges read as zero, bit for bit. */
+static void test_hash_kept_matches_ignored(void)
+{
+    uint8_t *ram = malloc(RECOMP_XBOX_RAM_SIZE);
+    CHECK(ram != NULL);
+    if (ram == NULL) return;
+    uint64_t x = 0x9e3779b97f4a7c15u;
+    for (size_t i = 0u; i < RECOMP_XBOX_RAM_SIZE; i += 8u) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        memcpy(ram + i, &x, sizeof x);
+    }
+    RecompRamRange ignored[RECOMP_SNAPSHOT_HASH_RANGES];
+    const size_t count = recomp_live_hash_ignored(ignored, RECOMP_SNAPSHOT_HASH_RANGES);
+    const RecompRamRange *kept, *own;
+    size_t kept_count, own_count;
+    recomp_live_hash_spans(&kept, &kept_count, &own, &own_count);
+    CHECK(kept_count == 4u && own_count + kept_count + 1u >= count);
+    RecompGuestSnapshots snapshots;
+    uint64_t slow = 0u, fast = 1u;
+    CHECK(recomp_snapshots_init(&snapshots, ram, RECOMP_XBOX_RAM_SIZE, false, 1u));
+    CHECK(recomp_snapshots_hash(&snapshots, ignored, count, &slow));
+    CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast));
+    CHECK(slow == fast);
+    /* A byte in an ignored range or outside the fight changes neither; a kept byte changes both. */
+    ram[0x00877c24u] ^= 1u;
+    ram[0x00900000u] ^= 1u;
+    CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+        fast == slow);
+    ram[0x00863a8cu] ^= 1u;
+    CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
+        fast != slow);
+    recomp_snapshots_free(&snapshots);
+    free(ram);
+}
+
 static void test_window(void)
 {
     CHECK(recomp_live_window(true, 0u) == 0u);
@@ -686,6 +724,7 @@ int main(void)
     test_stop_bit();
     test_player_index();
     test_hash_ranges();
+    test_hash_kept_matches_ignored();
     test_window();
     test_session_ends();
     test_lookup();

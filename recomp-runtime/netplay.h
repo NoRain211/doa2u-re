@@ -83,6 +83,10 @@ bool recomp_netplay_listen(RecompNetplay *net, uint16_t port);
    calls it on a thread of its own. */
 bool recomp_netplay_resolve(const char *host, uint32_t *address);
 void recomp_netplay_close(RecompNetplay *net);
+/* Starts a session's counters over (peer state, round trip, sync samples and
+   desync checks) and keeps the socket, the peer's address and the matchmaker's
+   tokens. */
+void recomp_netplay_reset_session(RecompNetplay *net);
 /* True for a profile name that is not allowed online, or one too long to
    check. Takes UTF-8. */
 bool recomp_netplay_name_banned(const char *name);

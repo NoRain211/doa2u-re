@@ -87,6 +87,25 @@ int main(void)
     for (uint32_t frame = 330u; frame <= 540u; frame += 30u) recomp_netplay_add_check(&net_b, frame, 0u);
     check("forgotten check", !recomp_netplay_own_check(&net_b, &mine));
 
+    // A session reset clears the counters and keeps the socket, peer and matchmaker's tokens.
+    net_b.socket = 7u;
+    net_b.peer_address = 0x0a000102u;
+    net_b.peer_port = 4242u;
+    net_b.match.server_port = 5151u;
+    net_b.match.nonce[0] = 0x5au;
+    net_b.match.cookie[3] = 0xa5u;
+    net_b.rtt_known = true;
+    net_b.rtt_ms = 31u;
+    net_b.peer_left = true;
+    net_b.local_samples[2] = 9;
+    recomp_netplay_reset_session(&net_b);
+    check("reset keeps the route", net_b.socket == 7u && net_b.peer_address == 0x0a000102u &&
+        net_b.peer_port == 4242u && net_b.match.server_port == 5151u && net_b.match.nonce[0] == 0x5au &&
+        net_b.match.cookie[3] == 0xa5u);
+    check("reset clears the session", !net_b.rtt_known && net_b.rtt_ms == 0u && !net_b.peer_left &&
+        net_b.local_samples[2] == 0 && net_b.check_count == 0u && net_b.peer_check_frame == 0u &&
+        !recomp_netplay_own_check(&net_b, &mine));
+
     // Frame wait: a side 4 frames ahead waits 2, then backs off.
     memset(&net_a, 0, sizeof net_a);
     for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_a.peer_samples[i] = -2;
