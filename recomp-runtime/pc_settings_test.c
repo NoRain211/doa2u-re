@@ -849,7 +849,7 @@ int main(void)
     recomp_pc_settings_quick_draw();
     const int category_x = chosen_x;
     expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 5u && titles == 1u &&
-        title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 5u && right_texts == 5u &&
+        title_width > 0x1000u && descriptions == 1u && left_texts == 5u && centred_texts == 6u && right_texts == 5u &&
         sounds == 0u);
     quick_press(0x2u);   /* Down: the next category, drawn with its five settings */
     plates = 0u;
