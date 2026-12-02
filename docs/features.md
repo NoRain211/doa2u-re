@@ -65,8 +65,8 @@ has the short version.
   pads being plugged in and removed.
 - **Last picks.** Character Select starts each controller on the character and
   costume it last confirmed, in every offline mode that opens it, and Stage
-  Select starts on the last stage it confirmed. The picks are kept in
-  `private\last-picks.json`; they are applied offline only, so Live selection
+  Select starts on the last stage it confirmed when the list has it. The picks
+  are kept in `private\last-picks.json`; they are applied offline only, so Live selection
   keeps the game's defaults, and a costume the profile has not earned is not
   preselected.
 - **Hold feedback in Sparring.** When P1 tries a hold, a brief line says

@@ -328,6 +328,7 @@ bool test_stage()
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-test.json";
     writePicks(path, "{\"stage\":3}");
     recomp_select_memory_install(path.string().c_str(), false);
+    check(stageConfirmHook == recomp_select_memory_note_stage, "install wires stage confirms to the picks");
     check(openStageGrid(2u) == 5u, "stage opens on its row");
     check(shownStage == 3u, "its row shows the remembered variant");
     check(recomp_runtime.registers.esp == STACK + 4u, "open pops only the return address");
