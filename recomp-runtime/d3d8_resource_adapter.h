@@ -13,6 +13,7 @@ void recomp_d3d8_resource_reset(void);
 size_t recomp_d3d8_resource_state_size(void);
 void recomp_d3d8_resource_state_save(void *state);
 void recomp_d3d8_resource_state_restore(const void *state);
+bool recomp_d3d8_resource_state_equal(const void *left, const void *right, size_t size);
 void recomp_d3d8_resource_set_render_targets(uint32_t color, uint32_t depth);
 uint32_t recomp_d3d8_resource_add_ref(uint32_t resource);
 

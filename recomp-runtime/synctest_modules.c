@@ -219,8 +219,8 @@ void recomp_synctest_install_default_modules(void)
         recomp_fiber_adapter_state_equal,
         fibers_restorable, false};
     table[count++] = (RecompSyncTestModule){"threads", recomp_kernel_thread_state_size(),
-        recomp_kernel_thread_state_save, recomp_kernel_thread_state_restore, NULL,
-        threads_restorable, true};
+        recomp_kernel_thread_state_save, recomp_kernel_thread_state_restore,
+        recomp_kernel_thread_state_equal, threads_restorable, true};
     table[count++] = (RecompSyncTestModule){"thread_fibers",
         recomp_kernel_thread_fiber_state_size(),
         recomp_kernel_thread_fiber_state_save, recomp_kernel_thread_fiber_state_restore,
@@ -228,20 +228,23 @@ void recomp_synctest_install_default_modules(void)
     table[count++] = (RecompSyncTestModule){"file_positions",
         recomp_kernel_file_state_size(),
         recomp_kernel_file_state_save, recomp_kernel_file_state_restore,
-        NULL, file_positions_restorable, false};
+        recomp_kernel_file_state_equal, file_positions_restorable, false};
     table[count++] = (RecompSyncTestModule){"allocations", recomp_kernel_memory_state_size(),
-        recomp_kernel_memory_state_save, recomp_kernel_memory_state_restore};
+        recomp_kernel_memory_state_save, recomp_kernel_memory_state_restore,
+        recomp_kernel_memory_state_equal};
     table[count++] = (RecompSyncTestModule){"heap", heap_size(), heap_save, heap_restore};
     table[count++] = (RecompSyncTestModule){"input", recomp_input_adapter_state_size(),
         recomp_input_adapter_state_save, recomp_input_adapter_state_restore};
     table[count++] = (RecompSyncTestModule){"d3d8", recomp_d3d8_state_size(),
-        recomp_d3d8_state_save, recomp_d3d8_state_restore};
+        recomp_d3d8_state_save, recomp_d3d8_state_restore, recomp_d3d8_state_equal};
     table[count++] = (RecompSyncTestModule){"d3d8_resources", recomp_d3d8_resource_state_size(),
-        recomp_d3d8_resource_state_save, recomp_d3d8_resource_state_restore};
+        recomp_d3d8_resource_state_save, recomp_d3d8_resource_state_restore,
+        recomp_d3d8_resource_state_equal};
     table[count++] = (RecompSyncTestModule){"dsound_api", recomp_dsound_api_state_size(),
         recomp_dsound_api_state_save, recomp_dsound_api_state_restore};
     table[count++] = (RecompSyncTestModule){"dsound_buffers", recomp_dsound_buffer_state_size(),
-        recomp_dsound_buffer_state_save, recomp_dsound_buffer_state_restore};
+        recomp_dsound_buffer_state_save, recomp_dsound_buffer_state_restore,
+        recomp_dsound_buffer_state_equal};
     table[count++] = (RecompSyncTestModule){"dsound_effects", recomp_dsound_effects_state_size(),
         recomp_dsound_effects_state_save, recomp_dsound_effects_state_restore, NULL,
         effects_restorable};

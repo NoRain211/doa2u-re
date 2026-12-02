@@ -2,6 +2,7 @@
 #include "xbox_memory_layout.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -83,6 +84,40 @@ static int test_user_apc(uint8_t *memory)
     return passed;
 }
 
+/* The snapshot packs the used slots, so blocks that start as different junk must
+   still compare equal, and a restore must undo what changed after the save. */
+static int test_state_round_trip(uint8_t *memory, RecompFunction query, RecompFunction set)
+{
+    const size_t size = recomp_kernel_thread_state_size();
+    uint8_t *first = malloc(size), *second = malloc(size);
+    int passed = expect_u32("thread state buffers", first != NULL && second != NULL, 1u);
+    if (!passed) goto done;
+    memset(first, 0xaa, size);
+    memset(second, 0x55, size);
+    prepare_stack(memory, 7u, 1);
+    set();
+    recomp_kernel_thread_state_save(first);
+    passed &= expect_u32("thread state restorable", recomp_kernel_thread_state_restorable(first), 1u);
+    prepare_stack(memory, 9u, 1);
+    set();
+    recomp_kernel_thread_state_restore(first);
+    recomp_kernel_thread_state_save(second);
+    passed &= expect_u32("thread state equal after restore",
+        recomp_kernel_thread_state_equal(first, second, size), 1u);
+    prepare_stack(memory, 0u, 0);
+    query();
+    passed &= expect_u32("thread priority restored", recomp_runtime.registers.eax, 7u);
+    prepare_stack(memory, 3u, 1);
+    set();
+    recomp_kernel_thread_state_save(second);
+    passed &= expect_u32("thread state differs after a change",
+        recomp_kernel_thread_state_equal(first, second, size), 0u);
+done:
+    free(first);
+    free(second);
+    return passed;
+}
+
 int recomp_kernel_thread_test(void)
 {
     static uint8_t memory[TEST_MEMORY_SIZE];
@@ -141,5 +176,6 @@ int recomp_kernel_thread_test(void)
         "negative query priority", recomp_runtime.registers.eax, 0xfffffffdu);
 
     passed &= test_user_apc(memory);
+    passed &= test_state_round_trip(memory, query, set);
     return passed;
 }
