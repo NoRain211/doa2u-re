@@ -30,9 +30,13 @@ static void get_pad(const uint8_t *in, RecompInputGamepad *pad)
     pad->thumb_ry = (int16_t)get16(in + 16);
 }
 
+/* Bumped when the packet layout changes, so builds that disagree drop each
+   other's packets. 2: pads travel as runs of identical ones. */
+enum { NETPLAY_VERSION = 2u };
+
 /* Layout: magic, sender's next frame, pads it holds from us, its advantage,
    first pad's frame, pad count, its newest desync check's frame and hash,
-   pads. */
+   version, then runs of (length, pad) that add up to the pad count. */
 size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSession *s,
     int32_t advantage, uint8_t *packet)
 {
@@ -47,16 +51,31 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     put32(packet + 8, s->remote_count);
     put32(packet + 12, (uint32_t)advantage);
     put32(packet + 16, first);
-    packet[20] = (uint8_t)count;
     const uint32_t newest = (net->check_count + RECOMP_NETPLAY_CHECKS - 1u) % RECOMP_NETPLAY_CHECKS;
     const bool checked = net->check_count != 0u;
     put32(packet + 21, checked ? net->check_frames[newest] : 0u);
     put32(packet + 25, checked ? (uint32_t)net->check_hashes[newest] : 0u);
     put32(packet + 29, checked ? (uint32_t)(net->check_hashes[newest] >> 32) : 0u);
-    for (uint32_t i = 0u; i < count; ++i)
-        put_pad(packet + RECOMP_NETPLAY_HEADER_BYTES + i * RECOMP_NETPLAY_PAD_BYTES,
-            &s->local[(first + i) % RECOMP_ROLLBACK_HISTORY]);
-    return RECOMP_NETPLAY_HEADER_BYTES + count * RECOMP_NETPLAY_PAD_BYTES;
+    packet[33] = NETPLAY_VERSION;
+    size_t size = RECOMP_NETPLAY_HEADER_BYTES;
+    uint32_t written = 0u;
+    while (written < count && size + RECOMP_NETPLAY_RUN_BYTES <= RECOMP_NETPLAY_MAX_PACKET) {
+        uint8_t *run = packet + size;
+        put_pad(run + 1, &s->local[(first + written) % RECOMP_ROLLBACK_HISTORY]);
+        uint32_t length = 1u;
+        while (written + length < count) {
+            uint8_t next[RECOMP_NETPLAY_PAD_BYTES];
+            put_pad(next, &s->local[(first + written + length) % RECOMP_ROLLBACK_HISTORY]);
+            if (memcmp(next, run + 1, sizeof next) != 0) break;
+            ++length;
+        }
+        run[0] = (uint8_t)length;
+        written += length;
+        size += RECOMP_NETPLAY_RUN_BYTES;
+    }
+    /* A packet that is full ends the pads here; the next one repeats the rest. */
+    packet[20] = (uint8_t)written;
+    return size;
 }
 
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
@@ -68,9 +87,15 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     }
     if (size < RECOMP_NETPLAY_HEADER_BYTES || get32(packet) != MAGIC) return false;
     const uint32_t count = packet[20];
-    if (count > RECOMP_NETPLAY_MAX_PADS ||
-        size != RECOMP_NETPLAY_HEADER_BYTES + count * RECOMP_NETPLAY_PAD_BYTES)
-        return false;
+    if (packet[33] != NETPLAY_VERSION || count > RECOMP_NETPLAY_MAX_PADS) return false;
+    /* The runs must add up to the count and fill the packet exactly. */
+    size_t at = RECOMP_NETPLAY_HEADER_BYTES;
+    for (uint32_t decoded = 0u; decoded < count; at += RECOMP_NETPLAY_RUN_BYTES) {
+        if (size - at < RECOMP_NETPLAY_RUN_BYTES || packet[at] == 0u || packet[at] > count - decoded)
+            return false;
+        decoded += packet[at];
+    }
+    if (at != size) return false;
     const uint32_t ack = get32(packet + 8);
     if (ack > s->local_count) return false;
     const uint32_t first = get32(packet + 16);
@@ -98,13 +123,15 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         net->peer_check_frame = check_frame;
         net->peer_check_hash = get32(packet + 25) | (uint64_t)get32(packet + 29) << 32;
     }
-    for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t frame = first + i;
-        if (frame < s->remote_count) continue;
-        if (frame > s->remote_count) break;
+    uint32_t i = 0u;
+    for (at = RECOMP_NETPLAY_HEADER_BYTES; i < count; at += RECOMP_NETPLAY_RUN_BYTES) {
         RecompInputGamepad pad;
-        get_pad(packet + RECOMP_NETPLAY_HEADER_BYTES + i * RECOMP_NETPLAY_PAD_BYTES, &pad);
-        if (!recomp_rollback_add_remote(s, &pad)) break;
+        get_pad(packet + at + 1, &pad);
+        for (const uint32_t end = i + packet[at]; i < end; ++i) {
+            const uint32_t frame = first + i;
+            if (frame < s->remote_count) continue;
+            if (frame > s->remote_count || !recomp_rollback_add_remote(s, &pad)) return true;
+        }
     }
     return true;
 }

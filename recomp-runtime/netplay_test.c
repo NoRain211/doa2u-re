@@ -40,6 +40,13 @@ static RecompInputGamepad pad(uint16_t buttons, int16_t thumb)
     return value;
 }
 
+/* A session with room for a full history of pads, which a fresh one's rewind window withholds. */
+static void open_window(RecompRollbackSession *s)
+{
+    recomp_rollback_init(s, 0u);
+    s->frame = RECOMP_ROLLBACK_WINDOW;
+}
+
 int main(void)
 {
     static RecompRollbackSession a, b;
@@ -53,7 +60,7 @@ int main(void)
         recomp_rollback_add_local(&a, &value);
     }
     size_t size = recomp_netplay_encode(&net_a, &a, -3, packet);
-    check("encode size", size == RECOMP_NETPLAY_HEADER_BYTES + 5u * RECOMP_NETPLAY_PAD_BYTES);
+    check("encode size", size == RECOMP_NETPLAY_HEADER_BYTES + 5u * RECOMP_NETPLAY_RUN_BYTES);
     check("truncated rejected", !recomp_netplay_decode(&net_b, &b, packet, size - 1u));
     packet[0] ^= 1u;
     check("bad magic rejected", !recomp_netplay_decode(&net_b, &b, packet, size));
@@ -63,6 +70,103 @@ int main(void)
         b.remote[4].thumb_ly == -0x2000 - 4000 && b.remote[4].analog_buttons[3] == 0xffu);
     check("advantage arrives", net_b.peer_samples[0] == -3 && net_b.peer_seen);
     check("duplicate ignored", recomp_netplay_decode(&net_b, &b, packet, size) && b.remote_count == 5u);
+
+    // Identical pads travel as one run; mixed and distinct pads round-trip exactly.
+    {
+        static RecompRollbackSession src, dst, before;
+        static RecompNetplay src_net, dst_net;
+        // 60 identical pads: one 19-byte run.
+        memset(&src_net, 0, sizeof src_net);
+        memset(&dst_net, 0, sizeof dst_net);
+        open_window(&src);
+        open_window(&dst);
+        const RecompInputGamepad same = pad(0x30u, -0x3000);
+        for (unsigned i = 0u; i < 60u; ++i) recomp_rollback_add_local(&src, &same);
+        size = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("identical pads one run", size == RECOMP_NETPLAY_HEADER_BYTES + RECOMP_NETPLAY_RUN_BYTES &&
+            packet[20] == 60u && packet[RECOMP_NETPLAY_HEADER_BYTES] == 60u);
+        check("identical pads decode", recomp_netplay_decode(&dst_net, &dst, packet, size) &&
+            dst.remote_count == 60u && dst.remote[0].buttons == 0x30u && dst.remote[59].buttons == 0x30u &&
+            dst.remote[59].thumb_ly == -0x3000 && dst.remote[59].analog_buttons[3] == 0xffu);
+
+        // identical, distinct, identical: four runs of 7, 1, 1 and 9.
+        memset(&src_net, 0, sizeof src_net);
+        memset(&dst_net, 0, sizeof dst_net);
+        open_window(&src);
+        open_window(&dst);
+        const RecompInputGamepad other = pad(0x41u, 0x3000), third = pad(0x41u, 0x3001);
+        for (unsigned i = 0u; i < 7u; ++i) recomp_rollback_add_local(&src, &same);
+        recomp_rollback_add_local(&src, &other);
+        recomp_rollback_add_local(&src, &third);
+        for (unsigned i = 0u; i < 9u; ++i) recomp_rollback_add_local(&src, &same);
+        size = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("mixed runs size", size == RECOMP_NETPLAY_HEADER_BYTES + 4u * RECOMP_NETPLAY_RUN_BYTES &&
+            packet[20] == 18u);
+        bool same_pads = recomp_netplay_decode(&dst_net, &dst, packet, size) && dst.remote_count == 18u;
+        for (unsigned i = 0u; i < 18u && same_pads; ++i)
+            same_pads = memcmp(&dst.remote[i], &src.local[i], sizeof dst.remote[i]) == 0;
+        check("mixed runs round-trip", same_pads);
+
+        // A full window of different pads fits the packet and decodes whole.
+        memset(&src_net, 0, sizeof src_net);
+        memset(&dst_net, 0, sizeof dst_net);
+        open_window(&src);
+        open_window(&dst);
+        for (unsigned i = 0u; i < RECOMP_NETPLAY_MAX_PADS; ++i) {
+            const RecompInputGamepad distinct = pad((uint16_t)i, (int16_t)(-0x3000 - (int)i));
+            recomp_rollback_add_local(&src, &distinct);
+        }
+        size = recomp_netplay_encode(&src_net, &src, 0, packet);
+        const uint32_t fit = (RECOMP_NETPLAY_MAX_PACKET - RECOMP_NETPLAY_HEADER_BYTES) / RECOMP_NETPLAY_RUN_BYTES;
+        check("distinct pads fit the packet", size <= RECOMP_NETPLAY_MAX_PACKET && packet[20] == fit &&
+            size == RECOMP_NETPLAY_HEADER_BYTES + fit * RECOMP_NETPLAY_RUN_BYTES);
+        check("distinct pads decode", recomp_netplay_decode(&dst_net, &dst, packet, size) &&
+            dst.remote_count == fit && dst.remote[fit - 1u].buttons == fit - 1u);
+        // The pads that did not fit follow once the peer acknowledges the rest.
+        src_net.peer_ack = fit;
+        size = recomp_netplay_encode(&src_net, &src, 0, packet);
+        check("the rest follows", packet[20] == RECOMP_NETPLAY_MAX_PADS - fit &&
+            recomp_netplay_decode(&dst_net, &dst, packet, size) && dst.remote_count == RECOMP_NETPLAY_MAX_PADS);
+
+        // Malformed packets are refused and leave the session as it was.
+        open_window(&dst);
+        memset(&dst_net, 0, sizeof dst_net);
+        memset(&src_net, 0, sizeof src_net);
+        open_window(&src);
+        for (unsigned i = 0u; i < 3u; ++i) recomp_rollback_add_local(&src, &same);
+        recomp_rollback_add_local(&src, &other);
+        size = recomp_netplay_encode(&src_net, &src, 0, packet); // runs 3, 1
+        const size_t second = RECOMP_NETPLAY_HEADER_BYTES + RECOMP_NETPLAY_RUN_BYTES;
+        before = dst;
+        uint8_t bad[RECOMP_NETPLAY_MAX_PACKET + 1u];
+        bool refused = true;
+        memcpy(bad, packet, size);
+        bad[RECOMP_NETPLAY_HEADER_BYTES] = 0u; // a zero run
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size);
+        memcpy(bad, packet, size);
+        bad[20] = 5u; // runs add up to less than the count
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size);
+        bad[20] = 3u; // and to more than it
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size);
+        bad[20] = 4u;
+        bad[second] = 2u; // a run past the count
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size);
+        memcpy(bad, packet, size);
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size - 1u); // truncated run
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, RECOMP_NETPLAY_HEADER_BYTES + 10u);
+        bad[size] = 0u;
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size + 1u); // trailing byte
+        memcpy(bad + size, packet + RECOMP_NETPLAY_HEADER_BYTES, RECOMP_NETPLAY_RUN_BYTES);
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size + RECOMP_NETPLAY_RUN_BYTES); // extra run
+        memcpy(bad, packet, size);
+        bad[33] ^= 1u; // another version
+        refused &= !recomp_netplay_decode(&dst_net, &dst, bad, size);
+        check("malformed runs refused", refused);
+        check("malformed runs change nothing", memcmp(&before, &dst, sizeof dst) == 0 &&
+            dst_net.peer_seen == false && dst_net.peer_count == 0u);
+        check("the intact packet still decodes", recomp_netplay_decode(&dst_net, &dst, packet, size) &&
+            dst.remote_count == 4u && dst.remote[3].thumb_ly == 0x3000);
+    }
 
     // The ack trims what the next packet repeats.
     size = recomp_netplay_encode(&net_b, &b, 0, packet);

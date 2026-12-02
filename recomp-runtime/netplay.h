@@ -16,11 +16,13 @@ extern "C" {
    and there is no resend. */
 enum {
     RECOMP_NETPLAY_PAD_BYTES = 18u,
-    RECOMP_NETPLAY_HEADER_BYTES = 33u,
+    RECOMP_NETPLAY_HEADER_BYTES = 34u,
+    /* A run of identical pads: its length, then the pad. */
+    RECOMP_NETPLAY_RUN_BYTES = 1u + RECOMP_NETPLAY_PAD_BYTES,
     RECOMP_NETPLAY_MAX_PADS = RECOMP_ROLLBACK_HISTORY,
-    /* At most the 1,200 bytes the matchmaker relays (tools/matchmaker.py). */
-    RECOMP_NETPLAY_MAX_PACKET =
-        RECOMP_NETPLAY_HEADER_BYTES + RECOMP_NETPLAY_MAX_PADS * RECOMP_NETPLAY_PAD_BYTES,
+    /* Under the 1,200 bytes the matchmaker relays (tools/matchmaker.py). Pads
+       that are all different fit 60 runs; identical ones, all 64. */
+    RECOMP_NETPLAY_MAX_PACKET = 1185u,
     RECOMP_NETPLAY_SYNC_FRAMES = 32u,
     /* Frame sync spreads each frame it waits over this many frames. */
     RECOMP_NETPLAY_SLEW_FRAMES = 4u,
