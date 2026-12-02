@@ -1197,7 +1197,7 @@ class Matchmaker:
             session = self.sessions.get(kid)
             if session is None or session.host is not me:
                 return self.done(req, E_INVALIDARG, sender, nonce)
-            if self.invites.sent_by(me.xuid) >= MAX_FRIENDS:
+            if (me.xuid, xuid) not in self.invites and self.invites.sent_by(me.xuid) >= MAX_FRIENDS:
                 return self.done(req, E_FAIL, sender, nonce)
             self.invites[(me.xuid, xuid)] = Invite(kid, None, now)
             self.dirty = True

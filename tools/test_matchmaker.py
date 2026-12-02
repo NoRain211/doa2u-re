@@ -612,6 +612,8 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.server.invites.sent_by(A), mm.MAX_FRIENDS)
         self.assertEqual(invite(C), mm.E_FAIL)
         self.assertNotIn((A, C), self.server.invites)
+        self.assertEqual(invite(B), 0)  # updating an existing invite at the cap still succeeds
+        self.assertEqual(self.server.invites.sent_by(A), mm.MAX_FRIENDS)
 
     def test_connect_pairs_a_host_and_a_joiner_and_feeds_the_live_relay(self):
         self.online()
@@ -1902,7 +1904,7 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(os.listdir(folder), ["live.json"])  # and no temporary file beside it
             self.assertTrue(self.server.dirty)  # the next save tries again
 
-    def test_serve_saves_off_the_packet_path(self):
+    def test_a_store_save_is_taken_off_the_packet_path(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "live.json")
             self.server = mm.Matchmaker(lambda: 1, store=path, random_bytes=self.random, inline_save=False)
