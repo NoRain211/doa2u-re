@@ -278,15 +278,17 @@ static std::uint32_t awaitFrontier(bool last)
     };
     for (;;) {
         receivePads();
+        /* A side stalled on the other may still hear the other's desync check. Before the
+           goodbye: a side that finds a desync sends its hash, then a goodbye, so this side
+           reports (and dumps) that desync too instead of only "the other player left". */
+        if (udp) compareChecks();
+        // Live: a desync hands the fight back to the game instead of stopping the runner.
+        if (rollback.liveAbandon) return RECOMP_ROLLBACK_NONE;
         // Live: the other runner said goodbye, so its fight is over and this one ends at once.
         if (rollback.mode == RollbackMode::Live && rollback.net.peer_left) {
             liveOpponentLeft();
             return RECOMP_ROLLBACK_NONE;
         }
-        // A side stalled on the other may still hear the other's desync check.
-        if (udp) compareChecks();
-        // Live: a desync hands the fight back to the game instead of stopping the runner.
-        if (rollback.liveAbandon) return RECOMP_ROLLBACK_NONE;
         // The local pad is read at the frame's start, so pacing adds no input lag.
         // Rewinds wait for it too, so one replay covers every pad that arrived.
         const Clock::time_point checked = Clock::now();
