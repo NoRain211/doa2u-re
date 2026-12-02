@@ -17,6 +17,7 @@
 #include "kernel_abi.h"
 #include "live_backend.h"
 #include "live_session.h"
+#include "matchmaker_wire.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -181,46 +182,65 @@ static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8
     (void)sendto(handle, (const char *)packet, (int)size, 0, (const struct sockaddr *)to, sizeof *to);
     /* macOS delivers loopback datagrams a moment later, and the transport's
        pump reads without waiting. Wait (100 ms at most) until the transport's
-       socket has something to read. That proves only the first of several
-       sends in a row, and no portable call counts queued datagrams, so each
-       send also gives its own datagram 2 ms: shortcut: timing, not proof;
-       raise it if macOS CI drops a datagram sent right after another. */
+       socket has something to read. Windows and Linux deliver a loopback
+       datagram before sendto returns, so that proves each of a run of sends;
+       macOS proves only the first, and no portable call counts queued
+       datagrams, so there each send also gives its own datagram 2 ms:
+       shortcut: timing, not proof; raise it if macOS CI drops a datagram sent
+       right after another. */
     (void)recomp_live_transport_wait_readable(100u);
-#ifdef _WIN32
-    Sleep(2);
-#else
+#ifdef __APPLE__
     usleep(2000);
 #endif
 }
 
-/* The matchmaker's name lookup, made slow: 300 ms, then loopback or a failure.
-   It runs on the lookup thread, so both values it shares with main are atomic. */
+/* How long a check that nothing was sent waits. Loopback delivers before
+   sendto returns on Windows and Linux; a late macOS datagram would only make
+   such a check pass, never fail. */
+enum { QUIET_MS = 10u };
+
+/* The matchmaker's name lookup, held until the test opens its gate, then
+   loopback or a failure. It runs on the lookup thread, so the values it
+   shares with main are atomic. */
 #ifdef _WIN32
-static volatile LONG lookups, lookup_fails;
+static volatile LONG lookups, lookup_fails, lookup_gate;
 static int lookups_seen(void) { return (int)InterlockedCompareExchange(&lookups, 0, 0); }
 static void fail_lookups(bool fail) { InterlockedExchange(&lookup_fails, fail ? 1 : 0); }
+static bool lookup_fails_now(void) { return InterlockedCompareExchange(&lookup_fails, 0, 0) != 0; }
+static void open_gate(bool open) { InterlockedExchange(&lookup_gate, open ? 1 : 0); }
+static bool gate_open(void) { return InterlockedCompareExchange(&lookup_gate, 0, 0) != 0; }
 #else
 #include <stdatomic.h>
 static atomic_int lookups;
-static atomic_bool lookup_fails;
+static atomic_bool lookup_fails, lookup_gate;
 static int lookups_seen(void) { return atomic_load(&lookups); }
 static void fail_lookups(bool fail) { atomic_store(&lookup_fails, fail); }
+static bool lookup_fails_now(void) { return atomic_load(&lookup_fails); }
+static void open_gate(bool open) { atomic_store(&lookup_gate, open); }
+static bool gate_open(void) { return atomic_load(&lookup_gate); }
 #endif
+
+static void nap_ms(unsigned milliseconds)
+{
+#ifdef _WIN32
+    Sleep(milliseconds);
+#else
+    usleep(milliseconds * 1000u);
+#endif
+}
 
 static bool slow_resolver(const char *host, uint32_t *address)
 {
     (void)host;
+    /* Gives up after 5 s so a test that fails still ends. */
+    for (unsigned waited = 0u; !gate_open() && waited < 5000u; ++waited) nap_ms(1u);
+    *address = htonl(0x7f000001u);
 #ifdef _WIN32
-    Sleep(300);
-    *address = htonl(0x7f000001u);
     InterlockedIncrement(&lookups);
-    return InterlockedCompareExchange(&lookup_fails, 0, 0) == 0;
 #else
-    usleep(300000);
-    *address = htonl(0x7f000001u);
     atomic_fetch_add(&lookups, 1);
-    return !atomic_load(&lookup_fails);
 #endif
+    return !lookup_fails_now();
 }
 
 /* Waits up to 3 s for the resolver to have run this many times. */
@@ -240,14 +260,7 @@ static void spin_ms(uint64_t milliseconds)
     }
 }
 
-enum {
-    MATCH_ASKED = 22u, /* the matchmaker's header, nonce and cookie */
-    GUEST_HEADER = 11u,
-    RELAY_KIND = 9u,
-    LIVE_RELAY_KIND = 34u,
-    COOKIE_KIND = 10u,
-    DONE_KIND = 25u,
-};
+enum { GUEST_HEADER = 11u };
 
 static size_t match_request(uint8_t *out, uint8_t kind, uint32_t id)
 {
@@ -282,7 +295,7 @@ static size_t match_cookie(uint8_t *out, const uint8_t nonce[8], const uint8_t c
     memset(out, 0, MATCH_ASKED);
     memcpy(out, "D2MM", 4u);
     out[4] = 2u;
-    out[5] = COOKIE_KIND;
+    out[5] = MATCH_COOKIE;
     memcpy(out + 6u, nonce, 8u);
     memcpy(out + 14u, cookie, 8u);
     return MATCH_ASKED;
@@ -294,7 +307,7 @@ static size_t match_relay(uint8_t *out, const uint8_t nonce[8], const uint8_t *b
 {
     memcpy(out, "D2MM", 4u);
     out[4] = 2u;
-    out[5] = RELAY_KIND;
+    out[5] = MATCH_RELAY;
     memcpy(out + 6u, nonce, 8u);
     memcpy(out + 14u, body, size);
     return 14u + size;
@@ -344,7 +357,7 @@ static bool parse_live_relay(const uint8_t *packet, size_t size, uint32_t *desti
     uint16_t *port, const uint8_t **payload, size_t *payload_size)
 {
     if (size < MATCH_ASKED + 4u + GUEST_HEADER || memcmp(packet, "D2MM", 4u) != 0 || packet[4] != 2u ||
-        packet[5] != LIVE_RELAY_KIND)
+        packet[5] != MATCH_LIVE_RELAY)
         return false;
     const uint8_t *body = packet + MATCH_ASKED;
     memcpy(destination, body, 4u);
@@ -642,7 +655,7 @@ int main(void)
     bool unbound = true;
     for (unsigned i = 0u; i < 8u; ++i) unbound = unbound && unopened[i] == 0u;
     check("opening binds no socket", unbound);
-    check("opening sends nothing", read_socket(server_socket, packet, sizeof packet, &client_endpoint, 50u) < 0);
+    check("opening sends nothing", read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
     uint8_t request[MATCH_ASKED + 4u];
     const size_t request_size = match_request(request, 12u, 1u);
     memcpy(request + 6u, SOCKET_NONCE, sizeof SOCKET_NONCE); /* the client writes its nonce; the transport overwrites both */
@@ -669,15 +682,15 @@ int main(void)
         memcmp(packet + 14u, COOKIE, 8u) == 0 && memcmp(packet + 6u, nonce, 8u) == 0);
 
     /* An answer for the Live client, and a forged one without the nonce. */
-    size = (int)match_answer(packet, DONE_KIND, nonce, 0u);
+    size = (int)match_answer(packet, LIVE_DONE, nonce, 0u);
     send_socket(server_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
     check("the server handler sees the answer", handler_count == 1u && handler_size == (size_t)size &&
-        handler_packet[5] == DONE_KIND);
+        handler_packet[5] == LIVE_DONE);
     uint8_t forged[8];
     memcpy(forged, nonce, sizeof forged);
     forged[0] ^= 0xffu;
-    size = (int)match_answer(packet, DONE_KIND, forged, 0u);
+    size = (int)match_answer(packet, LIVE_DONE, forged, 0u);
     send_socket(server_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
     check("an answer without the nonce is dropped", handler_count == 1u);
@@ -693,7 +706,7 @@ int main(void)
     check("not reachable while queued", !recomp_live_transport_reachable(ina_b));
     recomp_live_transport_pump(netplay_now_ms());
     struct sockaddr_in source;
-    check("nothing reaches an unintroduced peer", read_socket(peer_socket, packet, sizeof packet, &source, 50u) < 0);
+    check("nothing reaches an unintroduced peer", read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
 
     /* The matchmaker's LPEER: punch to the endpoint it saw, carrying the pair
        token both players were given so only this pairing's punch counts. */
@@ -723,7 +736,7 @@ int main(void)
     recomp_live_transport_peer(&intro);
     recomp_live_transport_pump(netplay_now_ms() + 1000u);
     check("an identical LPEER does not restart the punch",
-        read_socket(peer_socket, packet, sizeof packet, &source, 50u) < 0);
+        read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
 
     /* A punch carrying another pairing's token proves nothing. */
     size = (int)punch_wire(packet, ina_b, port_1000, SOCKET_NONCE);
@@ -747,7 +760,7 @@ int main(void)
     check("the queued datagram arrives once", size > 0 && parse_guest(packet, (size_t)size, &from_ina, &from_port,
         &payload, &payload_size) && memcmp(payload, "queued", 6u) == 0 && payload_size == 6u && parsed_kind == 1u);
     check("the last session's rollback packet does not follow",
-        read_socket(peer_socket, packet, sizeof packet, &source, 100u) < 0);
+        read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
 
     /* The kind, not the bytes, tells a punch from the game's own datagram: an
        8-byte game datagram equal to the token still reaches the game, and a
@@ -981,7 +994,7 @@ int main(void)
         destination == ina_c && payload_size == 1185u && memcmp(payload, data, 1185u) == 0);
     check("one byte over is refused on the relay", recomp_live_transport_guest_send(ina_c, port_1000, data, 1186u) ==
         -2);
-    check("and nothing reaches the relay", read_socket(server_socket, packet, sizeof packet, &client_endpoint, 100u) < 0);
+    check("and nothing reaches the relay", read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
 
     /* No answer for 5 s: the packets go through the matchmaker, as a room's do. */
     memset(&intro, 0, sizeof intro);
@@ -1153,7 +1166,7 @@ int main(void)
         check("bind for the qos check", recomp_live_transport_bind_rollback(ina_b, &net));
         check("qos starts in a fight", recomp_live_transport_qos_start(0u, &qos_ina, 1u));
         recomp_live_transport_pump(netplay_now_ms() + 100u);
-        check("a fight sends no qos probe", read_socket(peer_socket, packet, sizeof packet, &source, 50u) < 0);
+        check("a fight sends no qos probe", read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
         check("and settles at 50 ms", recomp_live_transport_qos_results(0u, &qos, 1u, &qos_done) == 1u &&
             qos.state == RECOMP_LIVE_QOS_FALLBACK && qos_done && qos.probes_sent == 0u && qos.rtt_med_ms == 50u);
         recomp_live_transport_qos_stop(0u);
@@ -1419,6 +1432,7 @@ int main(void)
     }
     const uint16_t server_port = ntohs(server_address.sin_port);
     const size_t named_size = match_request(request, 12u, 9u);
+    open_gate(false); /* the lookup blocks, as a slow resolver would */
     recomp_live_transport_set_resolver(slow_resolver);
     check("a named server opens", recomp_live_transport_open("matchmaker.test", server_port));
     const uint64_t asked_at = netplay_now_ms();
@@ -1426,10 +1440,15 @@ int main(void)
     check("a request does not wait for the lookup", netplay_now_ms() - asked_at < 100u);
     recomp_live_transport_send_server(request, named_size);
     check("and none goes out before the name is found", lookups_seen() == 0 &&
-        read_socket(server_socket, packet, sizeof packet, &client_endpoint, 50u) < 0);
-    spin_ms(600u);
-    recomp_live_transport_send_server(request, named_size); /* the client's resend */
-    size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+        read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
+    open_gate(true);
+    /* The client's resend: it goes out once the lookup thread has left the
+       lookup, which no call reports, so ask again until something arrives. */
+    size = -1;
+    for (unsigned tries = 0u; size < 0 && tries < 150u; ++tries) {
+        recomp_live_transport_send_server(request, named_size);
+        size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 20u);
+    }
     check("the resend after it goes out", lookups_seen() == 1 && size == (int)named_size &&
         memcmp(packet, "D2MM", 4u) == 0 && packet[MATCH_ASKED + 3u] == 9u);
 
@@ -1437,19 +1456,22 @@ int main(void)
     fail_lookups(true);
     check("a server that will not resolve opens", recomp_live_transport_open("matchmaker.test", server_port));
     recomp_live_transport_send_server(request, named_size);
-    spin_ms(600u);
+    lookups_after_wait(2);
+    spin_ms(20u); /* the thread records its failure just after the resolver returns */
     recomp_live_transport_send_server(request, named_size);
     recomp_live_transport_send_server(request, named_size);
     check("a failed lookup sends nothing and is not repeated at once", lookups_seen() == 2 &&
-        read_socket(server_socket, packet, sizeof packet, &client_endpoint, 50u) < 0);
+        read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
 
     /* Closing while a lookup runs leaves it to its thread. */
     fail_lookups(false);
+    open_gate(false);
     check("the server opens again", recomp_live_transport_open("matchmaker.test", server_port));
     recomp_live_transport_send_server(request, named_size);
     recomp_live_transport_close();
+    open_gate(true);
     check("a lookup outlives the close that dropped it", lookups_after_wait(3) == 3 &&
-        read_socket(server_socket, packet, sizeof packet, &client_endpoint, 50u) < 0);
+        read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
     recomp_live_transport_set_resolver(NULL);
 
     if (server_socket != INVALID_SOCKET) closesocket(server_socket);
