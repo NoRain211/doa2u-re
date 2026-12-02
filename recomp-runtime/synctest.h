@@ -76,8 +76,6 @@ bool recomp_rollback_ring_hash_kept(const RecompRamRange *kept, size_t kept_coun
     const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash);
 /* Zeroes the guest RAM ranges SyncTest ignores (host-scheduled state). */
 void recomp_synctest_mask_ignored(uint8_t *ram, size_t size);
-/* Those ranges, sorted, or SIZE_MAX when they do not all fit in capacity. */
-size_t recomp_synctest_ignored_ranges(RecompRamRange *ranges, size_t capacity);
 
 #ifdef __cplusplus
 }

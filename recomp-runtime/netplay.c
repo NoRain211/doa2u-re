@@ -1,6 +1,3 @@
-#ifdef _WIN32
-#define _CRT_RAND_S /* rand_s, from the system's secure random source */
-#endif
 #include "netplay.h"
 
 #include <errno.h>
@@ -10,6 +7,7 @@
 #include <time.h>
 
 #include "netplay_wire.h"
+#include "platform_random.h"
 
 static void put_pad(uint8_t *out, const RecompInputGamepad *pad)
 {
@@ -82,10 +80,7 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     if (!net->peer_seen || frame > net->peer_frame)
         net->peer_samples[net->peer_count++ % RECOMP_NETPLAY_SYNC_FRAMES] = advantage;
     /* Packets can arrive out of order; only newer state moves forward. */
-    if (!net->peer_seen || frame >= net->peer_frame) {
-        net->peer_frame = frame;
-        net->peer_advantage = advantage;
-    }
+    if (!net->peer_seen || frame >= net->peer_frame) net->peer_frame = frame;
     if (ack > net->peer_ack) {
         /* The newest pad the peer holds was sent once, when it was stamped. */
         const uint64_t sent = net->pad_sent_ms[(ack - 1u) % RECOMP_NETPLAY_MAX_PADS];
@@ -114,28 +109,11 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     return true;
 }
 
-static bool random_bytes(uint8_t *out, size_t size)
-{
-#ifdef _WIN32
-    for (size_t i = 0u; i < size; ++i) {
-        unsigned int value;
-        if (rand_s(&value) != 0) return false;
-        out[i] = (uint8_t)value;
-    }
-    return true;
-#else
-    FILE *source = fopen("/dev/urandom", "rb");
-    const bool read = source != NULL && fread(out, 1u, size, source) == size;
-    if (source != NULL) fclose(source);
-    return read;
-#endif
-}
-
 static bool open_socket(RecompNetplay *net, uint16_t local_port)
 {
     memset(net, 0, sizeof *net);
     net->socket = (uintptr_t)INVALID_SOCKET;
-    if (!random_bytes(net->match.nonce, sizeof net->match.nonce)) return false;
+    if (!recomp_platform_random_bytes(net->match.nonce, sizeof net->match.nonce)) return false;
 #ifdef _WIN32
     WSADATA data;
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
@@ -315,8 +293,10 @@ uint64_t netplay_now_ms(void)
 {
     /* Monotonic, so a system clock change cannot end a session or stall its retries. */
 #ifdef _WIN32
-    LARGE_INTEGER frequency, counter;
-    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return 0u;
+    static LARGE_INTEGER frequency;
+    LARGE_INTEGER counter;
+    if (frequency.QuadPart == 0 && !QueryPerformanceFrequency(&frequency)) return 0u;
+    if (frequency.QuadPart <= 0) return 0u;
     QueryPerformanceCounter(&counter);
     return (uint64_t)(counter.QuadPart / frequency.QuadPart * 1000 +
         counter.QuadPart % frequency.QuadPart * 1000 / frequency.QuadPart);

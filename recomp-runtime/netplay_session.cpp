@@ -35,7 +35,6 @@ extern "C" std::uint64_t netplay_now_ms(void);
 #include <cstring>
 #include <fstream>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -189,7 +188,7 @@ static void liveOpponentLeft();
 
 // The panel over the last frame while a session starts, stalls or ends.
 static struct {
-    const char *title = nullptr, *hint = nullptr;
+    const char *title = nullptr;
     std::string detail;
     std::chrono::steady_clock::time_point shown{};
 } notice;
@@ -197,15 +196,12 @@ static struct {
 static void drawNotice(const RecompD3dPresenterTarget *target)
 {
     // opaque, so each redraw looks the same
-    recomp_overlay_rect(120.0f, 194.0f, 400.0f, notice.hint != nullptr ? 118.0f : 92.0f, 0xff181820u);
+    recomp_overlay_rect(120.0f, 194.0f, 400.0f, 92.0f, 0xff181820u);
     recomp_overlay_rect(120.0f, 194.0f, 400.0f, 4.0f, 0xffd8283cu);
     recomp_overlay_text(320.0f - recomp_overlay_text_width(notice.title, 3.0f) / 2.0f, 214.0f, 3.0f, 0xffffffffu,
         notice.title);
     recomp_overlay_text(320.0f - recomp_overlay_text_width(notice.detail.c_str(), 2.0f) / 2.0f, 252.0f, 2.0f,
         0xffa8a8b0u, notice.detail.c_str());
-    if (notice.hint != nullptr)
-        recomp_overlay_text(320.0f - recomp_overlay_text_width(notice.hint, 2.0f) / 2.0f, 282.0f, 2.0f, 0xff707078u,
-            notice.hint);
     recomp_overlay_submit(target, recomp_overlay_display_aspect());
 }
 
@@ -223,12 +219,11 @@ static bool noticeDue()
     return std::chrono::steady_clock::now() - notice.shown >= std::chrono::milliseconds(100);
 }
 
-// Presents the panel now. A hint adds a third line; an empty one keeps the taller panel, covering an older hint.
-static void showNotice(const char *title, std::string detail, const char *hint = nullptr)
+// Presents the panel now.
+static void showNotice(const char *title, std::string detail)
 {
     notice.title = title;
     notice.detail = std::move(detail);
-    notice.hint = hint;
     presentNotice();
 }
 
@@ -708,7 +703,9 @@ static void confirmSaveFrame()
         stalled(began);
         // Live: the other side's session is gone, so this save goes ahead unsynced.
         if (endRequested()) return;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // sleep_for can round up to the 15.6 ms Windows timer tick; this timer does not.
+        recomp_d3d_sleep_until(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            (std::chrono::steady_clock::now() + std::chrono::milliseconds(1)).time_since_epoch()).count());
     }
     resumed(began);
     if (s.rewind_to <= running) recomp_stop(4, "rollback:save-mispredicted");
@@ -1083,7 +1080,7 @@ bool recomp_netplay_session_enabled()
     return rollback.mode != RollbackMode::Off;
 }
 
-void recomp_netplay_session_install(bool synctest)
+void recomp_netplay_session_install()
 {
     const bool enabled = recomp_netplay_session_enabled();
     if (enabled) {
@@ -1091,7 +1088,6 @@ void recomp_netplay_session_install(bool synctest)
         recomp_d3d_frame_boundary_hook = onRollbackFrame;
         recomp_kernel_profile_mutation_hook = confirmSaveFrame;
     }
-    (void)synctest; // the runner's setOnlineMode sets the DirectSound frame clock
     // Loopback compares whole guest RAM dumps, flare counts included; a session's checks skip them.
     recomp_d3d8_set_save_waits_for_visibility(!networked());
 }

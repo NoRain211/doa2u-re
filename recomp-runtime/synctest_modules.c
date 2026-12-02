@@ -120,11 +120,6 @@ void recomp_synctest_mask_ignored(uint8_t *ram, size_t size)
     }
 }
 
-size_t recomp_synctest_ignored_ranges(RecompRamRange *ranges, size_t capacity)
-{
-    return build_ignore_ranges(ranges, capacity);
-}
-
 /* Guest time plus the presenter marks derived from it; both rewind together
    or a replayed frame waits on a vblank from the abandoned timeline. */
 typedef struct ClockState {

@@ -21,6 +21,15 @@ static void check(const char *name, bool passed)
     }
 }
 
+/* The port the OS gave a socket bound to port 0, in network order; 0 on failure. */
+static uint16_t bound_port(const RecompNetplay *net)
+{
+    struct sockaddr_in local;
+    SocketLength length = (SocketLength)sizeof local;
+    if (getsockname((SOCKET)net->socket, (struct sockaddr *)&local, &length) != 0) return 0u;
+    return local.sin_port;
+}
+
 static RecompInputGamepad pad(uint16_t buttons, int16_t thumb)
 {
     RecompInputGamepad value;
@@ -52,7 +61,7 @@ int main(void)
     check("decode", recomp_netplay_decode(&net_b, &b, packet, size));
     check("pads arrive", b.remote_count == 5u && b.remote[4].buttons == 4u &&
         b.remote[4].thumb_ly == -0x2000 - 4000 && b.remote[4].analog_buttons[3] == 0xffu);
-    check("advantage arrives", net_b.peer_advantage == -3 && net_b.peer_seen);
+    check("advantage arrives", net_b.peer_samples[0] == -3 && net_b.peer_seen);
     check("duplicate ignored", recomp_netplay_decode(&net_b, &b, packet, size) && b.remote_count == 5u);
 
     // The ack trims what the next packet repeats.
@@ -235,11 +244,12 @@ int main(void)
     // Real sockets on loopback: pads cross both ways.
     recomp_rollback_init(&a, 0u);
     recomp_rollback_init(&b, 0u);
-    check("listen a", recomp_netplay_listen(&net_a, 47311u));
-    check("listen b", recomp_netplay_listen(&net_b, 47312u));
+    check("listen a", recomp_netplay_listen(&net_a, 0u));
+    check("listen b", recomp_netplay_listen(&net_b, 0u));
     net_a.peer_address = net_b.peer_address = htonl(INADDR_LOOPBACK);
-    net_a.peer_port = htons(47312u);
-    net_b.peer_port = htons(47311u);
+    net_a.peer_port = bound_port(&net_b);
+    net_b.peer_port = bound_port(&net_a);
+    check("ephemeral ports", net_a.peer_port != 0u && net_b.peer_port != 0u);
     const RecompInputGamepad seven = pad(7u, 0), nine = pad(9u, 0);
     recomp_rollback_add_local(&a, &seven);
     recomp_rollback_add_local(&b, &nine);

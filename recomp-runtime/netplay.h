@@ -48,7 +48,6 @@ typedef struct RecompNetplay {
     bool peer_seen;
     uint32_t peer_ack;     /* local pads the peer holds */
     uint32_t peer_frame;   /* the peer's next frame when it last sent */
-    int32_t peer_advantage;
     /* One advantage per frame on each side. Sampling the peer once per local
        frame would count its stalls, when it sends nothing new, too often. */
     int32_t local_samples[RECOMP_NETPLAY_SYNC_FRAMES];

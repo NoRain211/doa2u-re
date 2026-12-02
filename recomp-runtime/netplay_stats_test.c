@@ -208,6 +208,23 @@ int main(void)
     recomp_netplay_stats_overlay(NULL);
     expect("turning it on shows the session so far", strcmp(drawn[2], "ROLLBACK 4/4") == 0);
 
+    /* A stall seen while the row is off shows the moment it is turned on, with the current ping. */
+    recomp_netplay_stats_set_enabled(false);
+    sample.window = 4u;
+    sample.blocked_ms = 30.0;
+    sample.ping_known = true;
+    sample.ping_ms = 55u;
+    recomp_netplay_stats_overlay(NULL);
+    sample.blocked_ms = 0.0;
+    sample.ping_ms = 61u;
+    reset_draws();
+    recomp_netplay_stats_overlay(NULL);
+    expect("off formats and draws nothing", texts == 0u);
+    recomp_netplay_stats_set_enabled(true);
+    recomp_netplay_stats_overlay(NULL);
+    expect("on shows a stall seen while off", strcmp(drawn[3], "NET STALL") == 0 &&
+        strcmp(drawn[0], "PING  61 MS") == 0);
+
     /* The end of a session clears the readout for the next one. */
     s.active = false;
     expect("hidden after the session", recomp_netplay_stats_frame(&meter, &s, 3000.0) == 0u);

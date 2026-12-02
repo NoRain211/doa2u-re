@@ -183,6 +183,42 @@ static int run(uint8_t *ram, bool write_watch, const char *mode)
     return 0;
 }
 
+/* A save grows its record as pages are found, and a load takes pages an undone
+   record holds from it, not from the shadow, whatever the live RAM holds. */
+static int fused(uint8_t *ram, bool write_watch, const char *mode)
+{
+    RecompGuestSnapshots s;
+    memset(ram, 0, RAM_SIZE);
+    if (!recomp_snapshots_init(&s, ram, RAM_SIZE, write_watch, 3u)) return fail(mode, "fused init");
+    for (size_t page = 0u; page < 200u; ++page) fill(ram, page, (uint8_t)(page + 1u));
+    if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 200u || s.records[s.newest].capacity < 200u) {
+        return fail(mode, "a save of 200 pages did not grow its record");
+    }
+    memcpy(first, ram, RAM_SIZE);
+    for (size_t page = 50u; page < 120u; ++page) fill(ram, page, 0xa1);
+    if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 70u) return fail(mode, "narrow fused save");
+    memcpy(second, ram, RAM_SIZE);
+    for (size_t page = 100u; page < 130u; ++page) fill(ram, page, 0xa2);
+    if (!recomp_snapshots_save(&s)) return fail(mode, "third fused save");
+    /* Pages 100..129 are in an undone record and written since; 220 is only written since. */
+    fill(ram, 110, 0xff);
+    fill(ram, 220, 0xff);
+    if (!recomp_snapshots_load(&s, 1u) || memcmp(ram, second, RAM_SIZE) != 0) {
+        return fail(mode, "load over pages an undone record holds");
+    }
+    fill(ram, 60, 0xee);
+    fill(ram, 220, 0xee);
+    if (!recomp_snapshots_load(&s, 1u) || memcmp(ram, first, RAM_SIZE) != 0) {
+        return fail(mode, "load one back after a load");
+    }
+    ram[130 * PAGE] ^= 1u;
+    if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 1u) {
+        return fail(mode, "a save after a load kept the load's own writes");
+    }
+    recomp_snapshots_free(&s);
+    return 0;
+}
+
 #ifdef _WIN32
 /* A failed save marks every page for hashing; with fewer pages than its
    bitmap has bits, only real pages are hashed. GetWriteWatch fails on RAM
@@ -284,12 +320,14 @@ int main(void)
     uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);
     if (ram == NULL) return fail("allocate", "guest RAM");
     int result = run(ram, write_watch, write_watch ? "write watch" : "page compare");
+    if (result == 0) result = fused(ram, write_watch, write_watch ? "write watch" : "page compare");
     recomp_guest_ram_free(ram);
     if (result != 0) return result;
     /* The page-compare path runs on every host. */
     uint8_t *plain = calloc(RAM_SIZE, 1u);
     if (plain == NULL) return fail("allocate", "plain RAM");
     result = run(plain, false, "page compare");
+    if (result == 0) result = fused(plain, false, "page compare");
 #ifndef _WIN32
     /* Hosts without write watch compare every page even when it is asked for. */
     if (result == 0) result = run(plain, true, "write watch asked, page compare");

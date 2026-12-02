@@ -21,6 +21,75 @@ static RecompInputGamepad pad(uint16_t buttons)
     return value;
 }
 
+/* The remote pad of a frame: it changes at 62 and 126, each just before a ring wrap. */
+static uint16_t remote_at(uint32_t frame)
+{
+    return frame >= 126u ? 5u : frame >= 62u ? 9u : 0u;
+}
+
+/* 150 frames cross the history ring twice, and two rewinds replay across a wrap. */
+static void ring_wraparound(void)
+{
+    static RecompRollbackSession s;
+    uint32_t rewinds[4];
+    unsigned rewind_count = 0u;
+    bool ok = true;
+    recomp_rollback_init(&s, 0u);
+    while (s.frame < 150u && ok) {
+        if (s.local_count <= s.frame) {
+            const RecompInputGamepad next = pad((uint16_t)(s.local_count + 1u));
+            ok = recomp_rollback_add_local(&s, &next);
+        }
+        const uint32_t frame = s.frame;
+        const uint16_t want = s.remote_count == 0u ? 0u : remote_at(frame < s.remote_count ? frame : s.remote_count - 1u);
+        RecompInputGamepad local, remote;
+        ok = ok && recomp_rollback_can_run(&s);
+        recomp_rollback_run(&s, &local, &remote);
+        ok = ok && local.buttons == frame + 1u && remote.buttons == want;
+        /* The other side's pads arrive two frames late. */
+        while (ok && s.remote_count + 2u < s.frame) {
+            const RecompInputGamepad arrived = pad(remote_at(s.remote_count));
+            ok = recomp_rollback_add_remote(&s, &arrived);
+        }
+        const uint32_t target = recomp_rollback_take_rewind(&s);
+        if (target != RECOMP_ROLLBACK_NONE && rewind_count < 4u) rewinds[rewind_count++] = target;
+    }
+    check("ring wraparound replays", ok && s.frame == 150u && s.local_count >= 150u);
+    check("rewinds across both wraps", rewind_count == 2u && rewinds[0] == 62u && rewinds[1] == 126u);
+}
+
+/* local_due near the history limit, and add_remote at, ahead of and past the running frame. */
+static void limits(void)
+{
+    static RecompRollbackSession s;
+    const uint32_t reach = RECOMP_ROLLBACK_HISTORY - RECOMP_ROLLBACK_WINDOW; /* pads a side may hold ahead */
+    const RecompInputGamepad six = pad(6u), zero = pad(0u);
+
+    recomp_rollback_init(&s, 0u);
+    check("delay below the limit is due", recomp_rollback_local_due(&s, reach - 1u) && s.local_count == reach - 1u);
+    check("its pad fits", recomp_rollback_add_local(&s, &six) && !recomp_rollback_local_due(&s, reach - 1u));
+    recomp_rollback_init(&s, 0u);
+    check("delay at the limit is due", recomp_rollback_local_due(&s, reach) && s.local_count == reach);
+    check("its pad does not fit", !recomp_rollback_add_local(&s, &six));
+    recomp_rollback_init(&s, 0u);
+    check("delay past the limit is not due", !recomp_rollback_local_due(&s, reach + 1u) && s.local_count == reach);
+
+    /* A remote pad for the running frame or later has nothing to be compared with. */
+    recomp_rollback_init(&s, 0u);
+    for (unsigned i = 0u; i < 10u; ++i) recomp_rollback_add_local(&s, &zero);
+    RecompInputGamepad local, remote;
+    for (unsigned i = 0u; i < 3u; ++i) recomp_rollback_run(&s, &local, &remote);
+    for (unsigned i = 0u; i < 3u; ++i) recomp_rollback_add_remote(&s, &zero);
+    check("a pad for the running frame sets no rewind", recomp_rollback_add_remote(&s, &six) &&
+        s.remote_count == 4u && s.rewind_to == RECOMP_ROLLBACK_NONE);
+    check("a pad ahead of the frame sets no rewind", recomp_rollback_add_remote(&s, &six) &&
+        s.remote_count == 5u && recomp_rollback_take_rewind(&s) == RECOMP_ROLLBACK_NONE && s.frame == 3u);
+    recomp_rollback_init(&s, 0u);
+    unsigned added = 0u;
+    while (recomp_rollback_add_remote(&s, &zero)) ++added;
+    check("remote history bound", added == reach);
+}
+
 int main(void)
 {
     static RecompRollbackSession s;
@@ -83,6 +152,9 @@ int main(void)
     check("lockstep waits for remote", !recomp_rollback_can_run(&s));
     recomp_rollback_add_remote(&s, &two);
     check("lockstep runs confirmed frame", recomp_rollback_can_run(&s));
+
+    ring_wraparound();
+    limits();
 
     // Noise the game reads as zero is stored as zero; values it can see are kept.
     recomp_rollback_init(&s, 0u);

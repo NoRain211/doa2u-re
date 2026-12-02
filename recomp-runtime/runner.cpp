@@ -846,7 +846,7 @@ static void bootGuest()
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = recomp_perf_overlay;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_NETPLAY] = recomp_netplay_stats_overlay;
-    recomp_netplay_session_install(recomp_synctest_enabled());
+    recomp_netplay_session_install();
     /* Live switches at the player's logon: the run starts offline, with the
        mods the player chose, until the game logs on. A Loopback or synctest
        session stays online for the whole run. */
