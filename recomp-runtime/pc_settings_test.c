@@ -532,7 +532,7 @@ int main(void)
     expect("audio values", value_count == 6u && ascii(values[0]) == 'S' &&
         ascii(values[1]) == '8' && rd16(values[1] + 2u) == '0' && ascii(values[2]) == '7' &&
         ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q' &&
-        ascii(values[5]) == 'O' && rd16(values[5] + 2u) == 'n'); /* the Jukebox toast row: On */
+        ascii(values[5]) == 'O' && rd16(values[5] + 2u) == 'f'); /* the Jukebox toast row: Off, as saved */
     nav_delta = 1; step_delta = 1; /* down to Music, then right */
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0; step_delta = 0;
