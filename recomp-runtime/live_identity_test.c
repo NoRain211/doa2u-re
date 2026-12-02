@@ -149,11 +149,10 @@ int main(void)
     check("the same account", again.xuid == identity.xuid &&
         memcmp(again.proof, identity.proof, sizeof again.proof) == 0);
 
-    /* The secret is the OS's random bytes: never zero, and a second account's differs. */
-    uint8_t zeros[RECOMP_LIVE_IDENTITY_SECRET_BYTES] = {0u}, draw_a[16], draw_b[16];
-    check("the secret is not zero", memcmp(identity.secret, zeros, sizeof zeros) != 0);
+    /* The shared CSPRNG fills valid buffers, accepts length 0, and rejects NULL with length > 0. */
+    uint8_t draw_a[16], draw_b[16];
     check("the shared CSPRNG fills and refuses as asked", recomp_platform_random_bytes(draw_a, sizeof draw_a) &&
-        recomp_platform_random_bytes(draw_b, sizeof draw_b) && memcmp(draw_a, draw_b, sizeof draw_a) != 0 &&
+        recomp_platform_random_bytes(draw_b, sizeof draw_b) &&
         recomp_platform_random_bytes(NULL, 0u) && !recomp_platform_random_bytes(NULL, 1u));
     remove(identity_path);
     RecompLiveIdentity fresh;

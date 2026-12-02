@@ -301,7 +301,7 @@ player's port in shown frames drives its rumble. Runs with
 `--input-script-only` play a generated stream for each player instead.
 
 While the session is outside its window, the newest frame
-waits and sends every 4 ms, for up to 15 s. After 1 s of waiting, the runner presents its last frame again
+waits and sends every 4 ms directly (or every 16 ms through the relay), for up to 15 s. After 1 s of waiting, the runner presents its last frame again
 every 100 ms with an opaque WAITING FOR OPPONENT panel and a countdown
 (CONNECTING before first contact), which also keeps the window answering.
 If pads arrive in time the session goes on where it stopped; the log names
@@ -450,7 +450,7 @@ Limits of the transport:
 Every 30th frame of a Live session, each runner hashes guest RAM as the
 frame starts, directly over the fight ranges listed below
 (`recomp_live_hash_spans` in `live_fight_rules.c`, hashed on live RAM by
-`recomp_rollback_ring_hash_kept` / `recomp_snapshots_hash_ranges` in
+`recomp_rollback_ring_hash_kept` in `synctest.c` / `recomp_snapshots_hash_ranges` in
 `guest_snapshot.c`, without needing a save on confirmed frames). Each kept
 page has its own hash seeded with its index, matching `recomp_snapshots_hash`
 bit for bit. Once

@@ -2,7 +2,7 @@
 /* Xbox Live's transport (live_transport.h). The game's one UDP socket on port
    1000 is carried as "D2GD" datagrams over the host's single Live socket,
    beside the matchmaker's "D2MM" packets (tools/matchmaker.py, docs/
-   matchmaking.md) and the rollback session's "D2RB"/"D2BY" packets on the
+   matchmaking.md) and the rollback session's "D2R2"/"D2BY" packets on the
    same socket. The matchmaker must see the endpoint the peers punch to, so
    nothing here opens a second one.
 

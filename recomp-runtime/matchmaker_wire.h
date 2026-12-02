@@ -12,8 +12,8 @@
 
 /* The matchmaker's packets: "D2MM", version, kind, the client socket's
    nonce, then the server's cookie, then a body whose numbers are big endian.
-   The kinds sit in their number order: 1..8 were the retired Versus rooms',
-   9..11 are the cookie and relay's, 12..33 are the Live
+   The kinds sit in their number order: 1..8 and 11 were the retired Versus
+   rooms', 9..10 are the relay and cookie's, 12..33 are the Live
    client's (live_client.c, whose LIVE_ names they keep), 34 relays for Live
    and 35..36 are the challenge every LOGON answers. The version is the room
    matchmaker's too, so a new Live kind does not change it: an older server
@@ -21,7 +21,7 @@
 static const uint8_t MATCH_MAGIC[4] = {'D', '2', 'M', 'M'};
 enum {
     MATCH_VERSION = 2u,
-    MATCH_RELAY = 9u, MATCH_COOKIE, MATCH_ADDR6, /* 1..8 were the retired Versus rooms */
+    MATCH_RELAY = 9u, MATCH_COOKIE, /* 1..8 and 11 were the retired Versus rooms */
     LIVE_LOGON = 12u, LIVE_LOGGED, LIVE_SESSION_PUT, LIVE_SESSION_OK, LIVE_SESSION_DEL, LIVE_SEARCH,
     LIVE_RESULT, LIVE_FIND, LIVE_CONNECT, LIVE_LPEER, LIVE_FRIENDS, LIVE_FRIEND, LIVE_FRIEND_OP, LIVE_DONE,
     LIVE_PUSH, LIVE_MUTES, LIVE_MUTELIST, LIVE_FEEDBACK, LIVE_STAT_WRITE, LIVE_STAT_READ, LIVE_STATROW,

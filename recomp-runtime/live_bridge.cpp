@@ -39,6 +39,7 @@ bool splitServer(const std::string &text, std::string &host, std::uint16_t &port
     if (!std::isdigit(static_cast<unsigned char>(*digits))) return false;
     char *end = nullptr;
     const unsigned long number = std::strtoul(digits, &end, 10);
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
     if (end == digits || *end != '\0' || number == 0u || number > 65535u) return false;
     host = text.substr(0u, colon);
     port = static_cast<std::uint16_t>(number);
@@ -87,6 +88,10 @@ static const RecompLiveBackend *startClient(const char *storage, const char *dig
     std::string host;
     std::uint16_t port = 0u;
     if (!splitServer(server, host, port)) {
+        if (server.find(':') != std::string::npos) {
+            std::fprintf(stderr, "recomp live: invalid matchmaker address %s\n", server.c_str());
+            return nullptr;
+        }
         /* A bare host (RECOMP_LIVE_SERVER=host) takes the built-in server's port. */
         host = server;
         port = fallback;

@@ -1374,6 +1374,11 @@ static void client_release(void *self, RecompLiveRequest request)
     LiveRequestState *slot = find_request(request);
     (void)self;
     if (slot == NULL) return;
+    /* Clear every member pointing at this slot, even if not reachable through subs. */
+    for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
+        LiveRequestState *other = &live.requests[i];
+        if (other->head != 0u && other->head == slot_index(slot) + 1u) other->head = 0u;
+    }
     /* The guest only holds the head of a group; its children are the client's
        to free once the head is released. */
     if (slot->sub_count != 0u) {

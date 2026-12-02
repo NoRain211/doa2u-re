@@ -672,6 +672,6 @@ after it began. An address in place of a name needs no lookup.
 - Two scripted runners on one machine have run logon, Quick Match, the lobby
   and Team Battle fights end to end against a local matchmaker
   ([Xbox Live](xbox-live.md)); cross-machine Live play over the public
-  matchmaker still has limited coverage.
+  matchmaker has only run in unit tests, not end to end.
   Mutes can only be set in the file, since the game's Live API has no page
   that adds one.

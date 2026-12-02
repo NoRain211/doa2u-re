@@ -561,6 +561,8 @@ void recomp_live_xapi_reset(void)
     for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i)
         if (live_qos_slots[i].started) recomp_live_transport_qos_stop(i);
     memset(live_qos_slots, 0, sizeof live_qos_slots);
+    live_logoff_backend();
+    recomp_live_transport_forget(0u);
     live_logon_task = NULL;
     live_logon_users = 0u;
     live_logon_slot = 0u;

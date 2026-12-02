@@ -593,10 +593,9 @@ to Part B above):
 - [x] `docs/rollback-netcode.md`: fixed peer timeout claim (`120 s / 15 s` ->
   `15 s` in both cases).
 - [x] `docs/rollback-netcode.md` & `recomp-runtime/netplay_session.cpp`: fixed
-  desync-check description (Live checks hash the 32 kept fight pages via
-  `recomp_live_hash_ignored`, not SyncTest's dynamic stack ranges; pages are
-  marked stale on save/restore and hashed lazily at checks, not hashed on every
-  save).
+  desync-check description (Live checks hash the 32 kept fight pages directly
+  via `recomp_live_hash_spans()` and `recomp_rollback_ring_hash_kept()` without
+  needing a save on confirmed frames).
 - [x] `docs/xbox-live.md`: noted current gaps for relayed QoS probes (B3),
   `backend->logoff()` not yet called on logon-task close (B2), and stat-write
   finish/failure logging (B7).

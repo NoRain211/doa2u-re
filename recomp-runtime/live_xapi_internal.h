@@ -12,12 +12,13 @@
 #include "live_backend.h"
 
 enum {
-/* One request per record: the matchmaker's STAT_WRITE and STAT_READ name one
-   board each, so records on different boards cannot share a request. One
-   XOnlineStatWrite carries at most the 12 records of the game's upload
-   context (0xf0a738 + i*0x2ee8 holds twelve 0x3e8-byte slots, then the
-   count at +0x2ee4; online_stat_values_queue 0x297150), and the sign-in
-   profile read asks for six boards (43, 9, 12, 13, 14, 11) in one
+/* Stat writes take one request per record and stat reads take one request per
+   consecutive same-board run (the matchmaker's STAT_WRITE and STAT_READ name
+   one board each, so records on different boards cannot share a request); this
+   cap counts requests. One XOnlineStatWrite carries at most the 12 records of
+   the game's upload context (0xf0a738 + i*0x2ee8 holds twelve 0x3e8-byte slots,
+   then the count at +0x2ee4; online_stat_values_queue 0x297150), and the
+   sign-in profile read asks for six boards (43, 9, 12, 13, 14, 11) in one
    XOnlineStatRead. live_client.c keeps 32 request slots: a full 12-record
    write plus the six-board read takes 18 and leaves 14 for the friends
    refresh and detached requests. Two tasks at this 16-request cap would

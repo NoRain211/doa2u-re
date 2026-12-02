@@ -1533,9 +1533,12 @@ int main(void)
     check("a feedback task starts for the reset", call(thunk_feedback, feedback_args, 8u) == 0u);
     const uint32_t reset_task = peek32(TASK_OUT);
     check("the logon users array is set before the reset", call0(thunk_logon_users) != 0u);
+    const unsigned forgets_before_reset = forget_calls;
+    forget_ina = 0x12345678u;
     recomp_live_xapi_reset();
     check("a reset forgets the logon users array", call0(thunk_logon_users) == 0u);
     check("a reset forgets the tasks", call1(thunk_task_continue, reset_task) == E_INVALIDARG);
+    check("a reset forgets transport routes", forget_calls == forgets_before_reset + 1u && forget_ina == 0u);
 
     recomp_live_backend_set(NULL);
     check("live is off again", recomp_live_lookup(thunk_get_users) == NULL);
