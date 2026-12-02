@@ -118,7 +118,7 @@ extern void sub_000978E0(void);
 #define COUNT(list) (sizeof (list) / sizeof (list)[0])
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
     COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
-    101u, 101u, 101u, 2u};
+    101u, 101u, 101u, 2u, 2u};
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -171,7 +171,7 @@ static const Language LANGUAGES[5] = {
       {u"Default", u"Random"}, {u"Off", u"On"}, {u"Show", u"Hide"},
       {u"Default", u"Red", u"Orange", u"Gold", u"Yellow", u"Lime", u"Green", u"Teal", u"Cyan",
        u"Sky Blue", u"Blue", u"Indigo", u"Purple", u"Magenta", u"Pink", u"White", u"Silver", u"Custom"}, {u"Original", u"Damage", u"Stun Meter", u"Both"}, {u"Off", u"Quiet", u"Normal", u"Loud"}, {u"Original", u"Dynamic"}, {u"Windowed", u"Borderless", u"Fullscreen"},
-      {0}, {0}, {0}, {u"Off", u"On"}},
+      {0}, {0}, {0}, {u"Off", u"On"}, {u"Off", u"On"}},
      {u"Takes effect immediately.",
       u"Takes effect the next time the game starts.",
       u"Takes effect when you leave DOA ONLINE."},
@@ -193,7 +193,7 @@ static const Language LANGUAGES[5] = {
       {u"Tout", u"\u00c0 gagner"}, {u"Normaux", u"Al\u00e9atoires"}, {u"Non", u"Oui"}, {u"Afficher", u"Masquer"},
       {u"Normale", u"Rouge", u"Orange", u"Or", u"Jaune", u"Citron vert", u"Verte", u"Sarcelle", u"Cyan",
        u"Bleu ciel", u"Bleue", u"Indigo", u"Violette", u"Magenta", u"Rose", u"Blanche", u"Argent", u"Perso."}, {u"Original", u"D\u00e9g\u00e2ts", u"\u00c9tourdissement", u"Les deux"}, {u"Non", u"Faible", u"Normal", u"Fort"}, {u"Original", u"Dynamique"}, {u"Fen\u00eatr\u00e9", u"Sans bordure", u"Plein \u00e9cran"},
-      {0}, {0}, {0}, {u"Non", u"Oui"}},
+      {0}, {0}, {0}, {u"Non", u"Oui"}, {u"Non", u"Oui"}},
      {u"Pris en compte imm\u00e9diatement.", u"Pris en compte au prochain lancement du jeu.",
       u"Pris en compte en quittant DOA ONLINE."},
      {u"Affichage", u"Graphismes", u"Audio", u"Jeu", u"Interface", u"Manettes"},
@@ -214,7 +214,7 @@ static const Language LANGUAGES[5] = {
       {u"Alles", u"Erspielen"}, {u"Standard", u"Zuf\u00e4llig"}, {u"Aus", u"Ein"}, {u"Anzeigen", u"Ausblenden"},
       {u"Standard", u"Rot", u"Orange", u"Gold", u"Gelb", u"Hellgr\u00fcn", u"Gr\u00fcn", u"Petrol", u"Cyan",
        u"Himmelblau", u"Blau", u"Indigo", u"Lila", u"Magenta", u"Rosa", u"Wei\u00df", u"Silber", u"Eigene"}, {u"Original", u"Schaden", u"Bet\u00e4ubung", u"Beides"}, {u"Aus", u"Leise", u"Normal", u"Laut"}, {u"Original", u"Dynamisch"}, {u"Fenster", u"Rahmenlos", u"Vollbild"},
-      {0}, {0}, {0}, {u"Aus", u"Ein"}},
+      {0}, {0}, {0}, {u"Aus", u"Ein"}, {u"Aus", u"Ein"}},
      {u"Wirkt sofort.", u"Wirkt beim n\u00e4chsten Spielstart.",
       u"Wirkt beim Verlassen von DOA ONLINE."},
      {u"Anzeige", u"Grafik", u"Audio", u"Spiel", u"HUD", u"Controller"},
@@ -235,7 +235,7 @@ static const Language LANGUAGES[5] = {
       {u"Tutto", u"Da sbloccare"}, {u"Predefiniti", u"Casuali"}, {u"No", u"S\u00ec"}, {u"Mostra", u"Nascondi"},
       {u"Predefinita", u"Rossa", u"Arancione", u"Oro", u"Gialla", u"Lime", u"Verde", u"Verde acqua", u"Ciano",
        u"Azzurra", u"Blu", u"Indaco", u"Viola", u"Magenta", u"Rosa", u"Bianca", u"Argento", u"Personale"}, {u"Originale", u"Danni", u"Stordimento", u"Entrambi"}, {u"No", u"Basso", u"Normale", u"Alto"}, {u"Originale", u"Dinamico"}, {u"Finestra", u"Senza bordi", u"Schermo intero"},
-      {0}, {0}, {0}, {u"No", u"S\u00ec"}},
+      {0}, {0}, {0}, {u"No", u"S\u00ec"}, {u"No", u"S\u00ec"}},
      {u"Effettivo immediatamente.",
       u"Effettivo al prossimo avvio del gioco.",
       u"Effettivo all'uscita da DOA ONLINE."},
@@ -257,7 +257,7 @@ static const Language LANGUAGES[5] = {
       {u"Todo", u"Ganar"}, {u"Normales", u"Aleatorios"}, {u"No", u"S\u00ed"}, {u"Mostrar", u"Ocultar"},
       {u"Normal", u"Roja", u"Naranja", u"Oro", u"Amarilla", u"Lima", u"Verde", u"Verde azulado", u"Cian",
        u"Celeste", u"Azul", u"\u00cdndigo", u"Morada", u"Magenta", u"Rosa", u"Blanca", u"Plata", u"Propia"}, {u"Original", u"Da\u00f1o", u"Aturdimiento", u"Ambos"}, {u"No", u"Bajo", u"Normal", u"Alto"}, {u"Original", u"Din\u00e1mica"}, {u"Ventana", u"Sin bordes", u"Pantalla completa"},
-      {0}, {0}, {0}, {u"No", u"S\u00ed"}},
+      {0}, {0}, {0}, {u"No", u"S\u00ed"}, {u"No", u"S\u00ed"}},
      {u"Se aplica de inmediato.",
       u"Se aplica la pr\u00f3xima vez que inicies el juego.",
       u"Se aplica al salir de DOA ONLINE."},
@@ -281,7 +281,7 @@ static const Language *language_text(unsigned language)
    one after another, then the help lines, the categories and their help, and
    what a controller row shows when it has no name. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2,
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 2,
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_HELP = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORIES = MSG_HELP + HELPS, MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,

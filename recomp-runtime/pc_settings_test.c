@@ -832,7 +832,7 @@ int main(void)
     expect("no options list while leaving", left_options == leaving);
     hook(0x0011afd0u, none, 0u);
     expect("options init clears jukebox", options_inits == 2u);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 3u); /* HUD, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 4u); /* HUD, the category it left on */
 
     /* QUICK SETTINGS over a fight: it reads the host's buttons, as the pause
        menu's pad, and draws through the pause menu's plates, header, text and
