@@ -225,7 +225,7 @@ void recomp_stage_select_show_stage(uint8_t stage)
     /* An alt row's variant, which stage_select_build_rows keeps offline. */
     unsigned count = 0u;
     const uint8_t *ids = stage_alt_ids(stage, &count);
-    if (ids == NULL) return;
+    if (ids != AERIAL_STAGES && ids != OPERA_STAGES) return; /* only these two rows have copies */
     const uint8_t entry = ids == AERIAL_STAGES ? AERIAL_ENTRY : OPERA_ENTRY;
     uint8_t *alt = recomp_memory(stage_alt_entry(entry), STAGE_ENTRY_SIZE);
     alt[1] = alt[2] = alt[3] = stage;
