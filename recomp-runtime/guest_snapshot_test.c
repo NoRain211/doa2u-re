@@ -310,9 +310,37 @@ static int reset(void)
     return 0;
 }
 
+/* Allocate, snapshot, undo and free twice over: a freed block's tracking must
+   not leak into the next, and a failed or absent tracker only costs speed. */
+static int allocated(void)
+{
+    for (int round = 0; round < 2; ++round) {
+        bool write_watch = false;
+        uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);
+        RecompGuestSnapshots s;
+        if (ram == NULL || !recomp_snapshots_init(&s, ram, RAM_SIZE, write_watch, 2u)) {
+            return fail("allocated", "allocate and init");
+        }
+#ifdef _WIN32
+        if (!s.write_watch) return fail("allocated", "Windows RAM is not watched");
+#endif
+        if (s.write_watch != write_watch) return fail("allocated", "init dropped write watch");
+        fill(ram, 40, 0x41);
+        fill(ram, 41, 0x42);
+        if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 2u) return fail("allocated", "save");
+        fill(ram, 42, 0x43);
+        if (!recomp_snapshots_load(&s, 1u) || ram[40 * PAGE] != 0u || ram[42 * PAGE] != 0u) {
+            return fail("allocated", "load");
+        }
+        recomp_snapshots_free(&s);
+        recomp_guest_ram_free(ram);
+    }
+    return 0;
+}
+
 int main(void)
 {
-    if (hash_ranges() != 0 || reset() != 0) return 1;
+    if (hash_ranges() != 0 || reset() != 0 || allocated() != 0) return 1;
 #ifdef _WIN32
     if (failed_save_hash() != 0) return 1;
 #endif

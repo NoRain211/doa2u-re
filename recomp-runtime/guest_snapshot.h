@@ -32,6 +32,7 @@ typedef struct RecompGuestSnapshots {
     uint8_t *ram;
     size_t size;
     bool write_watch;
+    int pagemap_fd;       /* Linux write watch: /proc/self/pagemap, open while write_watch */
     uint8_t *shadow;      /* RAM as of the newest save */
     void **watch_addresses;
     uint8_t *restored;    /* load: one bit per page already written */
@@ -49,8 +50,10 @@ typedef struct RecompGuestSnapshots {
     size_t hash_ignored_count;
 } RecompGuestSnapshots;
 
-/* Zeroed guest RAM. On Windows the block tracks writes, which must be chosen
-   at allocation; *write_watch reports whether it does. */
+/* Zeroed guest RAM. On Windows, and on Linux 6.7+ (userfaultfd async
+   write-protect), the block tracks writes, which must be chosen at
+   allocation; *write_watch reports whether it does. Elsewhere, or when the
+   kernel refuses, it is false and saves compare every page. */
 uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch);
 void recomp_guest_ram_free(uint8_t *ram);
 
