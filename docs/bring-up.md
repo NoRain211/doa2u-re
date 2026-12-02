@@ -1143,8 +1143,10 @@ place on screen and P2 may be the CPU. Over a Live fight the local player's
 side is judged instead, found as `fight_hud_draw_side` (`0xb36a0`) finds it:
 `online_get_player0_side` (`0x299fa0`) ^ `online_get_local_player_slot`
 (`0x298f70`) ^ 1, read from guest memory (the lockstep's copy while
-`g_online_lockstep_flags` `0xf0a548` bit 0 is set, else the session's); a
-spectator gets none. The attack's category is the
+`g_online_lockstep_flags` `0xf0a548` bit 0 is set, else the session's). A
+spectator, an unset or out-of-RAM session record pointer, and an unset (zero)
+local XUID get none. Outside Sparring or the Live fight the resolver hook
+reads nothing and clears the message. The attack's category is the
 attacker's section 2 at `0x18 + slot * 0x24`, slot from
 `fighter_motion_hit_slot` (`0x108c00`): 0 and 1 high punch and kick, 2 middle
 punch, 3 middle kick, 4 and 5 low punch and kick. A slot of `0xff`, a null or
@@ -1162,15 +1164,16 @@ kick. The expected hold is the first of the six whose row catches the
 attack's category, not a table by category. A catch is graded by
 `fighter_hold_timing_grade` (`0x109b10`) from the hold's age:
 under 4 frames 1 (late, 1.5x damage), over 10 frames 3 (early, 1x), else 2
-(1.25x). The message lasts 120 resolver frames of P1 (not presents, so frame
+(1.25x). The message lasts 120 resolver frames of the judged side (P1
+offline, the local side online; not presents, so frame
 generation and a high refresh rate do not shorten it; a throw frame skips the
 resolver), ends when Sparring or the Live fight does, is off by default, and
 is PC SETTINGS' Hold Feedback row. Logged on to DOA ONLINE it shows only while
 a Live fight runs on rollback (`recomp_live_rollback_active`); a fight the
 game keeps on its own lockstep shows none. A rollback runs frames again, so
 the message's state is a rollback ring module (`synctest_modules.c`, beside
-the frame data's): a rewind puts it back with the fight, and the frames run
-again judge an attack once. It is drawn with the HUD text module below,
+the frame data's): a rewind puts it back with the fight, so frames run again
+after a rewind do not judge the same attack twice. It is drawn with the HUD text module below,
 as a draw callback: the verdict centred at 640x480 y 344 in the game's blue
 (a catch) or red (a miss), the hint or grade under it in the info bar's label
 colour, with no backing, so it reads as part of Sparring's own bar.
@@ -1323,7 +1326,8 @@ it registers a draw callback, so an off panel leaves the flush alone. Logged
 on to DOA ONLINE, where Sparring cannot start, it follows and draws only a
 Live fight on rollback, with its tracking state in the rollback ring
 (`synctest_modules.c`) so a rewind's frames count once, and resets at each
-such fight's start. There it draws from y 392, under the hold-feedback band,
+such fight's start and end (seen at a hit pass or at a present, so no hit
+pass is needed between fights). There it draws from y 392, under the hold-feedback band,
 since the fight's combo counters sit under the life bars; this placement has
 not yet been checked in a Live fight. In Sparring and Training it draws two rows
 centred in the 640x480 layer from y 80, just under the info bar, clear of the

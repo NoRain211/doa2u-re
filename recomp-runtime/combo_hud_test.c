@@ -491,6 +491,7 @@ int main(void)
     /* A Live fight on rollback: the panel follows it in its own battle mode,
        under the hold-feedback band. */
     rollback_active = true;
+    panel_draw(); /* the fight's first present: it starts clean */
     s.started[0] = 1u; s.record[0][0] = 12u; s.record[0][1] = 2u; s.record[0][2] = 20u;
     SAMPLE();
     *recomp_memory(BATTLE_MODE, 1u) = 4u;
@@ -510,6 +511,12 @@ int main(void)
     panel_run_count = 0u;
     panel_draw();
     expect("frame data leaves with the Live fight", panel_run_count == 0u);
+    /* Its end is seen at a present, with no hit pass before the next fight. */
+    rollback_active = true;
+    panel_run_count = 0u;
+    panel_draw();
+    expect("the next Live fight starts clean", !recomp_combo_hud_frame_data(0u)->valid && panel_run_count == 0u);
+    rollback_active = false;
     recomp_combo_hud_set_frame_data_online(false);
 
     /* A measurement ends without a result when it stops meaning its move's

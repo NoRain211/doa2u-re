@@ -353,10 +353,26 @@ int main(void)
     put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
     resolve(0u, 0u);
     expect("the opponent's holds are not judged", shows_nothing());
-    put8(SESSION_PLAYER0_FLAGS, 0u);
+    /* Session player 1 is local and player 0 plays side 1: the local side is 0. */
     put8(RECORDS + 0x2cu, 0u);
+    put8(RECORDS + 0x100u + 0x2cu, 1u);
+    resolve(0u, 0u);
+    expect("session player 1 local judges its side", shows("HOLD FAILED", "USE HIGH"));
+    put8(SESSION_PLAYER0_FLAGS, 0u);
+    put8(RECORDS + 0x100u + 0x2cu, 0u);
+    rollback_active = false;
+    resolve(0u, 0u);
+    expect("the message goes between fights", shows_nothing());
+    rollback_active = true;
     resolve(0u, 0u);
     expect("a spectator judges nothing", shows_nothing());
+    /* An unset record pointer is no record: guest 0x2c is not read as one. */
+    put32(SESSION_PLAYER_RECORDS, 0u);
+    put8(0x2cu, 1u);
+    resolve(0u, 0u);
+    expect("an unset record is not local", shows_nothing());
+    put8(0x2cu, 0u);
+    put32(SESSION_PLAYER_RECORDS, RECORDS);
     /* The lockstep's copy: the local XUID is player 1's, and player 0 plays side 1. */
     put8(LOCKSTEP_FLAGS, 1u);
     put32(LOCKSTEP_PLAYER0_SIDE, 1u);
@@ -364,6 +380,26 @@ int main(void)
     put32(LOCAL_XUID, 0x1234u);
     resolve(0u, 0u);
     expect("the lockstep names the local side", shows("HOLD FAILED", "USE HIGH"));
+    /* An unset local XUID matches no lockstep player, not player 0's unset id. */
+    put32(LOCKSTEP_PLAYER_IDS + 8u, 0u);
+    put32(LOCAL_XUID, 0u);
+    put32(LOCKSTEP_PLAYER0_SIDE, 0u); /* a match with player 0 would judge side 0 */
+    rollback_active = false;
+    resolve(0u, 0u);
+    rollback_active = true;
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 0u);
+    resolve(0u, 0u);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
+    resolve(0u, 0u);
+    expect("a zero XUID judges nothing", shows_nothing());
+    put32(LOCKSTEP_PLAYER_IDS + 8u, 0x1234u);
+    put32(LOCAL_XUID, 0x1234u);
+    put32(LOCKSTEP_PLAYER0_SIDE, 1u);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 0u);
+    resolve(0u, 0u);
+    put8(SIDE_RECORD + SIDE_STRIDE + 0x4du, 1u);
+    resolve(0u, 0u);
+    expect("the lockstep side again", shows("HOLD FAILED", "USE HIGH"));
     /* A rollback rewinds the message with the fight, so a frame run again judges once. */
     unsigned char saved[64];
     expect("the state fits", recomp_hold_feedback_state_size() <= sizeof saved);

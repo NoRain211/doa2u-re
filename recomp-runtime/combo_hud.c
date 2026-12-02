@@ -831,12 +831,19 @@ static void frame_move_start(void)
 
 static void frame_data_reset(void);
 
-static void frame_hit_pass(void)
+/* Each Live fight starts clean, and the last one's moves do not stay. The hit
+   pass and the panel's draw (every present while it is on) both look, so a
+   fight's end is seen even when no hit pass runs before the next fight. */
+static void frame_follow_live(void)
 {
-    /* Each Live fight starts clean, and the last one's moves do not stay. */
     const bool live = frame_data_online && recomp_live_rollback_active();
     if (live != frame_live) frame_data_reset();
     frame_live = live;
+}
+
+static void frame_hit_pass(void)
+{
+    frame_follow_live();
     if (!frame_active()) {
         frame_started = 0u;
         frame_damage_known = false;
@@ -973,6 +980,7 @@ enum { FRAME_DATA_TOP = 80, FRAME_DATA_TOP_LIVE = 392, FRAME_DATA_GAP = 14 };
 
 static void frame_data_draw(void)
 {
+    frame_follow_live();
     if (!frame_active()) return;
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
     if (!frame_data_online && mode != 9u && mode != 10u) return;

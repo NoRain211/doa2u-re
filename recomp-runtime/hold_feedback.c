@@ -272,9 +272,19 @@ static bool shown(void)
     return state.online ? recomp_live_rollback_active() : sparring();
 }
 
-static bool same_xuid(uint32_t a, uint32_t b)
+/* An unset (zero) local XUID matches no lockstep player. */
+static bool local_xuid_is(uint32_t id)
 {
-    return memcmp(recomp_memory(a, 8u), recomp_memory(b, 8u), 8u) == 0;
+    static const uint8_t none[8];
+    const uint8_t *local = recomp_memory(LOCAL_XUID, 8u);
+    return memcmp(local, none, sizeof none) != 0 && memcmp(local, recomp_memory(id, 8u), 8u) == 0;
+}
+
+/* A session player's local byte; an unset or stale record pointer is not local. */
+static bool session_player_local(unsigned player)
+{
+    const uint32_t record = peek32(SESSION_PLAYER_RECORDS + 4u * player, 0u);
+    return in_ram(record, SESSION_PLAYER_LOCAL + 1u) && peek8(record + SESSION_PLAYER_LOCAL, 0u) != 0u;
 }
 
 /* The side whose holds are judged: P1 offline, where the other side may be
@@ -285,13 +295,13 @@ static unsigned judged_side(void)
     unsigned player0_side, slot;
     if ((peek8(LOCKSTEP_FLAGS, 0u) & 1u) != 0u) {
         player0_side = peek32(LOCKSTEP_PLAYER0_SIDE, 0u) & 1u;
-        if (same_xuid(LOCKSTEP_PLAYER_IDS, LOCAL_XUID)) slot = 1u;
-        else if (same_xuid(LOCKSTEP_PLAYER_IDS + 8u, LOCAL_XUID)) slot = 0u;
+        if (local_xuid_is(LOCKSTEP_PLAYER_IDS)) slot = 1u;
+        else if (local_xuid_is(LOCKSTEP_PLAYER_IDS + 8u)) slot = 0u;
         else return NO_SIDE;
     } else {
         player0_side = (peek8(SESSION_PLAYER0_FLAGS, 0u) >> 3) & 1u;
-        if (peek8(peek32(SESSION_PLAYER_RECORDS, 0u) + SESSION_PLAYER_LOCAL, 0u) != 0u) slot = 1u;
-        else if (peek8(peek32(SESSION_PLAYER_RECORDS + 4u, 0u) + SESSION_PLAYER_LOCAL, 0u) != 0u) slot = 0u;
+        if (session_player_local(0u)) slot = 1u;
+        else if (session_player_local(1u)) slot = 0u;
         else return NO_SIDE; /* a spectator */
     }
     return player0_side ^ slot ^ 1u;
@@ -309,16 +319,20 @@ static void reset_message(void)
 static void hold_reversal_try(void)
 {
     const unsigned side = *recomp_memory_u32(recomp_runtime.registers.esp + 4u) & 0xffu;
-    if (!state.enabled || side != judged_side()) {
+    /* Outside Sparring or the Live fight the message goes, and nothing is read. */
+    if (!state.enabled || !shown()) {
+        reset_message();
         sub_0010FE30();
         return;
     }
-    const bool live = shown();
-    if (!live) state.message.frames = 0u;
-    else if (state.message.frames != 0u) --state.message.frames;
+    if (side != judged_side()) {
+        sub_0010FE30();
+        return;
+    }
+    if (state.message.frames != 0u) --state.message.frames;
     unsigned category = NO_CATEGORY;
     uint32_t move = 0u;
-    const bool attempt = live && hold_attempt(side, &category, &move);
+    const bool attempt = hold_attempt(side, &category, &move);
     sub_0010FE30();
     if (!attempt) {
         state.message.judged = false;
