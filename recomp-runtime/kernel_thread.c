@@ -176,6 +176,17 @@ static uint64_t interrupt_time(void)
     return count / freq * 10000000ull + count % freq * 10000000ull / freq;
 }
 
+/* On the frame clock every read inside a frame returns its end, so a thread
+   that sleeps one 60 Hz period (166,667 x 100 ns, 34 ns past a frame) woke at
+   the second frame's end instead of the next, at 30 Hz. A deadline that close
+   to a frame's end is due at it. */
+static bool due_by(uint64_t deadline)
+{
+    enum { FRAME_SLACK = 100u }; /* 10 us */
+    const uint64_t now = interrupt_time();
+    return now >= deadline || (recomp_xapi_frame_clock_enabled() && deadline - now <= FRAME_SLACK);
+}
+
 static uint64_t system_time(void)
 {
     /* Frame-locked guest time: the host wall clock differs on every replay,
@@ -236,7 +247,7 @@ void recomp_kernel_thread_reset(void)
 static bool expire_timer(uint32_t timer)
 {
     uint64_t due = *recomp_memory_u64(timer + TIMER_DUE_TIME);
-    if (due == 0u || interrupt_time() < due) return false;
+    if (due == 0u || !due_by(due)) return false;
     *recomp_memory_u32(timer + DISPATCHER_SIGNAL_STATE) = 1u;
     *recomp_memory_u64(timer + TIMER_DUE_TIME) = 0u;
     uint32_t dpc = *recomp_memory_u32(timer + TIMER_DPC);
@@ -364,7 +375,7 @@ static bool thread_ready(GuestThread *thread)
             for (uint32_t i = 0u; i < thread->object_count; ++i)
                 consume_object(thread->objects[i]);
             thread->wait_result = THREAD_STATUS_SUCCESS;
-        } else if (interrupt_time() >= thread->deadline) {
+        } else if (due_by(thread->deadline)) {
             thread->wait_result = thread->object_count == 0u
                 ? THREAD_STATUS_SUCCESS : THREAD_STATUS_TIMEOUT;
         } else {
@@ -503,14 +514,10 @@ static void schedule(void)
     }
 }
 
-void recomp_kernel_poll(void)
+/* The ready thread of the highest priority at or above the current one,
+   round-robin among equals; the current thread when there is none. */
+static unsigned ready_peer_or_higher(void)
 {
-    if (!scheduler_started) return;
-    /* Guest time, never host time: a replayed frame has to preempt at the same
-       points, and the frame clock only moves when the guest reads it. */
-    const uint64_t now = recomp_xapi_performance_counter();
-    if (now < poll_slice) return;
-    poll_slice = now + UINT64_C(1000000);
     unsigned selected = current_thread;
     for (unsigned step = 1u; step < MAX_THREADS; ++step) {
         unsigned index = (current_thread + step) % MAX_THREADS;
@@ -520,6 +527,18 @@ void recomp_kernel_poll(void)
             selected = index;
         }
     }
+    return selected;
+}
+
+void recomp_kernel_poll(void)
+{
+    if (!scheduler_started) return;
+    /* Guest time, never host time: a replayed frame has to preempt at the same
+       points, and the frame clock only moves when the guest reads it. */
+    const uint64_t now = recomp_xapi_performance_counter();
+    if (now < poll_slice) return;
+    poll_slice = now + UINT64_C(1000000);
+    const unsigned selected = ready_peer_or_higher();
     if (selected != current_thread) switch_thread(selected);
 }
 
@@ -998,9 +1017,17 @@ static void bridge_nt_user_io_apc_dispatcher(void)
     kernel_return(3u, 0u);
 }
 
+/* A yield runs a ready thread of the same or higher priority first. CRI's two
+   priority-9 vblank threads yield right after each wake, before their audio
+   work; the plain round-robin handed that to the priority-8 game, and on the
+   frame clock nothing preempts the game again before the next frame, so the
+   voice streams refilled at 30 Hz and ran dry. With no such thread the yield
+   still lets lower ones run, as NT's does. */
 static void bridge_nt_yield_execution(void)
 {
-    schedule();
+    const unsigned selected = ready_peer_or_higher();
+    if (selected != current_thread) switch_thread(selected);
+    else schedule();
     kernel_return(0u, THREAD_STATUS_SUCCESS);
 }
 

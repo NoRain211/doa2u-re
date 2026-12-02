@@ -519,7 +519,13 @@ static void requestOnline(bool online)
 static void setOnlineMode(bool online)
 {
     onlineApplied = online;
-    recomp_xapi_frame_clock_set_enabled(frameClockWanted && online);
+    const bool frameClock = frameClockWanted && online;
+    if (frameClock != recomp_xapi_frame_clock_enabled()) {
+        recomp_xapi_frame_clock_set_enabled(frameClock);
+        // Restart the refresh grid on the new clock: the frame clock then wakes
+        // vblank waiters at each frame's end on both players, not at a host phase.
+        recomp_d3d_vblank_reset();
+    }
     // An asynchronous read already under way finishes as it began; the mode applies to later reads.
     recomp_kernel_file_set_synchronous_reads(online);
     recomp_dsound_buffer_set_frame_clock(online);

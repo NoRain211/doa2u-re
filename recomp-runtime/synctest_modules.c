@@ -129,7 +129,7 @@ size_t recomp_synctest_ignored_ranges(RecompRamRange *ranges, size_t capacity)
    or a replayed frame waits on a vblank from the abandoned timeline. */
 typedef struct ClockState {
     RecompFrameClockState clock;
-    uint64_t vblank[2];
+    uint64_t vblank[RECOMP_D3D_VBLANK_STATE_WORDS];
 } ClockState;
 static size_t clock_size(void) { return sizeof(ClockState); }
 static void clock_save(void *state)
