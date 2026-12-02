@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_xapi.h"
 #include "live_backend.h"
+#include "live_xapi_internal.h"
 #include "live_transport.h"
 #include "kernel_abi.h"
 #include "platform_random.h"
@@ -76,34 +77,6 @@ enum {
 
     LIVE_MUTE_RECORD_BYTES = 0x10,
 
-    /* The record XOnlineStatWrite/XOnlineStatRead take: XUID at +0 (the user
-       flag dword at +8 is skipped), board +0xc, stat count +0x10, stat array
-       +0x14. The retail serializer xonline_stat_write_request 0x3a4d86 writes
-       the header as context, xuid, board, count; xonline_stat_read_request
-       0x3a4f60 reads the same. online_start_stat_read 0x2a36d0 passes query+8
-       as the board, and ranking_read_records_build 0x299520 fills
-       board/count/array from the query at +8/+0x18/+0x28. */
-    LIVE_STAT_RECORD_BYTES = 0x18,
-    LIVE_STAT_XUID = 0x00,
-    LIVE_STAT_BOARD = 0x0c,
-    LIVE_STAT_COUNT = 0x10,
-    LIVE_STAT_ARRAY = 0x14,
-    LIVE_STAT_ENTRY_BYTES = 0x10,
-    LIVE_STAT_ID = 0x00,
-    LIVE_STAT_TYPE = 0x04,  /* the library writes this as a dword */
-    LIVE_STAT_VALUE = 0x08,
-
-    /* One row of XOnlineStatLeaderEnumerateGetResults. The retail parser
-       xonline_stat_leader_results_parse 0x3a46aa clears the dword at +8 (the
-       struct's dwRank slot) and copies the wide gamertag to +0xc. The game
-       reads the rank from pseudo stat -1 (ranking_results_apply 0x2b6740
-       stores that entry's value as the row's rank), so +8 stays zero exactly
-       as the library leaves it. */
-    LIVE_LEADER_ROW_BYTES = 0x2c,
-    LIVE_LEADER_ROW_XUID = 0x00,
-    LIVE_LEADER_ROW_GAMERTAG = 0x0c,
-    LIVE_LEADER_GAMERTAG_UNITS = 16,
-
     /* XNQOS: dwNumProbes at +0, dwNumPending at +4, then one 0x18-byte
        XNQOSINFO per queried address from +8. The game reads entry+0 (bit 0 =
        complete, bit 2 = target disabled) and entry+0xe (u16 median RTT in
@@ -124,17 +97,6 @@ enum {
     LIVE_QOS_DEFAULT_RTT_MS = 50,     /* (50*3+199)/100 = 3, the shipped delay */
 
     LIVE_TASK_SLOTS = 16,
-    /* One request per record: the matchmaker's STAT_WRITE and STAT_READ name one
-       board each, so records on different boards cannot share a request. One
-       XOnlineStatWrite carries at most the 12 records of the game's upload
-       context (0xf0a738 + i*0x2ee8 holds twelve 0x3e8-byte slots, then the
-       count at +0x2ee4; online_stat_values_queue 0x297150), and the sign-in
-       profile read asks for six boards (43, 9, 12, 13, 14, 11) in one
-       XOnlineStatRead. live_client.c keeps 32 request slots: a full 12-record
-       write plus the six-board read takes 18 and leaves 14 for the friends
-       refresh and detached requests. Two tasks at this 16-request cap would
-       take all 32, so the cap bounds one task, not the pool. */
-    LIVE_TASK_REQUESTS = 16,
     LIVE_DETACHED_REQUESTS = 8,
 };
 
@@ -152,39 +114,6 @@ enum { LIVE_PROFILE_XUID = 0x007ef8e0u + 0xabe8u };
    title-name query answers with the game's own name. */
 enum { LIVE_TITLE_ID = 0x54430006u };
 static const char live_title_name[] = "DEAD OR ALIVE ULTIMATE";
-
-/* Results the game branches on, not HRESULTs. */
-enum {
-    LIVE_TASK_RUNNING = 0,
-    LIVE_TASK_SUCCESS = 0x001500f0u,
-    LIVE_TASK_RESULTS = 0x001500f1u, /* friends enumerate: GetLatest now */
-    /* Startup tasks stay alive: online_logoff (0x2a4010) continues the
-       friends startup task until it reads this code. */
-    LIVE_TASK_IDLE = 0x001500f2u,
-    LIVE_TASK_LOGON_SUCCESS = 0x001510f0u,
-    LIVE_E_INVALIDARG = 0x80150005u,
-    LIVE_E_FAIL = 0x80004005u,
-};
-
-/* The negative stat ids the retail library fills from the response instead of
-   from stored stats (xonline_stat_leader_results_parse 0x3a46aa for
-   leaderboard rows, xonline_stat_read_results_parse 0x3a441a for stat reads).
-   The game's RANKINGS groups ask for them: group table 0x7bf8e0, types
-   0x7bf900, boards 0x7bf940. The guest sees them as signed shorts. */
-enum {
-    LIVE_STAT_PSEUDO_BOARD = 0xfffc,    /* -4: the board id, from the response header */
-    LIVE_STAT_PSEUDO_GAMERTAG = 0xfffd, /* -3: wide gamertag, copied to the text buffer */
-    LIVE_STAT_PSEUDO_SCORE = 0xfffe,    /* -2: the row's 64-bit score */
-    LIVE_STAT_PSEUDO_RANK = 0xffff,     /* -1: the row's rank */
-};
-
-/* XONLINE_STAT types; DAT_01068608 sizes them 0/4/8/8/65. */
-enum {
-    LIVE_STAT_TYPE_INT32 = 1,
-    LIVE_STAT_TYPE_INT64 = 2,
-    LIVE_STAT_TYPE_DOUBLE = 3,
-    LIVE_STAT_TYPE_STRING = 4, /* wide string pointer in the guest entry */
-};
 
 /* The spec array passed to XOnlineMatchSearchResultsLen (at 0x7bfd00) makes 17
    of the 27 attributes wide strings of 34 bytes; the rest are 8-byte integers
@@ -209,48 +138,6 @@ static void live_terminate_attributes(uint8_t *attributes, uint32_t size)
         offset += field;
     }
 }
-
-/* Task kinds: which guest out-pointers a finished task fills and whether its
-   backend request stays for a result read. */
-enum {
-    LIVE_KIND_OTHER = 1,
-    LIVE_KIND_LOGON,
-    LIVE_KIND_SESSION_CREATE,
-    LIVE_KIND_SESSION_UPDATE,
-    LIVE_KIND_SESSION_DELETE,
-    LIVE_KIND_SEARCH,
-    LIVE_KIND_FIND,
-    LIVE_KIND_FRIENDS_STARTUP,
-    LIVE_KIND_FRIENDS_ENUMERATE,
-    LIVE_KIND_MUTELIST_STARTUP,
-    LIVE_KIND_MUTELIST_GET,
-    LIVE_KIND_FEEDBACK,
-    LIVE_KIND_STAT_WRITE,
-    LIVE_KIND_STAT_READ,
-    LIVE_KIND_LEADER,
-};
-
-typedef struct LiveTask {
-    uint32_t handle;
-    uint32_t kind;
-    RecompLiveRequest requests[LIVE_TASK_REQUESTS];
-    /* A stat read batches consecutive records that name the same board into
-       one request. These say which of the call's records each request covers,
-       so a reply fills only those and never another board's record. */
-    uint32_t record_first[LIVE_TASK_REQUESTS];
-    uint32_t record_span[LIVE_TASK_REQUESTS];
-    unsigned request_count;
-    uint32_t out[2];  /* guest out-pointers a finished task fills */
-    uint32_t capacity;
-    uint32_t board; /* a leaderboard's; a stat write's or read's first, for the log */
-    uint32_t stat_count;
-    uint32_t stat_ids; /* the leaderboard's requested id list (shorts) */
-    uint32_t final;
-    uint64_t next_ms; /* friends enumerate: when its next query is due */
-    bool complete;
-    bool keep; /* the request still holds a result the guest reads */
-    bool delivered; /* friends enumerate: a list was handed over at least once */
-} LiveTask;
 
 static LiveTask live_tasks[LIVE_TASK_SLOTS];
 static uint32_t live_next_handle = 0x4c000001u;
@@ -282,45 +169,44 @@ static const char *live_detached_names[LIVE_DETACHED_REQUESTS];
 static uint8_t live_attributes[LIVE_ATTRIBUTE_BYTES];
 static uint32_t live_attributes_size = LIVE_ATTRIBUTE_BYTES;
 static RecompLiveSession live_sessions[RECOMP_LIVE_MAX_RESULTS];
-static RecompLiveLeaderRow live_rows[RECOMP_LIVE_MAX_LEADER_ROWS];
 static RecompLiveFriend live_friends[RECOMP_LIVE_MAX_FRIENDS];
 static uint64_t live_mutes[RECOMP_LIVE_MAX_MUTES];
 
 /* --- guest memory --- */
 
-static void live_load(void *out, uint32_t address, size_t size)
+void live_xapi_load(void *out, uint32_t address, size_t size)
 {
     if (address == 0u || size == 0u) return;
     memcpy(out, recomp_memory(address, size), size);
 }
 
-static void live_store(uint32_t address, const void *data, size_t size)
+void live_xapi_store(uint32_t address, const void *data, size_t size)
 {
     if (address == 0u || size == 0u) return;
     memcpy(recomp_memory(address, size), data, size);
 }
 
-static uint32_t live_u32(uint32_t address)
+uint32_t live_xapi_u32(uint32_t address)
 {
     uint32_t value;
     memcpy(&value, recomp_memory(address, sizeof value), sizeof value);
     return value;
 }
 
-static uint16_t live_u16(uint32_t address)
+uint16_t live_xapi_u16(uint32_t address)
 {
     uint16_t value;
     memcpy(&value, recomp_memory(address, sizeof value), sizeof value);
     return value;
 }
 
-static void live_set_u32(uint32_t address, uint32_t value)
+void live_xapi_set_u32(uint32_t address, uint32_t value)
 {
     if (address == 0u) return;
     memcpy(recomp_memory(address, sizeof value), &value, sizeof value);
 }
 
-static const RecompLiveBackend *live_backend(void)
+const RecompLiveBackend *live_xapi_backend(void)
 {
     return recomp_live_backend();
 }
@@ -358,15 +244,15 @@ static void live_write_user(uint32_t address, const RecompLiveUser *user)
     memset(record, 0, sizeof record);
     memcpy(record + LIVE_USER_XUID, &user->xuid, sizeof user->xuid);
     live_copy_tag((char *)record + LIVE_USER_GAMERTAG, user->gamertag, RECOMP_LIVE_GAMERTAG_BYTES);
-    live_store(address, record, sizeof record);
+    live_xapi_store(address, record, sizeof record);
 }
 
 static void live_bind_profile_xuid(uint64_t xuid)
 {
     uint64_t saved;
-    live_load(&saved, LIVE_PROFILE_XUID, sizeof saved);
+    live_xapi_load(&saved, LIVE_PROFILE_XUID, sizeof saved);
     if (saved == xuid) return;
-    live_store(LIVE_PROFILE_XUID, &xuid, sizeof xuid);
+    live_xapi_store(LIVE_PROFILE_XUID, &xuid, sizeof xuid);
 }
 
 /* --- task model --- */
@@ -409,7 +295,7 @@ static const char *live_kind_name(uint32_t kind)
     }
 }
 
-static void live_task_log(const LiveTask *task, const char *what, uint32_t result)
+void live_xapi_task_log(const LiveTask *task, const char *what, uint32_t result)
 {
     const char *name = live_kind_name(task->kind);
     if (name == NULL) return;
@@ -420,7 +306,7 @@ static void live_task_log(const LiveTask *task, const char *what, uint32_t resul
     else fprintf(stderr, "recomp live: %s%s %s\n", name, board, what);
 }
 
-static LiveTask *live_task_find(uint32_t handle)
+LiveTask *live_xapi_task_find(uint32_t handle)
 {
     if (handle == 0u) return NULL;
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i)
@@ -428,9 +314,9 @@ static LiveTask *live_task_find(uint32_t handle)
     return NULL;
 }
 
-static void live_task_drop_requests(LiveTask *task)
+void live_xapi_task_drop_requests(LiveTask *task)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (backend != NULL && backend->release != NULL)
         for (unsigned i = 0u; i < task->request_count; ++i)
             if (task->requests[i] != 0u) backend->release(backend->self, task->requests[i]);
@@ -438,13 +324,13 @@ static void live_task_drop_requests(LiveTask *task)
     task->request_count = 0u;
 }
 
-static void live_task_release(LiveTask *task)
+void live_xapi_task_release(LiveTask *task)
 {
-    live_task_drop_requests(task);
+    live_xapi_task_drop_requests(task);
     memset(task, 0, sizeof *task);
 }
 
-static LiveTask *live_task_new(uint32_t kind)
+LiveTask *live_xapi_task_new(uint32_t kind)
 {
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
         if (live_tasks[i].handle != 0u) continue;
@@ -458,12 +344,12 @@ static LiveTask *live_task_new(uint32_t kind)
     return NULL;
 }
 
-static bool live_task_add(LiveTask *task, RecompLiveRequest request)
+bool live_xapi_task_add(LiveTask *task, RecompLiveRequest request)
 {
     if (request == 0u) return false;
     if (task->request_count >= LIVE_TASK_REQUESTS) {
         /* The task cannot store it, so nothing else will release it. */
-        const RecompLiveBackend *backend = live_backend();
+        const RecompLiveBackend *backend = live_xapi_backend();
         if (backend != NULL && backend->release != NULL) backend->release(backend->self, request);
         return false;
     }
@@ -471,18 +357,17 @@ static bool live_task_add(LiveTask *task, RecompLiveRequest request)
     return true;
 }
 
-static uint32_t live_task_finished(LiveTask *task);
 static uint32_t live_friends_poll(LiveTask *task);
 
 static void live_task_complete_now(LiveTask *task)
 {
     task->complete = true;
-    task->final = live_task_finished(task);
+    task->final = live_xapi_task_finished(task);
 }
 
 static void live_finish_logon(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     RecompLiveUser user;
     if (live_logon_users == 0u || backend == NULL || backend->local_user == NULL) return;
     if (!backend->local_user(backend->self, &user)) return;
@@ -497,7 +382,7 @@ static void live_finish_logon(void)
 
 static void live_finish_mutelist(LiveTask *task)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (backend == NULL || backend->mutes == NULL) return;
     const uint32_t capacity = task->capacity < RECOMP_LIVE_MAX_MUTES ? task->capacity : RECOMP_LIVE_MAX_MUTES;
     uint32_t count = backend->mutes(backend->self, live_mutes, capacity);
@@ -506,12 +391,12 @@ static void live_finish_mutelist(LiveTask *task)
         uint8_t record[LIVE_MUTE_RECORD_BYTES];
         memset(record, 0, sizeof record);
         memcpy(record, &live_mutes[i], sizeof live_mutes[i]);
-        live_store(task->out[0] + i * LIVE_MUTE_RECORD_BYTES, record, sizeof record);
+        live_xapi_store(task->out[0] + i * LIVE_MUTE_RECORD_BYTES, record, sizeof record);
     }
-    live_set_u32(task->out[1], count);
+    live_xapi_set_u32(task->out[1], count);
 }
 
-static uint32_t live_task_finished(LiveTask *task)
+uint32_t live_xapi_task_finished(LiveTask *task)
 {
     uint32_t result = LIVE_TASK_SUCCESS;
     switch (task->kind) {
@@ -536,60 +421,24 @@ static uint32_t live_task_finished(LiveTask *task)
     default:
         break;
     }
-    if (!task->keep) live_task_drop_requests(task);
+    if (!task->keep) live_xapi_task_drop_requests(task);
     return result;
 }
 
 /* A server code that is not an HRESULT failure (high bit clear) would read as
    success in a guest task result, so only a real failure keeps its value. */
-static uint32_t live_task_hresult(uint32_t hresult)
+uint32_t live_xapi_task_hresult(uint32_t hresult)
 {
     return hresult != 0u && (hresult & 0x80000000u) != 0u ? hresult : LIVE_E_FAIL;
 }
 
-/* A stat write is one request per record, while the console library packed
-   every record of a call into one service request (xonline_stat_write_request
-   0x3a4d86, service 0x388) and the game reads only that single task result
-   (online_stat_task_update 0x29f610, which on failure moves DAT_00f24ac8 to its
-   error state and does not retry). Stopping at the first refused record would
-   also cancel the resends of records the server has not acknowledged yet, which
-   one console request never did, so poll every record and report the first
-   refusal only after all of them have settled. The records the service
-   accepted stay written. */
-static uint32_t live_task_poll_stat_write(LiveTask *task)
+uint32_t live_xapi_task_poll(LiveTask *task)
 {
-    const RecompLiveBackend *backend = live_backend();
-    bool pending = false;
-    uint32_t failure = 0u;
-    for (unsigned i = 0u; i < task->request_count; ++i) {
-        uint32_t hresult = 0u;
-        const RecompLiveStatus status = backend->poll(backend->self, task->requests[i], &hresult);
-        if (status == RECOMP_LIVE_PENDING) {
-            pending = true;
-            continue;
-        }
-        if (status == RECOMP_LIVE_FAILED && failure == 0u) failure = live_task_hresult(hresult);
-    }
-    if (pending) return LIVE_TASK_RUNNING;
-    task->complete = true;
-    if (failure != 0u) {
-        task->final = failure;
-        live_task_drop_requests(task);
-        live_task_log(task, "failed", task->final);
-    } else {
-        task->final = live_task_finished(task);
-        live_task_log(task, "done", 0u);
-    }
-    return task->final;
-}
-
-static uint32_t live_task_poll(LiveTask *task)
-{
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (task->complete) return task->final;
     if (task->kind == LIVE_KIND_FRIENDS_ENUMERATE) return live_friends_poll(task);
     if (task->kind == LIVE_KIND_STAT_WRITE && backend != NULL && backend->poll != NULL)
-        return live_task_poll_stat_write(task);
+        return live_xapi_task_poll_stat_write(task);
     if (task->request_count != 0u && backend != NULL && backend->poll != NULL) {
         bool pending = false;
         for (unsigned i = 0u; i < task->request_count; ++i) {
@@ -601,17 +450,17 @@ static uint32_t live_task_poll(LiveTask *task)
             }
             if (status == RECOMP_LIVE_FAILED) {
                 task->complete = true;
-                task->final = live_task_hresult(hresult);
-                live_task_drop_requests(task);
-                live_task_log(task, "failed", task->final);
+                task->final = live_xapi_task_hresult(hresult);
+                live_xapi_task_drop_requests(task);
+                live_xapi_task_log(task, "failed", task->final);
                 return task->final;
             }
         }
         if (pending) return LIVE_TASK_RUNNING;
     }
     task->complete = true;
-    task->final = live_task_finished(task);
-    live_task_log(task, "done", 0u);
+    task->final = live_xapi_task_finished(task);
+    live_xapi_task_log(task, "done", 0u);
     return task->final;
 }
 
@@ -637,7 +486,7 @@ static void live_detach(RecompLiveRequest request, const char *name)
 
 static void live_pump_detached(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (backend == NULL || backend->poll == NULL) return;
     for (unsigned i = 0u; i < LIVE_DETACHED_REQUESTS; ++i) {
         if (live_detached[i] == 0u) continue;
@@ -657,22 +506,22 @@ static void live_pump_detached(void)
    only test "< 0", but it breaks XOnlineStringVerify, whose caller loops while
    the return is zero (online_verify_strings_all_languages 0x2a1860), and it
    violates the HRESULT the rest of the library returns. */
-static bool live_task_start(LiveTask *task, RecompLiveRequest request, uint32_t task_out)
+bool live_xapi_task_start(LiveTask *task, RecompLiveRequest request, uint32_t task_out)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (task == NULL) {
         fprintf(stderr, "recomp live: a task could not start\n");
         if (backend != NULL && backend->release != NULL && request != 0u)
             backend->release(backend->self, request);
         return false;
     }
-    if (!live_task_add(task, request)) {
-        live_task_log(task, "could not start", 0u);
-        live_task_release(task);
+    if (!live_xapi_task_add(task, request)) {
+        live_xapi_task_log(task, "could not start", 0u);
+        live_xapi_task_release(task);
         return false;
     }
-    live_set_u32(task_out, task->handle);
-    live_task_log(task, "starts", 0u);
+    live_xapi_set_u32(task_out, task->handle);
+    live_xapi_task_log(task, "starts", 0u);
     return true;
 }
 
@@ -683,7 +532,7 @@ static void live_wsa_startup(void) { kernel_return(2u, 0u); }
 static void live_xonline_startup(void) { kernel_return(1u, 0u); }
 static void live_logoff_backend(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (backend != NULL && backend->logoff != NULL) backend->logoff(backend->self);
 }
 
@@ -700,9 +549,9 @@ static void live_xonline_cleanup(void)
    reboot in the same process must not reuse them. */
 void recomp_live_xapi_reset(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i)
-        if (live_tasks[i].handle != 0u) live_task_release(&live_tasks[i]);
+        if (live_tasks[i].handle != 0u) live_xapi_task_release(&live_tasks[i]);
     for (unsigned i = 0u; i < LIVE_DETACHED_REQUESTS; ++i) {
         if (live_detached[i] != 0u && backend != NULL && backend->release != NULL)
             backend->release(backend->self, live_detached[i]);
@@ -727,7 +576,7 @@ static void live_link_status(void) { kernel_return(0u, 0x0bu); } /* up, 100 Mbit
 
 static void live_get_users(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t array = kernel_arg(1), count = kernel_arg(2);
     RecompLiveUser user;
     uint32_t users = 0u;
@@ -736,7 +585,7 @@ static void live_get_users(void)
         live_bind_profile_xuid(user.xuid);
         users = 1u;
     }
-    live_set_u32(count, users);
+    live_xapi_set_u32(count, users);
     kernel_return(2u, 0u);
 }
 
@@ -748,7 +597,7 @@ static void live_get_users(void)
    branches as they do on a real console. */
 static void live_logon(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t users = kernel_arg(1), task_out = kernel_arg(5);
     if (users == 0u || task_out == 0u || backend == NULL || backend->logon == NULL) {
         kernel_return(5u, LIVE_E_INVALIDARG);
@@ -761,13 +610,13 @@ static void live_logon(void)
         return;
     }
     uint8_t copy[LIVE_LOGON_USERS * LIVE_USER_RECORD_BYTES];
-    live_load(copy, users, sizeof copy);
-    live_store(live_logon_copy, copy, sizeof copy);
+    live_xapi_load(copy, users, sizeof copy);
+    live_xapi_store(live_logon_copy, copy, sizeof copy);
     live_logon_users = live_logon_copy;
     live_logon_slot = 0u;
     for (unsigned i = 0u; i < 4u; ++i) {
         uint64_t xuid = 0u;
-        live_load(&xuid, live_logon_copy + i * LIVE_USER_RECORD_BYTES, sizeof xuid);
+        live_xapi_load(&xuid, live_logon_copy + i * LIVE_USER_RECORD_BYTES, sizeof xuid);
         if (xuid != 0u) {
             live_logon_slot = i;
             break;
@@ -775,8 +624,8 @@ static void live_logon(void)
     }
     live_notification_valid = false;
     live_members_valid = false;
-    LiveTask *task = live_task_new(LIVE_KIND_LOGON);
-    if (!live_task_start(task, backend->logon(backend->self), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_LOGON);
+    if (!live_xapi_task_start(task, backend->logon(backend->self), task_out)) {
         kernel_return(5u, LIVE_E_FAIL);
         return;
     }
@@ -796,12 +645,12 @@ static void live_logon(void)
    never the generic 0x1500f0. */
 static void live_logon_results(void)
 {
-    LiveTask *task = live_task_find(kernel_arg(1));
+    LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task == NULL || task->kind != LIVE_KIND_LOGON) {
         kernel_return(1u, LIVE_E_INVALIDARG);
         return;
     }
-    kernel_return(1u, live_task_poll(task));
+    kernel_return(1u, live_xapi_task_poll(task));
 }
 
 static void live_logon_users_query(void) { kernel_return(0u, live_logon_users); }
@@ -815,20 +664,20 @@ static void live_task_continue(void)
     live_pump_detached();
     /* The game sets its presence (0x2a1340) only on logon and its own joins, so a
        host's table fills after its last call; this per-frame poll reports joiners. */
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (live_notification_valid && backend != NULL && backend->members != NULL)
         report_members(backend, live_notification_state, live_notification_kid);
-    LiveTask *task = live_task_find(kernel_arg(1));
+    LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task == NULL) {
         kernel_return(1u, LIVE_E_INVALIDARG);
         return;
     }
-    kernel_return(1u, live_task_poll(task));
+    kernel_return(1u, live_xapi_task_poll(task));
 }
 
 static void live_task_close(void)
 {
-    LiveTask *task = live_task_find(kernel_arg(1));
+    LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task != NULL) {
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
         if (task == live_logon_task) {
@@ -838,9 +687,9 @@ static void live_task_close(void)
             fprintf(stderr, "recomp live: logoff\n");
         } else if (!task->complete && !(task->kind == LIVE_KIND_FRIENDS_ENUMERATE && task->delivered)) {
             /* A friends enumerate that delivered keeps refreshing until the game closes it. */
-            live_task_log(task, "closed before it finished", 0u);
+            live_xapi_task_log(task, "closed before it finished", 0u);
         }
-        live_task_release(task);
+        live_xapi_task_release(task);
     }
     kernel_return(1u, 0u);
 }
@@ -854,20 +703,20 @@ static void live_string_verify(void)
        The task must finish with 0x1500f0 (XONLINETASK_S_SUCCESS), not 1:
        FUN_002a1940 0x2a1940 treats 1 as "results ready" and calls
        FUN_0039718f 0x39718f, which dereferences the retail task object. */
-    LiveTask *task = live_task_new(LIVE_KIND_OTHER);
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_OTHER);
     if (task == NULL) {
         kernel_return(5u, LIVE_E_FAIL);
         return;
     }
     live_task_complete_now(task);
-    live_set_u32(kernel_arg(5), task->handle);
+    live_xapi_set_u32(kernel_arg(5), task->handle);
     kernel_return(5u, 0u);
 }
 
 static void live_dsound_create_stream(void)
 {
     /* Voice is out of scope: the voice page finds no device to capture from. */
-    live_set_u32(kernel_arg(2), 0u);
+    live_xapi_set_u32(kernel_arg(2), 0u);
     kernel_return(2u, 0x80004005u);
 }
 
@@ -903,11 +752,11 @@ static void report_members(const RecompLiveBackend *backend, uint32_t state, con
     uint64_t xuids[SESSION_PLAYER_SLOTS];
     uint32_t count = 0u;
     if ((state & PRESENCE_IN_SESSION) != 0u) {
-        uint32_t players = live_u32(SESSION_PLAYER_COUNT);
+        uint32_t players = live_xapi_u32(SESSION_PLAYER_COUNT);
         if (players > SESSION_PLAYER_SLOTS) players = SESSION_PLAYER_SLOTS;
         for (uint32_t i = 0u; i < players; ++i) {
             uint64_t xuid;
-            live_load(&xuid, SESSION_PLAYERS + i * SESSION_PLAYER_BYTES + SESSION_PLAYER_XUID, sizeof xuid);
+            live_xapi_load(&xuid, SESSION_PLAYERS + i * SESSION_PLAYER_BYTES + SESSION_PLAYER_XUID, sizeof xuid);
             if (xuid != 0u) xuids[count++] = xuid;
         }
     }
@@ -923,7 +772,7 @@ static void report_members(const RecompLiveBackend *backend, uint32_t state, con
 
 static void live_notification(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     uint8_t kid[8];
     const uint32_t kid_lo = kernel_arg(3), kid_hi = kernel_arg(4);
     const uint32_t state = kernel_arg(2);
@@ -945,14 +794,14 @@ static void live_notification(void)
 
 static void live_mutelist_startup(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(2);
     if (task_out == 0u || backend == NULL || backend->mutelist == NULL) {
         kernel_return(2u, LIVE_E_INVALIDARG);
         return;
     }
-    LiveTask *task = live_task_new(LIVE_KIND_MUTELIST_STARTUP);
-    if (!live_task_start(task, backend->mutelist(backend->self), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_MUTELIST_STARTUP);
+    if (!live_xapi_task_start(task, backend->mutelist(backend->self), task_out)) {
         kernel_return(2u, LIVE_E_FAIL);
         return;
     }
@@ -961,13 +810,13 @@ static void live_mutelist_startup(void)
 
 static void live_mutelist_get(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(4);
     if (task_out == 0u || backend == NULL || backend->mutelist == NULL) {
         kernel_return(6u, LIVE_E_INVALIDARG);
         return;
     }
-    LiveTask *task = live_task_new(LIVE_KIND_MUTELIST_GET);
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_MUTELIST_GET);
     if (task == NULL) {
         kernel_return(6u, LIVE_E_FAIL);
         return;
@@ -975,7 +824,7 @@ static void live_mutelist_get(void)
     task->out[0] = kernel_arg(5);
     task->out[1] = kernel_arg(6);
     task->capacity = kernel_arg(2);
-    if (!live_task_start(task, backend->mutelist(backend->self), task_out)) {
+    if (!live_xapi_task_start(task, backend->mutelist(backend->self), task_out)) {
         kernel_return(6u, LIVE_E_FAIL);
         return;
     }
@@ -1020,26 +869,26 @@ static void live_write_friend(uint32_t address, const RecompLiveFriend *friend)
         record[LIVE_FRIEND_PRESENCE_LENGTH] = LIVE_FRIEND_PRESENCE_BYTES;
         record[LIVE_FRIEND_PRESENCE] = LIVE_FRIEND_SELF_PRESENCE;
     }
-    live_store(address, record, sizeof record);
+    live_xapi_store(address, record, sizeof record);
 }
 
 static uint64_t live_friend_xuid(uint32_t record)
 {
     uint64_t xuid = 0u;
-    live_load(&xuid, record + LIVE_FRIEND_XUID, sizeof xuid);
+    live_xapi_load(&xuid, record + LIVE_FRIEND_XUID, sizeof xuid);
     return xuid;
 }
 
 static void live_friends_startup(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(2);
     if (task_out == 0u || backend == NULL || backend->friends_enumerate == NULL) {
         kernel_return(2u, LIVE_E_INVALIDARG);
         return;
     }
-    LiveTask *task = live_task_new(LIVE_KIND_FRIENDS_STARTUP);
-    if (!live_task_start(task, backend->friends_enumerate(backend->self), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_FRIENDS_STARTUP);
+    if (!live_xapi_task_start(task, backend->friends_enumerate(backend->self), task_out)) {
         kernel_return(2u, LIVE_E_FAIL);
         return;
     }
@@ -1052,14 +901,14 @@ static void live_friends_startup(void)
 
 static void live_friends_enumerate(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(3);
     if (task_out == 0u || backend == NULL || backend->friends_enumerate == NULL) {
         kernel_return(3u, LIVE_E_INVALIDARG);
         return;
     }
-    LiveTask *task = live_task_new(LIVE_KIND_FRIENDS_ENUMERATE);
-    if (!live_task_start(task, backend->friends_enumerate(backend->self), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_FRIENDS_ENUMERATE);
+    if (!live_xapi_task_start(task, backend->friends_enumerate(backend->self), task_out)) {
         kernel_return(3u, LIVE_E_FAIL);
         return;
     }
@@ -1090,39 +939,39 @@ enum { LIVE_FRIENDS_REFRESH_MS = 10000u };
 
 static uint32_t live_friends_poll(LiveTask *task)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     if (backend == NULL || backend->friends_enumerate == NULL) return LIVE_E_FAIL;
     if (task->request_count != 0u) {
         uint32_t hresult = 0u;
         const RecompLiveStatus status = backend->poll != NULL
             ? backend->poll(backend->self, task->requests[0], &hresult) : RECOMP_LIVE_DONE;
         if (status == RECOMP_LIVE_PENDING) return LIVE_TASK_RUNNING;
-        live_task_drop_requests(task);
+        live_xapi_task_drop_requests(task);
         if (status == RECOMP_LIVE_FAILED) {
             /* A failed first load is final, as for every other task: polling
                again must not send a new query. A later failure keeps the
                list already handed over and waits for the next period. */
             if (!task->delivered) {
                 task->complete = true;
-                task->final = live_task_hresult(hresult);
-                live_task_log(task, "failed", task->final);
+                task->final = live_xapi_task_hresult(hresult);
+                live_xapi_task_log(task, "failed", task->final);
                 return task->final;
             }
             task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
             return LIVE_TASK_RESULTS;
         }
-        if (!task->delivered) live_task_log(task, "done", 0u);
+        if (!task->delivered) live_xapi_task_log(task, "done", 0u);
         task->delivered = true;
         task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
         return LIVE_TASK_RESULTS;
     }
     if (task->next_ms == 0u || live_now_ms >= task->next_ms) {
         task->next_ms = live_now_ms + LIVE_FRIENDS_REFRESH_MS;
-        if (live_task_add(task, backend->friends_enumerate(backend->self))) return LIVE_TASK_RUNNING;
+        if (live_xapi_task_add(task, backend->friends_enumerate(backend->self))) return LIVE_TASK_RUNNING;
         if (!task->delivered) {
             task->complete = true;
             task->final = LIVE_E_FAIL;
-            live_task_log(task, "could not start", 0u);
+            live_xapi_task_log(task, "could not start", 0u);
             return task->final;
         }
     }
@@ -1131,7 +980,7 @@ static uint32_t live_friends_poll(LiveTask *task)
 
 static void live_friends_latest(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t array = kernel_arg(3), capacity = kernel_arg(2);
     uint32_t count = 0u;
     if (array != 0u && capacity != 0u && backend != NULL && backend->friends != NULL) {
@@ -1146,13 +995,13 @@ static void live_friends_latest(void)
 
 static void live_friends_enumerate_finish(void)
 {
-    LiveTask *task = live_task_find(kernel_arg(1));
+    LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task != NULL && task->kind == LIVE_KIND_FRIENDS_ENUMERATE) {
         task->complete = true;
         task->final = LIVE_TASK_SUCCESS;
         task->keep = false;
         /* The game polls TaskContinue once more before closing the task. */
-        live_task_drop_requests(task);
+        live_xapi_task_drop_requests(task);
     }
     kernel_return(1u, 0u);
 }
@@ -1166,7 +1015,7 @@ static RecompLiveAnswer live_answer(uint32_t value)
 
 static void live_friends_request(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint64_t xuid = (uint64_t)kernel_arg(2) | ((uint64_t)kernel_arg(3) << 32);
     if (backend == NULL || backend->friend_request == NULL) {
         kernel_return(4u, LIVE_E_FAIL);
@@ -1178,7 +1027,7 @@ static void live_friends_request(void)
 
 static void live_friends_answer_request(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint64_t xuid = live_friend_xuid(kernel_arg(2));
     if (backend == NULL || backend->friend_answer == NULL) {
         kernel_return(3u, LIVE_E_FAIL);
@@ -1190,7 +1039,7 @@ static void live_friends_answer_request(void)
 
 static void live_friends_remove(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint64_t xuid = live_friend_xuid(kernel_arg(2));
     if (backend == NULL || backend->friend_remove == NULL) {
         kernel_return(2u, LIVE_E_FAIL);
@@ -1210,7 +1059,7 @@ static uint32_t live_friend_xuids(uint32_t records, uint32_t count, uint64_t *ou
 
 static void live_friends_game_invite(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     uint8_t kid[8];
     const uint32_t kid_lo = kernel_arg(2), kid_hi = kernel_arg(3);
     memcpy(kid, &kid_lo, 4u);
@@ -1227,7 +1076,7 @@ static void live_friends_game_invite(void)
 
 static void live_friends_revoke_game_invite(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     uint8_t kid[8];
     const uint32_t kid_lo = kernel_arg(2), kid_hi = kernel_arg(3);
     memcpy(kid, &kid_lo, 4u);
@@ -1244,7 +1093,7 @@ static void live_friends_revoke_game_invite(void)
 
 static void live_friends_answer_game_invite(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint64_t xuid = live_friend_xuid(kernel_arg(2));
     if (backend == NULL || backend->answer_invite == NULL) {
         kernel_return(3u, LIVE_E_FAIL);
@@ -1274,7 +1123,7 @@ static void live_friends_accepted_invite(void)
        the game then ages it against its own timestamp and joins it through
        the pending-invite path, XOnlineMatchSessionFindFromID on the record's
        session id. */
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     RecompLiveFriend from;
     if (backend != NULL && backend->accepted_invite != NULL && backend->accepted_invite(backend->self, &from)) {
         live_write_friend(kernel_arg(1), &from);
@@ -1299,10 +1148,10 @@ static void live_friends_title_name(void)
         if (title == LIVE_TITLE_ID)
             for (; live_title_name[units] != '\0' && units + 1u < count; ++units) {
                 const uint16_t unit = (uint16_t)(unsigned char)live_title_name[units];
-                live_store(buffer + units * 2u, &unit, sizeof unit);
+                live_xapi_store(buffer + units * 2u, &unit, sizeof unit);
             }
         const uint16_t end = 0u;
-        live_store(buffer + units * 2u, &end, sizeof end);
+        live_xapi_store(buffer + units * 2u, &end, sizeof end);
     }
     kernel_return(4u, 0u);
 }
@@ -1333,20 +1182,20 @@ static uint32_t live_pack_attributes(uint32_t array, bool all)
     uint32_t offset = 0u;
     for (unsigned i = 0u; i < LIVE_ATTRIBUTE_COUNT; ++i) {
         const uint32_t entry = array + i * LIVE_ATTRIBUTE_ENTRY_BYTES;
-        const uint32_t id = live_u32(entry);
-        const uint32_t dirty = live_u32(entry + 4u);
+        const uint32_t id = live_xapi_u32(entry);
+        const uint32_t dirty = live_xapi_u32(entry + 4u);
         const uint32_t size = live_attribute_bytes[i];
         if (all || dirty != 0u) {
             uint8_t *out = live_attributes + offset;
             memset(out, 0, size);
-            const uint32_t value = live_u32(entry + 8u);
+            const uint32_t value = live_xapi_u32(entry + 8u);
             if ((id & 0x00f00000u) == 0x00100000u) {
                 for (uint32_t c = 0u; value != 0u && c + 2u < size; c += 2u) {
                     memcpy(out + c, recomp_memory(value + c, 2u), 2u);
                     if (out[c] == 0u && out[c + 1u] == 0u) break;
                 }
             } else if ((id & 0x00f00000u) == 0x00200000u) {
-                const uint32_t length = live_u32(entry + 12u);
+                const uint32_t length = live_xapi_u32(entry + 12u);
                 const uint32_t taken = length < size ? length : size;
                 if (value != 0u && taken != 0u) memcpy(out, recomp_memory(value, taken), taken);
             } else {
@@ -1361,7 +1210,7 @@ static uint32_t live_pack_attributes(uint32_t array, bool all)
 
 static void live_session_create(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(8), array = kernel_arg(6);
     if (task_out == 0u || backend == NULL || backend->session_create == NULL) {
         kernel_return(8u, LIVE_E_INVALIDARG);
@@ -1371,8 +1220,8 @@ static void live_session_create(void)
     live_session_slots(1u, slots);
     memset(live_attributes, 0, sizeof live_attributes);
     const uint32_t size = live_pack_attributes(array, true);
-    LiveTask *task = live_task_new(LIVE_KIND_SESSION_CREATE);
-    if (!live_task_start(task, backend->session_create(backend->self, slots, live_attributes, size), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_SESSION_CREATE);
+    if (!live_xapi_task_start(task, backend->session_create(backend->self, slots, live_attributes, size), task_out)) {
         kernel_return(8u, LIVE_E_FAIL);
         return;
     }
@@ -1381,7 +1230,7 @@ static void live_session_create(void)
 
 static void live_session_update(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(10), array = kernel_arg(8);
     if (task_out == 0u || backend == NULL || backend->session_update == NULL) {
         kernel_return(10u, LIVE_E_INVALIDARG);
@@ -1394,8 +1243,8 @@ static void live_session_update(void)
     uint32_t slots[RECOMP_LIVE_SESSION_SLOTS];
     live_session_slots(3u, slots);
     const uint32_t size = live_pack_attributes(array, false);
-    LiveTask *task = live_task_new(LIVE_KIND_SESSION_UPDATE);
-    if (!live_task_start(task, backend->session_update(backend->self, kid, slots, live_attributes, size), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_SESSION_UPDATE);
+    if (!live_xapi_task_start(task, backend->session_update(backend->self, kid, slots, live_attributes, size), task_out)) {
         kernel_return(10u, LIVE_E_FAIL);
         return;
     }
@@ -1404,28 +1253,28 @@ static void live_session_update(void)
 
 static void live_session_info(void)
 {
-    const RecompLiveBackend *backend = live_backend();
-    LiveTask *task = live_task_find(kernel_arg(1));
+    const RecompLiveBackend *backend = live_xapi_backend();
+    LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task == NULL || task->request_count == 0u || backend == NULL || backend->session_id == NULL) {
         kernel_return(3u, LIVE_E_INVALIDARG);
         return;
     }
     RecompLiveSessionId id;
     if (!backend->session_id(backend->self, task->requests[0], &id)) {
-        live_task_poll(task);
+        live_xapi_task_poll(task);
         if (!backend->session_id(backend->self, task->requests[0], &id)) {
             kernel_return(3u, (int32_t)task->final < 0 ? task->final : LIVE_E_FAIL);
             return;
         }
     }
-    live_store(kernel_arg(2), id.kid, sizeof id.kid);
-    live_store(kernel_arg(3), id.key, sizeof id.key);
+    live_xapi_store(kernel_arg(2), id.kid, sizeof id.kid);
+    live_xapi_store(kernel_arg(3), id.key, sizeof id.key);
     kernel_return(3u, 0u);
 }
 
 static void live_session_delete(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(4);
     if (task_out == 0u || backend == NULL || backend->session_delete == NULL) {
         kernel_return(4u, LIVE_E_INVALIDARG);
@@ -1435,8 +1284,8 @@ static void live_session_delete(void)
     const uint32_t kid_lo = kernel_arg(1), kid_hi = kernel_arg(2);
     memcpy(kid, &kid_lo, 4u);
     memcpy(kid + 4, &kid_hi, 4u);
-    LiveTask *task = live_task_new(LIVE_KIND_SESSION_DELETE);
-    if (!live_task_start(task, backend->session_delete(backend->self, kid), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_SESSION_DELETE);
+    if (!live_xapi_task_start(task, backend->session_delete(backend->self, kid), task_out)) {
         kernel_return(4u, LIVE_E_FAIL);
         return;
     }
@@ -1445,7 +1294,7 @@ static void live_session_delete(void)
 
 static void live_session_find(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(4);
     if (task_out == 0u || backend == NULL || backend->find == NULL) {
         kernel_return(4u, LIVE_E_INVALIDARG);
@@ -1455,8 +1304,8 @@ static void live_session_find(void)
     const uint32_t kid_lo = kernel_arg(1), kid_hi = kernel_arg(2);
     memcpy(kid, &kid_lo, 4u);
     memcpy(kid + 4, &kid_hi, 4u);
-    LiveTask *task = live_task_new(LIVE_KIND_FIND);
-    if (!live_task_start(task, backend->find(backend->self, kid), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_FIND);
+    if (!live_xapi_task_start(task, backend->find(backend->self, kid), task_out)) {
         kernel_return(4u, LIVE_E_FAIL);
         return;
     }
@@ -1486,7 +1335,7 @@ static void live_session_find(void)
    raw 112 bytes only need to be forwarded for a service that wants them. */
 static void live_search(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(7);
     if (task_out == 0u || backend == NULL || backend->search == NULL) {
         kernel_return(7u, LIVE_E_INVALIDARG);
@@ -1496,8 +1345,8 @@ static void live_search(void)
     const uint32_t filters_size = attributes == 0u ? 0u
         : attribute_count < 0x40u ? attribute_count * LIVE_ATTRIBUTE_ENTRY_BYTES : 0x400u;
     const uint8_t *filters = filters_size == 0u ? NULL : recomp_memory(attributes, filters_size);
-    LiveTask *task = live_task_new(LIVE_KIND_SEARCH);
-    if (!live_task_start(task, backend->search(backend->self, kernel_arg(1), filters, filters_size), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_SEARCH);
+    if (!live_xapi_task_start(task, backend->search(backend->self, kernel_arg(1), filters, filters_size), task_out)) {
         kernel_return(7u, LIVE_E_FAIL);
         return;
     }
@@ -1530,7 +1379,7 @@ static void live_write_search_record(uint32_t record, const RecompLiveSession *s
     memcpy(header + LIVE_SEARCH_KEY, session->id.key, sizeof session->id.key);
     live_record_slots(header, session->slots);
     /* The gate at +0x50 stays 0: the game filters the records itself. */
-    live_store(record, header, sizeof header);
+    live_xapi_store(record, header, sizeof header);
     uint8_t attributes[LIVE_ATTRIBUTE_BYTES];
     memset(attributes, 0, sizeof attributes);
     const uint32_t size = session->attributes_size < LIVE_ATTRIBUTE_BYTES
@@ -1538,7 +1387,7 @@ static void live_write_search_record(uint32_t record, const RecompLiveSession *s
         : LIVE_ATTRIBUTE_BYTES;
     if (size != 0u) memcpy(attributes, session->attributes, size);
     live_terminate_attributes(attributes, sizeof attributes);
-    live_store(record + LIVE_SEARCH_ATTRIBUTES, attributes, sizeof attributes);
+    live_xapi_store(record + LIVE_SEARCH_ATTRIBUTES, attributes, sizeof attributes);
 }
 
 /* XOnlineMatchSearchGetResults(task, &result_array, &count). The second
@@ -1552,15 +1401,15 @@ static void live_write_search_record(uint32_t record, const RecompLiveSession *s
    caller's stack and the search count. */
 static void live_search_results(void)
 {
-    const RecompLiveBackend *backend = live_backend();
-    LiveTask *task = live_task_find(kernel_arg(1));
+    const RecompLiveBackend *backend = live_xapi_backend();
+    LiveTask *task = live_xapi_task_find(kernel_arg(1));
     const uint32_t array_out = kernel_arg(2), count_out = kernel_arg(3);
     if (task == NULL || (task->kind != LIVE_KIND_SEARCH && task->kind != LIVE_KIND_FIND) ||
         array_out == 0u || count_out == 0u || backend == NULL || backend->results == NULL) {
         kernel_return(3u, LIVE_E_INVALIDARG);
         return;
     }
-    if (!task->complete) live_task_poll(task);
+    if (!task->complete) live_xapi_task_poll(task);
     uint32_t count = 0u;
     uint32_t array = 0u;
     if (task->complete && (int32_t)task->final >= 0 && task->request_count != 0u) {
@@ -1576,11 +1425,11 @@ static void live_search_results(void)
         for (uint32_t i = 0u; i < count; ++i) {
             const uint32_t record = scratch + i * LIVE_SEARCH_RECORD_BYTES;
             live_write_search_record(record, &live_sessions[i]);
-            live_set_u32(array + i * 4u, record);
+            live_xapi_set_u32(array + i * 4u, record);
         }
     }
-    live_set_u32(array_out, array);
-    live_set_u32(count_out, count);
+    live_xapi_set_u32(array_out, array);
+    live_xapi_set_u32(count_out, count);
     kernel_return(3u, 0u);
 }
 
@@ -1602,8 +1451,8 @@ static void live_search_results_len(void)
     uint64_t record = 0x54u;
     const uint32_t clamped = attributes < 0x100u ? attributes : 0x100u;
     for (uint32_t i = 0u; i < clamped; ++i) {
-        const uint32_t id = live_u32(specs + i * 8u);
-        const uint32_t size = live_u32(specs + i * 8u + 4u);
+        const uint32_t id = live_xapi_u32(specs + i * 8u);
+        const uint32_t size = live_xapi_u32(specs + i * 8u + 4u);
         if (id == 0u) record += 0x10u;
         else if (id == 0x00100000u) record += 10u + (uint64_t)size * 2u;
         else if (id == 0x00200000u) record += 10u + size;
@@ -1621,9 +1470,9 @@ static void live_search_parse(void)
         return;
     }
     uint8_t attributes[LIVE_ATTRIBUTE_BYTES];
-    live_load(attributes, result + LIVE_SEARCH_ATTRIBUTES, sizeof attributes);
+    live_xapi_load(attributes, result + LIVE_SEARCH_ATTRIBUTES, sizeof attributes);
     live_terminate_attributes(attributes, sizeof attributes);
-    live_store(out, attributes, sizeof attributes);
+    live_xapi_store(out, attributes, sizeof attributes);
     kernel_return(4u, 0u);
 }
 
@@ -1644,471 +1493,19 @@ static void live_notification_context(void) { kernel_return(8u, LIVE_E_FAIL); }
 
 static void live_feedback(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t task_out = kernel_arg(8);
     const uint64_t xuid = (uint64_t)kernel_arg(2) | ((uint64_t)kernel_arg(3) << 32);
     if (task_out == 0u || backend == NULL || backend->feedback == NULL) {
         kernel_return(8u, LIVE_E_INVALIDARG);
         return;
     }
-    LiveTask *task = live_task_new(LIVE_KIND_FEEDBACK);
-    if (!live_task_start(task, backend->feedback(backend->self, xuid, kernel_arg(5)), task_out)) {
+    LiveTask *task = live_xapi_task_new(LIVE_KIND_FEEDBACK);
+    if (!live_xapi_task_start(task, backend->feedback(backend->self, xuid, kernel_arg(5)), task_out)) {
         kernel_return(8u, LIVE_E_FAIL);
         return;
     }
     kernel_return(8u, 0u);
-}
-
-static RecompLiveStat live_read_stat(uint32_t entry)
-{
-    RecompLiveStat stat;
-    memset(&stat, 0, sizeof stat);
-    uint8_t bytes[LIVE_STAT_ENTRY_BYTES];
-    live_load(bytes, entry, sizeof bytes);
-    memcpy(&stat.id, bytes + LIVE_STAT_ID, sizeof stat.id);
-    uint32_t type = 0u;
-    memcpy(&type, bytes + LIVE_STAT_TYPE, sizeof type);
-    stat.type = (uint8_t)type;
-    if (stat.type == LIVE_STAT_TYPE_INT32) {
-        int32_t value = 0;
-        memcpy(&value, bytes + LIVE_STAT_VALUE, sizeof value);
-        stat.value = value;
-    } else {
-        memcpy(&stat.value, bytes + LIVE_STAT_VALUE, sizeof stat.value);
-    }
-    return stat;
-}
-
-/* XOnlineStatWrite returns an HRESULT and hands the library task to the fourth
-   argument (retail xonline_stat_write_request 0x3a4d86 returns the allocation result and stores the
-   task in *param_5); the game checks the return for < 0 and polls the
-   out-pointer. */
-static void live_stat_write(void)
-{
-    const RecompLiveBackend *backend = live_backend();
-    const uint32_t count = kernel_arg(1), records = kernel_arg(2), task_out = kernel_arg(4);
-    if (count == 0u || records == 0u || task_out == 0u || backend == NULL || backend->stat_write == NULL) {
-        kernel_return(4u, LIVE_E_INVALIDARG);
-        return;
-    }
-    /* One backend request per record: the matchmaker's STAT_WRITE packet names
-       one board and one XUID, so records cannot share one. A call larger than a
-       task holds (the game's own context holds 12) cannot be queued, and
-       returning a task for it would upload a prefix and claim the rest
-       succeeded. */
-    if (count > LIVE_TASK_REQUESTS) {
-        fprintf(stderr, "recomp live: stat write has %u records, over the %u record cap\n", (unsigned)count,
-            (unsigned)LIVE_TASK_REQUESTS);
-        kernel_return(4u, LIVE_E_FAIL);
-        return;
-    }
-    LiveTask *task = live_task_new(LIVE_KIND_STAT_WRITE);
-    if (task == NULL) {
-        kernel_return(4u, LIVE_E_FAIL);
-        return;
-    }
-    for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t record = records + i * LIVE_STAT_RECORD_BYTES;
-        uint64_t xuid = 0u;
-        live_load(&xuid, record + LIVE_STAT_XUID, sizeof xuid);
-        const uint32_t board = live_u32(record + LIVE_STAT_BOARD);
-        const uint32_t stat_count = live_u32(record + LIVE_STAT_COUNT);
-        const uint32_t array = live_u32(record + LIVE_STAT_ARRAY);
-        if (i == 0u) task->board = board;
-        RecompLiveStat stats[RECOMP_LIVE_MAX_STAT_ATTRS];
-        uint32_t wanted = stat_count;
-        if (wanted > RECOMP_LIVE_MAX_STAT_ATTRS) {
-            /* No RANKINGS group is this large (group 7 writes 61); a larger
-               record would mean a changed group table, so say it instead of
-               dropping the tail silently. */
-            fprintf(stderr, "recomp live: stat write has %u stats, keeping %u\n", wanted,
-                (unsigned)RECOMP_LIVE_MAX_STAT_ATTRS);
-            wanted = RECOMP_LIVE_MAX_STAT_ATTRS;
-        }
-        uint32_t n = 0u;
-        if (array != 0u)
-            for (uint32_t k = 0u; k < wanted; ++k) {
-                const RecompLiveStat stat = live_read_stat(array + k * LIVE_STAT_ENTRY_BYTES);
-                /* -3 (gamertag) carries a guest wide-string pointer, not a
-                   number the backend can keep. -1 (rank) is never sent: the
-                   write record holds the group spec minus its last id. -2
-                   (score) is a plain int64 and travels like any other stat. */
-                if (stat.type == LIVE_STAT_TYPE_STRING) continue;
-                stats[n++] = stat;
-            }
-        const RecompLiveRequest request = backend->stat_write(backend->self, board, xuid, stats, n);
-        if (!live_task_add(task, request)) {
-            /* Only a backend out of request slots gets here (live_client.c holds
-               32), and the backend cannot be asked for its free slots first.
-               Records before this one may already have sent their first packet;
-               releasing them only stops their resends. Report the failure so
-               the game retries. */
-            live_task_log(task, "could not start", 0u);
-            live_task_release(task);
-            kernel_return(4u, LIVE_E_FAIL);
-            return;
-        }
-    }
-    live_set_u32(task_out, task->handle);
-    live_task_log(task, "starts", 0u);
-    kernel_return(4u, 0u);
-}
-
-/* XOnlineStatRead: same HRESULT contract (online_start_stat_read 0x2a36d0
-   succeeds only on a zero return) and the same out-pointer task. */
-static void live_stat_read(void)
-{
-    const RecompLiveBackend *backend = live_backend();
-    const uint32_t count = kernel_arg(1), records = kernel_arg(2), task_out = kernel_arg(4);
-    if (count == 0u || records == 0u || task_out == 0u || backend == NULL || backend->stat_read == NULL) {
-        kernel_return(4u, LIVE_E_INVALIDARG);
-        return;
-    }
-    LiveTask *task = live_task_new(LIVE_KIND_STAT_READ);
-    if (task == NULL) {
-        kernel_return(4u, LIVE_E_FAIL);
-        return;
-    }
-    /* The library puts every record of the call in one request, each with its
-       own board; the backend takes the xuids of one board per call. The
-       RANKINGS friend page reads up to 100 records (ranking_read_query_start 0x29d9d0 with the
-       friend count + 1), so batch them instead of one request per record. The
-       logon profile read instead names six boards for the local player, which
-       needs six requests, not one. */
-    uint64_t batch[RECOMP_LIVE_MAX_FRIENDS];
-    uint32_t batch_count = 0u, batch_board = 0u, batch_first = 0u;
-    for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t record = records + i * LIVE_STAT_RECORD_BYTES;
-        uint64_t xuid = 0u;
-        live_load(&xuid, record + LIVE_STAT_XUID, sizeof xuid);
-        const uint32_t board = live_u32(record + LIVE_STAT_BOARD);
-        if (batch_count != 0u && (board != batch_board || batch_count >= RECOMP_LIVE_MAX_FRIENDS)) {
-            if (!live_task_add(task, backend->stat_read(backend->self, batch_board, batch, batch_count))) {
-                live_task_log(task, "could not start", 0u);
-                live_task_release(task);
-                kernel_return(4u, LIVE_E_FAIL);
-                return;
-            }
-            task->record_first[task->request_count - 1u] = batch_first;
-            task->record_span[task->request_count - 1u] = batch_count;
-            batch_count = 0u;
-        }
-        if (batch_count == 0u) {
-            batch_board = board;
-            batch_first = i;
-        }
-        if (i == 0u) task->board = board;
-        batch[batch_count++] = xuid;
-    }
-    if (batch_count != 0u) {
-        if (!live_task_add(task, backend->stat_read(backend->self, batch_board, batch, batch_count))) {
-            live_task_log(task, "could not start", 0u);
-            live_task_release(task);
-            kernel_return(4u, LIVE_E_FAIL);
-            return;
-        }
-        task->record_first[task->request_count - 1u] = batch_first;
-        task->record_span[task->request_count - 1u] = batch_count;
-    }
-    live_set_u32(task_out, task->handle);
-    live_task_log(task, "starts", 0u);
-    kernel_return(4u, 0u);
-}
-
-static void live_wide_tag(const char *text, uint16_t *out, unsigned units)
-{
-    unsigned length = 0u;
-    for (; text[length] != '\0' && length + 1u < units; ++length) {
-        const unsigned char c = (unsigned char)text[length];
-        out[length] = c < 0x80u ? c : '?';
-    }
-    out[length] = 0u;
-}
-
-/* The caller's text buffer, where the library puts the wide gamertags the -3
-   entries point at. It holds XONLINE_GAMERTAG_SIZE units per row. */
-typedef struct LiveStatText {
-    uint32_t buffer;
-    uint32_t size;
-    uint32_t offset;
-    uint32_t row;     /* this row's gamertag, 0 until written */
-    bool row_written;
-} LiveStatText;
-
-static void live_stat_text_begin(LiveStatText *text, uint32_t buffer, uint32_t size)
-{
-    text->buffer = buffer;
-    text->size = size;
-    text->offset = 0u;
-    text->row = 0u;
-    text->row_written = false;
-}
-
-static void live_stat_text_row(LiveStatText *text, const char *tag)
-{
-    if (text->row_written) return;
-    text->row_written = true;
-    text->row = 0u;
-    const uint32_t bytes = LIVE_LEADER_GAMERTAG_UNITS * 2u;
-    if (text->buffer == 0u || text->offset > text->size || text->size - text->offset < bytes) return;
-    /* Zeroed: all of it goes to guest memory, past the tag's end too. */
-    uint16_t wide[LIVE_LEADER_GAMERTAG_UNITS] = {0};
-    live_wide_tag(tag, wide, LIVE_LEADER_GAMERTAG_UNITS);
-    live_store(text->buffer + text->offset, wide, sizeof wide);
-    text->row = text->buffer + text->offset;
-    text->offset += bytes;
-}
-
-/* Writes one requested stat entry the way the retail parser does: the type as
-   a dword at +4 (the game pre-fills the type from the board's group and zeroes
-   +8..+0xf), an int32 in the low dword at +8, an int64/double at +8, or a
-   wide-string pointer at +8. */
-static void live_store_stat_value(uint32_t entry, uint8_t type, int64_t value,
-    uint32_t string_pointer)
-{
-    uint8_t bytes[LIVE_STAT_ENTRY_BYTES];
-    uint32_t type_word = type;
-    live_load(bytes, entry, sizeof bytes);
-    memcpy(bytes + LIVE_STAT_TYPE, &type_word, sizeof type_word);
-    memset(bytes + LIVE_STAT_VALUE, 0, 8u);
-    switch (type) {
-    case LIVE_STAT_TYPE_INT32: {
-        const int32_t narrow = (int32_t)value;
-        memcpy(bytes + LIVE_STAT_VALUE, &narrow, sizeof narrow);
-        break;
-    }
-    case LIVE_STAT_TYPE_STRING:
-        memcpy(bytes + LIVE_STAT_VALUE, &string_pointer, sizeof string_pointer);
-        break;
-    default:
-        memcpy(bytes + LIVE_STAT_VALUE, &value, sizeof value);
-        break;
-    }
-    live_store(entry, bytes, sizeof bytes);
-}
-
-/* Fills one entry the record asked for: a stored stat by id, or one of the
-   pseudo ids the library derives from the row and board. */
-static void live_fill_stat_entry(uint32_t entry, uint16_t id, const RecompLiveLeaderRow *row,
-    uint32_t board, LiveStatText *text)
-{
-    /* The library writes the id it was asked for (the service echoes it). */
-    live_store(entry + LIVE_STAT_ID, &id, sizeof id);
-    switch (id) {
-    case LIVE_STAT_PSEUDO_RANK:
-        live_store_stat_value(entry, LIVE_STAT_TYPE_INT32, (int64_t)(int32_t)row->rank, 0u);
-        return;
-    case LIVE_STAT_PSEUDO_SCORE: {
-        int64_t score = 0;
-        for (uint32_t i = 0u; i < row->stat_count; ++i)
-            if (row->stats[i].id == id) {
-                score = row->stats[i].value;
-                break;
-            }
-        live_store_stat_value(entry, LIVE_STAT_TYPE_INT64, score, 0u);
-        return;
-    }
-    case LIVE_STAT_PSEUDO_GAMERTAG:
-        live_stat_text_row(text, row->gamertag);
-        live_store_stat_value(entry, LIVE_STAT_TYPE_STRING, 0, text->row);
-        return;
-    case LIVE_STAT_PSEUDO_BOARD:
-        live_store_stat_value(entry, LIVE_STAT_TYPE_INT32, (int64_t)(int32_t)board, 0u);
-        return;
-    default:
-        break;
-    }
-    for (uint32_t i = 0u; i < row->stat_count; ++i) {
-        if (row->stats[i].id != id) continue;
-        const uint8_t type = row->stats[i].type;
-        /* Only the library's three numeric types reach a guest entry: a string
-           row would otherwise become a NULL (or foreign) pointer. */
-        if (type < LIVE_STAT_TYPE_INT32 || type > LIVE_STAT_TYPE_DOUBLE)
-            live_store_stat_value(entry, 0u, 0, 0u);
-        else
-            live_store_stat_value(entry, type, row->stats[i].value, 0u);
-        return;
-    }
-    /* A stat the row has no value for: type 0, as the retail service sent it, and
-       the game reads that as no data (ranking_row_to_profile_counters 0x29b590
-       takes a type-0 first entry for a player with no record). The record was
-       pre-filled with the group's type by ranking_stat_entries_init 0x294510
-       before the read, so leaving the entry alone would make an absent stat a
-       real zero. */
-    live_store_stat_value(entry, 0u, 0, 0u);
-}
-
-/* Fills the entries a stat-read record requested (the record's own id list,
-   filled by the game from the same RANKINGS group spec). */
-static void live_fill_stat_result(uint32_t record, const RecompLiveLeaderRow *row,
-    LiveStatText *text)
-{
-    const uint32_t array = live_u32(record + LIVE_STAT_ARRAY);
-    const uint32_t count = live_u32(record + LIVE_STAT_COUNT);
-    const uint32_t board = live_u32(record + LIVE_STAT_BOARD);
-    if (array == 0u) return;
-    text->row = 0u;
-    text->row_written = false;
-    for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t entry = array + i * LIVE_STAT_ENTRY_BYTES;
-        live_fill_stat_entry(entry, live_u16(entry + LIVE_STAT_ID), row, board, text);
-    }
-}
-
-static void live_stat_read_results(void)
-{
-    const RecompLiveBackend *backend = live_backend();
-    LiveTask *task = live_task_find(kernel_arg(1));
-    /* (task, count, records, text size, text buffer): the game passes the same
-       count and array it gave XOnlineStatRead, and the text buffer it
-       allocated for the wide gamertags (query+0xc, count * 32 bytes). */
-    const uint32_t count = kernel_arg(2), records = kernel_arg(3);
-    const uint32_t text_size = kernel_arg(4), text_buffer = kernel_arg(5);
-    if (task == NULL || task->kind != LIVE_KIND_STAT_READ || backend == NULL || backend->stat_results == NULL) {
-        kernel_return(5u, LIVE_E_INVALIDARG);
-        return;
-    }
-    if (!task->complete) live_task_poll(task);
-    if (!task->complete) {
-        kernel_return(5u, LIVE_TASK_RUNNING);
-        return;
-    }
-    if ((int32_t)task->final < 0) {
-        kernel_return(5u, task->final);
-        return;
-    }
-    LiveStatText text;
-    live_stat_text_begin(&text, text_buffer, text_size);
-    for (unsigned r = 0u; r < task->request_count; ++r) {
-        uint32_t rows = backend->stat_results(backend->self, task->requests[r], live_rows,
-            RECOMP_LIVE_MAX_LEADER_ROWS);
-        if (rows > RECOMP_LIVE_MAX_LEADER_ROWS) rows = RECOMP_LIVE_MAX_LEADER_ROWS;
-        if (rows == 0u) continue;
-        /* Only this request's own records: the profile read names the same
-           player on six boards, and a reply for one board must not land in
-           the others (its score would become the player's grade points). */
-        const uint32_t first = task->record_first[r];
-        const uint32_t last = first + task->record_span[r];
-        for (uint32_t i = first; i < last && i < count && records != 0u; ++i) {
-            const uint32_t record = records + i * LIVE_STAT_RECORD_BYTES;
-            uint64_t xuid = 0u;
-            live_load(&xuid, record + LIVE_STAT_XUID, sizeof xuid);
-            for (uint32_t k = 0u; k < rows; ++k) {
-                if (live_rows[k].xuid != xuid) continue;
-                live_fill_stat_result(record, &live_rows[k], &text);
-                break;
-            }
-        }
-    }
-    kernel_return(5u, 0u);
-}
-
-/* XOnlineStatLeaderEnumerate (retail xonline_stat_leader_enumerate_request
-   0x3a50ba, RET 32 = 8 args):
-   (pivot XUID pointer or NULL, rank pivot, row capacity, board, stat count,
-   stat ids, allocator selector, task). online_start_stat_leaderboard_enumerate
-   0x2a3620 pushes the last two first (0 and &DAT_00f21cec) and fills the first
-   six around the ranking_group_stat_ids 0x294500 lookup, so the task really is
-   argument 8 and the selector is a constant 0. The return is the HRESULT; the
-   game only starts on zero. */
-static void live_stat_leader_enumerate(void)
-{
-    const RecompLiveBackend *backend = live_backend();
-    const uint32_t task_out = kernel_arg(8), pivot_pointer = kernel_arg(1);
-    if (task_out == 0u || backend == NULL || backend->leader_enumerate == NULL) {
-        kernel_return(8u, LIVE_E_INVALIDARG);
-        return;
-    }
-    uint64_t pivot = 0u;
-    if (pivot_pointer != 0u) live_load(&pivot, pivot_pointer, sizeof pivot);
-    const uint32_t first_rank = kernel_arg(2);
-    LiveTask *task = live_task_new(LIVE_KIND_LEADER);
-    if (task == NULL) {
-        kernel_return(8u, LIVE_E_FAIL);
-        return;
-    }
-    task->board = kernel_arg(4);
-    task->capacity = kernel_arg(3);
-    task->stat_count = kernel_arg(5);
-    task->stat_ids = kernel_arg(6);
-    if (!live_task_start(task,
-            backend->leader_enumerate(backend->self, task->board, pivot, first_rank, task->capacity), task_out)) {
-        kernel_return(8u, LIVE_E_FAIL);
-        return;
-    }
-    kernel_return(8u, 0u);
-}
-
-/* XOnlineStatLeaderEnumerateGetResults (retail xonline_stat_leader_results_parse
-   0x3a46aa, RET 36 = 9
-   args): (task, row capacity, rows, stat entry capacity, stat entries, board
-   out, row count out, text size, text buffer). A row is 0x2c bytes; its stat
-   entries are row-major with the enumerate's stat count as the stride.
-
-   The guest sizes both buffers from its own group spec: the entries from
-   g_ranking_stat_count 0xf1c944 (62 for group 7) times the row capacity, and
-   the text buffer as row capacity * 32 bytes (one wide gamertag per row).
-   This writes at most stat_count entries per row, never past stat_capacity,
-   and one 16-unit tag per row, never past text_size, so a 62-entry group
-   stays inside what the game allocated. */
-static void live_write_leader_rows(uint32_t row_array, uint32_t row_capacity, uint32_t stat_array,
-    uint32_t stat_capacity, uint32_t stat_count, uint32_t stat_ids, uint32_t board,
-    LiveStatText *text, const RecompLiveLeaderRow *rows, uint32_t count)
-{
-    for (uint32_t i = 0u; i < count && i < row_capacity; ++i) {
-        uint8_t row[LIVE_LEADER_ROW_BYTES];
-        memset(row, 0, sizeof row);
-        memcpy(row + LIVE_LEADER_ROW_XUID, &rows[i].xuid, sizeof rows[i].xuid);
-        /* +8 is the struct's dwRank slot; the retail parser clears it and the
-           game reads the rank from the pseudo -1 entry instead. */
-        /* Zeroed: all of it goes to guest memory, past the tag's end too. */
-        uint16_t tag[LIVE_LEADER_GAMERTAG_UNITS] = {0};
-        live_wide_tag(rows[i].gamertag, tag, LIVE_LEADER_GAMERTAG_UNITS);
-        memcpy(row + LIVE_LEADER_ROW_GAMERTAG, tag, sizeof tag);
-        live_store(row_array + i * LIVE_LEADER_ROW_BYTES, row, sizeof row);
-        text->row = 0u;
-        text->row_written = false;
-        if (stat_array == 0u || stat_ids == 0u) continue;
-        for (uint32_t j = 0u; j < stat_count; ++j) {
-            const uint32_t index = i * stat_count + j;
-            if (index >= stat_capacity) break;
-            const uint16_t id = live_u16(stat_ids + j * 2u);
-            live_fill_stat_entry(stat_array + index * LIVE_STAT_ENTRY_BYTES, id, &rows[i], board, text);
-        }
-    }
-}
-
-static void live_stat_leader_results(void)
-{
-    const RecompLiveBackend *backend = live_backend();
-    LiveTask *task = live_task_find(kernel_arg(1));
-    if (task == NULL || task->kind != LIVE_KIND_LEADER || backend == NULL || backend->stat_results == NULL) {
-        kernel_return(9u, LIVE_E_INVALIDARG);
-        return;
-    }
-    if (!task->complete) live_task_poll(task);
-    if (!task->complete) {
-        kernel_return(9u, LIVE_TASK_RUNNING);
-        return;
-    }
-    if ((int32_t)task->final < 0) {
-        kernel_return(9u, task->final);
-        return;
-    }
-    const uint32_t capacity = kernel_arg(2);
-    uint32_t count = 0u;
-    if (task->request_count != 0u) {
-        const uint32_t available = capacity < RECOMP_LIVE_MAX_LEADER_ROWS ? capacity : RECOMP_LIVE_MAX_LEADER_ROWS;
-        count = backend->stat_results(backend->self, task->requests[0], live_rows, available);
-        if (count > available) count = available;
-        LiveStatText text;
-        live_stat_text_begin(&text, kernel_arg(9), kernel_arg(8));
-        live_write_leader_rows(kernel_arg(3), capacity, kernel_arg(5), kernel_arg(4),
-            task->stat_count, task->stat_ids, task->board, &text, live_rows, count);
-    }
-    live_set_u32(kernel_arg(6), task->board);
-    live_set_u32(kernel_arg(7), count);
-    kernel_return(9u, 0u);
 }
 
 /* --- keys, QoS and randomness --- */
@@ -2192,12 +1589,12 @@ static void live_qos_write_entry(uint32_t guest, uint32_t index, const RecompLiv
     default: /* pending */
         break;
     }
-    live_store(at + LIVE_QOS_FLAGS, &flags, 1u);
-    live_store(at + LIVE_QOS_PROBES_SENT, &entry->probes_sent, 2u);
-    live_store(at + LIVE_QOS_PROBES_RECEIVED, &entry->probes_received, 2u);
+    live_xapi_store(at + LIVE_QOS_FLAGS, &flags, 1u);
+    live_xapi_store(at + LIVE_QOS_PROBES_SENT, &entry->probes_sent, 2u);
+    live_xapi_store(at + LIVE_QOS_PROBES_RECEIVED, &entry->probes_received, 2u);
     if (flags != 0u) {
-        live_store(at + LIVE_QOS_MIN_RTT, &min_ms, 2u);
-        live_store(at + LIVE_QOS_MEDIAN_RTT, &med_ms, 2u);
+        live_xapi_store(at + LIVE_QOS_MIN_RTT, &min_ms, 2u);
+        live_xapi_store(at + LIVE_QOS_MEDIAN_RTT, &med_ms, 2u);
     }
 }
 
@@ -2225,7 +1622,7 @@ static void live_qos_refresh(unsigned slot)
         if (entries[i].state == RECOMP_LIVE_QOS_PENDING) ++pending;
         live_qos_write_entry(live_qos_slots[slot].guest, i, &entries[i]);
     }
-    live_store(live_qos_slots[slot].guest + 4u, &pending, 4u);
+    live_xapi_store(live_qos_slots[slot].guest + 4u, &pending, 4u);
     live_qos_slots[slot].done = done && pending == 0u;
 }
 
@@ -2257,10 +1654,10 @@ static void live_qos_lookup(void)
     memset(virtual_inas, 0, sizeof virtual_inas);
     const uint32_t addresses = kernel_arg(2); /* XNADDR *apxna[] */
     for (uint32_t i = 0u; addresses != 0u && i < queried; ++i) {
-        const uint32_t xnaddr = live_u32(addresses + 4u * i);
+        const uint32_t xnaddr = live_xapi_u32(addresses + 4u * i);
         if (xnaddr == 0u) continue;
-        uint32_t ina = live_u32(xnaddr + 4u); /* XNADDR.inaOnline */
-        if (ina == 0u) ina = live_u32(xnaddr); /* the same value here */
+        uint32_t ina = live_xapi_u32(xnaddr + 4u); /* XNADDR.inaOnline */
+        if (ina == 0u) ina = live_xapi_u32(xnaddr); /* the same value here */
         virtual_inas[i] = ina;
     }
     const bool started = queried != 0u && recomp_live_transport_qos_start(slot, virtual_inas, queried);
@@ -2270,7 +1667,7 @@ static void live_qos_lookup(void)
     memcpy(buffer, &queried, sizeof queried);
     const uint32_t pending = started ? queried : 0u;
     memcpy(buffer + 4u, &pending, sizeof pending);
-    live_store(qos, buffer, sizeof buffer);
+    live_xapi_store(qos, buffer, sizeof buffer);
     live_qos_slots[slot].guest = qos;
     live_qos_slots[slot].count = queried;
     live_qos_slots[slot].started = started;
@@ -2284,7 +1681,7 @@ static void live_qos_lookup(void)
         fallback.state = RECOMP_LIVE_QOS_FALLBACK;
         for (uint32_t i = 0u; i < queried; ++i) live_qos_write_entry(qos, i, &fallback);
     }
-    live_set_u32(handle_out, qos);
+    live_xapi_set_u32(handle_out, qos);
     kernel_return(12u, 0u);
 }
 
@@ -2300,7 +1697,7 @@ static void live_qos_release(void)
         recomp_live_transport_qos_stop((unsigned)slot);
         uint8_t zero[LIVE_QOS_BYTES];
         memset(zero, 0, sizeof zero);
-        live_store(qos, zero, sizeof zero);
+        live_xapi_store(qos, zero, sizeof zero);
         memset(&live_qos_slots[slot], 0, sizeof live_qos_slots[slot]);
     }
     kernel_return(1u, 0u);
@@ -2314,21 +1711,21 @@ static void live_qos_pump(void)
 {
     for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i) {
         if (live_qos_slots[i].guest == 0u) continue;
-        if (live_qos_slots[i].done && live_u32(live_qos_slots[i].guest + 4u) == 0u) continue;
+        if (live_qos_slots[i].done && live_xapi_u32(live_qos_slots[i].guest + 4u) == 0u) continue;
         live_qos_refresh(i);
     }
 }
 
 static void live_title_xnaddr(void)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     const uint32_t out = kernel_arg(1);
     uint8_t xnaddr[0x24];
     memset(xnaddr, 0, sizeof xnaddr);
     RecompLiveUser user;
     if (backend != NULL && backend->local_user != NULL && backend->local_user(backend->self, &user))
         live_fill_xnaddr(xnaddr, &user.address);
-    live_store(out, xnaddr, sizeof xnaddr);
+    live_xapi_store(out, xnaddr, sizeof xnaddr);
     kernel_return(1u, 0xe6u); /* ethernet, static, gateway, dns, online */
 }
 
@@ -2350,7 +1747,7 @@ static void live_xnet_random(void)
 
 void recomp_live_pump(uint64_t now_ms)
 {
-    const RecompLiveBackend *backend = live_backend();
+    const RecompLiveBackend *backend = live_xapi_backend();
     live_now_ms = now_ms;
     if (backend == NULL) return;
     live_pump_detached();
@@ -2453,7 +1850,7 @@ RecompFunction recomp_live_lookup(uint32_t guest_address)
 {
     /* Live is on only while a backend is installed; without one the game keeps
        its own library and no network, as before. */
-    if (live_backend() == NULL) return NULL;
+    if (live_xapi_backend() == NULL) return NULL;
     switch (guest_address) {
     /* The guest winsock/XNet transport group: one UDP socket carries the
        matchmaker, every peer and the rollback session (live_transport.c). */
@@ -2521,11 +1918,11 @@ RecompFunction recomp_live_lookup(uint32_t guest_address)
     case 0x00393c92u: return live_search_results_len;
 
     case 0x00393e07u: return live_feedback;
-    case 0x00393e37u: return live_stat_write;
-    case 0x00393e42u: return live_stat_read;
-    case 0x00393e4du: return live_stat_read_results;
-    case 0x00393e5cu: return live_stat_leader_enumerate;
-    case 0x00393e6bu: return live_stat_leader_results;
+    case 0x00393e37u: return live_xapi_stat_write;
+    case 0x00393e42u: return live_xapi_stat_read;
+    case 0x00393e4du: return live_xapi_stat_read_results;
+    case 0x00393e5cu: return live_xapi_stat_leader_enumerate;
+    case 0x00393e6bu: return live_xapi_stat_leader_results;
 
     case 0x00380f89u: return live_register_key;
     case 0x00380f94u: return live_unregister_key;

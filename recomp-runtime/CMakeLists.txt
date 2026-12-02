@@ -274,7 +274,7 @@ add_test(NAME recomp-runtime-game-decomp COMMAND recomp_game_decomp_test)
 # RecompLiveBackend (live_backend.h), plus the in-memory backend for tests.
 # The transport work package adds live_transport.c and the real
 # recomp_live_transport_lookup; live_xapi.c carries a fallback until then.
-add_executable(recomp_live_xapi_test live_xapi.c live_backend.c live_backend_local.c
+add_executable(recomp_live_xapi_test live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
     live_xapi_test.c)
 add_test(NAME recomp-runtime-live-xapi COMMAND recomp_live_xapi_test)
 if(WIN32)
@@ -285,7 +285,7 @@ endif()
 # program_manual.c binds the Live guest API first, so the unbound-lookup test
 # links the same sources; its stub for the kernel host's pool allocator lives in
 # program_manual_test.c.
-target_sources(recomp_manual_test PRIVATE live_xapi.c live_backend.c live_backend_local.c)
+target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c)
 
 add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp
     d3d_device_model.c d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c d3d_card_model.c)
@@ -519,7 +519,7 @@ add_test(NAME recomp-runtime-netplay-profile COMMAND recomp_netplay_profile_test
 
 # Native Xbox Live's transport: the game's socket, the matchmaker and every
 # peer share one socket, and a bound rollback session rides the same route.
-add_executable(recomp_live_transport_test netplay.c rollback.c live_transport.c
+add_executable(recomp_live_transport_test netplay.c rollback.c live_transport.c live_game_datagram.c
     live_transport_test.c)
 if(WIN32)
     target_link_libraries(recomp_live_transport_test PRIVATE ws2_32 bcrypt)
@@ -1029,5 +1029,6 @@ if(RECOMP_PROGRAM_DIR)
 
     # Xbox Live: the guest XOnline/XNet API and the one socket it shares with
     # the matchmaker and every peer (live_transport.c).
-    target_sources(recomp_runner_objects PRIVATE live_xapi.c live_backend.c live_backend_local.c live_transport.c)
+    target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
+        live_transport.c live_game_datagram.c)
 endif()
