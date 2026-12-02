@@ -572,8 +572,8 @@ and `tools/matchmaker.py` (3 runs each).
   withholding from unknown servers.
 - `recomp-runtime/live_fight_rules.c`: clean separation of pure Live fight
   rules from guest/session glue.
-- `recomp-runtime/live_transport.c` `recomp_live_game_datagram_ok()`: thorough
-  bounds/length checks on every DOA2U guest datagram kind.
+- `recomp-runtime/live_game_datagram.c` `recomp_live_game_datagram_ok()`:
+  thorough bounds/length checks on every DOA2U guest datagram kind.
 - `recomp-runtime/rollback.c`: compact, allocation-free ring logic.
 - `recomp-runtime/netplay_profile.cpp`: clean UTF-16LE and surrogate-pair
   bounds handling.
@@ -596,9 +596,10 @@ to Part B above):
   desync-check description (Live checks hash the 32 kept fight pages directly
   via `recomp_live_hash_spans()` and `recomp_rollback_ring_hash_kept()` without
   needing a save on confirmed frames).
-- [x] `docs/xbox-live.md`: noted current gaps for relayed QoS probes (B3),
-  `backend->logoff()` not yet called on logon-task close (B2), and stat-write
-  finish/failure logging (B7).
+- [x] `docs/xbox-live.md`: updated to match the implemented fixes (`backend->logoff()`
+  called from `live_task_close` and `live_xonline_cleanup`, stat marshaling in
+  `live_xapi_stats.c`, datagram validation in `live_game_datagram.c`, and
+  relayed QoS probes).
 - [x] `docs/matchmaking.md`: updated stale note claiming Live pages had not
   been run end-to-end against the matchmaker.
 - [x] `recomp-runtime/live_fight.c`: fixed comment count (`Three` -> `Four`

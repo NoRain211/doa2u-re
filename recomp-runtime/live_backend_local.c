@@ -222,12 +222,12 @@ static LocalStatRow *local_stat_row(uint32_t board, uint64_t xuid, bool create)
     return row;
 }
 
-enum { LOCAL_STAT_RATING = 0xfffe, LOCAL_STAT_DOUBLE = 3u }; /* -2: score; 3: IEEE-754 double */
+enum { LOCAL_STAT_RATING = 0xfffe }; /* -2: the score a board ranks by, as tools/matchmaker.py does */
 
 static double local_stat_number(const RecompLiveStat *stat)
 {
     if (stat == NULL) return 0.0;
-    if (stat->type == LOCAL_STAT_DOUBLE) {
+    if (stat->type == RECOMP_LIVE_STAT_DOUBLE) {
         double value = 0.0;
         memcpy(&value, &stat->value, sizeof value);
         return value;
@@ -258,11 +258,12 @@ static int local_rank_compare(const void *left, const void *right)
     const RecompLiveStat *as = NULL, *bs = NULL;
     const bool a_rated = local_stat_key(a, &as), b_rated = local_stat_key(b, &bs);
     if (a_rated != b_rated) return a_rated ? -1 : 1;
-    if ((as != NULL && as->type == LOCAL_STAT_DOUBLE) || (bs != NULL && bs->type == LOCAL_STAT_DOUBLE)) {
+    if ((as != NULL && as->type == RECOMP_LIVE_STAT_DOUBLE) ||
+        (bs != NULL && bs->type == RECOMP_LIVE_STAT_DOUBLE)) {
         const double av = local_stat_number(as), bv = local_stat_number(bs);
         const bool a_nan = av != av, b_nan = bv != bv;
         if (a_nan != b_nan) return a_nan ? 1 : -1;
-        if (av != bv) return av < bv ? 1 : -1; /* higher scores first */
+        if (!a_nan && av != bv) return av < bv ? 1 : -1; /* higher scores first */
     } else {
         const int64_t av = as != NULL ? as->value : 0, bv = bs != NULL ? bs->value : 0;
         if (av != bv) return av < bv ? 1 : -1; /* higher scores first */

@@ -54,9 +54,9 @@ enum {
 
 /* XONLINE_STAT types; DAT_01068608 sizes them 0/4/8/8/65. */
 enum {
-    LIVE_STAT_TYPE_INT32 = 1,
-    LIVE_STAT_TYPE_INT64 = 2,
-    LIVE_STAT_TYPE_DOUBLE = 3,
+    LIVE_STAT_TYPE_INT32 = RECOMP_LIVE_STAT_INT32,
+    LIVE_STAT_TYPE_INT64 = RECOMP_LIVE_STAT_INT64,
+    LIVE_STAT_TYPE_DOUBLE = RECOMP_LIVE_STAT_DOUBLE,
     LIVE_STAT_TYPE_STRING = 4, /* wide string pointer in the guest entry */
 };
 static RecompLiveLeaderRow live_rows[RECOMP_LIVE_MAX_LEADER_ROWS];
