@@ -553,7 +553,8 @@ static void frame_publish(unsigned side)
 {
     const FrameTracker *track = &frame_track[side];
     RecompFrameDataMove *move = &frame_move[side];
-    move->valid = true;
+    /* A move with no frame record (frame_record) shows nothing rather than zeros. */
+    move->valid = track->startup != 0u || track->active != 0u || track->recovery != 0u;
     move->move = track->move;
     move->startup = track->startup;
     move->active = track->active;

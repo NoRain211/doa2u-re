@@ -612,6 +612,13 @@ int main(void)
     step_delta = 0;
     expect("netplay stats row", changed_setting == RECOMP_PC_NETPLAY_STATS && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_NETPLAY_STATS) == 1u);
+    /* and Frame Data, the row under it, the same way. */
+    wr16(CURSORS + 2u, 3u);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("frame data row", changed_setting == RECOMP_PC_FRAME_DATA && changed_choice == 1u &&
+        recomp_pc_settings_choice(RECOMP_PC_FRAME_DATA) == 1u);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;

@@ -34,6 +34,8 @@ enum {
     HIT_PASS = 0x00107170u,
     FRAME_MOVE_ID = 0x0087ae62u,
     FRAME_CLASS = 0x0087ae67u,
+    FRAME_DAMAGE = 0x0087ae56u,
+    FRAME_FIGHTER_STRIDE = 0x94u,
     FRAME_BANK = 0x0087ae51u,
     FRAME_SECTIONS = 0x008a3cf8u,
     MOVE_TABLE = 0x00500000u,
@@ -260,6 +262,7 @@ static void begin(bool online)
     memset(stack, 0, sizeof stack);
     memset(sections, 0, sizeof sections);
     memset(moves, 0, sizeof moves);
+    memset(critical, 0, sizeof critical);
     recomp_runtime.registers.esp = STACK + sizeof stack - 0x10u;
     recomp_runtime.registers.eax = 0u;
     recomp_combo_hud_install();
@@ -677,6 +680,15 @@ int main(void)
     expect("frame data hook reads the game's record", recomp_combo_hud_frame_data(0u)->valid &&
         recomp_combo_hud_frame_data(0u)->startup == 11u && recomp_combo_hud_frame_data(0u)->active == 3u &&
         recomp_combo_hud_frame_data(0u)->recovery == 17u);
+    /* The hit pass reads the game's critical flag after its own processing. */
+    put_u16(FRAME_DAMAGE + FRAME_FIGHTER_STRIDE, 7u);
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 8u;
+    recomp_combo_hud_lookup_manual(HIT_PASS)();
+    critical[1] = 1u;
+    recomp_combo_hud_lookup_manual(HIT_PASS)();
+    critical[1] = 0u;
+    expect("frame data hook reads the critical flag",
+        recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_CRITICAL);
     /* A Live session in between drops what was tracked: its clock stopped. */
     recomp_combo_hud_set_frame_data_online(true);
     recomp_combo_hud_set_frame_data_online(false);
@@ -686,7 +698,7 @@ int main(void)
     put_u16(FRAME_MOVE_ID, 0xffffu);                            /* 0xffff * 12 past the table's 0x400 bytes */
     put_u32(FRAME_SECTIONS + 0x14u * 4u, 0x03fffff0u);          /* and a table at the end of RAM */
     recomp_combo_hud_lookup_manual(HIT_PASS)();
-    expect("frame data record past guest RAM reads as none", recomp_combo_hud_frame_data(0u)->startup == 0u);
+    expect("frame data record past guest RAM reads as none", !recomp_combo_hud_frame_data(0u)->valid);
     put_u32(FRAME_SECTIONS + 0x14u * 4u, 0xdeadbeefu);
     recomp_combo_hud_set_frame_data_online(true);
     recomp_combo_hud_lookup_manual(MOVE_START)();
