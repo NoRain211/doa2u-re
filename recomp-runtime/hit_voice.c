@@ -638,6 +638,12 @@ void recomp_hit_voice_install(const char *directory)
         voice->last_ko = -1;
         for (unsigned level = 0u; level <= LEVELS; ++level) voice->last_hit[level] = -1;
     }
+    /* Loaded now: reading a bank on a fight's first hit held that frame
+       75-120 ms, which starved netplay audio. Edits still reload in bank_for. */
+    for (unsigned character = 0u; character < CHARACTERS; ++character) {
+        free_bank(&banks[character]);
+        bank_for((uint8_t)character);
+    }
 }
 
 RecompFunction recomp_hit_voice_lookup_manual(uint32_t guest_address)

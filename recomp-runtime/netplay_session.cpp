@@ -101,6 +101,10 @@ struct RollbackRun {
     double rerunTotalMs = 0.0, saveMs = 0.0, loadMs = 0.0; // the session's totals for the summary
     // The last frontier wait: how late this side first saw its frame due, and how long it then lacked pads.
     double lateMs = 0.0, blockedMs = 0.0;
+    // The lockstep stretch setWindow reports when a round opens: its waits and slowest frame.
+    std::chrono::steady_clock::time_point lockstepLeft{};
+    std::uint32_t lockstepFrom = 0u;
+    double lockstepWaitMs = 0.0, lockstepLongestMs = 0.0, lockstepSlowestMs = 0.0;
 };
 static RollbackRun rollback;
 
@@ -366,8 +370,11 @@ static void finishRollback()
    (results, win poses, the lobby). Nothing is recorded, and the runner keeps
    running: the session's suppression of present, GPU work and audio goes, and
    the transport is unbound so the game's own datagrams flow again. */
+static void reportLockstep();
+
 static void finishLiveSession()
 {
+    reportLockstep();
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - rollback.started).count();
     std::fprintf(stderr, "recomp live: frame %u reached after %u rollbacks "
@@ -555,6 +562,9 @@ static void startLiveSession(std::uint32_t swap)
     rollback.hitchFrom = rollback.heldBack = rollback.rerunFrames = 0u;
     rollback.peerWaitMs = rollback.longestWaitMs = rollback.slowestFrameMs = rollback.rerunMs = 0.0;
     rollback.lateMs = rollback.blockedMs = 0.0;
+    rollback.lockstepLeft = std::chrono::steady_clock::time_point{};
+    rollback.lockstepFrom = 0u;
+    rollback.lockstepWaitMs = rollback.lockstepLongestMs = rollback.lockstepSlowestMs = 0.0;
     // A check hashed but never confirmed and the last frame's wait belong to the last match:
     // this one confirms only its own checks and paces only its own frames. The end of a
     // session clears these too, so whichever side of the gap the match starts from agrees.
@@ -641,6 +651,13 @@ static void measureHitch(std::chrono::steady_clock::time_point entered)
         r.longestWaitMs = std::max(r.longestWaitMs, r.blockedMs);
     }
     r.frameLeft = live ? left : steady_clock::time_point{};
+    if (!live) {
+        r.lockstepWaitMs += r.blockedMs;
+        r.lockstepLongestMs = std::max(r.lockstepLongestMs, r.blockedMs);
+        if (r.lockstepLeft != steady_clock::time_point{})
+            r.lockstepSlowestMs = std::max(r.lockstepSlowestMs, duration<double, std::milli>(left - r.lockstepLeft).count());
+    }
+    r.lockstepLeft = live ? steady_clock::time_point{} : left;
     // A round's end flushes its last part second.
     const bool measuring = r.hitchSince != steady_clock::time_point{};
     if (measuring && live && left - r.hitchSince < seconds(1)) return;
@@ -656,10 +673,25 @@ static void measureHitch(std::chrono::steady_clock::time_point entered)
     r.heldBack = r.rerunFrames = 0u;
 }
 
+/* measureHitch skips lockstep frames, which wait by design; the announcer at
+   each round's start and KO plays in them, so each stretch gets one line. */
+static void reportLockstep()
+{
+    RollbackRun &r = rollback;
+    if (!networked() || r.session.window != 0u) return;
+    std::fprintf(stderr, "recomp netplay: lockstep frames %u-%u: waited %.0f ms for the other player "
+        "(longest %.0f ms), slowest frame here %.0f ms\n",
+        r.lockstepFrom, r.session.frame, r.lockstepWaitMs, r.lockstepLongestMs, r.lockstepSlowestMs);
+    r.lockstepWaitMs = r.lockstepLongestMs = r.lockstepSlowestMs = 0.0;
+    r.lockstepLeft = std::chrono::steady_clock::time_point{};
+}
+
 static void setWindow(std::uint32_t window)
 {
     RecompRollbackSession &s = rollback.session;
     if (s.window == window) return;
+    if (window == 0u) rollback.lockstepFrom = s.frame;
+    else reportLockstep();
     s.window = window;
     std::fprintf(stderr, "recomp netplay: %s from frame %u\n", window != 0u ? "rollback" : "lockstep", s.frame);
 }

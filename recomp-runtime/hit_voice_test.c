@@ -333,6 +333,19 @@ int main(void)
         remove(path);
     }
 
+    /* Install loads the banks, so a fight's first hit reads no files. */
+    make_dir("hit_voice_test_clips/gen");
+    make_dir("hit_voice_test_clips/gen/selections");
+    write_wav("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav", 24000u);
+    recomp_hit_voice_set_choice(2u);
+    recomp_hit_voice_install(root);
+    remove("hit_voice_test_clips/gen/selections/gen_HIT_LV3_01.wav");
+    ram[0x01u + 0x94u] = 6u; /* Gen Fu, untouched by the cases above */
+    const unsigned before_preload = submits[1];
+    hit(1u, 200u, 40u, 40u);
+    expect("bank loaded at install", submits[1] > before_preload);
+    recomp_hit_voice_set_choice(0u);
+
     if (failures == 0) puts("hit voice tests passed");
     return failures != 0;
 }
