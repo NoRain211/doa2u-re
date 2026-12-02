@@ -848,24 +848,24 @@ int main(void)
     plates = chosen_plates = titles = descriptions = left_texts = centred_texts = right_texts = 0u;
     recomp_pc_settings_quick_draw();
     const int category_x = chosen_x;
-    expect("left stays on the categories", chosen_plates == 1u && plates == 5u + 5u && titles == 1u &&
-        title_width > 0x1000u && descriptions == 1u && left_texts == 5u && centred_texts == 5u && right_texts == 5u &&
+    expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 5u && titles == 1u &&
+        title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 5u && right_texts == 5u &&
         sounds == 0u);
     quick_press(0x2u);   /* Down: the next category, drawn with its five settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 5u + 5u);
+    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
     quick_press(0x1u);   /* Up: back to the first */
-    quick_press(0x1u);   /* and up again wraps to the last, HUD, which has three */
+    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has four */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("up wraps", sounds == 3u && plates == 5u + 3u);
+    expect("up wraps", sounds == 3u && plates == 6u + 4u);
     quick_press(0x2u);   /* the first category again */
     plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
     right_x_max = 0;
     quick_press(0x8u);   /* Right goes in */
     recomp_pc_settings_quick_draw();
-    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 5u + 5u && descriptions == 1u);
+    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 6u + 5u && descriptions == 1u);
     expect("values end inside the plate", right_x_max == chosen_x + 0x17c0 - 0x100);
     const unsigned mode = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
     changed_setting = 99u;
