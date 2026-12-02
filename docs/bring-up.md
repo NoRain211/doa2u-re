@@ -1414,13 +1414,16 @@ to the presenter's two queued frames ahead of real time, and CRI refills the
 announcer's ring to within a frame of its cursor, so what lies behind the
 cursor is already rewritten: a ring too full to trail by 50 ms instead moves
 50 ms past the cursor (within its last Lock) once it trails at all, and each
-move logs `recomp dsound: ring N moved M ms past the cursor`. That costs about
-70 ms at the start of each announcer line, where landing on the cursor fell
-behind again within a frame and skipped 3-6 times a line online, spectating
-too. Re-simulated frames
-neither play nor move that place, and the pump thread feeds only it. A timed
-ring that was muted or frozen for more than 100 ms starts again at the guest's
-cursor. Rings still gap when slow frames outrun the game's refills; a stall
+move logs `recomp dsound: ring N moved M ms past the cursor`. Landing on the
+cursor fell behind again within a frame and skipped 3-6 times a line online,
+spectating too. A ring the game filled before Play, as CRI fills its voice
+rings, starts 50 ms past the cursor instead. Once CRI's refills ran at 60 Hz
+its rings stayed full, and a line that started on the cursor moved past it
+mid-line, cutting about 55 ms; now those 50 ms come off the line's lead-in.
+Re-simulated frames neither play nor move that place, and the pump thread
+feeds only it. A timed ring that was muted or frozen for more than 100 ms
+starts again at the guest's cursor. Rings still gap when slow frames outrun
+the game's refills; a stall
 of up to 300 ms within that fill no longer leaves the host with nothing to
 play, which cut the announcer and music at round boundaries online. Longer
 stalls (CRI fills run 360-740 ms) still leave it with nothing. Output that reaches the 300 ms

@@ -639,6 +639,35 @@ static void test_real_clock_output(void)
     }
     CHECK(skips <= 1u && played >= 1000u);
     CHECK(CALL(0x363641, handle) == 0);
+
+    /* CRI fills the ring before Play. Output then starts three frames past
+       the cursor and never trails it, so the line is not cut once the ring is full. */
+    fixture(1, 1, 0);
+    handle = create();
+    for (uint16_t i = 0; i < 500; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 1000) == 0);
+    CHECK(CALL(0x3648da, handle, 0, 200, OUTPUT, OUTPUT + 4, OUTPUT + 8, OUTPUT + 12, 1) == 0);
+    CHECK(CALL(0x36363c, handle, DATA, 200, 0, 0) == 0);
+    CHECK(CALL(0x364802, handle, 0, 0, 1) == 0);
+    recomp_dsound_buffers_pump();
+    skips = 0u; played = 0u; next = UINT32_MAX;
+    uint32_t first = UINT32_MAX;
+    for (uint32_t step = 1u; step <= 60u; ++step) {
+        wall = step * 10u;
+        now = (wall / 17u + 2u) * 17u;
+        calls = output_calls;
+        recomp_dsound_buffers_pump();
+        if (output_calls != calls) {
+            if (first == UINT32_MAX) first = (uint32_t)first_sample();
+            if (next != UINT32_MAX && first_sample() != next) ++skips;
+            next = (first_sample() + output.bytes / 2u) % 500u;
+            played += output.bytes;
+        }
+        CHECK(CALL(0x3648da, handle, 0, 900, OUTPUT, OUTPUT + 4, OUTPUT + 8, OUTPUT + 12, 1) == 0);
+        CHECK(CALL(0x36363c, handle, DATA, 900, 0, 0) == 0);
+    }
+    CHECK(first == 50u && skips == 0u && played >= 1000u); /* 50 ms in, then no skip */
+    CHECK(CALL(0x363641, handle) == 0);
     recomp_dsound_buffer_set_frame_clock(false);
 }
 
