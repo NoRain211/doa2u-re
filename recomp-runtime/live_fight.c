@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* A Live fight runs on rollback instead of the game's delay-based lockstep
-   (docs/rollback-netcode.md, docs/xbox-live.md). Three guest functions carry it:
+   (docs/rollback-netcode.md, docs/xbox-live.md). Four guest functions carry it:
 
    - online_lockstep_frame 0x298930 (cdecl, 1 argument) hands the fight its
      pads from the lockstep ring. In a session the session's two pads are

@@ -1148,6 +1148,22 @@ static void checkRowsAfterReuse(const RecompLiveIdentity *identity)
     check("a row past the total does not complete the answer",
         backend->poll(backend->self, request, &hresult) == RECOMP_LIVE_PENDING);
     backend->release(backend->self, request);
+
+    /* Changing total mid-answer (row 3 of 5, then row 0 of 2) must not finish
+       with an unpopulated hole at row 1. */
+    captured_count = 0u;
+    request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[8] = 3u;
+    body[9] = 5u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    body[8] = 0u;
+    body[9] = 2u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    check("a shrunk total mid-answer does not complete with a hole",
+        backend->poll(backend->self, request, &hresult) == RECOMP_LIVE_PENDING);
+    backend->release(backend->self, request);
     recomp_live_client_detach();
 }
 

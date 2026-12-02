@@ -814,12 +814,14 @@ static void handle_result(LiveRequestState *slot, const uint8_t *body, size_t si
     if (size < LIVE_RESULT_BYTES || get32be(body) != slot->id) return;
     const uint32_t hresult = get32be(body + 4u);
     const uint32_t index = body[8], total = body[9];
-    slot->total = total;
     if (hresult != 0u || total == 0u) {
+        slot->total = total;
         finish_request(slot, hresult);
         return;
     }
-    if (size < LIVE_RESULT_ROW_BYTES || index >= RECOMP_LIVE_MAX_RESULTS) return;
+    if (slot->count != 0u && total != slot->total) return;
+    if (size < LIVE_RESULT_ROW_BYTES || index >= total || index >= RECOMP_LIVE_MAX_RESULTS) return;
+    slot->total = total;
     const uint8_t *row = body + 10u;
     const uint32_t attributes_size = get16be(row + 68u);
     if (attributes_size > RECOMP_LIVE_ATTRIBUTES_BYTES || size < LIVE_RESULT_ROW_BYTES + attributes_size) return;
@@ -847,13 +849,15 @@ static void handle_friend(LiveRequestState *slot, const uint8_t *body, size_t si
 {
     if (size < LIVE_FRIEND_BYTES || get32be(body) != slot->id) return;
     const uint32_t index = body[4], total = body[5];
-    slot->total = total;
     if (total == 0u) {
+        slot->total = 0u;
         live.friend_count = 0u;
         finish_request(slot, 0u);
         return;
     }
-    if (index >= RECOMP_LIVE_MAX_FRIENDS) return;
+    if (slot->count != 0u && total != slot->total) return;
+    if (index >= total || index >= RECOMP_LIVE_MAX_FRIENDS) return;
+    slot->total = total;
     RecompLiveFriend *friend_row = &slot->answer_at.friends[index];
     memset(friend_row, 0, sizeof *friend_row);
     friend_row->xuid = get64be(body + 6u);
@@ -914,14 +918,18 @@ static void handle_statrow(LiveRequestState *slot, const uint8_t *body, size_t s
     if (size < LIVE_STATROW_BYTES || get32be(body) != slot->id) return;
     const uint32_t hresult = get32be(body + 4u);
     const uint32_t index = body[8], total = body[9];
-    slot->total = total;
-    slot->board_total = get32be(body + 10u);
     if (hresult != 0u || total == 0u) {
+        slot->total = total;
+        slot->board_total = get32be(body + 10u);
         finish_request(slot, hresult);
         return;
     }
     const uint32_t count = body[42];
-    if (index >= RECOMP_LIVE_MAX_LEADER_ROWS || size < LIVE_STATROW_BYTES + count * LIVE_STAT_BYTES) return;
+    if (slot->count != 0u && total != slot->total) return;
+    if (index >= total || index >= RECOMP_LIVE_MAX_LEADER_ROWS ||
+        size < LIVE_STATROW_BYTES + count * LIVE_STAT_BYTES) return;
+    slot->total = total;
+    slot->board_total = get32be(body + 10u);
     RecompLiveLeaderRow *row = &slot->answer_at.rows[index];
     memset(row, 0, sizeof *row);
     row->xuid = get64be(body + 14u);
