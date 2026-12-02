@@ -15,8 +15,9 @@ or freezing its scene would desync the two games. Leaving DOA ONLINE brings
 it back.
 
 While it flies, the pad and keyboard are the camera's, and the game reads a
-still controller, so it ignores what moves the camera. The game itself keeps
-running until you freeze it.
+still controller, so it ignores what moves the camera. Taking the camera up
+freezes the scene ([photo mode](#photo-mode)); **P** lets the game run on
+under the camera.
 
 | Action | Keyboard | Controller |
 |---|---|---|
@@ -44,6 +45,26 @@ camera was. Its speed scales with how far the game's camera stood from what
 it looked at, and it steps by the time since its last step, so it flies at
 the same speed at any frame rate. Giving the camera back resumes a frozen
 game.
+
+## Photo mode
+
+Taking the camera up puts it in photo mode: the scene freezes and the game's
+HUD is hidden, and a small strip of the controls stays over the picture. Take
+it with **F1**, **`** or a right-stick click, or, offline in a fight, choose
+**PHOTO MODE** above QUIT in the game's own pause menu; the pad of whoever
+paused then flies it. **B** or **Escape** leaves photo mode, and from the
+pause menu it goes back to the pause menu. On the keyboard B is **X** (unless
+you rebind it), so in photo mode X leaves instead of zooming out; the strip
+names the key. The
+strip and the panel are the runtime's, so a screenshot (**F12** or the d-pad's
+right) never has them. The rest of the controls are the free camera's: **P**
+freezes and resumes the scene, **H** shows or hides the HUD, and everything in
+the table above flies.
+
+The entry appears in the pause menu only while the free camera is allowed,
+and only offline: a Live fight or a synctest turns the camera off. Turning
+**Free Camera** on or off in **QUICK SETTINGS** adds or removes the entry at
+once.
 
 The launchers save the choice in `private/launcher.json` as `freeCamera`, and
 `tools/run_game.py` turns it into the variable.
@@ -163,6 +184,7 @@ stick's click goes to the camera and never to the game.
 | `RECOMP_FREE_CAMERA_AT=<n>` | Test: takes the camera up at the n-th camera build. |
 | `RECOMP_FREE_CAMERA_DRIFT=right,up,forward,turn,pitch` | Test: holds those controls (each -1 to 1) while flying. |
 | `RECOMP_FREE_CAMERA_FREEZE_AT=<frame>` | Test: freezes the scene at that presented frame (`RECOMP_FREE_CAMERA_HIDE=1` also hides the overlay). |
+| `RECOMP_FREE_CAMERA_PHOTO_EXIT_AT=<frame>` | Test: leaves photo mode at that presented frame, as **B** or **Escape** does. |
 | `RECOMP_FREE_CAMERA_TEST_AT=<frame>` | Test: requests a screenshot and turns the camera to the next fighter. |
 
 ## Recorded runs

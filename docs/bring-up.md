@@ -1093,13 +1093,25 @@ reading the page's layout (`0x90ad0`, page 8's records 26 apart), labels and
 values (`0x910a0`, `0x91370`) and row count, all answered for page 19 by the
 runner. Its input moves through the rows (`0x11b8d0`), steps the selected
 value as the game's pages do (`0x11b9f0`) and goes back (`0x11bca0`). The
-settings are grouped in five categories. Their list is drawn first, through
+settings are grouped in six categories. Their list is drawn first, through
 the same three calls with its own layout at x `0x24` and no values;
 `0x91440` right-aligns every label at x `0x1d4`, so while it draws the list
 `0x978e0` moves each label to the list's bar (`0x1d4 - 0x10a + 0x24`). The
 renderers only compare their cursor with each row, so the list without the
 focus gets one no row matches. Text is UTF-16 in five languages (Japanese
 shows English), in message numbers from `0x7000`.
+
+The last category, Controllers, has four read-only rows, one per player port:
+their labels (`P1` to `P4`) and values (the host's name for the pad on that
+port, `recomp_input_host_pad_name`, a copy kept under the bindings lock) are written into a guest buffer as the
+page draws, and the buffer is cleared as the draw ends, so a host's controllers
+never rest in guest memory and rollback and SyncTest see none of them. The
+game's thread owns the host pads (it samples first, and only a sample claims
+them; another thread gets no input), and it draws the page too, so the pad set cannot change during a draw. A name
+is cut to what the game's font and the value column take
+(`controller_names.c`); a port with no pad reads Keyboard (port 0) or None,
+and a pad with no usable name reads Controller. The value draw gets no cursor
+there, so the rows show no arrows.
 
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in
@@ -1194,6 +1206,54 @@ run again) dumped guest RAM identical to the same run with the demo off for
 Sparring's bottom right corner; `=2` shows it in every scene; `=3` adds the
 host-text line and the ASCII rows.
 
+The fight's own pause menu is separate from those pages: `pause_menu_begin`
+(`0xdb2f0`) points `g_pause_menu_list` at one hardcoded list of action ids for the
+mode and stores its length in `g_pause_menu_count`; `pause_menu_page_update`
+(`0xdb400`) moves the position in `g_pause_menu_position` and switches on the selected
+id, and `0xb9900` draws PAUSED, a label and a small bar per entry. Offline,
+`fight_menu.c` appends two ids the switch ignores, `0xd` PHOTO MODE and `0xe`
+QUICK SETTINGS, to that list (`pause_menu_open` `0xdbb50` tail-jumps into
+`0xdb2f0` past the manual lookup, so the list is extended after the open as
+well), draws their labels and bars in the menu's own font, and replaces the
+description line the game has only for its own ids. A confirm on PHOTO MODE
+closes the menu as CONTINUE does and takes up the free camera in photo mode,
+driven by the pausing pad, and leaving photo mode puts the pause menu back up;
+a confirm on QUICK SETTINGS shows PC Settings' page 19 over the paused fight
+and B returns to the pause menu. The page draws with the pause menu's own
+row plates, blue selection bar, PAUSED-style header plate and description
+line (`recomp_fight_menu_plate`, `_title`, `_text`, `_description`; the
+frontend's option-page bars are sprites a fight does not load), with
+categories left, the category's settings right and the pause menu's row
+height. The fight HUD (`fight_hud_draw` `0xba120`, called by
+`fight_screen_update` `0x97c90` apart from the pause menu) is skipped while it
+is up. The page's update keeps the game's
+own page update running behind it with the pad held still, since the pause
+menu's frame expects its turn. Online the list is left exactly as the game
+built it, and a synctest or rollback run lists neither entry, since its
+replays rewind the guest but not the page.
+
+The entries follow the game's own menu in two more ways. The game reads one
+pad, `g_player_controller_slot[g_pause_menu_player]`, and ignores the other three, so
+`recomp_fight_menu_buttons` does too, and QUICK SETTINGS reads its input from
+it: confirm and back are `0x110` and `0x220`. The game's list takes only
+fresh presses, from that pad's pressed word (`g_pad_pressed_buttons`,
+`0xa94a78`, `0x30` bytes a pad), taking the d-pad's bits 0 to 3 or, while the stick is held
+(`g_pad_state`, `0xa94a70`, bits 16 to 19), the stick's bits 16 to 19. The page
+reads the repeat word beside it (`0xa94a80`, set by `input_update_pad_state`,
+`0xfa760`: a fresh press, then a held direction again `0x14` frames later and
+every 5 frames after), under the same d-pad or stick rule, so a held direction
+steps a value as the frontend's pages do. The
+page's input follows PC SETTINGS' (`0x11b8d0`, `0x11bca0`, `0x11b9f0` and
+`0x11bda0` read the frontend's pad slots and state, so a fight cannot call
+them): up and down wrap, left and right step a setting and wrap, confirm or
+right goes into a category, and back goes out a level; confirm on a setting
+does nothing. The list is laid out again when the Free Camera setting changes
+while the menu is up, so PHOTO MODE appears or goes at once and the cursor
+stays on the row it was on. `0xb9900`, `0xba120` and `0xb7840` end in a plain
+`RET` whose result their callers ignore (the first two are called with three
+and one argument and cleaned up by the caller), so the skipped draws return
+as `kernel_return_caller_cleanup(0)`.
+
 Both features' guest data lives in the runner's asset area (256 KiB at
 `0x03f00000`, below the startup stack), which `runner_assets.c` hands out at
 each boot. It also owns their sprites, a group past the game's `0x1a5`
@@ -1240,7 +1300,25 @@ settings files keep the Xbox names. Options, Controller, Rebind opens the
 game's Button Config screen on the keys and host pad buttons
 (`button_config.c`, `rebind.cpp`), which
 `rebind.cpp` loads from and saves to the files `RECOMP_KEYBOARD_SETTINGS` and
-`RECOMP_CONTROLLER_SETTINGS` name (`settings_file.cpp`). `--input-start-pulse-at <poll>` sends a one-sample Start edge through
+`RECOMP_CONTROLLER_SETTINGS` name (`settings_file.cpp`). Pad bindings are one
+shared set and a set for each controller model, found by the identity the pad
+had when SDL opened it: its vendor and product ids (`045e:028e`), or its GUID
+when it reports neither. The GUID alone would also carry the driver and bus, so
+a pad that Windows moves from XInput to HID would lose its set. A pad
+looks its set up as each sample is read (`read_pad`), before the sample reaches
+the netplay session or the game, so rollback and SyncTest see the same pad
+state as before; the per-pad lookups live in host memory, and the sets persist
+in the controller file. The Rebind device list is the game's five-row list (a
+pad type other than 4), which is as tall as it gets: its items are the
+keyboard, All Controllers (the shared set) and each connected controller by
+name, and with four controllers the six items scroll through the five rows as
+the cursor leaves them (`move_list`). The names are in a draw buffer that holds
+them only while the list draws. The controller file keeps the shared set at the
+top and the models' under `"controllers"`; an older runner skips that key with
+a log line. A model's set starts as a copy of the shared set and is saved
+whole, so later shared changes do not reach it.
+
+`--input-start-pulse-at <poll>` sends a one-sample Start edge through
 ordinary controller sampling; it can be repeated up to four times. The bounded
 probe accepts the same option. Input scripts do not alter game-owned state.
 The runner and bounded probe also accept `--input-analog-pulse-at <poll>

@@ -27,8 +27,10 @@ has the short version.
 - **Controllers.** Xbox, PlayStation and other SDL3 controllers, and the
   keyboard for player 1.
 - **Free camera.** Take the game's camera in fights and cutscenes and fly it
-  anywhere, freeze the scene, hide the HUD and save screenshots. Turn it on in
-  the launcher; see [free camera](free-camera.md).
+  anywhere, freeze the scene, hide the HUD and save screenshots. Taking it up
+  is photo mode: the scene freezes and the HUD goes. Offline fights also have
+  a **PHOTO MODE** entry in the game's own pause menu while the free camera
+  is on. Turn it on in the launcher; see [free camera](free-camera.md).
 - **Launcher.** `Launcher.exe` picks resolution, anti-aliasing, sharpening,
   ambient occlusion, per-pixel lighting, widescreen, the renderer, VRR, an
   optional intro-movie skip, 5.1 surround, the unlock setting, random CPU
@@ -42,18 +44,24 @@ has the short version.
 - **PC Settings in the game.** The main menu has a **PC SETTINGS** entry
   beside **JUKEBOX** and **QUIT GAME**. It opens a page drawn and translated
   like the game's option pages: **Display**, **Graphics**, **Audio**,
-  **Gameplay** and **HUD** are listed on the left, and the selected
+  **Gameplay**, **HUD** and **Controllers** are listed on the left, and the
+  selected
   category's settings are on the right (A or right goes into them, B comes
-  back). **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
+  back). In an offline fight, the pause menu also has a **QUICK SETTINGS**
+  entry that opens the same page over the paused fight, and B returns to the
+  pause menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**, **Hit Voices**,
-  **KO Replay**, **Music Volume**, **S.E. Volume** and **Voice Volume** change
-  at once, and so do **Resolution**, **MSAA**,
+  **KO Replay**, **Music Volume**, **S.E. Volume**, **Voice Volume** and
+  **Netplay Stats** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
   renderer; the others say they apply the next time the game starts. The three
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
   always match the game's page; the game saves them in its profile, so the
   launchers do not have them. Leaving the page saves the others for the
-  launcher too.
+  launcher too. **Controllers** only shows which
+  controller is on each player: **P1** is the keyboard until a controller
+  takes it, and the others read **None** until one is plugged in. It follows
+  pads being plugged in and removed.
 - **Last picks.** Character Select starts each controller on the character and
   costume it last confirmed, in every offline mode that opens it, and Stage
   Select starts on the last stage it confirmed. The picks are kept in
@@ -77,6 +85,13 @@ has the short version.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
+- **Netplay stats.** PC SETTINGS' **Netplay Stats** row (off by default) puts
+  a small corner readout over a rollback fight: the pad ping, the rollback
+  window, the frames the newest rollback ran again and the most any ran again
+  in the last second, and whether the fight just waited a frame or more on the
+  other player ([details](rollback-netcode.md#netplay-stats)). It reads the
+  session's own numbers and draws over the picture, changing no game state,
+  input or traffic; online it applies at once.
 - **Hit voices.** DOA2U's fighters are silent when hit; with your own copy
   of Dead or Alive 4, drop its ISO on the launcher (or choose it with
   **Import DOA4 Voices** on its **AUDIO** page): it imports the disc's music for
@@ -128,15 +143,20 @@ has the short version.
   plays, and A there puts its own track back. Assignments are kept in
   `jukebox\assignments.txt`. The game's own sound is muted while a
   track plays; leaving the page returns to the main menu. Online the game
-  plays its own music. To add an album, choose **Import Disc** on the
-  launcher's **JUKEBOX** page, or drop the ISO on the launcher (a DOA3, DOA4 or
-  DOAX disc is imported; any other disc is used as the game's disc and
-  built), or run `python tools/import_soundtrack.py <ISO or extracted folder>`.
-  DOA3's and DOAX's tracks are ADX already and are copied; DOA4's are decoded
-  with ffmpeg (on Windows the import fetches one into `tools\ffmpeg`) and
-  encoded as ADX with their loops by `recomp_adx_encode` from the game's build.
-  Every album is then levelled to DOA2U's loudness with that encoder, so build
-  the game first. Albums
+  plays its own music. To add an album, choose **Import Disc** on the page
+  and pick the disc image in the file picker (it imports in the background,
+  and the album appears when it is done; on Linux and the Steam Deck the
+  picker needs an XDG desktop portal or zenity, and in exclusive fullscreen
+  it may open behind the game), choose **Import Disc** on the launcher's
+  **JUKEBOX** page, or drop the ISO on the launcher (a DOA3, DOA4 or DOAX
+  disc is imported; any other disc is used as the game's disc and built), or
+  run `python tools/import_soundtrack.py <ISO or extracted folder>`. A track
+  imported while the game runs can be assigned once the game restarts if it
+  is longer than every track the game started with. DOA3's and DOAX's tracks
+  are ADX already and are copied; DOA4's are decoded with ffmpeg (on Windows
+  the import fetches one into `toolsfmpeg`) and encoded as ADX with their
+  loops by `recomp_adx_encode` from the game's build. Every album is then
+  levelled to DOA2U's loudness with that encoder, so build the game first. Albums
   go to a `jukebox` folder beside the launcher (`jukebox\<album>`), with the
   music of each disc's movies (opening, endings, logos) taken out of the SFD
   files in its movie folders as well; the build adds DOA2U's own movies' music
@@ -205,17 +225,33 @@ fullscreen, borderless or exclusive as **Display Mode** in the game's **PC
 SETTINGS** page chooses.
 
 To rebind, open **Options**, **Controller**, **Rebind**. This opens the game's
-Button Config screen with **Keyboard** and **Controller** in its left list.
-Choose one, pick a button's plate, press A, then press the new key or
-controller button; a press on the other device cancels. The key or button
-swaps with the Xbox button that had it. Left/Right turns the plates to Up,
-Down, Left, Right, Start and Back. **Default** restores that device's
-defaults, B goes back, and leaving the screen saves. Controller buttons apply
-to every controller.
+Button Config screen with **Keyboard**, **All Controllers** and each connected
+controller, by name, in its left list. (With four controllers the six entries
+scroll as the cursor passes the last row.) Choose one, pick a button's plate,
+press A, then press the new key or controller button on that device; a press
+on the keyboard (for a controller) or on a controller (for the keyboard)
+cancels. The key or button swaps with the Xbox button that had it. Left/Right
+turns the plates to Up, Down, Left, Right, Start and Back. **Default** restores
+that device's defaults, B goes back, and leaving the screen saves. A
+controller's buttons belong to its model, so two pads of one model share them,
+they come back when it is plugged in again, and they change at once.
+**All Controllers** edits the shared buttons, which every model you have not
+rebound uses; there, a press on any controller sets the button, and **Default**
+puts the shared buttons back to the built-in ones. **Default** on a single
+controller drops its own buttons, so it uses the shared ones again.
 
 Rebind saves to `private/keyboard.json` and `private/controller.json`, which
 you can also write by hand with the buttons to change, for example
 `{"a": "Space", "b": "Ctrl", "start": "Tab"}` or `{"a": "LB", "white": "A"}`.
+The buttons in `controller.json` are the shared ones, for controllers of a
+model with none of its own. A model's own are under `"controllers"`, keyed
+by its vendor and product ids in lower-case hex (or `guid:` and SDL's GUID for
+a pad that reports neither), which the session log shows when the pad is
+plugged in (`gamepad 'Xbox One Controller' (045e:02ff)`):
+`{"a": "LB", "controllers": {"054c:0ce6": {"a": "B", "b": "A"}}}`. A button a
+model's entry leaves out starts as the shared one; once a model has its own
+buttons, changes to All Controllers do not reach it until **Default** drops
+them. Older files, with the shared buttons alone, work as they are.
 Buttons are up, down, left, right, start, back, a, b, x, y, white, black,
 ltrig and rtrig; keys are A-Z, 0-9, F1-F9, F12, Up, Down, Left, Right, Enter,
 Backspace, Space, Tab, Shift, Ctrl and Esc; controller buttons are A, B, X and

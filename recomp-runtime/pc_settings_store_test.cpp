@@ -56,6 +56,7 @@ int main()
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
         c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u && c[RECOMP_PC_MUSIC_VOLUME] == 0u &&
         c[RECOMP_PC_EFFECTS_VOLUME] == 0u && c[RECOMP_PC_VOICE_VOLUME] == 0u &&
+        c[RECOMP_PC_NETPLAY_STATS] == 0u &&
         c[RECOMP_PC_FRAME_DATA] == 0u);
 
     // A launcher's file, with keys the page does not own.
@@ -110,6 +111,15 @@ int main()
     expect("fullscreen read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == 2u);
     write(path, "{\"displayMode\":\"bogus\"}");
     expect("unknown display mode", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == 1u);
+    // Netplay Stats is a boolean beside the other flags and off unless saved on.
+    write(path, "{\"netplayStats\":true}");
+    expect("netplay stats read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_STATS] == 1u);
+    again[RECOMP_PC_NETPLAY_STATS] = 0u;
+    recomp_pc_settings_write(path, store, again);
+    expect("netplay stats written", read(path).find("\"netplayStats\":false") != std::string::npos);
+    write(path, "{\"netplayStats\":\"yes\"}");
+    expect("unknown netplay stats is off", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_NETPLAY_STATS] == 0u);
     for (std::uint8_t i = 0u; i < 3u; ++i) {
         again[RECOMP_PC_DISPLAY_MODE] = i;
         recomp_pc_settings_write(path, store, again);
