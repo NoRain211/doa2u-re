@@ -557,15 +557,14 @@ static void test_assignments(const char *base)
         (void)entry_byte(overlay, at);
         CHECK(toasts == 2u);
         targets[0].track = kept;
-        toasts = 1u;
         /* Going online mid-run, the open archive plays the entry's own track,
            and going offline again brings the assignment back. */
         recomp_jukebox_set_online(true);
         CHECK(!assigning && entry_byte(overlay, at) == 0x80u);
-        CHECK(toasts == 1u); /* slots off: the game's own track, no toast */
+        CHECK(toasts == 2u); /* slots off: the game's own track, no toast */
         recomp_jukebox_set_online(false);
         CHECK(assigning && entry_byte(overlay, at) == 'Q');
-        CHECK(toasts == 2u);
+        CHECK(toasts == 3u);
         /* Online, the page plays nothing over the game. */
         recomp_jukebox_set_online(true);
         recomp_jukebox_confirm(ROW_TRACK);

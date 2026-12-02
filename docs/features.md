@@ -159,8 +159,8 @@ has the short version.
   game's own HUD lettering (once per change of track, and above any hint
   line); the game's font has printable ASCII only, so characters in other
   scripts (Japanese names, say) show as `?`, and a long name is cut with
-  `...`. **Jukebox Toast** on PC SETTINGS' **Audio** page turns that off.
-  Online the game plays its own music. To add an album, choose **Import Disc** on the page
+  `...`. **Jukebox Toast** on PC SETTINGS' **Audio** page turns that off, and
+  it is off online, where the game plays its own music. To add an album, choose **Import Disc** on the page
   and pick the disc image in the file picker (it imports in the background,
   and the album appears when it is done; on Linux and the Steam Deck the
   picker needs an XDG desktop portal or zenity, and in exclusive fullscreen

@@ -184,7 +184,7 @@ static bool current_at(char *text, size_t size, unsigned *alpha, double now)
     else snprintf(line, sizeof line, "%s", album[0] != '\0' ? album : track);
     if (text != NULL && size > 0u) fit_text(text, size, line, MAX_CHARS);
     if (alpha != NULL) *alpha = (unsigned)(cover * 255.0 + 0.5);
-    return text != NULL && text[0] != '\0';
+    return text != NULL && size > 0u && text[0] != '\0';
 }
 
 bool recomp_jukebox_toast_current(char *text, size_t size, unsigned *alpha)
@@ -240,6 +240,13 @@ static void draw_toast(void)
 
 void recomp_jukebox_toast_set_online(bool online)
 {
-    if (online) recomp_hud_text_remove_draw(draw_toast);
-    else recomp_hud_text_add_draw(draw_toast);
+    if (online) {
+        recomp_hud_text_remove_draw(draw_toast);
+        /* A track named before Live is not what plays after it. */
+        lock();
+        showing = false;
+        unlock();
+    } else {
+        recomp_hud_text_add_draw(draw_toast);
+    }
 }

@@ -37,6 +37,7 @@ int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const Recomp
 bool recomp_hud_text_draw(const char *text, int x, int y, RecompHudTextTone tone, const RecompHudTextStyle *style)
 {
     (void)tone;
+    if (!font_ready) return false; /* as game_hud_text.h: no font, no draw */
     snprintf(drawn_text, sizeof drawn_text, "%s", text);
     drawn_x = x;
     drawn_y = y;
@@ -60,6 +61,9 @@ static bool valid_utf8(const char *text)
         if (count == 0u) return false;
         for (unsigned i = 1u; i < count; ++i)
             if ((at[i] & 0xc0u) != 0x80u) return false;
+        /* No overlong forms, surrogates or code points past U+10FFFF. */
+        if ((*at == 0xe0u && at[1] < 0xa0u) || (*at == 0xedu && at[1] > 0x9fu) ||
+            (*at == 0xf0u && at[1] < 0x90u) || (*at == 0xf4u && at[1] > 0x8fu)) return false;
         at += count;
     }
     return true;
@@ -181,7 +185,9 @@ int main(void)
     memset(late, 'V', 59u);
     font_ready = false;
     recomp_jukebox_toast_show("", late);
+    const unsigned drawn_before = drawn;
     registered();
+    CHECK(drawn == drawn_before);
     font_ready = true;
     registered();
     CHECK(strlen(drawn_text) * 8u <= MAX_WIDTH && strcmp(drawn_text + strlen(drawn_text) - 3u, "...") == 0);
