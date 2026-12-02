@@ -120,10 +120,10 @@ SESSION_OK_BODY = struct.Struct(">II8s16s")  # request, hresult, kid, key
 SESSION_DEL_BODY = struct.Struct(">I8s")
 SEARCH_BODY = struct.Struct(">IIH")  # request, procedure, filter length
 # XOnlineMatchSearch procedure 1 carries the game's seven OptiMatch filters, one
-# 16-byte record each as online_match_search_start 0x29f940 builds them:
-# [id][flags][value][length], in the guest's own little-endian order. Id 0 is an
+# 16-byte XONLINE_ATTRIBUTE each as online_match_search_start 0x29f940 builds them:
+# [id][changed][8-byte value], in the guest's own little-endian order. Id 0 is an
 # integer equality and 0xf00000 the wildcard it writes for a dialog's "any".
-SEARCH_FILTER = struct.Struct("<4I")
+SEARCH_FILTER = struct.Struct("<IIQ")
 SEARCH_FILTER_COUNT = 7
 SEARCH_FILTER_BYTES = SEARCH_FILTER.size * SEARCH_FILTER_COUNT  # 112
 SEARCH_PROCEDURE = 1
@@ -338,7 +338,7 @@ def search_wanted(filters):
         return None
     equalities, ranks = [], {}
     for slot in range(SEARCH_FILTER_COUNT):
-        ident, _flags, value, _length = SEARCH_FILTER.unpack_from(filters, slot * SEARCH_FILTER.size)
+        ident, _changed, value = SEARCH_FILTER.unpack_from(filters, slot * SEARCH_FILTER.size)
         if ident == SEARCH_ANY_ID:
             continue
         if ident != 0:
