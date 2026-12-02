@@ -56,13 +56,14 @@ int main()
         c[RECOMP_PC_UNLOCKS] == 0u && c[RECOMP_PC_CPU_COSTUMES] == 0u && c[RECOMP_PC_DEDICATION] == 0u &&
         c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u && c[RECOMP_PC_MUSIC_VOLUME] == 0u &&
         c[RECOMP_PC_EFFECTS_VOLUME] == 0u && c[RECOMP_PC_VOICE_VOLUME] == 0u &&
-        c[RECOMP_PC_NETPLAY_STATS] == 0u);
+        c[RECOMP_PC_NETPLAY_STATS] == 0u &&
+        c[RECOMP_PC_FRAME_DATA] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
         "\"vulkan\":true,\"vrr\":false,\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
         "\"freeCamera\":true,\"randomCpuCostumes\":true,\"dedicationCard\":false,\"checkUpdates\":true,"
-        "\"ambientOcclusion\":true,\"comboHud\":false,"
+        "\"ambientOcclusion\":true,\"comboHud\":false,\"frameData\":true,"
         "\"game_source\":\"D:\\\\Games\\\\doa2.iso\",\"window\":{\"x\":1,\"y\":[2,3]}}");
     expect("read", recomp_pc_settings_read(path, store, c));
     expect("values", c[RECOMP_PC_RESOLUTION] == 4u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 0u &&
@@ -70,7 +71,7 @@ int main()
         c[RECOMP_PC_SCREEN] == 3u && c[RECOMP_PC_RENDERER] == 1u && c[RECOMP_PC_VRR] == 0u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
-        c[RECOMP_PC_FIGHT_HUD] == 0u); /* an older file's 32x and comboHud Off */
+        c[RECOMP_PC_FIGHT_HUD] == 0u && c[RECOMP_PC_FRAME_DATA] == 1u); /* an older file's 32x and comboHud Off */
     expect("32x saves as 8x", recomp_pc_settings_write(path, store, c) &&
         read(path).find("\"msaa\":8") != std::string::npos);
 
@@ -84,6 +85,7 @@ int main()
         saved.find("\"window\":{\"x\":1,\"y\":[2,3]}") != std::string::npos);
     expect("dedication", saved.find("\"dedicationCard\":false") != std::string::npos);
     expect("fight hud", saved.find("\"fightHud\":\"original\"") != std::string::npos);
+    expect("frame data", saved.find("\"frameData\":true") != std::string::npos);
     expect("sharpen saved", saved.find("\"sharpen\":\"medium\"") != std::string::npos);
     expect("occlusion saved", saved.find("\"ambientOcclusion\":true") != std::string::npos);
     expect("lighting saved", saved.find("\"lighting\":\"per-pixel\"") != std::string::npos);
@@ -92,7 +94,8 @@ int main()
     std::uint8_t again[RECOMP_PC_SETTING_COUNT];
     expect("round trip", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_MSAA] == 0u &&
         again[RECOMP_PC_SHARPEN] == 2u && again[RECOMP_PC_AO] == 1u &&
-        again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u);
+        again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u &&
+        again[RECOMP_PC_FRAME_DATA] == 1u);
 
     // A life bar colour saves by name and reads back.
     c[RECOMP_PC_LIFE_BAR] = 10u;

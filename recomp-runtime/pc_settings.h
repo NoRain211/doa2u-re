@@ -40,6 +40,7 @@ enum RecompPcSetting {
     RECOMP_PC_EFFECTS_VOLUME, /* the game's S.E. Volume */
     RECOMP_PC_VOICE_VOLUME,
     RECOMP_PC_NETPLAY_STATS, /* Off, On: a rollback fight's corner readout (netplay_stats.h) */
+    RECOMP_PC_FRAME_DATA,    /* Off, On (combo_hud.h): Sparring's frame data panel */
     RECOMP_PC_SETTING_COUNT
 };
 
