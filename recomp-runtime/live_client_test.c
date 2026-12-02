@@ -1021,6 +1021,136 @@ static bool serversHold(const char *path, const char *text)
     return text != NULL && got == strlen(text) && memcmp(held, text, got) == 0;
 }
 
+/* Two FRIENDS requests in flight (the guest's, then another): a push asks for
+   nothing more until the last one is out, however each one ends. */
+static void checkOverlappingFriends(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the overlapping friends test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    const RecompLiveRequest first = backend->friends_enumerate(backend->self);
+    const RecompLiveRequest second = backend->friends_enumerate(backend->self);
+    check("two friend lists are asked", first != 0u && second != 0u && first != second && captured_count == 2u);
+    uint8_t body[17], answer[46];
+    push_body(body, 1u, 0x0009000000000030ull);
+    captured_count = 0u;
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("a push waits for both", captured_count == 0u);
+    friend_empty_body(answer, first);
+    feed_body(LIVE_FRIEND, answer, sizeof answer);
+    check("the first answer is in", done(first));
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("a push still waits for the second", captured_count == 0u);
+    backend->release(backend->self, first); /* a finished request is not counted again */
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("and releasing the first changes nothing", captured_count == 0u);
+    backend->release(backend->self, second); /* released before it was answered */
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("a push asks once both are gone", captured_count == 1u && captured_kind(LIVE_FRIENDS) == 1u);
+    recomp_live_client_detach();
+}
+
+/* A LOGGED's gamertag is cut at its own length byte, whatever follows it. */
+static void checkLoggedTagLength(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the tag length test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    const RecompLiveRequest request = backend->logon(backend->self);
+    const uint32_t id = challenge_id();
+    uint8_t nonce[21], logged[28];
+    memset(nonce, 0x5a, sizeof nonce);
+    put32be(nonce, id);
+    nonce[4] = 1u;
+    feed_body(LIVE_NONCE, nonce, sizeof nonce);
+    memset(logged, 0, sizeof logged);
+    put32be(logged, id);
+    put32be(logged + 8u, 0x0a010009u);
+    logged[12] = 3u;
+    memcpy(logged + 13u, "ABCDEFG", 7u); /* bytes past the length are not the name */
+    feed_body(LIVE_LOGGED, logged, sizeof logged);
+    RecompLiveUser user;
+    check("the logon is done", done(request));
+    check("the tag stops at its length", backend->local_user(backend->self, &user) &&
+        strcmp(user.gamertag, "ABC") == 0);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+}
+
+/* A request's rows are not cleared with its slot: a later request in the same
+   slot sees only what its own answer wrote, and a row that never came is not
+   passed off as one that did. */
+static void checkRowsAfterReuse(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    static RecompLiveLeaderRow rows[RECOMP_LIVE_MAX_LEADER_ROWS];
+    uint8_t body[43u + 3u * 11u];
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the row reuse test", backend != NULL);
+    recomp_live_client_tick(1000u);
+
+    captured_count = 0u;
+    RecompLiveRequest request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[9] = 1u;
+    body[42] = 3u;
+    memcpy(body + 22u, "OLDNAME", 7u);
+    for (unsigned i = 0u; i < 3u; ++i) {
+        body[43u + i * 11u + 1u] = (uint8_t)(i + 1u);
+        body[43u + i * 11u + 2u] = 1u;
+        body[43u + i * 11u + 10u] = 0x77u;
+    }
+    feed_body(LIVE_STATROW, body, sizeof body);
+    check("the poisoning row is in", done(request) &&
+        backend->stat_results(backend->self, request, rows, RECOMP_LIVE_MAX_LEADER_ROWS) == 1u &&
+        rows[0].stat_count == 3u);
+    backend->release(backend->self, request);
+
+    captured_count = 0u;
+    request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[9] = 1u;
+    body[42] = 1u;
+    memcpy(body + 22u, "NEW", 3u);
+    body[43u + 1u] = 9u;
+    body[43u + 2u] = 1u;
+    body[43u + 10u] = 5u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    check("the reusing row is in", done(request) &&
+        backend->stat_results(backend->self, request, rows, RECOMP_LIVE_MAX_LEADER_ROWS) == 1u);
+    check("nothing of the old row is left", strcmp(rows[0].gamertag, "NEW") == 0 && rows[0].stat_count == 1u &&
+        rows[0].stats[0].id == 9u && rows[0].stats[0].value == 5 &&
+        rows[0].stats[1].id == 0u && rows[0].stats[1].type == 0u && rows[0].stats[1].value == 0 &&
+        rows[0].stats[2].id == 0u && rows[0].stats[2].value == 0);
+    backend->release(backend->self, request);
+
+    /* Two rows are due and the server sends row 1 and a row 5: row 0 never
+       came, so the request does not finish with a hole in it. */
+    captured_count = 0u;
+    request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[8] = 1u;
+    body[9] = 2u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    body[8] = 5u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    uint32_t hresult = 0u;
+    check("a row past the total does not complete the answer",
+        backend->poll(backend->self, request, &hresult) == RECOMP_LIVE_PENDING);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+}
+
 /* The proof registers an account with a matchmaker once. A NONCE that says
    "no account" from a matchmaker this account has logged on to is not
    believed: forged from the server's address, it would have the client hand
@@ -1373,6 +1503,9 @@ int main(int argc, char **argv)
     checkStatTypes(&mine);
     checkGroupChildren(&mine);
     checkInviteNeedsEverySlot(&mine);
+    checkOverlappingFriends(&mine);
+    checkLoggedTagLength(&mine);
+    checkRowsAfterReuse(&mine);
     checkDowngradeGuard(&mine);
     checkIdentityFile();
     checkLocalBackend();

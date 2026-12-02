@@ -5,6 +5,7 @@
 #include "matchmaker_wire.h"
 
 #include <ctype.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -178,8 +179,8 @@ typedef struct LiveClient {
     /* Invites pushed to this player, so answer_invite knows the kid. */
     struct { uint64_t xuid; uint8_t kid[8]; } invites[LIVE_REMEMBERED_INVITES];
     uint32_t invite_count;
-    /* Set while a push's re-enumeration is in flight, so one push is one ask. */
-    bool friends_asking;
+    /* FRIENDS requests in flight, so a push while one is out asks nothing more. */
+    uint32_t friends_asking_count;
 } LiveClient;
 
 /* One player per process: Live runs with the game, not beside it. */
@@ -208,15 +209,26 @@ static uint64_t get64be(const uint8_t *in)
     return value;
 }
 
-/* A gamertag field: the ASCII before its first zero, at most 15 bytes. */
-static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
+/* A gamertag field: the ASCII before its first zero, at most max and 15 bytes. */
+static void copy_tag_n(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field, size_t max)
 {
     size_t length = 0u;
     memset(out, 0, RECOMP_LIVE_GAMERTAG_BYTES);
-    while (length + 1u < RECOMP_LIVE_GAMERTAG_BYTES && field[length] != 0u) {
+    while (length < max && length + 1u < RECOMP_LIVE_GAMERTAG_BYTES && field[length] != 0u) {
         out[length] = (char)field[length];
         ++length;
     }
+}
+
+static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
+{
+    copy_tag_n(out, field, RECOMP_LIVE_GAMERTAG_BYTES - 1u);
+}
+
+/* A clock that went backwards (a test's, or the host's) is no time at all, not 2^64 ms. */
+static uint64_t elapsed_ms(uint64_t now, uint64_t since)
+{
+    return now >= since ? now - since : 0u;
 }
 
 static uint32_t next_request_id(void)
@@ -258,12 +270,19 @@ static uint8_t *begin_request(uint8_t kind, uint32_t id, uint8_t *packet, size_t
     return at + 4u;
 }
 
+/* Clears a slot but for its rows: readers bound them by count, and each
+   handler zeroes a row before it fills it. */
+static void clear_request(LiveRequestState *slot)
+{
+    memset(slot, 0, offsetof(LiveRequestState, answer_at));
+}
+
 static LiveRequestState *new_request(uint8_t kind, uint32_t *id)
 {
     for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
         LiveRequestState *slot = &live.requests[i];
         if (slot->id != 0u) continue;
-        memset(slot, 0, sizeof *slot);
+        clear_request(slot);
         slot->id = next_request_id();
         slot->kind = kind;
         slot->status = RECOMP_LIVE_PENDING;
@@ -292,13 +311,20 @@ static uint32_t slot_index(const LiveRequestState *slot)
     return (uint32_t)(slot - live.requests);
 }
 
-/* Every terminal transition of a request ends here, so the flag a push's friend
-   ask set is freed whichever way it ends: an answer, a refusal or a timeout. */
+/* A FRIENDS request stops counting once, whether it ends or is released first. */
+static void friends_ask_ended(const LiveRequestState *slot)
+{
+    if (slot->kind == LIVE_FRIENDS && slot->status == RECOMP_LIVE_PENDING && live.friends_asking_count != 0u)
+        --live.friends_asking_count;
+}
+
+/* Every terminal transition of a request ends here, so a FRIENDS request is
+   uncounted whichever way it ends: an answer, a refusal or a timeout. */
 static void finish_request(LiveRequestState *slot, uint32_t hresult)
 {
+    friends_ask_ended(slot);
     slot->status = hresult == 0u ? RECOMP_LIVE_DONE : RECOMP_LIVE_FAILED;
     slot->hresult = hresult;
-    if (slot->kind == LIVE_FRIENDS && slot->sub_count == 0u) live.friends_asking = false;
 }
 
 /* A request the client started for itself (a push's friend list) has no guest
@@ -306,7 +332,7 @@ static void finish_request(LiveRequestState *slot, uint32_t hresult)
 static void drop_owned(LiveRequestState *slot)
 {
     if (slot == NULL || !slot->owned || slot->status == RECOMP_LIVE_PENDING) return;
-    memset(slot, 0, sizeof *slot);
+    clear_request(slot);
 }
 
 /* Sends a built request, keeping it for the resends inside the 5 s window. */
@@ -318,6 +344,34 @@ static bool send_request(LiveRequestState *slot, const uint8_t *packet, size_t s
     slot->sent_ms = slot->last_ms = live.now_ms;
     send_packet(slot->packet, size);
     return true;
+}
+
+/* A slot for a request of this kind, and its packet begun for the body to fill
+   in at *at; NULL, with the slot given back, when none is free or the packet
+   does not fit. */
+static LiveRequestState *start_request(uint8_t kind, uint8_t *packet, size_t capacity, size_t size, uint8_t **at)
+{
+    uint32_t id;
+    LiveRequestState *slot = new_request(kind, &id);
+    if (slot == NULL) return NULL;
+    *at = begin_request(kind, id, packet, capacity, size);
+    if (*at == NULL) {
+        slot->id = 0u;
+        return NULL;
+    }
+    return slot;
+}
+
+/* Sends what start_request began and returns its id, or 0 with the slot given back. */
+static uint32_t send_started(LiveRequestState *slot, const uint8_t *packet, size_t size)
+{
+    const uint32_t id = slot->id;
+    if (!send_request(slot, packet, size)) {
+        slot->id = 0u;
+        return 0u;
+    }
+    if (slot->kind == LIVE_FRIENDS) ++live.friends_asking_count;
+    return id;
 }
 
 /* The pairing this side sent a CONNECT for, and whether its LPEER is missing. */
@@ -415,7 +469,7 @@ static void settle_group(uint32_t head_index)
 
 static bool mark_row(LiveRequestState *slot, uint32_t index)
 {
-    if (index >= RECOMP_LIVE_MAX_LEADER_ROWS) return false;
+    if (index >= RECOMP_LIVE_MAX_LEADER_ROWS || index >= slot->total) return false;
     const uint8_t bit = (uint8_t)(1u << (index & 7u));
     if (slot->seen[index >> 3] & bit) return false;
     slot->seen[index >> 3] |= bit;
@@ -538,39 +592,23 @@ static uint32_t build_session_put(uint8_t *packet, size_t capacity, const uint8_
     if (attributes_size > RECOMP_LIVE_ATTRIBUTES_BYTES) return 0u;
     if (attributes_size != 0u && attributes == NULL) return 0u;
     const size_t size = LIVE_SESSION_PUT_BYTES + attributes_size;
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_SESSION_PUT, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_SESSION_PUT, id, packet, capacity, size) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_SESSION_PUT, packet, capacity, size, &at);
+    if (slot == NULL) return 0u;
     memcpy(at, kid, 8u);
     for (unsigned i = 0u; i < RECOMP_LIVE_SESSION_SLOTS; ++i) put32be(at + 8u + 4u * i, slots[i]);
     put16be(at + 24u, (uint16_t)attributes_size);
     if (attributes_size != 0u) memcpy(at + 26u, attributes, attributes_size);
-    if (!send_request(slot, packet, size)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, size);
 }
 
 static uint32_t build_session_del(uint8_t *packet, size_t capacity, const uint8_t kid[8])
 {
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_SESSION_DEL, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_SESSION_DEL, id, packet, capacity, LIVE_SESSION_DEL_BYTES) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_SESSION_DEL, packet, capacity, LIVE_SESSION_DEL_BYTES, &at);
+    if (slot == NULL) return 0u;
     memcpy(at, kid, 8u);
-    if (!send_request(slot, packet, LIVE_SESSION_DEL_BYTES)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, LIVE_SESSION_DEL_BYTES);
 }
 
 static uint32_t build_search(uint8_t *packet, size_t capacity, uint32_t procedure, const uint8_t *filters,
@@ -578,66 +616,38 @@ static uint32_t build_search(uint8_t *packet, size_t capacity, uint32_t procedur
 {
     if (filters_size > RECOMP_LIVE_PACKET_BYTES - LIVE_SEARCH_BYTES) return 0u;
     const size_t size = LIVE_SEARCH_BYTES + filters_size;
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_SEARCH, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_SEARCH, id, packet, capacity, size) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_SEARCH, packet, capacity, size, &at);
+    if (slot == NULL) return 0u;
     put32be(at, procedure);
     put16be(at + 4u, (uint16_t)filters_size);
     if (filters_size != 0u) memcpy(at + 6u, filters, filters_size);
-    if (!send_request(slot, packet, size)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, size);
 }
 
 static uint32_t build_find(uint8_t *packet, size_t capacity, const uint8_t kid[8])
 {
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_FIND, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_FIND, id, packet, capacity, LIVE_FIND_BYTES) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_FIND, packet, capacity, LIVE_FIND_BYTES, &at);
+    if (slot == NULL) return 0u;
     memcpy(at, kid, 8u);
-    if (!send_request(slot, packet, LIVE_FIND_BYTES)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, LIVE_FIND_BYTES);
 }
 
 static uint32_t build_query(uint8_t kind, uint8_t *packet, size_t capacity)
 {
-    uint32_t id;
-    LiveRequestState *slot = new_request(kind, &id);
-    uint8_t *at = slot != NULL ? begin_request(kind, id, packet, capacity, LIVE_QUERY_BYTES) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
-    if (!send_request(slot, packet, LIVE_QUERY_BYTES)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    uint8_t *at;
+    LiveRequestState *slot = start_request(kind, packet, capacity, LIVE_QUERY_BYTES, &at);
+    if (slot == NULL) return 0u;
+    return send_started(slot, packet, LIVE_QUERY_BYTES);
 }
 
 static uint32_t build_friend_op(uint8_t *packet, size_t capacity, uint8_t op, uint64_t xuid, uint8_t answer,
     const uint8_t kid[8], uint32_t head)
 {
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_FRIEND_OP, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_FRIEND_OP, id, packet, capacity, LIVE_FRIEND_OP_BYTES) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_FRIEND_OP, packet, capacity, LIVE_FRIEND_OP_BYTES, &at);
+    if (slot == NULL) return 0u;
     slot->op = op;
     slot->xuid = xuid;
     slot->answer = answer;
@@ -647,42 +657,26 @@ static uint32_t build_friend_op(uint8_t *packet, size_t capacity, uint8_t op, ui
     put64be(at + 1u, xuid);
     at[9] = answer;
     memcpy(at + 10u, kid, 8u);
-    if (!send_request(slot, packet, LIVE_FRIEND_OP_BYTES)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, LIVE_FRIEND_OP_BYTES);
 }
 
 static uint32_t build_feedback(uint8_t *packet, size_t capacity, uint64_t xuid, uint32_t type)
 {
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_FEEDBACK, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_FEEDBACK, id, packet, capacity, LIVE_FEEDBACK_BYTES) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_FEEDBACK, packet, capacity, LIVE_FEEDBACK_BYTES, &at);
+    if (slot == NULL) return 0u;
     put64be(at, xuid);
     put32be(at + 8u, type);
-    if (!send_request(slot, packet, LIVE_FEEDBACK_BYTES)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, LIVE_FEEDBACK_BYTES);
 }
 
 static uint32_t build_stat_write(uint8_t *packet, size_t capacity, uint32_t board, uint64_t xuid,
     const RecompLiveStat *stats, uint32_t count)
 {
     const size_t size = LIVE_STAT_WRITE_BYTES + count * LIVE_STAT_ITEM_BYTES;
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_STAT_WRITE, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_STAT_WRITE, id, packet, capacity, size) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_STAT_WRITE, packet, capacity, size, &at);
+    if (slot == NULL) return 0u;
     put32be(at, board);
     put64be(at + 4u, xuid);
     at[12] = (uint8_t)count;
@@ -692,53 +686,33 @@ static uint32_t build_stat_write(uint8_t *packet, size_t capacity, uint32_t boar
         item[2] = stats[i].type;
         put64be(item + 3u, (uint64_t)stats[i].value);
     }
-    if (!send_request(slot, packet, size)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, size);
 }
 
 static uint32_t build_stat_read(uint8_t *packet, size_t capacity, uint32_t board, const uint64_t *xuids,
     uint32_t count)
 {
     const size_t size = LIVE_STAT_READ_BYTES + count * 8u;
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_STAT_READ, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_STAT_READ, id, packet, capacity, size) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_STAT_READ, packet, capacity, size, &at);
+    if (slot == NULL) return 0u;
     put32be(at, board);
     at[4] = (uint8_t)count;
     for (uint32_t i = 0u; i < count; ++i) put64be(at + 5u + i * 8u, xuids[i]);
-    if (!send_request(slot, packet, size)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, size);
 }
 
 static uint32_t build_leaders(uint8_t *packet, size_t capacity, uint32_t board, uint64_t pivot, uint32_t first,
     uint32_t count)
 {
-    uint32_t id;
-    LiveRequestState *slot = new_request(LIVE_LEADERS, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_LEADERS, id, packet, capacity, LIVE_LEADERS_BYTES) : NULL;
-    if (at == NULL) {
-        if (slot != NULL) slot->id = 0u;
-        return 0u;
-    }
+    uint8_t *at;
+    LiveRequestState *slot = start_request(LIVE_LEADERS, packet, capacity, LIVE_LEADERS_BYTES, &at);
+    if (slot == NULL) return 0u;
     put32be(at, board);
     put64be(at + 4u, pivot);
     put32be(at + 12u, first);
     at[16] = (uint8_t)count;
-    if (!send_request(slot, packet, LIVE_LEADERS_BYTES)) {
-        slot->id = 0u;
-        return 0u;
-    }
-    return id;
+    return send_started(slot, packet, LIVE_LEADERS_BYTES);
 }
 
 /* A request the client refuses before sending: its poll says why. */
@@ -803,7 +777,7 @@ static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t si
     }
     memcpy(&slot->virtual_ina, body + 8u, 4u);
     if (body[12] > 15u) return;
-    copy_tag(slot->gamertag, body + 13u);
+    copy_tag_n(slot->gamertag, body + 13u, body[12]);
     if (hresult == 0u) {
         live.virtual_ina = slot->virtual_ina;
         live.logged_on = true;
@@ -983,10 +957,9 @@ static void handle_push(const uint8_t *body, size_t size)
     const uint8_t type = body[0];
     const uint64_t xuid = get64be(body + 1u);
     if (type == 2u) remember_invite(xuid, body + 9u); /* an invite arrived: keep its kid to answer */
-    if (live.friends_asking) return; /* this push's re-enumeration is already on its way */
+    if (live.friends_asking_count != 0u) return; /* a re-enumeration is already on its way */
     uint8_t packet[LIVE_QUERY_BYTES];
     const uint32_t id = build_query(LIVE_FRIENDS, packet, sizeof packet);
-    live.friends_asking = id != 0u;
     LiveRequestState *slot = find_request(id);
     if (slot != NULL) slot->owned = true;
 }
@@ -1190,9 +1163,7 @@ static RecompLiveRequest client_friends_enumerate(void *self)
 {
     uint8_t packet[LIVE_QUERY_BYTES];
     (void)self;
-    const uint32_t id = build_query(LIVE_FRIENDS, packet, sizeof packet);
-    live.friends_asking = id != 0u;
-    return id;
+    return build_query(LIVE_FRIENDS, packet, sizeof packet);
 }
 
 static uint32_t client_friends(void *self, RecompLiveFriend *out, uint32_t capacity)
@@ -1395,21 +1366,17 @@ static void client_release(void *self, RecompLiveRequest request)
     LiveRequestState *slot = find_request(request);
     (void)self;
     if (slot == NULL) return;
-    for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
-        LiveRequestState *other = &live.requests[i];
-        if (other->head != 0u && other->head == slot_index(slot) + 1u) other->head = 0u;
-    }
     /* The guest only holds the head of a group; its children are the client's
        to free once the head is released. */
     if (slot->sub_count != 0u) {
         for (uint32_t i = 0u; i < slot->sub_count; ++i) {
             if (slot->subs[i] == slot->id) continue;
             LiveRequestState *child = find_request(slot->subs[i]);
-            if (child != NULL) memset(child, 0, sizeof *child);
+            if (child != NULL) clear_request(child);
         }
     }
-    if (slot->kind == LIVE_FRIENDS && slot->sub_count == 0u) live.friends_asking = false;
-    memset(slot, 0, sizeof *slot);
+    friends_ask_ended(slot);
+    clear_request(slot);
 }
 
 static void client_tick(void *self, uint64_t now_ms)
@@ -1422,14 +1389,14 @@ void recomp_live_client_tick(uint64_t now_ms)
 {
     if (!live.attached) return;
     live.now_ms = now_ms;
-    const bool beat = live.logged_on && (live.heartbeat_due || now_ms - live.heartbeat_ms >= LIVE_HEARTBEAT_MS);
+    const bool beat = live.logged_on && (live.heartbeat_due || elapsed_ms(now_ms, live.heartbeat_ms) >= LIVE_HEARTBEAT_MS);
     if (beat) send_heartbeat();
     if (live.logged_on && (live.members_due || beat)) send_members(); /* an empty list too, so leaving survives a loss */
     for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
         LiveRequestState *slot = &live.requests[i];
         if (slot->id == 0u || slot->status != RECOMP_LIVE_PENDING) continue;
         if (slot->sent_ms == 0u) slot->sent_ms = slot->last_ms = now_ms; /* before the first tick */
-        if (now_ms - slot->sent_ms >= LIVE_TIMEOUT_MS) {
+        if (elapsed_ms(now_ms, slot->sent_ms) >= LIVE_TIMEOUT_MS) {
             if (slot->sub_count != 0u) {
                 slot->own_done = true;
                 slot->own_hresult = LIVE_HRESULT_TIMEOUT;
@@ -1441,7 +1408,7 @@ void recomp_live_client_tick(uint64_t now_ms)
             drop_owned(slot);
             continue;
         }
-        if (now_ms - slot->last_ms < LIVE_RETRY_MS || slot->size < MATCH_ASKED) continue;
+        if (elapsed_ms(now_ms, slot->last_ms) < LIVE_RETRY_MS || slot->size < MATCH_ASKED) continue;
         send_packet(slot->packet, slot->size);
         slot->last_ms = now_ms;
     }
@@ -1463,7 +1430,7 @@ void recomp_live_client_tick(uint64_t now_ms)
             ask->repeating = false;
             continue;
         }
-        if (now_ms - ask->last_ms < LIVE_CONNECT_MS) continue;
+        if (elapsed_ms(now_ms, ask->last_ms) < LIVE_CONNECT_MS) continue;
         send_packet(ask->packet, ask->size);
         ask->last_ms = now_ms;
     }

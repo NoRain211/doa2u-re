@@ -8,6 +8,7 @@
 #include "netplay.h"
 #include "netplay_profile.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,8 +35,11 @@ bool splitServer(const std::string &text, std::string &host, std::uint16_t &port
 {
     const std::size_t colon = text.rfind(':');
     if (colon == std::string::npos || colon == 0u || colon + 1u == text.size()) return false;
-    const unsigned long number = std::strtoul(text.c_str() + colon + 1u, nullptr, 10);
-    if (number == 0u || number > 65535u) return false;
+    const char *digits = text.c_str() + colon + 1u;
+    if (!std::isdigit(static_cast<unsigned char>(*digits))) return false;
+    char *end = nullptr;
+    const unsigned long number = std::strtoul(digits, &end, 10);
+    if (end == digits || *end != '\0' || number == 0u || number > 65535u) return false;
     host = text.substr(0u, colon);
     port = static_cast<std::uint16_t>(number);
     return true;
@@ -58,7 +62,7 @@ std::string ownGamertag(const std::filesystem::path &storage)
 
 } // namespace
 
-const RecompLiveBackend *recomp_live_client_start(const char *storage, const char *digest)
+static const RecompLiveBackend *startClient(const char *storage, const char *digest)
 {
     if (storage == nullptr || storage[0] == '\0') return nullptr;
     const std::filesystem::path folder(storage);
@@ -96,6 +100,17 @@ const RecompLiveBackend *recomp_live_client_start(const char *storage, const cha
     const RecompLiveBackend *backend = recomp_live_client_attach(&identity, gamertag.c_str(), digest, named.c_str());
     if (backend == nullptr) recomp_live_transport_close();
     return backend;
+}
+
+/* std::string and std::filesystem can throw; that must not unwind into C callers. */
+const RecompLiveBackend *recomp_live_client_start(const char *storage, const char *digest)
+{
+    try {
+        return startClient(storage, digest);
+    } catch (...) {
+        std::fprintf(stderr, "recomp live: start-up failed\n");
+        return nullptr;
+    }
 }
 
 void recomp_live_client_stop(void)
