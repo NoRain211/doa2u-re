@@ -128,9 +128,9 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         RecompInputGamepad pad;
         get_pad(packet + at + 1, &pad);
         for (const uint32_t end = i + packet[at]; i < end; ++i) {
-            const uint32_t frame = first + i;
-            if (frame < s->remote_count) continue;
-            if (frame > s->remote_count || !recomp_rollback_add_remote(s, &pad)) return true;
+            const uint32_t pad_frame = first + i;
+            if (pad_frame < s->remote_count) continue;
+            if (pad_frame > s->remote_count || !recomp_rollback_add_remote(s, &pad)) return true;
         }
     }
     return true;

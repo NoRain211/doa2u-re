@@ -306,8 +306,17 @@ static bool sentPad(std::uint32_t frame, std::uint16_t *buttons)
         if (it->size() < RECOMP_NETPLAY_HEADER_BYTES || get32(it->data()) != MAGIC) continue;
         const std::uint32_t first = get32(it->data() + 16), count = (*it)[20];
         if (frame < first || frame >= first + count) continue;
-        *buttons = get16(it->data() + RECOMP_NETPLAY_HEADER_BYTES + (frame - first) * RECOMP_NETPLAY_PAD_BYTES);
-        return true;
+        std::uint32_t offset = frame - first;
+        for (std::size_t at = RECOMP_NETPLAY_HEADER_BYTES; at + RECOMP_NETPLAY_RUN_BYTES <= it->size();
+             at += RECOMP_NETPLAY_RUN_BYTES) {
+            const std::uint32_t run = (*it)[at];
+            if (run == 0u) break;
+            if (offset < run) {
+                *buttons = get16(it->data() + at + 1u);
+                return true;
+            }
+            offset -= run;
+        }
     }
     return false;
 }

@@ -721,7 +721,7 @@ static void sayGoodbye()
 }
 
 /* Every 30th frame of a Live session, each side hashes guest RAM as the frame
-   starts, without SyncTest's host-scheduled ranges. Once the other player's
+   starts, restricted to the fight ranges in live_fight_rules.c. Once the other player's
    pads before that frame have all arrived, no rewind reaches it again, so
    the hash is final and rides in each packet. A different hash from the
    other side for the same frame ends the session. */
