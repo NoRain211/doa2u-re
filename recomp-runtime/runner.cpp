@@ -10,6 +10,7 @@
 #include "free_camera_adapter.h"
 #include "combo_hud.h"
 #include "game_hud_text.h"
+#include "hold_feedback.h"
 #include "hit_voice.h"
 #include "jukebox.h"
 #include "jukebox_toast.h"
@@ -22,6 +23,7 @@
 #include "button_config.h"
 #include "runner_assets.h"
 #include "menu_quit.h"
+#include "fight_menu.h"
 #include "pc_settings_store.h"
 #include "input_adapter.h"
 #include "input_host_win32.h"
@@ -30,6 +32,7 @@
 #include "live_session.h"
 #include "live_xapi.h"
 #include "netplay_session.h"
+#include "netplay_stats.h"
 #include "perf_overlay.h"
 #include "playstation_buttons.h"
 #include "rollback.h"
@@ -167,9 +170,12 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
         break;
     case RECOMP_PC_HIT_VOICES: if (!pcHudLocked) recomp_hit_voice_set_choice(choice); break;
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
+    case RECOMP_PC_HOLD_FEEDBACK: if (!pcHudLocked) recomp_hold_feedback_set_enabled(choice == 1u); break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
+    case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
+    case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -187,6 +193,14 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     default: break;
     }
 }
+
+// The menus keep the pointer for a draw; each thread has its own copy.
+static const char *hostPadName(unsigned port)
+{
+    static thread_local char names[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_NAME_MAX];
+    return port < RECOMP_INPUT_PORT_COUNT && recomp_input_host_pad_name(port, names[port]) ? names[port] : nullptr;
+}
+static const char *pcPadName(unsigned port, void *) { return hostPadName(port); }
 
 static void pcSettingsClosed(void *)
 {
@@ -286,15 +300,21 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_life_bar_colour(choices[RECOMP_PC_LIFE_BAR], recomp_pc_settings_custom_life_bar(launcherSettings));
     recomp_hit_voice_set_choice(choices[RECOMP_PC_HIT_VOICES]);
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);
+    recomp_hold_feedback_set_enabled(!online && choices[RECOMP_PC_HOLD_FEEDBACK] == 1u);
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     recomp_jukebox_toast_set_enabled(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u);
-    const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr};
+    recomp_combo_hud_set_frame_data(choices[RECOMP_PC_FRAME_DATA] == 1u);
+    /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
+    recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
+    const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
+        recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
+        recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName};
     recomp_pc_settings_install(&host, choices);
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
-        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save};
+        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();
@@ -307,11 +327,23 @@ static void installPcSettings(bool online)
         recomp_combo_hud_set_enabled(false);
         recomp_combo_hud_set_life_bar_colour(0u, 0u);
         recomp_hit_voice_set_choice(0u);
+        recomp_hold_feedback_set_enabled(false);
         // A change to these rows waits for the next start, and pcSettingChanged leaves them alone.
-        for (unsigned setting : {RECOMP_PC_FIGHT_HUD, RECOMP_PC_LIFE_BAR, RECOMP_PC_HIT_VOICES})
+        for (unsigned setting : {RECOMP_PC_FIGHT_HUD, RECOMP_PC_LIFE_BAR, RECOMP_PC_HIT_VOICES,
+                 RECOMP_PC_FRAME_DATA, RECOMP_PC_HOLD_FEEDBACK})
             recomp_pc_settings_set_live(setting, false);
     }
 }
+
+/* The fight pause menu's PHOTO MODE and QUICK SETTINGS: the free camera and
+   the PC Settings page, the way their modules already know them. */
+static bool fightPhotoAvailable() { return recomp_free_camera_available(); }
+static void fightPhotoEnter(uint32_t port) { recomp_free_camera_enter_photo(true, port); }
+static bool fightQuickOpen() { return recomp_pc_settings_quick_open(); }
+static void fightQuickInput() { recomp_pc_settings_quick_input(); }
+static void fightQuickDraw() { recomp_pc_settings_quick_draw(); }
+static bool fightQuickActive() { return recomp_pc_settings_quick_active(); }
+static void fightQuickClose() { recomp_pc_settings_quick_close(); }
 
 /* Dedication card shown each time the staff roll starts, unless the PC
    SETTINGS row hides it. The BMP is a private input named by
@@ -496,17 +528,24 @@ static void setOnlineMode(bool online)
     recomp_cpu_costume_set_online(online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
+    recomp_hold_feedback_set_online(online);
+    // Frame data is a Sparring tool and has no place over a Live fight.
+    recomp_combo_hud_set_frame_data_online(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
     recomp_jukebox_set_online(online);
     recomp_jukebox_toast_set_online(online);
     recomp_menu_quit_set_jukebox(online ? nullptr : recomp_jukebox_request_page);
-    // Online, those two rows apply when Live leaves DOA ONLINE, or at the next start
+    // Online, those rows apply when Live leaves DOA ONLINE, or at the next start
     // for a run that stays online; offline they apply at once.
-    for (unsigned setting : {RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA}) {
+    for (unsigned setting : {RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_FRAME_DATA,
+                            RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_JUKEBOX_TOAST}) {
         recomp_pc_settings_set_live(setting, !online);
         recomp_pc_settings_set_after_online(setting, online && liveSwitchable);
     }
 }
+
+// A synctest or rollback replay rewinds the guest but not the page over the paused fight.
+static bool fightQuickAvailable() { return !onlineApplied; }
 
 static void applyOnlineSwitch()
 {
@@ -800,6 +839,7 @@ static void bootGuest()
     recomp_input_adapter_set_source(sampleInput);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = recomp_perf_overlay;
+    recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_NETPLAY] = recomp_netplay_stats_overlay;
     recomp_netplay_session_install(recomp_synctest_enabled());
     /* Live switches at the player's logon: the run starts offline, with the
        mods the player chose, until the game logs on. A Loopback or synctest
@@ -820,9 +860,16 @@ static void bootGuest()
     recomp_runner_assets_reset();
     recomp_combo_hud_install();
     recomp_game_hud_text_install();
+    recomp_hold_feedback_install();
     installPcSettings(online);
     setOnlineMode(online); /* before the Jukebox install, which applies the saved assignments */
     recomp_jukebox_install(online);
+    /* PHOTO MODE leaves photo mode to the pause menu; QUICK SETTINGS is page
+       19 over the paused fight. Both entries exist offline only. */
+    recomp_free_camera_set_photo_exit(recomp_fight_menu_reopen_pause);
+    const RecompFightMenuHost fightMenu{fightPhotoAvailable, fightPhotoEnter, fightQuickOpen,
+        fightQuickInput, fightQuickDraw, fightQuickActive, fightQuickClose, fightQuickAvailable};
+    recomp_fight_menu_install(&fightMenu);
     staffrollOffsets.clear();
     recomp_menu_quit_set_pc_settings(recomp_pc_settings_request_page);
     recomp_menu_quit_install();

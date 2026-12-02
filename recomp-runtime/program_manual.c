@@ -5,6 +5,7 @@
 #include "d3d8_resource_adapter.h"
 #include "d3d8_draw_adapter.h"
 #include "combo_hud.h"
+#include "hold_feedback.h"
 #include "story_roster.h"
 #include "vs_cpu.h"
 #include "hit_voice.h"
@@ -27,6 +28,7 @@
 #include "select_memory.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
+#include "fight_menu.h"
 #include "runner_assets.h"
 #include "menu_quit.h"
 #include <stdbool.h>
@@ -272,6 +274,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_combo_hud_lookup_manual(guest_address);
     /* The game-font HUD text module's flush hook (game_hud_text.c). */
     if (function == NULL) function = recomp_game_hud_text_lookup_manual(guest_address);
+    /* Sparring's hold verdict (hold_feedback.c). */
+    if (function == NULL) function = recomp_hold_feedback_lookup_manual(guest_address);
     /* The fighters' hit grunts and KO cries (hit_voice.c). */
     if (function == NULL) function = recomp_hit_voice_lookup_manual(guest_address);
     /* The Dynamic KO replay's last pass (ko_replay.c). */
@@ -280,6 +284,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_unlock_profile_lookup_manual(guest_address);
     /* PC SETTINGS, a page of the game's Options menu. */
     if (function == NULL) function = recomp_pc_settings_lookup_manual(guest_address);
+    /* PHOTO MODE and QUICK SETTINGS in the fight's pause menu. */
+    if (function == NULL) function = recomp_fight_menu_lookup_manual(guest_address);
     /* PC Settings, the Jukebox and Quit Game on the main menu. */
     if (function == NULL) function = recomp_menu_quit_lookup_manual(guest_address);
     /* The runner's own sprites (the main menu's labels and pictures). */
