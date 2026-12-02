@@ -669,8 +669,9 @@ after it began. An address in place of a name needs no lookup.
   and mutes. The caps are per address, so it takes at least 256 of them,
   and eviction prefers accounts with no stats or friends; a global cap or
   keeping evicted rows would close it.
-- The Live pages have not been run against this server in the game yet: the
-  client is tested against the shared byte vectors
-  ([tools/live_vectors.json](../tools/live_vectors.json)), not end to end.
+- Two scripted runners on one machine have run logon, Quick Match, the lobby
+  and Team Battle fights end to end against a local matchmaker
+  ([Xbox Live](xbox-live.md)); cross-machine Live play over the public
+  matchmaker still has limited coverage.
   Mutes can only be set in the file, since the game's Live API has no page
   that adds one.

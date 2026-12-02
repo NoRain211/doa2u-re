@@ -91,7 +91,10 @@ SyncTest.
   clearing it and compares each with a shadow copy. After a clear the
   first write to every page faults, about 0.7 us each or 0.17 ms for a
   fight frame's 260 pages, so the list is cleared only once it holds more
-  than twice the changed pages plus 64. Other hosts compare every page. Saves and loads must run while no host thread writes guest RAM, so
+  than twice the changed pages plus 64. Linux 6.7+ tracks written pages the
+  same way with `userfaultfd` async write-protect (`UFFD_FEATURE_WP_ASYNC`)
+  and `PAGEMAP_SCAN`, falling back to comparing every page on older kernels
+  or when the kernel refuses; macOS and other hosts compare every page. Saves and loads must run while no host thread writes guest RAM, so
   netplay makes file reads synchronous as SyncTest does.
 - Each XAPI fiber keeps its C continuation on a native host stack. On
   Windows, parked fibers are saved with their captured context and live
@@ -283,10 +286,12 @@ fight and applies at once online. A synctest with it on still matches.
 
 ## Transport and pacing
 
-`netplay.c` sends one UDP packet per frame. It carries the sender's frame,
-how many of the receiver's pads it holds, its frame advantage and every
-local pad the receiver has not acknowledged, so the next packet covers a
-lost one and nothing is resent. Packets from any address other than the
+`netplay.c` sends one UDP packet per frame (`NETPLAY_VERSION = 2`). It carries
+the sender's frame, how many of the receiver's pads it holds, its frame
+advantage, its newest confirmed desync check, and every local pad the receiver
+has not acknowledged, run-length encoded as `(length, 18-byte pad)` runs so
+repeated pads compress tightly and the next packet covers a lost one without
+resends. Packets from any address other than the
 configured peer are dropped, and a malformed packet changes nothing.
 
 A Live fight starts its session from the game's own round handshake
@@ -296,8 +301,7 @@ player's port in shown frames drives its rumble. Runs with
 `--input-script-only` play a generated stream for each player instead.
 
 While the session is outside its window, the newest frame
-waits and sends every 4 ms, for up to 120 s before first contact and 15 s
-after it. After 1 s of waiting, the runner presents its last frame again
+waits and sends every 4 ms, for up to 15 s. After 1 s of waiting, the runner presents its last frame again
 every 100 ms with an opaque WAITING FOR OPPONENT panel and a countdown
 (CONNECTING before first contact), which also keeps the window answering.
 If pads arrive in time the session goes on where it stopped; the log names
@@ -444,15 +448,17 @@ Limits of the transport:
 ## Desync checks
 
 Every 30th frame of a Live session, each runner hashes guest RAM as the
-frame starts, reading SyncTest's host-scheduled ranges as zero. The hash
-belongs to the rollback ring's newest save or load
-(`recomp_snapshots_hash`, `guest_snapshot.c`): each page has its own hash,
-seeded with its index, and the ring hashes every page it saves or restores
-while the page is still in cache, so a check only adds up the changes. Once
+frame starts, directly over the fight ranges listed below
+(`recomp_live_hash_spans` in `live_fight_rules.c`, hashed on live RAM by
+`recomp_rollback_ring_hash_kept` / `recomp_snapshots_hash_ranges` in
+`guest_snapshot.c`, without needing a save on confirmed frames). Each kept
+page has its own hash seeded with its index, matching `recomp_snapshots_hash`
+bit for bit. Once
 the other player's pads before that frame have all arrived, no rewind
 reaches it again and the hash is final. Each packet carries the sender's
-newest final frame and hash, 12 bytes, so the largest packet is 1,185
-bytes, under the matchmaker's 1,200-byte relay limit. Each side keeps its
+newest final frame and hash, 12 bytes, and packets stay capped at 1,185
+bytes (up to 60 all-distinct RLE pad runs or all 64 identical pads), under
+the matchmaker's 1,200-byte relay limit. Each side keeps its
 last eight and compares the other side's newest with its own for that frame.
 
 A mismatch logs the frame and both hashes, writes guest RAM to
@@ -520,12 +526,13 @@ so both played the same stage; those three bytes stay out of the hash.
 Two scripted runners on one machine at input delay 0 played six live rounds
 in 15,600 frames, about 10,400 of them with the rollback window open, and
 every check matched. After the first, a check took 0.01 to 0.06 ms, and
-saves spent about 0.06 ms a frame hashing the pages they copy. Saves and
-rewinds now only mark those pages and the check hashes the marked ones,
-0.1 to 0.6 ms every 30 frames. The first check hashes all 64 MB, 4 to 6 ms
-at frame 30. A thread or fiber stack that comes or goes moves the ranges, and
-the pages it uncovers are hashed again; a page wholly inside the ranges counts
-as 0 without a pass.
+saves spent about 0.06 ms a frame hashing the pages they copy. Saves and rewinds later switched to marking pages stale for
+`recomp_snapshots_hash` (0.1 to 0.6 ms every 30 frames, or 4 to 6 ms on a
+64 MB first pass). Live sessions now bypass that scan and hash only the 32
+kept fight pages directly from live RAM via `recomp_snapshots_hash_ranges`
+(~8 us per check, bit-identical to `recomp_snapshots_hash`), while
+`recomp_snapshots_hash` remains available for whole-RAM callers with moving
+ignored ranges.
 
 `RECOMP_ROLLBACK_FLIP=<frame>` is a test hook that flips the low bit of
 fighter 1's life (`0x87ae54`) on that side alone at that frame. With it on
