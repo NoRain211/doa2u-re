@@ -483,6 +483,13 @@ left out of the hash; leftovers from scenes they did not watch may still
 fail the frame-30 check. The bytes between the spans that the
 fight reads stay in.
 
+One such leftover was the CPU level (`g_cpu_ai_level`, `0x87d0d4`). An
+offline fight sets it (7 for some modes, a Story table entry for others), and
+a Live fight neither writes nor reads it: the round's level update skips it
+while the player flag `0x8783a8` is 1, and only the CPU's AI reads it. Two
+runners with different offline histories failed the frame-30 check on that
+one byte, so the round start zeroes it with the bones.
+
 Two scripted runners on one machine at input delay 0 played six live rounds
 in 15,600 frames, about 10,400 of them with the rollback window open, and
 every check matched. After the first, a check took 0.01 to 0.06 ms, and

@@ -29,6 +29,10 @@
      four banks are zeroed here, before the session's first save. (The match
      load, battle_start_fight 0xce050, would be the natural place, but the
      program reaches it by a direct tail call that no lookup sees.)
+     g_cpu_ai_level 0x87d0d4 is zeroed with them: an offline fight leaves its
+     CPU level there, and a Live fight neither writes nor reads it (the
+     round's level update skips it while the player flag 0x8783a8 is 1), so
+     two sides with different offline histories failed the first check.
    - online_lockstep_request_stop 0x293980 (cdecl) asks the game's lockstep to
      stop at the match end. In a session the request rides this side's next
      session pad and both sides reset the lockstep on that frame, so the stop
@@ -54,6 +58,7 @@ enum {
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
     FIGHTER_BONE_MATRICES = 0x00875c20u, /* g_fighter_bone_matrices: 4 fighters, 32 bones */
     FIGHTER_BONE_BYTES = 4u * 0x800u,
+    CPU_AI_LEVEL = 0x0087d0d4u,     /* g_cpu_ai_level */
 };
 
 /* The program's own bodies, which every hook falls back to. */
@@ -92,6 +97,7 @@ static void live_round_start(void)
        roll back, so leave the game to its own session messages. */
     if (recomp_runtime.registers.eax != 0u) return;
     memset(recomp_memory(FIGHTER_BONE_MATRICES, FIGHTER_BONE_BYTES), 0, FIGHTER_BONE_BYTES);
+    *recomp_memory(CPU_AI_LEVEL, 1u) = 0u;
     if (recomp_game_live_fight_pair(&local, &opponent)) recomp_live_round_started(opponent);
     else
         fprintf(stderr, "recomp live: the session names no lockstep fighter pair; "

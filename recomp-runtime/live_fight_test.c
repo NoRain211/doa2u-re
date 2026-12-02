@@ -36,6 +36,8 @@ static uint8_t session_ram[0x20000];
 static uint8_t stack_ram[0x1000];
 /* 0x875c20..0x877c20: g_fighter_bone_matrices, and a byte on each side. */
 static uint8_t bone_ram[0x2002];
+/* 0x87d0d4, g_cpu_ai_level, and a byte on each side. */
+static uint8_t cpu_level_ram[3];
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -46,6 +48,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
     if (address >= 0x00875c1fu && address + width <= 0x00877c21u) return bone_ram + (address - 0x00875c1fu);
+    if (address >= 0x0087d0d3u && address + width <= 0x0087d0d6u) return cpu_level_ram + (address - 0x0087d0d3u);
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -632,10 +635,11 @@ static void test_round_start(void)
     CHECK(round_start != NULL);
     if (round_start == NULL) return;
 
-    /* The game's handshake runs first, then all four fighters' bones are
-       zeroed, and nothing beside them, and the session is asked for with the
+    /* The game's handshake runs first, then all four fighters' bones and the
+       CPU level are zeroed, and nothing beside them, and the session is asked for with the
        other fighter's address. */
     memset(bone_ram, 0xa5, sizeof bone_ram);
+    memset(cpu_level_ram, 7, sizeof cpu_level_ram); /* an offline fight's CPU level */
     round_start_eax = 0u;
     session_active = false;
     bones_clear_at_start = false;
@@ -648,14 +652,17 @@ static void test_round_start(void)
     CHECK(bones_clear);
     CHECK(bones_clear_at_start);
     CHECK(bone_ram[0] == 0xa5u && bone_ram[0x2001] == 0xa5u);
+    CHECK(cpu_level_ram[1] == 0u && cpu_level_ram[0] == 7u && cpu_level_ram[2] == 7u);
 
     /* An aborted handshake starts nothing and leaves the bones. */
     memset(bone_ram, 0xa5, sizeof bone_ram);
+    cpu_level_ram[1] = 7u;
     round_start_eax = 1u;
     round_start();
     CHECK(original_round_starts == 2u);
     CHECK(round_starts == 1u);
     CHECK(bone_ram[1] == 0xa5u);
+    CHECK(cpu_level_ram[1] == 7u);
 }
 
 int main(void)
