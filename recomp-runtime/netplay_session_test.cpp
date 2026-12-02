@@ -1,0 +1,815 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* netplay_session.cpp's Live rollback session, driven frame by frame through
+   the frame-boundary hook the runner installs. The real session, rollback.c,
+   netplay.c (packets and desync checks), live_fight_rules.c, synctest.c (the
+   save ring and the fight hash) and guest_snapshot.c run over a 64 MB fake
+   guest RAM. The runner, guest, presenter and transport boundaries are
+   stubbed below; the transport's rollback route is an in-memory queue, so a
+   test injects the other player's packets and reads this side's with no
+   socket. The session paces itself on a 60 Hz grid against steady_clock,
+   which the test cannot fake, so a frame waits its grid slot by spinning in
+   the sleep stub (about 17 ms a frame); nothing sleeps. */
+#include "netplay.h"
+
+extern "C" {
+#include "netplay_wire.h" /* the route type; it carries winsock, so first */
+}
+
+#include "d3d8_adapter.h"
+#include "d3d_vblank.h"
+#include "dsound_buffer_adapter.h"
+#include "fiber_adapter.h"
+#include "game_state.h"
+#include "input_host_win32.h"
+#include "netplay_session.h"
+#include "netplay_stats.h"
+#include "overlay.h"
+#include "rollback.h"
+#include "synctest.h"
+#include "xbox_memory_layout.h"
+extern "C" {
+#include "kernel_abi.h"
+#include "hit_voice.h"
+#include "live_client.h"
+#include "live_fight_rules.h"
+#include "live_session.h"
+#include "live_transport.h"
+#include "live_xapi.h"
+#include "stop_report.h"
+}
+
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <string>
+#include <vector>
+
+static int failures;
+
+#define CHECK(condition) \
+    do { \
+        if (!(condition)) { \
+            std::fprintf(stderr, "netplay_session_test: %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+            ++failures; \
+        } \
+    } while (0)
+
+/* --- fake guest and runner boundaries ----------------------------------- */
+
+static std::uint8_t *ram;
+static std::size_t ramSize = RECOMP_XBOX_RAM_SIZE;
+
+// The guest's own state the fake frames fold the other player's pads into (g_game_state in the kept hash range).
+constexpr std::uint32_t accAddress = 0x00864000u;
+constexpr std::uint32_t modeAddress = 0x008a56d0u; // game mode 5 is a fight
+
+struct Stop {
+    std::string id;
+};
+struct Hang {};
+
+static unsigned stops;
+static std::chrono::steady_clock::time_point frameStarted;
+
+// Thrown from C++ helpers: MSVC warns about a throw inside an extern "C" body.
+[[noreturn]] static void raiseStop(const char *text)
+{
+    ++stops;
+    throw Stop{text};
+}
+
+[[noreturn]] static void raiseHang()
+{
+    throw Hang{};
+}
+
+extern "C" void recomp_stop(int, const char *format, ...)
+{
+    char text[128];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    raiseStop(text);
+}
+
+std::uint8_t *recomp_memory(std::uint32_t address, std::size_t width)
+{
+    if (static_cast<std::size_t>(address) + width > ramSize) {
+        std::fprintf(stderr, "netplay_session_test: guest address %08x+%zu is outside the fake RAM\n", address, width);
+        std::abort();
+    }
+    return ram + address;
+}
+
+static RecompFiberModel fiberModel;
+const RecompFiberModel *recomp_fiber_adapter_model(void) { return &fiberModel; }
+
+void (*recomp_d3d_frame_boundary_hook)(std::uint32_t);
+void (*recomp_kernel_profile_mutation_hook)(void);
+bool recomp_kernel_file_state_lost(void) { return false; }
+// The dump only runs for RECOMP_ROLLBACK_DUMP, which the tests leave unset.
+void recomp_synctest_mask_ignored(std::uint8_t *, std::size_t) {}
+std::uint32_t recomp_d3d8_swap_caller(void) { return 0x1000u; }
+
+static bool presentSuppressed, gpuSuppressed, outputSuppressed, saveWaits;
+static std::uint32_t voiceFrame;
+static bool voiceReplaying;
+static unsigned overlays;
+
+void recomp_d3d8_set_present_suppressed(bool on) { presentSuppressed = on; }
+void recomp_d3d8_set_gpu_work_suppressed(bool on) { gpuSuppressed = on; }
+void recomp_d3d8_set_save_waits_for_visibility(bool on) { saveWaits = on; }
+void recomp_dsound_buffer_set_output_suppressed(bool on) { outputSuppressed = on; }
+void recomp_hit_voice_set_rollback_frame(std::uint32_t frame, bool replaying)
+{
+    voiceFrame = frame;
+    voiceReplaying = replaying;
+}
+
+// Spinning here is the pacing wait; a frame that never becomes ready is a hang, not a 15 s timeout.
+static unsigned sleeps;
+void recomp_d3d_sleep_until(long long)
+{
+    ++sleeps;
+    if (std::chrono::steady_clock::now() - frameStarted > std::chrono::seconds(5)) raiseHang();
+}
+
+void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
+{
+    ++overlays;
+    draw(nullptr);
+}
+void recomp_overlay_rect(float, float, float, float, std::uint32_t) {}
+float recomp_overlay_text(float, float, float, std::uint32_t, const char *) { return 0.0f; }
+float recomp_overlay_text_width(const char *, float) { return 0.0f; }
+void recomp_overlay_submit(const RecompD3dPresenterTarget *, float) {}
+float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
+
+struct Vibration {
+    std::uint32_t port;
+    std::uint16_t left, right;
+};
+static std::vector<Vibration> vibrations;
+void recomp_input_host_set_vibration(std::uint32_t port, std::uint16_t left, std::uint16_t right)
+{
+    vibrations.push_back({port, left, right});
+}
+bool recomp_input_pulse_source_sample(RecompInputPulseSource *, RecompInputGamepad *) { return false; }
+
+static bool roundLive = true;
+bool recomp_game_round_live(void) { return roundLive; }
+
+static bool pairOk = true;
+static std::uint32_t pairLocal = 0x0100000au; // network order: 10.0.0.1
+static unsigned pairCalls;
+bool recomp_game_live_fight_pair(std::uint32_t *local, std::uint32_t *opponent)
+{
+    ++pairCalls;
+    if (!pairOk) return false;
+    if (local != nullptr) *local = pairLocal;
+    if (opponent != nullptr) *opponent = 0u;
+    return true;
+}
+void recomp_game_live_screen(RecompGameLiveScreen *screen) { *screen = RecompGameLiveScreen{}; }
+const char *recomp_game_live_page_name(std::int32_t) { return "none"; }
+
+static unsigned lockstepStops;
+void recomp_live_stop_lockstep(void) { ++lockstepStops; }
+
+// The Live client and pump only run through start_live and on_swap, which these tests leave idle.
+const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { return nullptr; }
+void recomp_live_client_stop(void) {}
+void recomp_live_backend_set(const RecompLiveBackend *) {}
+void recomp_live_pump(std::uint64_t) {}
+void recomp_live_transport_pump(std::uint64_t) {}
+bool recomp_live_transport_relay(std::uint32_t) { return false; }
+
+/* --- the transport's rollback route, in memory --------------------------- */
+
+using Packet = std::vector<std::uint8_t>;
+static std::deque<Packet> inbox;   // what the other player sent
+static std::vector<Packet> outbox; // what this side sent
+static RecompNetplay *boundNet;
+static bool bindOk = true;
+static unsigned binds, unbinds, sessionBegins, sessionEnds;
+static std::vector<std::uint32_t> leaves;
+
+static void routeSend(const RecompNetplay *, const std::uint8_t *packet, std::size_t size)
+{
+    outbox.emplace_back(packet, packet + size);
+}
+
+static int routeReceive(RecompNetplay *net, std::uint8_t *packet, std::size_t capacity, struct sockaddr_in *from)
+{
+    if (inbox.empty()) return -1;
+    const Packet next = std::move(inbox.front());
+    inbox.pop_front();
+    std::memset(from, 0, sizeof *from);
+    from->sin_family = AF_INET;
+    from->sin_addr.s_addr = net->peer_address;
+    from->sin_port = net->peer_port;
+    const std::size_t size = next.size() < capacity ? next.size() : capacity;
+    std::memcpy(packet, next.data(), size);
+    return static_cast<int>(size);
+}
+
+bool recomp_live_transport_bind_rollback(std::uint32_t opponent_ina, RecompNetplay *net)
+{
+    ++binds;
+    if (!bindOk) return false;
+    static const RecompNetplayRoute route = {routeSend, routeReceive};
+    net->peer_address = opponent_ina;
+    net->peer_port = 0x3412u;
+    boundNet = net;
+    return netplay_set_route(net, &route);
+}
+
+void recomp_live_transport_unbind_rollback(void)
+{
+    ++unbinds;
+    if (boundNet != nullptr) netplay_set_route(boundNet, nullptr);
+}
+void recomp_live_transport_session_begin(void) { ++sessionBegins; }
+void recomp_live_transport_session_end(void) { ++sessionEnds; }
+void recomp_live_transport_frame_begin(void) {}
+void recomp_live_transport_session_leave(std::uint32_t virtual_ina) { leaves.push_back(virtual_ina); }
+
+/* --- the other player ---------------------------------------------------- */
+
+constexpr std::uint16_t neutral = 0x1u;
+
+// The other player's pad for a frame: the button the whole match holds, unless a test changes it.
+static std::map<std::uint32_t, std::uint16_t> remoteChanges;
+static std::uint16_t remoteButtons(std::uint32_t frame)
+{
+    const auto changed = remoteChanges.find(frame);
+    return changed != remoteChanges.end() ? changed->second : neutral;
+}
+
+struct Peer {
+    RecompNetplay net;
+    RecompRollbackSession session;
+    std::uint32_t acks = 0u;
+
+    void reset()
+    {
+        std::memset(&net, 0, sizeof net);
+        recomp_rollback_init(&session, 0u);
+        session.frame = 100u; // ahead of this side, so frame sync never holds it back
+        acks = 0u;
+    }
+    // Makes the other player's pads for frames [0, count) known.
+    void know(std::uint32_t count)
+    {
+        for (; session.local_count < count; ++session.local_count) {
+            RecompInputGamepad pad{};
+            pad.buttons = remoteButtons(session.local_count);
+            session.local[session.local_count % RECOMP_ROLLBACK_HISTORY] = pad;
+        }
+    }
+    // Queues a packet with every known pad. check, when nonzero, is the newest desync check it carries.
+    void send(std::uint32_t checkFrame = 0u, std::uint64_t checkHash = 0u)
+    {
+        session.remote_count = acks;
+        if (checkFrame != 0u) recomp_netplay_add_check(&net, checkFrame, checkHash);
+        Packet packet(RECOMP_NETPLAY_MAX_PACKET);
+        packet.resize(recomp_netplay_encode(&net, &session, 0, packet.data()));
+        inbox.push_back(std::move(packet));
+    }
+    void goodbye()
+    {
+        Packet packet(4);
+        put32(packet.data(), GOODBYE_MAGIC);
+        inbox.push_back(std::move(packet));
+    }
+};
+static Peer peer;
+
+// The pads this side has sent so far: the newest packet's first pad and count.
+static std::uint32_t sentPads()
+{
+    for (auto it = outbox.rbegin(); it != outbox.rend(); ++it)
+        if (it->size() >= RECOMP_NETPLAY_HEADER_BYTES && get32(it->data()) == MAGIC)
+            return get32(it->data() + 16) + (*it)[20];
+    return 0u;
+}
+
+// The pad this side sent for a frame, read from its newest packet that holds it.
+static bool sentPad(std::uint32_t frame, std::uint16_t *buttons)
+{
+    for (auto it = outbox.rbegin(); it != outbox.rend(); ++it) {
+        if (it->size() < RECOMP_NETPLAY_HEADER_BYTES || get32(it->data()) != MAGIC) continue;
+        const std::uint32_t first = get32(it->data() + 16), count = (*it)[20];
+        if (frame < first || frame >= first + count) continue;
+        *buttons = get16(it->data() + RECOMP_NETPLAY_HEADER_BYTES + (frame - first) * RECOMP_NETPLAY_PAD_BYTES);
+        return true;
+    }
+    return false;
+}
+
+static unsigned goodbyesSent()
+{
+    unsigned count = 0u;
+    for (const Packet &packet : outbox)
+        if (packet.size() == 4u && get32(packet.data()) == GOODBYE_MAGIC) ++count;
+    return count;
+}
+
+/* --- driving the session -------------------------------------------------- */
+
+struct Frame {
+    bool ran;             // the hook ran a frame; false when the session ended or never started
+    std::uint32_t number; // the session frame that ran
+    bool present, gpu, output, hidden;
+    std::uint64_t hash;   // the fight ranges of guest RAM as the frame started
+};
+
+static std::uint32_t swapCounter;
+static std::vector<Frame> frames;
+
+static std::uint64_t fightHash()
+{
+    const RecompRamRange *kept, *own;
+    std::size_t keptCount, ownCount;
+    recomp_live_hash_spans(&kept, &keptCount, &own, &ownCount);
+    std::uint64_t hash = 0u;
+    CHECK(recomp_snapshots_hash_ranges(ram, ramSize, kept, keptCount, own, ownCount, &hash));
+    return hash;
+}
+
+static std::uint32_t &acc()
+{
+    return *reinterpret_cast<std::uint32_t *>(ram + accAddress);
+}
+
+// What the guest's state holds after the frames [0, count) ran with the other player's true pads.
+static std::uint32_t expectedAcc(std::uint32_t count)
+{
+    std::uint32_t value = 0u;
+    for (std::uint32_t frame = 0u; frame < count; ++frame) value = value * 31u + remoteButtons(frame) + frame;
+    return value;
+}
+
+/* One Present: the runner's frame-boundary hook, then the frame the guest runs with the pads the session chose. */
+static Frame runFrame()
+{
+    frameStarted = std::chrono::steady_clock::now();
+    recomp_d3d_frame_boundary_hook(swapCounter++);
+    Frame frame{};
+    frame.present = presentSuppressed;
+    frame.gpu = gpuSuppressed;
+    frame.output = outputSuppressed;
+    frame.hidden = recomp_live_rollback_hidden();
+    if (recomp_live_rollback_active()) {
+        frame.ran = true;
+        frame.number = recomp_live_rollback_frame() - 1u;
+        frame.hash = fightHash();
+        RecompInputGamepad local{}, remote{};
+        bool present = false;
+        const unsigned player = recomp_live_rollback_player();
+        CHECK(recomp_netplay_session_pad(player, &local, &present) && present);
+        CHECK(recomp_netplay_session_pad(1u - player, &remote, &present) && present);
+        acc() = acc() * 31u + remote.buttons + frame.number;
+    }
+    frames.push_back(frame);
+    return frame;
+}
+
+static void runFrames(unsigned count)
+{
+    for (unsigned i = 0u; i < count; ++i) runFrame();
+}
+
+static void resetWorld()
+{
+    std::memset(ram, 0, ramSize);
+    ram[modeAddress] = 5u; // a fight
+    roundLive = true;
+    pairOk = true;
+    pairLocal = 0x0100000au;
+    bindOk = true;
+    presentSuppressed = gpuSuppressed = outputSuppressed = false;
+    inbox.clear();
+    outbox.clear();
+    vibrations.clear();
+    leaves.clear();
+    frames.clear();
+    remoteChanges.clear();
+    peer.reset();
+    stops = 0u;
+    lockstepStops = 0u;
+    binds = unbinds = sessionBegins = sessionEnds = 0u;
+    pairCalls = 0u;
+}
+
+// A round start naming opponent 10.0.0.2: this side (10.0.0.1) is player 0.
+constexpr std::uint32_t opponentIna = 0x0200000au;
+
+static bool startSession()
+{
+    recomp_live_round_started(opponentIna);
+    const Frame first = runFrame();
+    return first.ran;
+}
+
+static RecompNetplayStatsSample stats()
+{
+    RecompNetplayStatsSample sample;
+    recomp_netplay_session_stats(&sample);
+    return sample;
+}
+
+/* The ring keeps a save per frame that started without the other player's pad
+   (netplay_session.cpp saveFrame); load fails, with nothing changed, for a
+   frame it holds none for. A load that succeeds rewinds guest RAM, so a test
+   probes last. */
+static bool ringHolds(std::uint32_t frame)
+{
+    return recomp_rollback_ring_load(frame);
+}
+
+/* --- the tests ------------------------------------------------------------ */
+
+static void ends()
+{
+    // Every test leaves the session over, so the next one starts a clean round.
+    CHECK(!recomp_live_rollback_active());
+    CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
+}
+
+static void testStartFailures()
+{
+    resetWorld();
+    // No opponent named: nothing is asked of the game or the transport.
+    recomp_live_round_started(0u);
+    CHECK(pairCalls == 0u && binds == 0u);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+
+    // The game cannot name the local fighter: no route, no session, and the player index is not recomputed.
+    const unsigned player = recomp_live_rollback_player();
+    pairOk = false;
+    pairLocal = 0x0900000au; // would be player 1 against opponentIna, if read from a stale call
+    recomp_live_round_started(opponentIna);
+    CHECK(pairCalls == 1u && binds == 0u);
+    CHECK(recomp_live_rollback_player() == player);
+    CHECK(!runFrame().ran);
+    CHECK(sessionBegins == 0u);
+
+    // A fighter pair without a route to the opponent keeps the game's own lockstep.
+    pairOk = true;
+    bindOk = false;
+    recomp_live_round_started(opponentIna);
+    CHECK(binds == 1u);
+    CHECK(!runFrame().ran && sessionBegins == 0u);
+
+    // Not in Live mode: a round start is the game's own business.
+    recomp_netplay_session_set_live(false);
+    recomp_live_round_started(opponentIna);
+    CHECK(pairCalls == 2u && binds == 1u);
+    recomp_netplay_session_set_live(true);
+    CHECK(recomp_netplay_session_live());
+
+    // Neither a failed start nor an idle frame hands the guest a pad.
+    RecompInputGamepad pad{};
+    bool present = true;
+    CHECK(!recomp_netplay_session_pad(0u, &pad, &present));
+    ends();
+}
+
+static void testConfirmedCheckFrameSkipsSave()
+{
+    resetWorld();
+    // The other player's pads through frame 59 are already here, so every frame is confirmed as it starts.
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    CHECK(sessionBegins == 1u && binds == 1u);
+    CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 0u);
+    CHECK(stats().active && stats().window == 0u);
+
+    while (recomp_live_rollback_frame() < 31u) runFrame();
+    // Frame 30 started: the check hash is of live RAM, as the frame started, and confirmed at once.
+    const std::uint64_t mine = frames[30].hash;
+    CHECK(frames[30].ran && frames[30].number == 30u);
+    peer.send(30u, mine);
+    runFrames(2u);
+    CHECK(recomp_live_rollback_active()); // the other player's matching hash ends nothing
+    CHECK(boundNet != nullptr && boundNet->check_count == 1u);
+    CHECK(boundNet->check_frames[0] == 30u && boundNet->check_hashes[0] == mine);
+    CHECK(boundNet->peer_check_frame == 30u && boundNet->peer_check_hash == mine);
+    CHECK(stops == 0u);
+
+    // No frame started without the other player's pad, so the ring holds no save at all.
+    for (std::uint32_t frame : {0u, 9u, 10u, 29u, 30u, 31u}) CHECK(!ringHolds(frame));
+    CHECK(acc() == expectedAcc(33u));
+
+    // The window opened at frame 10.
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
+static void testMispredictionRewind()
+{
+    resetWorld();
+    // Pads through frame 11 are here. Frames 12 on start without the other player's pad and run on a guess.
+    remoteChanges[12u] = 0x2u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+    CHECK(frames.size() == 16u);
+    for (const Frame &frame : frames) {
+        CHECK(!frame.hidden && !frame.present && !frame.gpu && !frame.output);
+        CHECK(!voiceReplaying);
+    }
+    // Frames 12..15 saved, 11 and before did not.
+    CHECK(!ringHolds(11u));
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW && stats().rewinds == 0u);
+    // A shown frame forwards only this side's rumble: player 0 is port 0.
+    recomp_netplay_session_set_vibration(0u, 100u, 200u);
+    recomp_netplay_session_set_vibration(1u, 300u, 400u);
+    CHECK(vibrations.size() == 1u && vibrations[0].port == 0u && vibrations[0].left == 100u && vibrations[0].right == 200u);
+
+    // The other player's real pads arrive: frame 12 differed from the guess.
+    peer.know(60u);
+    peer.send();
+    const std::size_t before = frames.size();
+    for (unsigned i = 0u; i < 4u; ++i) {
+        const Frame frame = runFrame();
+        // Frames 12..15 run again, hidden from the player and the speakers.
+        CHECK(frame.ran && frame.number == 12u + i);
+        CHECK(frame.hidden && frame.present && frame.gpu && frame.output);
+        CHECK(recomp_live_rollback_hidden() && voiceReplaying && voiceFrame == 12u + i);
+        vibrations.clear();
+        recomp_netplay_session_set_vibration(0u, 1u, 1u);
+        CHECK(vibrations.empty());
+    }
+    CHECK(stats().rewinds == 1u && stats().rewound == 4u);
+    // The next frame is new and shown again.
+    const Frame shown = runFrame();
+    CHECK(shown.ran && shown.number == 16u);
+    CHECK(!shown.hidden && !shown.present && !shown.gpu && !shown.output);
+    CHECK(!voiceReplaying && voiceFrame == 16u);
+    recomp_netplay_session_set_vibration(0u, 7u, 8u);
+    CHECK(vibrations.size() == 1u && vibrations[0].left == 7u && vibrations[0].right == 8u);
+    CHECK(frames.size() == before + 5u);
+
+    // The rewound frames ran again with the real pad: the guest's state is what it would have been.
+    CHECK(acc() == expectedAcc(17u));
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
+static void testPadAndRumbleRouting()
+{
+    resetWorld();
+    pairLocal = 0x0300000au; // 10.0.0.3 against 10.0.0.2: this side is player 1
+    peer.know(40u);
+    peer.send();
+    CHECK(startSession());
+    CHECK(recomp_live_rollback_player() == 1u);
+    runFrames(3u);
+
+    RecompInputGamepad pad{};
+    bool present = false;
+    // Port 1 is this side's pad, port 0 the other player's; the other ports are hidden from the guest.
+    CHECK(recomp_netplay_session_pad(0u, &pad, &present) && present);
+    CHECK(pad.buttons == neutral);
+    CHECK(recomp_netplay_session_pad(1u, &pad, &present) && present);
+    for (std::uint32_t port = 2u; port < 4u; ++port) {
+        present = true;
+        pad.buttons = 0x55u;
+        CHECK(recomp_netplay_session_pad(port, &pad, &present) && !present);
+    }
+    // Only this side's port reaches the host pad, and as the host's port 0.
+    vibrations.clear();
+    recomp_netplay_session_set_vibration(0u, 1u, 2u);
+    CHECK(vibrations.empty());
+    recomp_netplay_session_set_vibration(2u, 1u, 2u);
+    CHECK(vibrations.empty());
+    recomp_netplay_session_set_vibration(1u, 5u, 6u);
+    CHECK(vibrations.size() == 1u && vibrations[0].port == 0u && vibrations[0].left == 5u && vibrations[0].right == 6u);
+
+    peer.goodbye();
+    runFrame();
+    ends();
+    // With no session the runner's own pad and rumble apply.
+    present = true;
+    CHECK(!recomp_netplay_session_pad(0u, &pad, &present));
+    vibrations.clear();
+    recomp_netplay_session_set_vibration(3u, 9u, 10u);
+    CHECK(vibrations.size() == 1u && vibrations[0].port == 3u);
+}
+
+static void testStopBitHandshake()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(12u);
+    CHECK(recomp_live_rollback_frame() == 13u);
+    CHECK(lockstepStops == 0u);
+
+    // The game asks its lockstep to stop: the request rides this side's next pad.
+    recomp_live_request_stop();
+    runFrame(); // frame 13
+    std::uint16_t sent = 0u;
+    CHECK(sentPad(13u, &sent) && (sent & RECOMP_LIVE_STOP_BUTTON) != 0u);
+    for (std::uint32_t frame = 0u; frame < 13u; ++frame) CHECK(sentPad(frame, &sent) && (sent & RECOMP_LIVE_STOP_BUTTON) == 0u);
+    // The guest never sees the bit, and its lockstep reset once, at the start of this frame.
+    RecompInputGamepad pad{};
+    bool present = false;
+    for (std::uint32_t port = 0u; port < 2u; ++port) {
+        CHECK(recomp_netplay_session_pad(port, &pad, &present) && present);
+        CHECK((pad.buttons & RECOMP_LIVE_STOP_BUTTON) == 0u);
+    }
+    CHECK(lockstepStops == 1u);
+    CHECK(recomp_live_rollback_active());
+
+    // The session ends at the next frontier, once the other player holds every pad through the stop frame.
+    CHECK(sentPads() == 14u);
+    peer.acks = 14u;
+    peer.send();
+    const unsigned before = sessionEnds;
+    const Frame last = runFrame();
+    CHECK(!last.ran);
+    CHECK(!recomp_live_rollback_active() && !stats().active);
+    CHECK(sessionEnds == before + 1u);
+    CHECK(leaves.empty() && goodbyesSent() == 0u && stops == 0u);
+    CHECK(lockstepStops == 1u);
+    CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
+    CHECK(voiceFrame == UINT32_MAX && !voiceReplaying);
+
+    // The tail repeats the last pads on the frame pump and keeps the route bound.
+    const std::size_t sentBefore = outbox.size();
+    recomp_netplay_session_on_swap();
+    CHECK(outbox.size() > sentBefore);
+    CHECK(unbinds == 0u);
+    // A stop request outside a session is ignored.
+    recomp_live_request_stop();
+    ends();
+}
+
+static void testDesyncHandsBack()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 31u) runFrame();
+    const std::uint64_t mine = frames[30].hash;
+    // The other player's hash for frame 30 differs from this side's.
+    peer.send(30u, mine ^ 1u);
+    const unsigned before = sessionEnds;
+    const Frame ended = runFrame();
+    CHECK(!ended.ran);
+    // The runner lives and the game's own Live code continues: both sides were told, nothing stopped.
+    CHECK(stops == 0u);
+    CHECK(!recomp_live_rollback_active());
+    CHECK(goodbyesSent() >= 3u);
+    CHECK(leaves.empty()); // the other player is still connected
+    CHECK(sessionEnds == before + 1u);
+    CHECK(!stats().active);
+    ends();
+    // The tail then keeps the route for the other player's last packets.
+    CHECK(unbinds == 0u);
+    recomp_netplay_session_on_swap();
+}
+
+static void testPeerLeft()
+{
+    resetWorld();
+    peer.know(30u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(5u);
+    peer.goodbye();
+    const unsigned overlaysBefore = overlays;
+    const Frame ended = runFrame();
+    CHECK(!ended.ran && stops == 0u);
+    CHECK(!recomp_live_rollback_active());
+    CHECK(overlays == overlaysBefore + 1u);
+    // The other player left, so the game is told as a departing console would, and nothing is said back.
+    CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
+    CHECK(goodbyesSent() == 0u);
+    CHECK(boundNet != nullptr && boundNet->peer_left);
+    ends();
+}
+
+static void testRematchResetsSession()
+{
+    resetWorld();
+    remoteChanges[12u] = 0x2u;
+    peer.know(12u);
+    peer.send();
+    const std::uint32_t firstSession = stats().session;
+    CHECK(startSession());
+    CHECK(stats().session == firstSession + 1u);
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+    peer.know(60u);
+    peer.send();
+    runFrames(5u);
+    CHECK(stats().rewinds == 1u && stats().rewound == 4u);
+    // Through frame 30 of this match: its check matches the other player's.
+    while (recomp_live_rollback_frame() < 31u) runFrame();
+    peer.send(30u, frames.back().hash);
+    runFrames(2u);
+    CHECK(recomp_live_rollback_active() && stops == 0u);
+    CHECK(boundNet->check_count == 1u);
+    peer.goodbye();
+    runFrame();
+    CHECK(!recomp_live_rollback_active() && leaves.size() == 1u);
+
+    // The rematch's round start supersedes the last fight's tail.
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    // Per-match counters, checks, pacing and phase start over.
+    CHECK(stats().session == firstSession + 2u);
+    CHECK(stats().rewinds == 0u && stats().rewound == 0u && stats().window == 0u);
+    CHECK(boundNet->check_count == 0u && boundNet->peer_check_frame == 0u && !boundNet->peer_left);
+    CHECK(sessionBegins == 1u && binds == 1u);
+
+    while (recomp_live_rollback_frame() < 31u) runFrame();
+    // The last match's final comparison was of frame 30 too; this match's still compares and finds the desync.
+    peer.send(30u, frames.back().hash ^ 1u);
+    const Frame ended = runFrame();
+    CHECK(!ended.ran && stops == 0u);
+    CHECK(goodbyesSent() >= 3u);
+    ends();
+}
+
+/* --- main ----------------------------------------------------------------- */
+
+static void run(const char *name, void (*test)())
+{
+    const int before = failures;
+    try {
+        test();
+    } catch (const Stop &stop) {
+        std::fprintf(stderr, "netplay_session_test: %s: recomp_stop(%s)\n", name, stop.id.c_str());
+        ++failures;
+    } catch (const Hang &) {
+        std::fprintf(stderr, "netplay_session_test: %s: a frame never became ready\n", name);
+        ++failures;
+    }
+    std::fprintf(stderr, "netplay_session_test: %s %s\n", name, failures == before ? "ok" : "FAILED");
+}
+
+int main()
+{
+    // A fixed input delay, so each test knows which frame a pad belongs to.
+#ifdef _WIN32
+    _putenv_s("RECOMP_ROLLBACK_DELAY", "0");
+    _putenv_s("RECOMP_ROLLBACK", "");
+#else
+    setenv("RECOMP_ROLLBACK_DELAY", "0", 1);
+    unsetenv("RECOMP_ROLLBACK");
+#endif
+    bool watch = false;
+    ram = recomp_guest_ram_allocate(ramSize, &watch);
+    if (ram == nullptr) {
+        std::fprintf(stderr, "netplay_session_test: no guest RAM\n");
+        return 1;
+    }
+    recomp_synctest_set_guest_ram(ram, ramSize, watch);
+    fiberModel.current_handle = 1u;
+
+    RecompNetplaySessionHost host{};
+    host.scriptedInput = true;
+    host.guestRam = ram;
+    recomp_netplay_session_init(host);
+    recomp_netplay_session_set_live(true);
+    CHECK(recomp_netplay_session_live() && recomp_netplay_session_enabled());
+    CHECK(recomp_netplay_session_read_env());
+    recomp_netplay_session_install();
+    CHECK(recomp_d3d_frame_boundary_hook != nullptr && recomp_kernel_profile_mutation_hook != nullptr);
+    CHECK(!saveWaits); // a session's checks skip the flare counts Loopback compares
+
+    run("start failures", testStartFailures);
+    run("confirmed check frame skips its save", testConfirmedCheckFrameSkipsSave);
+    run("misprediction rewinds and reruns hidden", testMispredictionRewind);
+    run("pad and rumble routing", testPadAndRumbleRouting);
+    run("stop bit handshake", testStopBitHandshake);
+    run("desync hands the fight back", testDesyncHandsBack);
+    run("peer left", testPeerLeft);
+    run("rematch resets the session", testRematchResetsSession);
+
+    recomp_guest_ram_free(ram);
+    if (failures != 0) {
+        std::fprintf(stderr, "netplay_session_test: %d check(s) failed\n", failures);
+        return 1;
+    }
+    std::fprintf(stderr, "netplay_session_test: all checks passed\n");
+    return 0;
+}

@@ -554,6 +554,16 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c guest_snapshot.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
+# WP4, rollback for Live fights: the session itself (netplay_session.cpp) over a
+# fake guest RAM, driven through the frame-boundary hook. The runner, presenter
+# and transport are stubbed; the rollback route is an in-memory queue.
+add_executable(recomp_netplay_session_test netplay_session.cpp rollback.c netplay.c live_fight_rules.c
+    synctest.c guest_snapshot.c netplay_session_test.cpp)
+if(WIN32)
+    target_link_libraries(recomp_netplay_session_test PRIVATE ws2_32 bcrypt)
+endif()
+add_test(NAME recomp-runtime-netplay-session COMMAND recomp_netplay_session_test)
+
 # The Live log's screen read (game_state.c) over a synthetic guest RAM.
 add_executable(recomp_game_state_test game_state.c game_state_test.c)
 add_test(NAME recomp-runtime-game-state COMMAND recomp_game_state_test)
