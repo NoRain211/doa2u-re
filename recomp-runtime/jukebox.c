@@ -4,6 +4,7 @@
 #endif
 #include "jukebox.h"
 #include "jukebox_import.h"
+#include "jukebox_toast.h"
 #include "adx_decoder.h"
 #include "audio_output.h"
 #include "dsound_buffer_adapter.h"
@@ -24,11 +25,40 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
+#include <windows.h>
 #define make_folder(path) _mkdir(path)
 #else
 #include <dirent.h>
+#include <stdatomic.h>
 #include <strings.h>
 #define make_folder(path) mkdir(path, 0755)
+#endif
+
+/* entry_start runs on the read worker while the guest thread reloads the
+   library and changes assignments. The guest thread takes this lock around
+   those changes; the worker only tries it, and skips that start's toast
+   rather than wait (the track plays either way). */
+#ifdef _WIN32
+static volatile LONG library_lock;
+static void lock_library(void)
+{
+    while (InterlockedExchange(&library_lock, 1) != 0) {
+    }
+}
+static bool try_lock_library(void) { return InterlockedExchange(&library_lock, 1) == 0; }
+static void unlock_library(void) { InterlockedExchange(&library_lock, 0); }
+#else
+static atomic_flag library_lock = ATOMIC_FLAG_INIT;
+static void lock_library(void)
+{
+    while (atomic_flag_test_and_set_explicit(&library_lock, memory_order_acquire)) {
+    }
+}
+static bool try_lock_library(void)
+{
+    return !atomic_flag_test_and_set_explicit(&library_lock, memory_order_acquire);
+}
+static void unlock_library(void) { atomic_flag_clear_explicit(&library_lock, memory_order_release); }
 #endif
 
 enum {
@@ -780,6 +810,11 @@ static bool load(const Track *track)
     return true;
 }
 
+/* The music the loader reported starting last: its entry and the album and
+   track assigned to it (-1 for none). Cleared once anything else sounded (a
+   preview, going online or off), so the next start names its track. */
+static struct { int entry, album, track; } last_start = {-1, -1, -1};
+
 static void play(unsigned album, unsigned track)
 {
     /* The game stays muted while the next track loads, so it never plays in between. */
@@ -797,6 +832,10 @@ static void play(unsigned album, unsigned track)
     /* The game's own sound waits while a track plays. */
     recomp_dsound_buffer_set_output_muted(true);
     fprintf(stderr, "recomp jukebox: playing %s / %s\n", albums[album].tab, albums[album].tracks[track].name);
+    recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
+    lock_library();
+    last_start.entry = -1;
+    unlock_library();
 }
 
 /* The next sample frame (stereo) into out; false at the end. */
@@ -970,6 +1009,40 @@ static bool find_saved(const char *album, const char *track, int *a, int *t)
     return *t >= 0;
 }
 
+/* The mod loader calls this as a reserved entry's track starts (mod_loader.h):
+   for an assigned entry, name the track the player gave that music. The
+   assigned track plays as usual, so a preview request is never made here. */
+static const RecompModSource *entry_start(const char *key, unsigned index, const RecompModSource *wanted)
+{
+    (void)wanted;
+    if (strcmp(key, BGM) != 0 || !try_lock_library()) return NULL;
+    const Target *named = NULL;
+    int album = -1, track = -1;
+    for (unsigned i = 0u; i < target_count && named == NULL; ++i) {
+        const Target *target = &targets[i];
+        const int a = target->album, t = target->track;
+        if (target->entry >= 0 && (unsigned)target->entry == index && a >= 0 && (unsigned)a < album_count &&
+            t >= 0 && (unsigned)t < albums[a].count) {
+            named = target;
+            album = a;
+            track = t;
+        }
+    }
+    /* The same music again (a loop or a reopened stream) is no new track:
+       no second toast. */
+    const bool again = (int)index == last_start.entry && album == last_start.album && track == last_start.track;
+    last_start.entry = (int)index;
+    last_start.album = album;
+    last_start.track = track;
+    if (named != NULL) {
+        fprintf(stderr, "recomp jukebox: %s starts %s / %s%s\n", named->name, albums[album].tab,
+            albums[album].tracks[track].name, again ? " (again, no toast)" : "");
+        if (!again) recomp_jukebox_toast_show(albums[album].tab, albums[album].tracks[track].name);
+    }
+    unlock_library();
+    return NULL;
+}
+
 /* The one line a save writes itself; the player's own comments stay. */
 static const char ASSIGNMENT_HEADER[] =
     "# The Jukebox's assignments: the game's music<TAB>album<TAB>track file. Set in game.\n";
@@ -1093,6 +1166,7 @@ uint64_t recomp_jukebox_prepare(const char *disc, const char *private_dir)
 void recomp_jukebox_install(bool online)
 {
     stop();
+    recomp_jukebox_toast_reset();
     installed_online = online_now = online;
     const unsigned album = page.album, track = page.track, target = page.target;
     memset(&page, 0, sizeof page);
@@ -1114,7 +1188,8 @@ void recomp_jukebox_install(bool online)
             MAX_MUSIC_ENTRIES, music->count);
     recomp_mod_loader_enable_slots(!online);
     assigning = target_count > 0u && targets[0].entry >= 0;
-    recomp_mod_entry_start = NULL;
+    /* A toast names the assigned track as the game starts its entry. */
+    recomp_mod_entry_start = assigning ? entry_start : NULL;
     if (!assigning) {
         fprintf(stderr, "recomp jukebox: bgm.afs has no slots; tracks cannot be assigned\n");
         return;
@@ -1136,6 +1211,9 @@ void recomp_jukebox_set_online(bool online)
        it opened is the disc's own, so its slots stay off whatever comes
        after; previews read their own files and come back at logoff. */
     online_now = online;
+    lock_library();
+    last_start.entry = -1; /* the tracks change with it: the next start is a new one */
+    unlock_library();
     if (online) stop();
     const bool slots_off = online || installed_online;
     recomp_mod_loader_enable_slots(!slots_off);
@@ -1161,6 +1239,7 @@ static void restore_slots(const bool *was_assigned)
 void recomp_jukebox_page_opened(void)
 {
     stop(); /* Album indexes can change while the library is reloaded. */
+    lock_library();
     load_library(); /* an album imported since shows */
     bool was_assigned[sizeof targets / sizeof targets[0]];
     for (unsigned i = 0u; i < target_count; ++i) {
@@ -1172,6 +1251,7 @@ void recomp_jukebox_page_opened(void)
         /* A target the file no longer names plays its own music again. */
         restore_slots(was_assigned);
     }
+    unlock_library();
     if (page.album >= album_count) page.album = 0u;
     if (page.track >= albums[page.album].count) page.track = 0u;
     if (page.target >= target_count) page.target = 0u;
@@ -1253,17 +1333,22 @@ void recomp_jukebox_confirm(unsigned row)
         }
         Target *target = &targets[page.target];
         const int previous_album = target->album, previous_track = target->track;
+        lock_library();
         target->album = (int)page.album;
         target->track = (int)page.track;
-        if (apply(target)) {
-            save_assignments();
-            snprintf(page.note, sizeof page.note, "%s's music is now %s: %s.", target->name, album->tab,
-                album->tracks[page.track].name);
-        } else {
+        const bool applied = apply(target);
+        if (!applied) {
             /* A track that does not fit leaves the one that worked playing. */
             target->album = previous_album;
             target->track = previous_track;
             if (previous_album >= 0) apply(target);
+        }
+        unlock_library();
+        if (applied) {
+            save_assignments();
+            snprintf(page.note, sizeof page.note, "%s's music is now %s: %s.", target->name, album->tab,
+                album->tracks[page.track].name);
+        } else {
             snprintf(page.note, sizeof page.note, "That track does not fit; restart the game to make room.");
         }
         break;
@@ -1279,8 +1364,10 @@ void recomp_jukebox_confirm(unsigned row)
         break;
     case ROW_ASSIGNED:
         if (page.target < target_count && targets[page.target].album >= 0) {
+            lock_library();
             targets[page.target].album = targets[page.target].track = -1;
             apply(&targets[page.target]);
+            unlock_library();
             save_assignments();
             snprintf(page.note, sizeof page.note, "%s plays its own music again.", targets[page.target].name);
         }

@@ -388,6 +388,8 @@ if(WIN32)
     target_link_libraries(recomp_jukebox_test PRIVATE user32)
 endif()
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
+add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
+add_test(NAME recomp-runtime-jukebox-toast COMMAND recomp_jukebox_toast_test)
 add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
 if(NOT MSVC)
     target_link_libraries(recomp_mod_loader_test PRIVATE m)
@@ -922,7 +924,7 @@ if(RECOMP_PROGRAM_DIR)
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c
         unlock_profile.c pc_settings.c button_config.c controller_names.c select_memory.cpp
-        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c jukebox_import.c
+        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
         fight_menu.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c

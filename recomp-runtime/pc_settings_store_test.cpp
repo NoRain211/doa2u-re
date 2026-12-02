@@ -57,7 +57,8 @@ int main()
         c[RECOMP_PC_FIGHT_HUD] == 3u && c[RECOMP_PC_DISPLAY_MODE] == 1u && c[RECOMP_PC_MUSIC_VOLUME] == 0u &&
         c[RECOMP_PC_EFFECTS_VOLUME] == 0u && c[RECOMP_PC_VOICE_VOLUME] == 0u &&
         c[RECOMP_PC_NETPLAY_STATS] == 0u &&
-        c[RECOMP_PC_FRAME_DATA] == 0u);
+        c[RECOMP_PC_FRAME_DATA] == 0u &&
+        c[RECOMP_PC_JUKEBOX_TOAST] == 1u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -158,6 +159,14 @@ int main()
     again[RECOMP_PC_AO] = 1u;
     recomp_pc_settings_write(path, store, again);
     expect("occlusion written", read(path).find("\"ambientOcclusion\":true") != std::string::npos);
+
+    // The Jukebox toast is on unless the file turns it off, and it round trips.
+    write(path, "{\"jukeboxToast\":false}");
+    expect("toast off read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_JUKEBOX_TOAST] == 0u);
+    again[RECOMP_PC_JUKEBOX_TOAST] = 1u;
+    recomp_pc_settings_write(path, store, again);
+    expect("toast saved", read(path).find("\"jukeboxToast\":true") != std::string::npos);
+    expect("toast read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_JUKEBOX_TOAST] == 1u);
 
     // 32:9, then 21:9 again: the monitor's own shape.
     c[RECOMP_PC_SCREEN] = 4u;

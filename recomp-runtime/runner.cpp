@@ -13,6 +13,7 @@
 #include "hold_feedback.h"
 #include "hit_voice.h"
 #include "jukebox.h"
+#include "jukebox_toast.h"
 #include "mod_loader.h"
 #include "ko_replay.h"
 #include "cpu_costume.h"
@@ -172,6 +173,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_HOLD_FEEDBACK: if (!pcHudLocked) recomp_hold_feedback_set_enabled(choice == 1u); break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
+    case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
     case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
@@ -300,6 +302,7 @@ static void installPcSettings(bool online)
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);
     recomp_hold_feedback_set_enabled(!online && choices[RECOMP_PC_HOLD_FEEDBACK] == 1u);
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
+    recomp_jukebox_toast_set_enabled(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u);
     recomp_combo_hud_set_frame_data(choices[RECOMP_PC_FRAME_DATA] == 1u);
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
@@ -530,11 +533,12 @@ static void setOnlineMode(bool online)
     recomp_combo_hud_set_frame_data_online(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
     recomp_jukebox_set_online(online);
+    recomp_jukebox_toast_set_online(online);
     recomp_menu_quit_set_jukebox(online ? nullptr : recomp_jukebox_request_page);
     // Online, those rows apply when Live leaves DOA ONLINE, or at the next start
     // for a run that stays online; offline they apply at once.
     for (unsigned setting : {RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_FRAME_DATA,
-                            RECOMP_PC_HOLD_FEEDBACK}) {
+                            RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_JUKEBOX_TOAST}) {
         recomp_pc_settings_set_live(setting, !online);
         recomp_pc_settings_set_after_online(setting, online && liveSwitchable);
     }

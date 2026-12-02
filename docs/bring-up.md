@@ -1289,6 +1289,18 @@ stays on the row it was on. `0xb9900`, `0xba120` and `0xb7840` end in a plain
 and one argument and cleaned up by the caller), so the skipped draws return
 as `kernel_return_caller_cleanup(0)`.
 
+The Jukebox's now-playing toast (`jukebox_toast.c`) also uses the
+module: offline it registers one draw callback, which writes
+`album - track` as a lavender `LETTERS` run (the info bar's label colour,
+alpha faded over 1.2 s after 3.2 s) anchored to the bottom right, 16 px in, and
+lifts it 88 px while the free camera's or the quit prompt's hint shows. The
+caption is cut to 64 characters and then, by the game's own measurement
+(`ui_text_measure_width`), to 360 px, so a long name ends in `...` rather than
+running across the screen; characters the font lacks draw as `?`. Online it takes its callback
+out. The toast draws only where the game flushes its 2D list, and every scene
+checked flushes it (the boot and opening movies, menus and Story fights, on
+Direct3D 11 and Vulkan), so the toast has no host-font fallback.
+
 Both features' guest data lives in the runner's asset area (256 KiB at
 `0x03f00000`, below the startup stack), which `runner_assets.c` hands out at
 each boot. It also owns their sprites, a group past the game's `0x1a5`

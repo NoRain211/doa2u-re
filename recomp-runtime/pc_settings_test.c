@@ -384,11 +384,13 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_VOICE_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_NETPLAY_STATS) == 2u &&
-        recomp_pc_settings_choices(RECOMP_PC_FRAME_DATA) == 2u && recomp_pc_settings_choices(99u) == 0u);
+        recomp_pc_settings_choices(RECOMP_PC_FRAME_DATA) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_JUKEBOX_TOAST) == 2u && recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DEDICATION) && recomp_pc_settings_applies_now(RECOMP_PC_FIGHT_HUD) &&
         recomp_pc_settings_applies_now(RECOMP_PC_MUSIC_VOLUME) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_VOLUME) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_JUKEBOX_TOAST) &&
         recomp_pc_settings_applies_now(RECOMP_PC_HOLD_FEEDBACK) &&
         recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_STATS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_LIGHTING) &&
@@ -519,7 +521,7 @@ int main(void)
     back_pressed = 0u;
 
     /* Audio: the output, the game's own Music, S.E. and Voice volumes, read
-       from its profile, and hit voices. Right steps Music at once. */
+       from its profile, hit voices and the Jukebox toast. Right steps Music at once. */
     nav_delta = -1;
     hook(0x0011cfc0u, none, 2u); /* up to Audio */
     nav_delta = 0;
@@ -527,9 +529,10 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
     hook(draw, &context, 1u);
-    expect("audio values", value_count == 5u && ascii(values[0]) == 'S' &&
+    expect("audio values", value_count == 6u && ascii(values[0]) == 'S' &&
         ascii(values[1]) == '8' && rd16(values[1] + 2u) == '0' && ascii(values[2]) == '7' &&
-        ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q');
+        ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q' &&
+        ascii(values[5]) == 'O' && rd16(values[5] + 2u) == 'f'); /* the Jukebox toast row: Off, as saved */
     nav_delta = 1; step_delta = 1; /* down to Music, then right */
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0; step_delta = 0;
