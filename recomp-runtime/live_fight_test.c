@@ -34,10 +34,9 @@ static uint8_t pad_ram[0x10000];
 static uint8_t session_ram[0x20000];
 /* The guest stack kernel_call_guest pushes a return address onto. */
 static uint8_t stack_ram[0x1000];
-/* 0x875c20..0x877c20: g_fighter_bone_matrices, and a byte on each side. */
-static uint8_t bone_ram[0x2002];
-/* 0x87d0d4, g_cpu_ai_level, and a byte on each side. */
-static uint8_t cpu_level_ram[3];
+/* 0x875c00..0x87e000: the fight block the round start clears parts of. */
+enum { FIGHT_BASE = 0x00875c00u };
+static uint8_t fight_ram[0x8400];
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -47,8 +46,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x00a90000u && address + width <= 0x00aa0000u) return pad_ram + (address - 0x00a90000u);
     if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
-    if (address >= 0x00875c1fu && address + width <= 0x00877c21u) return bone_ram + (address - 0x00875c1fu);
-    if (address >= 0x0087d0d3u && address + width <= 0x0087d0d6u) return cpu_level_ram + (address - 0x0087d0d3u);
+    if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -67,6 +65,13 @@ static uint32_t session_frame;
 static unsigned round_starts, stop_requests;
 static uint32_t started_opponent;
 static bool bones_clear_at_start;
+
+static bool fight_zero(uint32_t start, uint32_t stop)
+{
+    for (uint32_t a = start; a < stop; ++a)
+        if (fight_ram[a - FIGHT_BASE] != 0u) return false;
+    return true;
+}
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
@@ -82,8 +87,7 @@ void recomp_live_round_started(uint32_t opponent_ina)
 {
     ++round_starts;
     started_opponent = opponent_ina;
-    bones_clear_at_start = true;
-    for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear_at_start = bones_clear_at_start && bone_ram[i] == 0u;
+    bones_clear_at_start = fight_zero(0x00875c20u, 0x00877c20u);
 }
 void recomp_live_request_stop(void) { ++stop_requests; }
 
@@ -193,6 +197,8 @@ static void test_hash_ranges(void)
         {0x008785f0u, true}, {0x00877c78u, true}, {0x00877cd8u, true}, {0x0087d128u, true}, {0x0087d23au, true},
         {0x0087d324u, true}, {0x0087d32eu, true}, {0x0087d3b5u, true}, {0x0087d3b7u, false}, {0x0087d35au, true}, {0x0087f450u, true},
         {0x0087d580u, true}, {0x0087f2b0u, true}, {0x0087f50cu, true}, {0x0087bfa0u, true},
+        {0x00879bf0u, true}, {0x00879bf1u, false}, {0x008783b5u, true}, {0x008783b6u, false},
+        {0x0087d40cu, true}, {0x0087d44cu, true}, {0x0087d480u, false},
     };
     for (size_t p = 0u; p < sizeof probes / sizeof *probes; ++p) {
         bool skipped = false;
@@ -635,11 +641,16 @@ static void test_round_start(void)
     CHECK(round_start != NULL);
     if (round_start == NULL) return;
 
-    /* The game's handshake runs first, then all four fighters' bones and the
-       CPU level are zeroed, and nothing beside them, and the session is asked for with the
-       other fighter's address. */
-    memset(bone_ram, 0xa5, sizeof bone_ram);
-    memset(cpu_level_ram, 7, sizeof cpu_level_ram); /* an offline fight's CPU level */
+    /* The game's handshake runs first, then the leftovers are zeroed, and
+       nothing beside them, and the session is asked for with the other
+       fighter's address. */
+    static const struct { uint32_t start, stop; } cleared[] = {
+        {0x00875c20u, 0x00877c20u}, {0x00877f00u, 0x00878300u}, {0x00878310u, 0x00878390u},
+        {0x00878bf0u, 0x008793f0u}, {0x008797f0u, 0x00879bf0u}, {0x0087a948u, 0x0087ab48u},
+        {0x0087ad80u, 0x0087ae00u}, {0x0087ae2cu, 0x0087ae2eu}, {0x0087bfa0u, 0x0087cfa0u},
+        {0x0087d0d4u, 0x0087d0d5u}, {0x0087d25cu, 0x0087d260u},
+    };
+    memset(fight_ram, 0xa5, sizeof fight_ram);
     round_start_eax = 0u;
     session_active = false;
     bones_clear_at_start = false;
@@ -647,22 +658,24 @@ static void test_round_start(void)
     CHECK(original_round_starts == 1u);
     CHECK(round_starts == 1u);
     CHECK(started_opponent == their_ina);
-    bool bones_clear = true;
-    for (size_t i = 1u; i <= 0x2000u; ++i) bones_clear = bones_clear && bone_ram[i] == 0u;
-    CHECK(bones_clear);
     CHECK(bones_clear_at_start);
-    CHECK(bone_ram[0] == 0xa5u && bone_ram[0x2001] == 0xa5u);
-    CHECK(cpu_level_ram[1] == 0u && cpu_level_ram[0] == 7u && cpu_level_ram[2] == 7u);
+    size_t zeroed = 0u, cleared_bytes = 0u;
+    for (size_t i = 0u; i < sizeof cleared / sizeof *cleared; ++i) {
+        CHECK(fight_zero(cleared[i].start, cleared[i].stop));
+        CHECK(fight_ram[cleared[i].start - 1u - FIGHT_BASE] == 0xa5u);
+        CHECK(fight_ram[cleared[i].stop - FIGHT_BASE] == 0xa5u);
+        cleared_bytes += cleared[i].stop - cleared[i].start;
+    }
+    for (size_t i = 0u; i < sizeof fight_ram; ++i) zeroed += fight_ram[i] == 0u;
+    CHECK(zeroed == cleared_bytes);
 
     /* An aborted handshake starts nothing and leaves the bones. */
-    memset(bone_ram, 0xa5, sizeof bone_ram);
-    cpu_level_ram[1] = 7u;
+    memset(fight_ram, 0xa5, sizeof fight_ram);
     round_start_eax = 1u;
     round_start();
     CHECK(original_round_starts == 2u);
     CHECK(round_starts == 1u);
-    CHECK(bone_ram[1] == 0xa5u);
-    CHECK(cpu_level_ram[1] == 7u);
+    CHECK(fight_ram[0x00875c20u - FIGHT_BASE] == 0xa5u && fight_ram[0x0087d0d4u - FIGHT_BASE] == 0xa5u);
 }
 
 int main(void)

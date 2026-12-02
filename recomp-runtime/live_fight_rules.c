@@ -54,7 +54,9 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
        shape, which the fight never reads back: camera_setup_view_cone's copy
        of the camera (16:9 frames it from elsewhere), its field of view and
        view cone, the D3D world, view and projection matrices and a
-       view-projection one, and the music track. Each side's pause menu is
+       view-projection one, the music track and the counter that rotates it
+       (0x879bf0: every match load, a spectator's too, advances it, and it
+       skips tracks this side's save has not unlocked). Each side's pause menu is
        local too: g_pause_menu_player (0x878390, the side whose menu is open)
        and g_pause_menu_open (0x87ae02) are written by the pause poll
        (pause_menu_poll 0xdbb90 -> pause_menu_open 0xdbb50) and read only by
@@ -75,6 +77,9 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
        0x87d63c, 0x87f51d) stay in. Inside the first, the demo bytes 0x877c96
        and 0x877ca4-0x877ca5 go: the latter is read only by 0x53680, which
        fighter_render_task calls to draw.
+       Offline 2P Versus's stage rotation (0x8783b5) is never read in Live, and
+       the attack hitbox radii 0x87d408-0x87d480 are read only for the slots
+       a move turns on, whose positions (0x877cb8) already stay out.
        Sorted, inside kept. */
     static const RecompRamRange own[] = {
         {0x00877c24u, 0x00877c28u}, {0x00877c6cu, 0x00877c70u}, /* g_view_half_sin_x */
@@ -86,11 +91,13 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
         {0x00877ef4u, 0x00877ef8u}, {0x00878300u, 0x00878304u}, /* g_view_half_sin_y */
         {0x00878390u, 0x00878391u}, /* g_pause_menu_player */
         {0x0087839cu, 0x008783a0u}, /* g_view_half_cos_y */
-        {0x008783a4u, 0x008783a8u}, {0x008783e0u, 0x008783e1u}, {0x008783e8u, 0x008783ecu},
+        {0x008783a4u, 0x008783a8u}, {0x008783b5u, 0x008783b6u}, /* the 2P stage rotation */
+        {0x008783e0u, 0x008783e1u}, {0x008783e8u, 0x008783ecu},
         /* demo: copies of each fighter's position that stage effects read */
         {0x008785f0u, 0x008786ecu}, {0x00878730u, 0x0087876cu}, {0x008787b0u, 0x008787ecu},
         {0x008789f0u, 0x00878aecu}, {0x00878b30u, 0x00878b6cu}, {0x00878bb0u, 0x00878becu},
         {0x008794f0u, 0x008795ecu}, {0x008796f0u, 0x008799f0u},
+        {0x00879bf0u, 0x00879bf1u}, /* the music rotation */
         {0x00879bf4u, 0x00879bfcu}, /* g_view_half_tan_x, the field of view */
         {0x00879c00u, 0x00879c04u}, {0x00879c10u, 0x00879c50u}, /* the view matrix */
         {0x0087a900u, 0x0087a940u}, /* a view-projection matrix */
@@ -108,7 +115,7 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
         {0x0087d360u, 0x0087d3a0u}, /* the projection matrix */
         {0x0087d3a4u, 0x0087d3a8u}, {0x0087d3b4u, 0x0087d3b6u}, /* demo */
         {0x0087d3f4u, 0x0087d3f8u},
-        {0x0087d408u, 0x0087d40cu}, {0x0087d410u, 0x0087d448u}, {0x0087d450u, 0x0087d480u}, /* demo */
+        {0x0087d408u, 0x0087d480u}, /* the attack hitbox radii */
         {0x0087d488u, 0x0087d48cu}, {0x0087d49eu, 0x0087d4a0u}, /* demo */
         {0x0087d4e0u, 0x0087d550u}, /* demo */
         {0x0087d578u, 0x0087d5a4u}, {0x0087d5a8u, 0x0087d5dcu}, /* demo: the scene manager */

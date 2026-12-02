@@ -490,6 +490,17 @@ while the player flag `0x8783a8` is 1, and only the CPU's AI reads it. Two
 runners with different offline histories failed the frame-30 check on that
 one byte, so the round start zeroes it with the bones.
 
+A finished Live match leaves more. Players who had just fought stayed in sync
+with each other but failed the frame-30 check against a fresh runner, unless
+the fresh runner had spectated the same match. Every match load advances the
+music rotation (`0x879bf0`), and only the choice of music reads it, so it stays
+out of the hash, as does offline 2P Versus's stage rotation (`0x8783b5`). The
+round start also zeroes the KO replay's position (`0x87d25c`, `0x87ae2c`),
+which every replay leaves at 299; the four hurtbox buffers, whose unused
+slots keep the last fight's values; and fighters 2 and 3's bone banks, which
+a Tag match leaves behind. The attack hitbox radii (`0x87d408`-`0x87d480`)
+are read only for the slots a move turns on, so they stay out whole.
+
 Two scripted runners on one machine at input delay 0 played six live rounds
 in 15,600 frames, about 10,400 of them with the rollback window open, and
 every check matched. After the first, a check took 0.01 to 0.06 ms, and

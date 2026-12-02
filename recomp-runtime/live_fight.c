@@ -29,10 +29,14 @@
      four banks are zeroed here, before the session's first save. (The match
      load, battle_start_fight 0xce050, would be the natural place, but the
      program reaches it by a direct tail call that no lookup sees.)
-     g_cpu_ai_level 0x87d0d4 is zeroed with them: an offline fight leaves its
-     CPU level there, and a Live fight neither writes nor reads it (the
-     round's level update skips it while the player flag 0x8783a8 is 1), so
-     two sides with different offline histories failed the first check.
+     Other leftovers go with them, each of which made two sides with
+     different histories fail the first check: g_cpu_ai_level 0x87d0d4, which
+     an offline fight sets and a Live fight neither writes nor reads (the
+     round's level update skips it while the player flag 0x8783a8 is 1); the
+     KO replay's position, which every replay ends at 299; the hurtbox slots a
+     move leaves off, which nothing clears and only the slots a move turns on
+     are read from; and fighters 2 and 3's bone banks, which a Tag match
+     leaves and a Single match never rewrites.
    - online_lockstep_request_stop 0x293980 (cdecl) asks the game's lockstep to
      stop at the match end. In a session the request rides this side's next
      session pad and both sides reset the lockstep on that frame, so the stop
@@ -56,9 +60,21 @@ enum {
     LOCKSTEP_STALLED = 0x00f0a540u, /* g_lockstep_stalled */
     LOCKSTEP_BATCH = 0x00f0a560u,   /* g_lockstep_batch */
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
-    FIGHTER_BONE_MATRICES = 0x00875c20u, /* g_fighter_bone_matrices: 4 fighters, 32 bones */
-    FIGHTER_BONE_BYTES = 4u * 0x800u,
-    CPU_AI_LEVEL = 0x0087d0d4u,     /* g_cpu_ai_level */
+};
+
+/* Zeroed at each match's round start, before the session's first save. */
+static const struct { uint32_t address, bytes; } leftovers[] = {
+    {0x00875c20u, 4u * 0x800u}, /* g_fighter_bone_matrices: 4 fighters, 32 bones */
+    {0x00877f00u, 32u * 0x20u}, /* capsule hurtbox ends: 2 fighters, 16 slots */
+    {0x00878310u, 32u * 4u},    /* sphere hurtbox radii */
+    {0x00878bf0u, 2u * 0x400u}, /* fighters 2 and 3's bone positions, this frame and last */
+    {0x008797f0u, 2u * 0x200u}, /* fighters 2 and 3's bone positions */
+    {0x0087a948u, 32u * 0x10u}, /* sphere hurtbox centres */
+    {0x0087ad80u, 32u * 4u},    /* capsule hurtbox radii */
+    {0x0087ae2cu, 2u},          /* the KO replay's frame */
+    {0x0087bfa0u, 2u * 0x800u}, /* fighters 2 and 3's second bone bank */
+    {0x0087d0d4u, 1u},          /* g_cpu_ai_level */
+    {0x0087d25cu, 4u},          /* the KO replay's position */
 };
 
 /* The program's own bodies, which every hook falls back to. */
@@ -96,8 +112,8 @@ static void live_round_start(void)
     /* Aborted (the peer left or the handshake failed): there is no fight to
        roll back, so leave the game to its own session messages. */
     if (recomp_runtime.registers.eax != 0u) return;
-    memset(recomp_memory(FIGHTER_BONE_MATRICES, FIGHTER_BONE_BYTES), 0, FIGHTER_BONE_BYTES);
-    *recomp_memory(CPU_AI_LEVEL, 1u) = 0u;
+    for (size_t i = 0u; i < sizeof leftovers / sizeof *leftovers; ++i)
+        memset(recomp_memory(leftovers[i].address, leftovers[i].bytes), 0, leftovers[i].bytes);
     if (recomp_game_live_fight_pair(&local, &opponent)) recomp_live_round_started(opponent);
     else
         fprintf(stderr, "recomp live: the session names no lockstep fighter pair; "
