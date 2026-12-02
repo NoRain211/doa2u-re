@@ -47,6 +47,7 @@
     "tools/test_xact.py",
     "tools/test_extract_iso.py",
     "tools/matchmaker.py",
+    "tools/matchmaker_store.py",
     "tools/matchmaker.service",
     "tools/test_matchmaker.py",
     "tools/live_vectors.json",

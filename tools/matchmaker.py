@@ -12,14 +12,15 @@ import argparse
 import asyncio
 import hashlib
 import hmac
-import json
 import os
 import re
 import socket
 import struct
-import sys
-import tempfile
 import time
+
+import matchmaker_store
+from matchmaker_store import (  # noqa: F401  BAD_ENTRY, STORE_VERSION, WALL_EPOCH, sync_folder: re-exported
+    BAD_ENTRY, STORE_SECONDS, STORE_VERSION, WALL_EPOCH, sync_folder, write_document)
 
 MAGIC = b"D2MM"
 VERSION = 2
@@ -83,12 +84,8 @@ MAX_LEADERS = 100  # RECOMP_LIVE_MAX_LEADER_ROWS
 MAX_RESULTS = 25  # RECOMP_LIVE_MAX_RESULTS
 INVITE_SECONDS = 600.0
 REQUEST_SECONDS = 7 * 24 * 3600.0  # an unanswered friend request lasts a week
-WALL_EPOCH = 1e9  # a wall clock time is past 2001; a store from before it held the monotonic clock
 LIVE_PER_SECOND = 100  # Live packets per address between sweeps; resends every 500 ms are 2
 LIVE_BYTES_PER_SECOND = 256 * 1024  # answer bytes per address between sweeps: three full 100-row group-7 reads
-STORE_SECONDS = 30.0  # at most this often is --store written
-BAD_ENTRY = (KeyError, TypeError, ValueError, AttributeError, IndexError,
-             OverflowError, struct.error)  # an entry raising one of these is skipped, never the whole store
 DATAGRAM_MAGIC = b"D2GD"  # the game's datagram, as live_transport.c wraps it
 DATAGRAM_KINDS = (1, 2, 3)  # a game datagram, a punch the transports exchange, or a QoS probe
 DATAGRAM_HEAD = 11  # magic, version, 4-byte sender virtual address, 2-byte guest port
@@ -189,50 +186,6 @@ def over(counts, address, cap):
     """Counts one more for the address since the last sweep; true once that passes the cap."""
     counts[address] = counts.get(address, 0) + 1
     return counts[address] > cap
-
-
-def sync_folder(folder):
-    """Makes a rename in folder durable; Windows cannot open a folder, so it never can there."""
-    try:
-        handle = os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    except OSError:
-        return
-    try:
-        os.fsync(handle)
-    except OSError:
-        pass
-    finally:
-        os.close(handle)
-
-
-def write_document(path, document):
-    """Writes the store beside itself, syncs it and renames it, so a crash leaves the last good file.
-
-    Blocks on the disk; returns whether it wrote."""
-    folder = os.path.dirname(path) or "."
-    temporary = None
-    try:
-        # A fresh name, created exclusively, so a leftover file or a symlink at
-        # a fixed .tmp is never written through.
-        handle, temporary = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
-            json.dump(document, file, sort_keys=True, separators=(",", ":"))
-            file.write("\n")
-            file.flush()
-            os.fsync(file.fileno())  # the data must be on the disk before the name changes
-        os.replace(temporary, path)
-        temporary = None
-        sync_folder(folder)
-    except OSError as error:
-        print(f"matchmaker: cannot write {path}: {error}", file=sys.stderr, flush=True)
-        return False
-    finally:
-        if temporary is not None:
-            try:
-                os.unlink(temporary)  # a failed write leaves the last good file and no temp
-            except OSError:
-                pass
-    return True
 
 
 class Links(dict):
@@ -1464,167 +1417,10 @@ class Matchmaker:
     # --store: accounts and what outlives the process, in one JSON file.
 
     def load(self):
-        try:
-            with open(self.store, "r", encoding="utf-8") as file:
-                data = json.load(file)
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as error:
-            print(f"matchmaker: cannot read {self.store}: {error}", file=sys.stderr, flush=True)
-            return
-        if not isinstance(data, dict) or data.get("version") != 1:
-            print(f"matchmaker: {self.store} is not version 1", file=sys.stderr, flush=True)
-            return
-        loaded = self.clock()  # a store from before seen existed counts as seen now
-        wall = self.wall()
-        skipped = 0
-
-        def entries(name):
-            value = data.get(name, [])
-            return value if isinstance(value, list) else []
-
-        def heard(value):
-            """The loop clock's time from a store's wall clock one; an old store held monotonic seconds."""
-            try:
-                when = float(value)
-            except (TypeError, ValueError):  # no time at all: heard now, as an absent seen is
-                return loaded  # one too large for float() raises, and its section skips the entry
-            if when < WALL_EPOCH:
-                return loaded
-            return loaded - max(0.0, wall - when)
-
-        def xuids(*values):
-            """XUIDs as ints, refusing one an answer could not carry (struct.error, a BAD_ENTRY)."""
-            values = tuple(int(value) for value in values)
-            struct.pack(f">{len(values)}Q", *values)
-            return values
-
-        def pair(entry):
-            if len(entry) != 2:
-                raise ValueError("not a pair")
-            return xuids(entry[0], entry[1])
-
-        for entry in entries("accounts"):
-            try:
-                account = Account(xuids(entry["xuid"])[0], bytes.fromhex(entry["proof"])[:32],
-                                   printable(entry["gamertag"].encode("utf-8")) or b"PLAYER", int(entry["title"]))
-                struct.pack(">I", account.title)  # a FRIEND row carries it
-                account.seen = heard(entry.get("seen", loaded))
-            except BAD_ENTRY:
-                skipped += 1
-                continue
-            if account.xuid == 0 or account.xuid in self.accounts or len(account.key) != 32:
-                continue
-            account.ina = self.next_ina()
-            self.add_account(account)
-        for entry in entries("friends"):
-            try:
-                first, second = pair(entry)
-            except BAD_ENTRY:
-                skipped += 1
-                continue
-            self.add_friend(first, second)
-        for entry in entries("requests"):
-            try:
-                source, target = xuids(entry[0], entry[1])
-                when = heard(entry[2]) if len(entry) > 2 else loaded
-            except BAD_ENTRY:
-                skipped += 1
-                continue
-            self.requests[(source, target)] = when
-        for entry in entries("invites"):
-            try:
-                invite = Invite(bytes.fromhex(entry["kid"]), entry["answer"],
-                                heard(entry["seen"]) if "seen" in entry else loaded)
-                from_xuid, to_xuid = xuids(entry["from"], entry["to"])
-            except BAD_ENTRY:
-                skipped += 1
-                continue
-            self.invites[(from_xuid, to_xuid)] = invite
-        for entry in entries("mutes"):
-            try:
-                owner, muted = pair(entry)
-            except BAD_ENTRY:
-                skipped += 1
-                continue
-            self.mutes.setdefault(owner, set()).add(muted)
-        for entry in entries("feedback"):
-            try:
-                xuid = xuids(entry["xuid"])[0]
-                types = {}
-                for kind, senders in entry["types"]:
-                    kind = int(kind)
-                    if not 0 <= kind <= 0xffffffff:
-                        raise ValueError("not a feedback type")
-                    if not isinstance(senders, list):
-                        raise TypeError("not a sender list")  # a string would unpack into digits
-                    senders = sorted(set(xuids(*senders)))[:MAX_FEEDBACK_COUNT]
-                    if senders:
-                        types[kind] = set(senders)
-                # The cap holds per target, so a second entry for one XUID counts too.
-                if len(self.feedback_kinds.get(xuid, set()) | set(types)) > MAX_FEEDBACK_KINDS:
-                    raise ValueError("too many feedback types")
-            except BAD_ENTRY:
-                skipped += 1
-                continue
-            for kind, senders in types.items():
-                self.feedback[(xuid, kind)] = senders
-                self.feedback_kinds.setdefault(xuid, set()).add(kind)
-        for entry in entries("stats"):
-            try:
-                stats = {(int(stat_id), int(kind), int(value)) for stat_id, kind, value in entry["stats"]}
-                board, xuid = int(entry["board"]), int(entry["xuid"])
-                # A number the wire cannot carry would fail every read of the row: skip it here.
-                for item in stats:
-                    STAT_ITEM.pack(*item)
-                    if item[1] not in (1, 2, 3) or not sortable_stat(item[1:]):
-                        raise ValueError("not a finite score")
-                if not stats:
-                    continue  # an empty row from an older store would take a board for nothing
-                STAT_WRITE_BODY.pack(0, board, xuid, 0)
-            except BAD_ENTRY:
-                skipped += 1
-                continue
-            self.stats[(board, xuid)] = {stat_id: (kind, value) for stat_id, kind, value in stats}
-            self.stats_by_board.setdefault(board, set()).add(xuid)
-            self.boards_of.setdefault(xuid, set()).add(board)
-        if skipped:
-            print(f"matchmaker: skipped {skipped} malformed entries in {self.store}", file=sys.stderr, flush=True)
+        matchmaker_store.load_document(self, self.store)
 
     def document(self, now=None):
-        now = self.clock() if now is None else now
-        wall = self.wall()
-
-        def heard(seen):
-            """The wall clock's time for a time the loop clock gave."""
-            return wall - max(0.0, now - seen)
-
-        def feedback_rows():
-            """Senders per target and type; MAX_FEEDBACK_KINDS bounds each target's list."""
-            by_target = {}
-            for (xuid, kind), senders in self.feedback.items():
-                by_target.setdefault(xuid, []).append([kind, sorted(senders)])
-            return [{"xuid": xuid, "types": sorted(types)} for xuid, types in sorted(by_target.items())]
-
-        return {
-            "version": 1,
-            # "proof" is the name earlier stores gave this hash of the proof, so they still load.
-            "accounts": [{"xuid": account.xuid, "proof": account.key.hex(),
-                          "gamertag": account.gamertag.decode("ascii", "replace"), "title": account.title,
-                          "seen": heard(account.seen)}
-                         for account in self.accounts.values()],
-            "feedback": feedback_rows(),
-            "friends": sorted([first, second] for first, others in self.friends.items() for second in others
-                              if first < second),
-            "requests": sorted([source, target, heard(when)] for (source, target), when in self.requests.items()),
-            "invites": [{"kid": invite.kid.hex(), "from": source, "to": target, "answer": invite.answer,
-                         "seen": heard(invite.seen)}
-                        for (source, target), invite in sorted(self.invites.items())],
-            "mutes": sorted([owner, muted] for owner, mutes in self.mutes.items() for muted in mutes),
-            "stats": [{"board": board, "xuid": xuid,
-                       "stats": [[stat_id, kind, value] for stat_id, (kind, value) in sorted(stats.items())]}
-                      for (board, xuid), stats in sorted(self.stats.items())],
-        }
+        return matchmaker_store.build_document(self, now)
 
     def maybe_save(self, now):
         if self.store is None or not self.dirty or now - self.stored < STORE_SECONDS:
