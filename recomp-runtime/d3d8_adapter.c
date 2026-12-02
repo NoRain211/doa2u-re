@@ -174,6 +174,8 @@ void recomp_d3d8_state_save(void *state)
         (void)visibility_capture_pending();
     }
     D3d8State *out = state;
+    /* Zero padding bytes in the fixed header so SyncTest compares stay clean on unzeroed buffers. */
+    memset(out, 0, offsetof(D3d8State, visibility));
     out->device = device_state;
     out->frame = frame_state;
     recomp_d3d8_render_state_save(&out->render);

@@ -1167,7 +1167,6 @@ void recomp_kernel_thread_state_restore(const void *state)
 bool recomp_kernel_thread_state_restorable(const void *state)
 {
     const KernelThreadState *in = state;
-    const GuestThread *saved = (const GuestThread *)in->data;
     /* The thread running now is on its live host stack; a save from another
        thread has that stack as a parked continuation and would overwrite it. */
     if (in->current_thread != current_thread) {
@@ -1178,7 +1177,13 @@ bool recomp_kernel_thread_state_restorable(const void *state)
     /* The restore would drop a fiber created since the save, or name one
        that was replaced. */
     for (unsigned i = 0u; i < MAX_THREADS; ++i) {
-        if ((i < in->thread_count ? saved[i].native_fiber : NULL) != threads[i].native_fiber) {
+        void *saved_fiber = NULL;
+        if (i < in->thread_count) {
+            GuestThread saved;
+            memcpy(&saved, in->data + i * sizeof saved, sizeof saved);
+            saved_fiber = saved.native_fiber;
+        }
+        if (saved_fiber != threads[i].native_fiber) {
             fprintf(stderr, "recomp thread: thread %u fiber changed since the save\n", i);
             return false;
         }

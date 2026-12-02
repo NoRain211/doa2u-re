@@ -1212,9 +1212,7 @@ int main(void)
             /* The packed visibility arrays leave the rest of the block stale. */
             unsigned char *again = malloc(recomp_d3d8_state_size());
             if (again != NULL) {
-                memset(again, 0, recomp_d3d8_state_size());
-                /* The visibility arrays come last; poison what the save leaves stale. */
-                memset(again + recomp_d3d8_state_size() - 100000u, 0xaa, 100000u);
+                memset(again, 0xaa, recomp_d3d8_state_size());
                 recomp_d3d8_state_save(again);
                 passed &= expect("restored state saves back equal",
                     recomp_d3d8_state_equal(visibility_state, again, recomp_d3d8_state_size()));
