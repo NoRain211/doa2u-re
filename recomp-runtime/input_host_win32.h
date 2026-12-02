@@ -60,6 +60,8 @@ const char *recomp_input_host_source_name(bool pad, int source);
    Circle, Square, Triangle, L1, R1, L2, R2, Select/Share/Create and
    Start/Options. The files keep the JSON names. */
 const char *recomp_input_host_source_label(bool pad, int source);
+/* The same for the pad on one port, named by that pad's own type. */
+const char *recomp_input_host_port_source_label(uint32_t port, int source);
 /* What presses a binding on the active pad, as the Button Config screen
    shows it; NULL for a binding with no pad button. */
 const char *recomp_input_host_binding_label(unsigned binding);

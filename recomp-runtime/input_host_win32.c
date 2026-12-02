@@ -199,37 +199,39 @@ static SDL_Gamepad *active_pad(void)
     return NULL;
 }
 
-static SDL_GamepadType active_pad_type(void)
+static SDL_GamepadType pad_type(SDL_Gamepad *pad)
 {
 #ifdef RECOMP_INPUT_TEST_PAD_TYPE
     /* input_host_win32_test's virtual pads carry no PS3/PS4/PS5 identity. */
     const char *fake = getenv("RECOMP_TEST_PAD_TYPE");
-    if (fake != NULL) {
+    if (fake != NULL && pad != NULL) {
         if (strcmp(fake, "ps3") == 0) return SDL_GAMEPAD_TYPE_PS3;
         if (strcmp(fake, "ps4") == 0) return SDL_GAMEPAD_TYPE_PS4;
         if (strcmp(fake, "ps5") == 0) return SDL_GAMEPAD_TYPE_PS5;
         if (strcmp(fake, "xbox") == 0) return SDL_GAMEPAD_TYPE_XBOX360;
     }
 #endif
-    SDL_Gamepad *pad = active_pad();
     return pad != NULL ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN;
+}
+
+static SDL_GamepadType active_pad_type(void)
+{
+    return pad_type(active_pad());
+}
+
+static bool playstation_type(SDL_GamepadType type)
+{
+    return type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
 }
 
 bool recomp_input_host_playstation_pad(void)
 {
-    switch (active_pad_type()) {
-    case SDL_GAMEPAD_TYPE_PS3:
-    case SDL_GAMEPAD_TYPE_PS4:
-    case SDL_GAMEPAD_TYPE_PS5:
-        return true;
-    default:
-        return false;
-    }
+    return playstation_type(active_pad_type());
 }
 
 /* A PlayStation button's name on screen. The stick clicks are L3 and R3; the
    d-pad and the paddles keep the names private/controller.json uses. */
-static const char *playstation_source_name(int source)
+static const char *playstation_source_name(SDL_GamepadType type, int source)
 {
     switch (source) {
     case PAD_A: return "Cross";
@@ -238,14 +240,14 @@ static const char *playstation_source_name(int source)
     case PAD_Y: return "Triangle";
     case PAD_BACK:
         /* Each pad family prints its own Back button. */
-        switch (active_pad_type()) {
+        switch (type) {
         case SDL_GAMEPAD_TYPE_PS3: return "Select";
         case SDL_GAMEPAD_TYPE_PS4: return "Share";
         case SDL_GAMEPAD_TYPE_PS5: return "Create";
         default: return pad_sources[PAD_BACK].name;
         }
     case PAD_START:
-        return active_pad_type() == SDL_GAMEPAD_TYPE_PS3 ? "Start" : "Options";
+        return type == SDL_GAMEPAD_TYPE_PS3 ? "Start" : "Options";
     case PAD_LB: return "L1";
     case PAD_RB: return "R1";
     case PAD_LT: return "L2";
@@ -258,8 +260,16 @@ static const char *playstation_source_name(int source)
 
 const char *recomp_input_host_source_label(bool pad, int source)
 {
-    if (pad && recomp_input_host_playstation_pad()) return playstation_source_name(source);
+    const SDL_GamepadType type = active_pad_type();
+    if (pad && playstation_type(type)) return playstation_source_name(type, source);
     return recomp_input_host_source_name(pad, source);
+}
+
+const char *recomp_input_host_port_source_label(uint32_t port, int source)
+{
+    const SDL_GamepadType type = port < RECOMP_INPUT_PORT_COUNT ? pad_type(pads[port]) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    if (playstation_type(type)) return playstation_source_name(type, source);
+    return recomp_input_host_source_name(true, source);
 }
 
 const char *recomp_input_host_binding_label(unsigned binding)

@@ -333,6 +333,10 @@ int main(int argc, char **argv)
         strcmp(recomp_input_host_source_label(true, pad_source("LS")), "L3") == 0 &&
         strcmp(recomp_input_host_source_label(true, pad_source("RS")), "R3") == 0);
     CHECK(strcmp(recomp_input_host_binding_label(RECOMP_INPUT_BIND_A), "Cross") == 0);
+    /* A port names buttons by its own pad: port 1 has none, so it keeps A. */
+    CHECK(strcmp(recomp_input_host_port_source_label(0u, pad_source("A")), "Cross") == 0 &&
+        strcmp(recomp_input_host_port_source_label(1u, pad_source("A")), "A") == 0 &&
+        strcmp(recomp_input_host_port_source_label(RECOMP_INPUT_PORT_COUNT, pad_source("A")), "A") == 0);
     CHECK(recomp_input_host_source(true, "Cross") == -1 &&
         recomp_input_host_source(true, "A") == pad_source("A"));
     set_pad_type("ps5");

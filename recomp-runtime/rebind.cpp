@@ -193,7 +193,7 @@ const char *recomp_rebind_label(unsigned binding, unsigned device)
         return recomp_input_host_source_label(device == RECOMP_REBIND_ALL,
             recomp_input_host_bound(binding, device == RECOMP_REBIND_ALL));
     if (device > RECOMP_INPUT_PORT_COUNT || !recomp_input_host_pad_id(device - 1u, id)) return nullptr;
-    return recomp_input_host_source_label(true, recomp_input_host_pad_bound(binding, id));
+    return recomp_input_host_port_source_label(device - 1u, recomp_input_host_pad_bound(binding, id));
 }
 
 void recomp_rebind_save(void)

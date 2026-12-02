@@ -1293,13 +1293,17 @@ a pad that Windows moves from XInput to HID would lose its set. A pad
 looks its set up as each sample is read (`read_pad`), before the sample reaches
 the netplay session or the game, so rollback and SyncTest see the same pad
 state as before; the per-pad lookups live in host memory, and the sets persist
-in the controller file. The Rebind device list is
-the game's five-row list (a pad type other than 4), which is as tall as it
-gets: its items are the keyboard, All Controllers (the shared set) and each
-connected controller by name, and with four controllers the six items scroll
-through the five rows as the cursor leaves them (`move_list`). The names are in
-a draw buffer that holds them only while the list draws. The controller file keeps the shared set at the top and the
-models' under `"controllers"`; an older runner skips that key with a log line. `--input-start-pulse-at <poll>` sends a one-sample Start edge through
+in the controller file. The Rebind device list is the game's five-row list (a
+pad type other than 4), which is as tall as it gets: its items are the
+keyboard, All Controllers (the shared set) and each connected controller by
+name, and with four controllers the six items scroll through the five rows as
+the cursor leaves them (`move_list`). The names are in a draw buffer that holds
+them only while the list draws. The controller file keeps the shared set at the
+top and the models' under `"controllers"`; an older runner skips that key with
+a log line. A model's set starts as a copy of the shared set and is saved
+whole, so later shared changes do not reach it.
+
+`--input-start-pulse-at <poll>` sends a one-sample Start edge through
 ordinary controller sampling; it can be repeated up to four times. The bounded
 probe accepts the same option. Input scripts do not alter game-owned state.
 The runner and bounded probe also accept `--input-analog-pulse-at <poll>

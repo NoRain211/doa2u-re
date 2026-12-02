@@ -241,8 +241,9 @@ by its vendor and product ids in lower-case hex (or `guid:` and SDL's GUID for
 a pad that reports neither), which the session log shows when the pad is
 plugged in (`gamepad 'Xbox One Controller' (045e:02ff)`):
 `{"a": "LB", "controllers": {"054c:0ce6": {"a": "B", "b": "A"}}}`. A button a
-model's entry leaves out has the shared one. Older files, with the shared
-buttons alone, work as they are.
+model's entry leaves out starts as the shared one; once a model has its own
+buttons, changes to All Controllers do not reach it until **Default** drops
+them. Older files, with the shared buttons alone, work as they are.
 Buttons are up, down, left, right, start, back, a, b, x, y, white, black,
 ltrig and rtrig; keys are A-Z, 0-9, F1-F9, F12, Up, Down, Left, Right, Enter,
 Backspace, Space, Tab, Shift, Ctrl and Esc; controller buttons are A, B, X and
