@@ -77,6 +77,11 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
        0x87d63c, 0x87f51d) stay in. Inside the first, the demo bytes 0x877c96
        and 0x877ca4-0x877ca5 go: the latter is read only by 0x53680, which
        fighter_render_task calls to draw.
+       The match load keeps two stages loaded (its cache at 0x8a3fec) and puts a
+       new one in whichever slot is free, so which slot holds the stage
+       (g_stage_slot, 0x8783a9) and what the other holds (g_stage_ids,
+       0x87cfa4) follow each side's earlier fights; the fight reads the stage
+       through the slot, so both sides play the same one.
        Offline 2P Versus's stage rotation (0x8783b5) is never read in Live, and
        the attack hitbox radii 0x87d408-0x87d480 are read only for the slots
        a move turns on, whose positions (0x877cb8) already stay out.
@@ -91,7 +96,8 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
         {0x00877ef4u, 0x00877ef8u}, {0x00878300u, 0x00878304u}, /* g_view_half_sin_y */
         {0x00878390u, 0x00878391u}, /* g_pause_menu_player */
         {0x0087839cu, 0x008783a0u}, /* g_view_half_cos_y */
-        {0x008783a4u, 0x008783a8u}, {0x008783b5u, 0x008783b6u}, /* the 2P stage rotation */
+        {0x008783a4u, 0x008783a8u}, {0x008783a9u, 0x008783aau}, /* g_stage_slot */
+        {0x008783b5u, 0x008783b6u}, /* the 2P stage rotation */
         {0x008783e0u, 0x008783e1u}, {0x008783e8u, 0x008783ecu},
         /* demo: copies of each fighter's position that stage effects read */
         {0x008785f0u, 0x008786ecu}, {0x00878730u, 0x0087876cu}, {0x008787b0u, 0x008787ecu},
@@ -105,6 +111,7 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity)
         {0x0087ae1cu, 0x0087ae2cu},
         {0x0087af5cu, 0x0087af78u}, {0x0087af88u, 0x0087af8cu}, /* demo: fighter 2's record */
         {0x0087bfa0u, 0x0087c7a0u}, /* demo */
+        {0x0087cfa4u, 0x0087cfa6u}, /* g_stage_ids */
         {0x0087cfacu, 0x0087cfb0u},
         {0x0087d03cu, 0x0087d04cu}, {0x0087d068u, 0x0087d078u}, /* demo */
         {0x0087d128u, 0x0087d208u}, /* demo: matrix rows */

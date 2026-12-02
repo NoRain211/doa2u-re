@@ -501,6 +501,13 @@ slots keep the last fight's values; and fighters 2 and 3's bone banks, which
 a Tag match leaves behind. The attack hitbox radii (`0x87d408`-`0x87d480`)
 are read only for the slots a move turns on, so they stay out whole.
 
+The match load keeps two stages loaded and puts a new stage in whichever of
+its two slots is free. A runner that had played an offline fight on another
+stage loaded the Live stage into slot 1 while a fresh one used slot 0, and
+they failed the frame-30 check on `g_stage_slot` (`0x8783a9`) and
+`g_stage_ids` (`0x87cfa4`) alone. The fight reads the stage through the slot,
+so both played the same stage; those three bytes stay out of the hash.
+
 Two scripted runners on one machine at input delay 0 played six live rounds
 in 15,600 frames, about 10,400 of them with the rollback window open, and
 every check matched. After the first, a check took 0.01 to 0.06 ms, and

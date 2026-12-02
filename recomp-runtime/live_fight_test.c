@@ -199,6 +199,7 @@ static void test_hash_ranges(void)
         {0x0087d580u, true}, {0x0087f2b0u, true}, {0x0087f50cu, true}, {0x0087bfa0u, true},
         {0x00879bf0u, true}, {0x00879bf1u, false}, {0x008783b5u, true}, {0x008783b6u, false},
         {0x0087d40cu, true}, {0x0087d44cu, true}, {0x0087d480u, false},
+        {0x008783a9u, true}, {0x008783a8u, false}, {0x0087cfa4u, true}, {0x0087cfa5u, true}, {0x0087cfa6u, false},
     };
     for (size_t p = 0u; p < sizeof probes / sizeof *probes; ++p) {
         bool skipped = false;
