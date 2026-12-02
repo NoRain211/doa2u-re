@@ -300,11 +300,16 @@ add_executable(recomp_story_roster_test story_roster.c story_roster_test.c)
 add_test(NAME recomp-runtime-story-roster COMMAND recomp_story_roster_test)
 add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
 add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
-add_executable(recomp_pc_settings_test pc_settings.c button_config.c runner_assets.c d3d_texture_model.c pc_settings_test.c)
+add_executable(recomp_pc_settings_test pc_settings.c button_config.c controller_names.c runner_assets.c d3d_texture_model.c
+    pc_settings_test.c)
 add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
+add_executable(recomp_controller_names_test controller_names.c controller_names_test.c)
+add_test(NAME recomp-runtime-controller-names COMMAND recomp_controller_names_test)
 add_executable(recomp_menu_quit_test menu_quit.c quit_icon.c runner_assets.c d3d_texture_model.c
     menu_quit_test.c)
 add_test(NAME recomp-runtime-menu-quit COMMAND recomp_menu_quit_test)
+add_executable(recomp_fight_menu_test fight_menu.c runner_assets.c d3d_texture_model.c fight_menu_test.c)
+add_test(NAME recomp-runtime-fight-menu COMMAND recomp_fight_menu_test)
 add_executable(recomp_hit_voice_test hit_voice.c hit_voice_test.c)
 add_test(NAME recomp-runtime-hit-voice COMMAND recomp_hit_voice_test)
 add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
@@ -347,6 +352,7 @@ if(NOT MSVC)
     target_link_libraries(recomp_pc_settings_test PRIVATE m)
     target_link_libraries(recomp_ko_replay_test PRIVATE m)
     target_link_libraries(recomp_menu_quit_test PRIVATE m)
+    target_link_libraries(recomp_fight_menu_test PRIVATE m)
     target_link_libraries(recomp_model_test PRIVATE m)
     target_link_libraries(recomp_d3d8_adapter_test PRIVATE m)
     target_link_libraries(recomp_d3d8_state_test PRIVATE m)
@@ -449,6 +455,7 @@ if(TEST recomp-runtime-input-host-sdl)
     add_test(NAME recomp-runtime-input-host-keymap COMMAND recomp_input_host_test keymap)
     set_tests_properties(recomp-runtime-input-host-keymap PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
+    add_test(NAME recomp-runtime-input-host-pad-sets COMMAND recomp_input_host_test sets)
 endif()
 if(WIN32)
     add_library(recomp_audio STATIC audio_output_xaudio2.cpp audio_xtalk_xapo.cpp
@@ -680,9 +687,16 @@ if(WIN32 OR SDL3_FOUND)
     add_executable(recomp_perf_overlay_test perf_overlay.c perf_overlay_test.c)
     recomp_use_sdl3(recomp_perf_overlay_test)
     add_test(NAME recomp-runtime-perf-overlay COMMAND recomp_perf_overlay_test)
+    add_executable(recomp_netplay_stats_test netplay_stats.c netplay_stats_test.c)
+    recomp_use_sdl3(recomp_netplay_stats_test)
+    add_test(NAME recomp-runtime-netplay-stats COMMAND recomp_netplay_stats_test)
 endif()
-add_executable(recomp_free_camera_test free_camera.c free_camera_input.c free_camera_object.c free_camera_test.c)
-add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
+if(WIN32 OR SDL3_FOUND)
+    add_executable(recomp_free_camera_test free_camera.c free_camera_input.c free_camera_object.c
+        free_camera_adapter.c overlay_text.c free_camera_test.c)
+    recomp_use_sdl3(recomp_free_camera_test)
+    add_test(NAME recomp-runtime-free-camera COMMAND recomp_free_camera_test)
+endif()
 add_executable(recomp_quit_prompt_test quit_prompt.c quit_prompt_test.c)
 add_test(NAME recomp-runtime-quit-prompt COMMAND recomp_quit_prompt_test)
 add_executable(recomp_overlay_text_test overlay_text.c overlay_text_test.c)
@@ -899,7 +913,7 @@ if(RECOMP_PROGRAM_DIR)
         game_render_draw.c game_library_hot.c
         d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
         d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
-        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c
+        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
@@ -907,8 +921,9 @@ if(RECOMP_PROGRAM_DIR)
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c
-        unlock_profile.c pc_settings.c button_config.c select_memory.cpp
-        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c
+        unlock_profile.c pc_settings.c button_config.c controller_names.c select_memory.cpp
+        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c quit_icon.c jukebox.c jukebox_import.c
+        fight_menu.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
         live_client.c live_identity.c live_bridge.cpp

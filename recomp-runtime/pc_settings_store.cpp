@@ -94,8 +94,10 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     // A missing or unknown mode is borderless, as the launchers default.
     const std::string display = text(entries, "displayMode", "borderless");
     choices[RECOMP_PC_DISPLAY_MODE] = display == "windowed" ? 0u : display == "fullscreen" ? 2u : 1u;
+    choices[RECOMP_PC_NETPLAY_STATS] = boolean(entries, "netplayStats", false) ? 1u : 0u;
     // The game's profile holds the volumes, not launcher.json; pc_settings.c reads them before showing them.
     choices[RECOMP_PC_MUSIC_VOLUME] = choices[RECOMP_PC_EFFECTS_VOLUME] = choices[RECOMP_PC_VOICE_VOLUME] = 0u;
+    choices[RECOMP_PC_FRAME_DATA] = boolean(entries, "frameData", false) ? 1u : 0u;
     choices[RECOMP_PC_HOLD_FEEDBACK] = boolean(entries, "holdFeedback", false) ? 1u : 0u;
 }
 
@@ -184,6 +186,8 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     static const char *const DISPLAY_MODES[3] = {"windowed", "borderless", "fullscreen"};
     put(&entries, "displayMode", std::string("\"") +
         DISPLAY_MODES[choices[RECOMP_PC_DISPLAY_MODE] % 3u] + "\"");
+    put(&entries, "netplayStats", flag(choices[RECOMP_PC_NETPLAY_STATS] == 1u));
+    put(&entries, "frameData", flag(choices[RECOMP_PC_FRAME_DATA] == 1u));
     put(&entries, "holdFeedback", flag(choices[RECOMP_PC_HOLD_FEEDBACK] == 1u));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)

@@ -39,6 +39,8 @@ enum RecompPcSetting {
     RECOMP_PC_MUSIC_VOLUME,  /* 0-100: the game's own Options > Sound volumes (pc_settings.c) */
     RECOMP_PC_EFFECTS_VOLUME, /* the game's S.E. Volume */
     RECOMP_PC_VOICE_VOLUME,
+    RECOMP_PC_NETPLAY_STATS, /* Off, On: a rollback fight's corner readout (netplay_stats.h) */
+    RECOMP_PC_FRAME_DATA,    /* Off, On (combo_hud.h): Sparring's frame data panel */
     RECOMP_PC_HOLD_FEEDBACK, /* Off, On (hold_feedback.h), Sparring only */
     RECOMP_PC_SETTING_COUNT
 };
@@ -68,6 +70,21 @@ typedef struct RecompPcSettingsHost {
     /* The page closed: the host saves the choices. */
     void (*closed)(void *context);
     void *context;
+    /* QUICK SETTINGS' pause-menu visuals (fight_menu.c): a row plate, the
+       header, a row's text and the bottom description. NULL leaves the page
+       undrawn, as model tests do. */
+    void (*draw_plate)(int x, int y, int width, bool selected);
+    void (*draw_title)(int x, int y, int width, uint32_t text);
+    void (*draw_text)(uint32_t text, int x, int y, bool bright, unsigned align); /* 0 left, 1 centre, 2 right */
+    void (*draw_description)(uint32_t text);
+    /* QUICK SETTINGS' input: the pause menu's buttons pressed this frame on
+       the pausing player's pad (hold-repeat included), and a game sound by id.
+       NULL buttons leaves the page without input. */
+    uint32_t (*buttons)(void);
+    void (*sound)(unsigned id);
+    /* The host's name for the controller on a player port, or NULL for none;
+       the Controllers category shows it. Read as the page draws. */
+    const char *(*pad_name)(unsigned port, void *context);
 } RecompPcSettingsHost;
 
 /* Call at each boot, after the XBE is loaded and before the game runs: puts
@@ -78,6 +95,14 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *host,
 uint8_t recomp_pc_settings_choice(unsigned setting);
 /* The main menu's PC SETTINGS entry: Options, entered next, opens the page alone. */
 void recomp_pc_settings_request_page(void);
+/* QUICK SETTINGS (fight_menu.h): the same page over a paused fight, driven by
+   the pause menu's own pad (the host's buttons). open false when the page has no choices yet.
+   Back goes out a level (rows to categories, then closes); draw shows it. */
+bool recomp_pc_settings_quick_open(void);
+void recomp_pc_settings_quick_input(void);
+void recomp_pc_settings_quick_draw(void);
+bool recomp_pc_settings_quick_active(void);
+void recomp_pc_settings_quick_close(void);
 RecompFunction recomp_pc_settings_lookup_manual(uint32_t guest_address);
 
 #ifdef __cplusplus

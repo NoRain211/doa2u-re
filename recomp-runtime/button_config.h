@@ -16,17 +16,22 @@ extern "C" {
    and calls these from the Options menu hooks both pages share. */
 
 /* What the screen changes (rebind.h): what presses a binding (NULL for
-   nothing), listening for a new key (pad false) or pad button, giving them
-   all their defaults, and the screen closing, when the host saves. */
+   nothing), listening for a new key or pad button, giving the keyboard or the
+   shared set its defaults, and the screen closing, when the host saves. A
+   device is 0 for the keyboard, 1 to 4 for the controller on that port (its
+   name from pad_name, NULL for no pad), or RECOMP_REBIND_ALL for the shared
+   set. Reset on a controller drops its model's own set. */
 typedef struct RecompButtonConfigHost {
-    const char *(*bound)(unsigned binding, bool pad);
+    const char *(*bound)(unsigned binding, unsigned device);
     /* The same source as the screen shows it: "Cross" on a PlayStation pad,
        "A" and the settings files' names everywhere else. */
-    const char *(*label)(unsigned binding, bool pad);
-    void (*listen)(unsigned binding, bool pad);
+    const char *(*label)(unsigned binding, unsigned device);
+    void (*listen)(unsigned binding, unsigned device);
     bool (*listening)(void);
-    void (*reset)(bool pad);
+    void (*reset)(unsigned device);
     void (*closed)(void);
+    /* The name of the pad on a 0-based port (device - 1), or NULL for no pad. */
+    const char *(*pad_name)(unsigned port);
 } RecompButtonConfigHost;
 
 /* Without it the Rebind row does nothing. */
