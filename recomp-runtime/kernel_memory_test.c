@@ -117,22 +117,25 @@ int recomp_kernel_memory_test(void)
     check("final virtual reserved", after[4], before[4]);
 
     /* High-water snapshot round-trip: stale tail bytes must not break _equal,
-       mutated trailing slots must be cleared on restore, and trimming a freed
-       trailing slot keeps saves comparable. */
+       mutated trailing slots must be cleared on restore, and a freed fixed-
+       address virtual mapping leaves a trailing all-zero slot that save() trims
+       back to the earlier high-water mark. */
     const size_t state_size = recomp_kernel_memory_state_size();
     void *saved = malloc(state_size), *again = malloc(state_size), *mutated = malloc(state_size);
     check("state buffers", saved != NULL && again != NULL && mutated != NULL, 1u);
     if (saved != NULL && again != NULL && mutated != NULL) {
         const uint32_t keep = CALL(14u, 0x1000u);
-        const uint32_t drop = CALL(14u, 0x1000u);
         check("snapshot keep allocation", keep != 0u, 1u);
-        check("snapshot drop allocation", drop != 0u, 1u);
-        CALL(17u, drop); /* leaves a trailing freed slot for save() to trim */
         memset(saved, 0xaa, state_size);
         recomp_kernel_memory_state_save(saved);
+        /* Fixed-address virtual mapping raises the mark and zeroes its slot on free. */
+        *recomp_memory_u32(TEST_BASE) = 0x200000u;
+        *recomp_memory_u32(TEST_SIZE) = 0x1000u;
+        check("fixed virtual allocation", CALL(184u, TEST_BASE, 0u, TEST_SIZE, 0x3000u, 4u), 0u);
+        check("fixed virtual free", CALL(199u, TEST_BASE, TEST_SIZE, 0x8000u), 0u);
         memset(again, 0x55, state_size);
         recomp_kernel_memory_state_save(again);
-        check("poisoned saves compare equal",
+        check("trimmed and poisoned saves compare equal",
             recomp_kernel_memory_state_equal(saved, again, state_size), 1u);
         const uint32_t extra = CALL(14u, 0x2000u);
         check("extra allocation after save", extra != 0u, 1u);
