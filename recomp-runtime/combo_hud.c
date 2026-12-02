@@ -5,6 +5,7 @@
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
 #include "game_hud_text.h"
+#include "live_session.h"
 #include "runner_assets.h"
 
 #include <math.h>
@@ -456,8 +457,9 @@ static void sprite_draw(void)
      hit or a guard) and marks the frame the hitbox met the other fighter.
    fighter_hit_frame_process (0x107170, cdecl, no arguments read here) runs once per frame: its three call
    sites are three modes of the one battle task loop, which yields once per
-   pass, and the stage hazards it also handles are inside that pass. Only a
-   synctest or rollback replay runs frames twice, and frame data is off there.
+   pass, and the stage hazards it also handles are inside that pass. A
+   rollback runs frames again: the ring rewinds this state with the fight
+   (recomp_combo_hud_frame_state_save), so each frame counts once.
    battle_frame_update runs fighter_hit_frame_process before
    fighter_states_update, so a hitbox or class change made during a frame's
    state update is first seen by the next frame's hit pass: the state-change
@@ -492,6 +494,7 @@ typedef struct FrameWatch {
 } FrameWatch;
 
 static bool frame_data_on, frame_data_online;
+static bool frame_live; /* the last hit pass ran in a Live rollback fight */
 static FrameTracker frame_track[2];
 static RecompFrameDataMove frame_move[2];
 static FrameWatch frame_watch;
@@ -502,9 +505,10 @@ static uint8_t frame_started;
 static int frame_trace; /* RECOMP_FRAME_DATA_TRACE, read at install: 1 events, 2 every sample too */
 static uint8_t frame_trace_state[2];
 
-/* The hooks and the sample do nothing unless the panel is on and the game is
-   offline: they read guest memory every frame. */
-static bool frame_active(void) { return frame_data_on && !frame_data_online; }
+/* The hooks and the sample do nothing unless the panel is on, and logged on to
+   DOA ONLINE only in a Live fight on rollback: they read guest memory every
+   frame. A fight the game keeps on its own lockstep shows nothing. */
+static bool frame_active(void) { return frame_data_on && (!frame_data_online || recomp_live_rollback_active()); }
 static void frame_data_sync(void);
 
 /* Guest pointers name RAM in its plain, cached (0x80000000) or physical
@@ -825,8 +829,14 @@ static void frame_move_start(void)
     if (side < 2u) frame_started |= (uint8_t)(1u << side);
 }
 
+static void frame_data_reset(void);
+
 static void frame_hit_pass(void)
 {
+    /* Each Live fight starts clean, and the last one's moves do not stay. */
+    const bool live = frame_data_online && recomp_live_rollback_active();
+    if (live != frame_live) frame_data_reset();
+    frame_live = live;
     if (!frame_active()) {
         frame_started = 0u;
         frame_damage_known = false;
@@ -866,6 +876,49 @@ static void frame_data_reset(void)
     frame_last_move[0] = frame_last_move[1] = 0u;
 }
 
+/* The tracking state, without the settings, for the rollback ring. A rewind
+   to the session's first frame puts frame_live back too, so the fight starts
+   clean again. */
+typedef struct FrameDataState {
+    FrameTracker track[2];
+    RecompFrameDataMove move[2];
+    FrameWatch watch;
+    uint32_t clock;
+    uint16_t damage[2], last_move[2];
+    bool damage_known, live;
+    uint8_t started;
+} FrameDataState;
+
+size_t recomp_combo_hud_frame_state_size(void) { return sizeof(FrameDataState); }
+
+void recomp_combo_hud_frame_state_save(void *saved)
+{
+    FrameDataState *state = saved;
+    memcpy(state->track, frame_track, sizeof frame_track);
+    memcpy(state->move, frame_move, sizeof frame_move);
+    state->watch = frame_watch;
+    state->clock = frame_clock;
+    memcpy(state->damage, frame_damage, sizeof frame_damage);
+    memcpy(state->last_move, frame_last_move, sizeof frame_last_move);
+    state->damage_known = frame_damage_known;
+    state->live = frame_live;
+    state->started = frame_started;
+}
+
+void recomp_combo_hud_frame_state_restore(const void *saved)
+{
+    const FrameDataState *state = saved;
+    memcpy(frame_track, state->track, sizeof frame_track);
+    memcpy(frame_move, state->move, sizeof frame_move);
+    frame_watch = state->watch;
+    frame_clock = state->clock;
+    memcpy(frame_damage, state->damage, sizeof frame_damage);
+    memcpy(frame_last_move, state->last_move, sizeof frame_last_move);
+    frame_damage_known = state->damage_known;
+    frame_live = state->live;
+    frame_started = state->started;
+}
+
 void recomp_combo_hud_set_frame_data(bool on)
 {
     if (!on) frame_data_reset();
@@ -875,7 +928,7 @@ void recomp_combo_hud_set_frame_data(bool on)
 
 void recomp_combo_hud_set_frame_data_online(bool online)
 {
-    /* The clock stops online, so nothing tracked before the switch is good after it. */
+    /* The game leaves its Sparring for DOA ONLINE, so nothing tracked before the switch is good after it. */
     if (online != frame_data_online) frame_data_reset();
     frame_data_online = online;
     frame_data_sync();
@@ -911,16 +964,18 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
 /* The panel is lettered in the game's own text, as Sparring's info bar is,
    centred in the 640x480 layer just under Sparring's info bar (which ends near
    y 71), clear of the hold-feedback band (344-380) and the game's input display
-   along the bottom. Each side is one row: its frames, then its result starting
-   in a column a fixed distance along, so the result does not move as it comes
-   and goes. */
-enum { FRAME_DATA_TOP = 80, FRAME_DATA_GAP = 14 };
+   along the bottom. A Live fight has no info bar or input display, and its
+   combo counters sit under the life bars, so there the panel goes under the
+   hold-feedback band. Each side is one row: its frames, then its result
+   starting in a column a fixed distance along, so the result does not move as
+   it comes and goes. */
+enum { FRAME_DATA_TOP = 80, FRAME_DATA_TOP_LIVE = 392, FRAME_DATA_GAP = 14 };
 
 static void frame_data_draw(void)
 {
     if (!frame_active()) return;
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
-    if (mode != 9u && mode != 10u) return;
+    if (!frame_data_online && mode != 9u && mode != 10u) return;
     if (!frame_move[0].valid && !frame_move[1].valid) return;
 
     RecompHudTextStyle style;
@@ -941,7 +996,7 @@ static void frame_data_draw(void)
 
     const int left = (640 - (frames_w + FRAME_DATA_GAP + outcome_w)) / 2;
     for (unsigned side = 0u; side < 2u; ++side) {
-        const int y = FRAME_DATA_TOP + (line + 2) * (int)side;
+        const int y = (frame_data_online ? FRAME_DATA_TOP_LIVE : FRAME_DATA_TOP) + (line + 2) * (int)side;
         recomp_hud_text_draw(text[side].frames, left, y, RECOMP_HUD_TEXT_LABEL, &style);
         /* The value follows its label by one space, not the widest result's width. */
         const int result_w = recomp_hud_text_width(text[side].outcome, RECOMP_HUD_TEXT_LABEL, &style) +
@@ -952,11 +1007,11 @@ static void frame_data_draw(void)
     }
 }
 
-/* The panel's text callback runs only while the panel is on and offline, so
-   an off panel (and online play) leaves the game's list flush alone. */
+/* The panel's text callback runs only while the panel is on, so an off panel
+   leaves the game's list flush alone. */
 static void frame_data_sync(void)
 {
-    if (frame_active()) recomp_hud_text_add_draw(frame_data_draw);
+    if (frame_data_on) recomp_hud_text_add_draw(frame_data_draw);
     else recomp_hud_text_remove_draw(frame_data_draw);
 }
 
@@ -978,6 +1033,7 @@ void recomp_combo_hud_install(void)
     frame_last_move[0] = frame_last_move[1] = 0u;
     frame_damage_known = false;
     frame_started = 0u;
+    frame_live = false;
     const char *trace = getenv("RECOMP_FRAME_DATA_TRACE");
     frame_trace = trace != NULL ? atoi(trace) : 0;
     frame_data_sync();

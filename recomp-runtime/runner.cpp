@@ -328,6 +328,7 @@ static void installPcSettings(bool online)
         recomp_combo_hud_set_life_bar_colour(0u, 0u);
         recomp_hit_voice_set_choice(0u);
         recomp_hold_feedback_set_enabled(false);
+        recomp_combo_hud_set_frame_data(false);
         // A change to these rows waits for the next start, and pcSettingChanged leaves them alone.
         for (unsigned setting : {RECOMP_PC_FIGHT_HUD, RECOMP_PC_LIFE_BAR, RECOMP_PC_HIT_VOICES,
                  RECOMP_PC_FRAME_DATA, RECOMP_PC_HOLD_FEEDBACK})
@@ -528,8 +529,8 @@ static void setOnlineMode(bool online)
     recomp_cpu_costume_set_online(online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
+    // Frame data and hold feedback move from Sparring to the Live fight on rollback.
     recomp_hold_feedback_set_online(online);
-    // Frame data is a Sparring tool and has no place over a Live fight.
     recomp_combo_hud_set_frame_data_online(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
     recomp_jukebox_set_online(online);
@@ -537,8 +538,7 @@ static void setOnlineMode(bool online)
     recomp_menu_quit_set_jukebox(online ? nullptr : recomp_jukebox_request_page);
     // Online, those rows apply when Live leaves DOA ONLINE, or at the next start
     // for a run that stays online; offline they apply at once.
-    for (unsigned setting : {RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_FRAME_DATA,
-                            RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_JUKEBOX_TOAST}) {
+    for (unsigned setting : {RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_JUKEBOX_TOAST}) {
         recomp_pc_settings_set_live(setting, !online);
         recomp_pc_settings_set_after_online(setting, online && liveSwitchable);
     }

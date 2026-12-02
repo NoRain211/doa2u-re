@@ -1,5 +1,6 @@
 #include "synctest.h"
 
+#include "combo_hud.h"
 #include "d3d8_adapter.h"
 #include "d3d8_resource_adapter.h"
 #include "d3d_vblank.h"
@@ -7,6 +8,7 @@
 #include "dsound_buffer_adapter.h"
 #include "dsound_effects_adapter.h"
 #include "fiber_adapter.h"
+#include "hold_feedback.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
 #include "mwply_adapter.h"
@@ -206,7 +208,7 @@ static bool host_reads_restorable(const void *state, size_t size)
 
 void recomp_synctest_install_default_modules(void)
 {
-    RecompSyncTestModule table[16];
+    RecompSyncTestModule table[18];
     size_t count = 0u;
     recomp_synctest_set_ram_equal(ram_equal);
     table[count++] = (RecompSyncTestModule){"cpu", recomp_runtime_state_size(),
@@ -249,6 +251,12 @@ void recomp_synctest_install_default_modules(void)
         save_storage_save, save_storage_restore, NULL, save_storage_restorable, true};
     table[count++] = (RecompSyncTestModule){"host_reads", sizeof(unsigned),
         host_reads_save, host_reads_restore, NULL, host_reads_restorable, true};
+    /* The overlays' trackers: host state that follows the fight, rewound with it
+       so a rollback's frames run again count once. Each player's own choice. */
+    table[count++] = (RecompSyncTestModule){"frame_data", recomp_combo_hud_frame_state_size(),
+        recomp_combo_hud_frame_state_save, recomp_combo_hud_frame_state_restore, NULL, NULL, true};
+    table[count++] = (RecompSyncTestModule){"hold_feedback", recomp_hold_feedback_state_size(),
+        recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, NULL, NULL, true};
     recomp_synctest_set_modules(table, count);
 }
 

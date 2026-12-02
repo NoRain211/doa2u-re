@@ -69,14 +69,14 @@ has the short version.
   are kept in `private\last-picks.json`; they are applied offline only, so Live selection
   keeps the game's defaults, and a costume the profile has not earned is not
   preselected.
-- **Hold feedback in Sparring.** When P1 tries a hold, a brief line says
+- **Hold feedback in Sparring and online.** When P1 tries a hold, a brief line says
   whether it caught the attack and, on a miss, which hold the attack needed:
   **High**, **Middle Punch**, **Middle Kick** or **Low**, read from the catch
   rows of P1's own character for the attack's height and type (the game's six
   hold motions make these four holds). A catch adds the game's timing grade:
   **Late - Hi Counter**, **Late - Counter** or **Early Hold**. PC SETTINGS'
-  **Hold Feedback** row turns it on; it is off by default and off while logged
-  on to DOA ONLINE.
+  **Hold Feedback** row turns it on; it is off by default. Over a DOA ONLINE
+  fight it judges your own holds, on whichever side you play.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
@@ -92,7 +92,8 @@ has the short version.
   does too: the game's state does not tell them apart), and one that starts a
   critical stun shows **Cr**, with no number, as Free Step Dodge's frame data
   does. A number on hit and a strike knockdown have so far been seen only in
-  tests. It is off online.
+  tests. Over a DOA ONLINE fight the panel shows near the bottom of the
+  screen, under the hold feedback.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
