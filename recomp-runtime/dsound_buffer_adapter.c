@@ -357,14 +357,31 @@ static uint64_t bytes_for_ms(const RecompDsoundBufferModel *model, uint64_t ms)
    behind it. The lead covers one ring fill (300 ms in the stall test), so a
    guest stall keeps feeding the device, yet a stalled output cannot drift a
    whole fill (360-740 ms on CRI's rings) ahead of the picture. */
-enum { HEARD_AHEAD_MS = 300u, HEARD_BEHIND_MS = 100u };
+enum { HEARD_AHEAD_MS = 300u, HEARD_BEHIND_MS = 100u, HEARD_RESUME_MS = 50u };
+
+/* Puts output `past` bytes beyond the guest's cursor. A ring that falls
+   behind resumes this far past the cursor, inside the game's last Lock: guest
+   time runs up to the presenter's two queued frames ahead of real time, and a
+   ring the game refills every frame (CRI's announcer) has already rewritten
+   what lies behind its cursor. Output put on the cursor fell behind it within
+   a frame and skipped 3-6 times a line; three frames past it stays ahead. */
+static void resume_past(Heard *h, const RecompDsoundBufferModel *guest, uint64_t past)
+{
+    uint64_t at = (uint64_t)guest->cursor_bytes + past;
+    const uint64_t span = guest->loop_end_bytes - guest->loop_start_bytes;
+    if (span != 0u && guest->cursor_bytes >= guest->loop_start_bytes && at >= guest->loop_end_bytes)
+        at = guest->loop_start_bytes + (at - guest->loop_end_bytes) % span;
+    h->model.cursor_bytes = (uint32_t)at;
+    h->model.frame_remainder = guest->frame_remainder;
+}
 
 /* The span host output plays next on the frame-locked clock. The guest's
    cursor follows guest time, which falls behind when frames run slow and
    jumps when the game waits; output plays real time from its own place
    instead, near that cursor: ahead into data the game has written (a
    one-shot to its end, a timed ring to its last Lock), behind while the data
-   is still there. Past either bound it waits, or skips to the guest's cursor.
+   is still there. Past either bound it waits, or skips to the guest's cursor
+   (a ring to just past it).
    The pump thread reads a copy of the guest model, which only the game thread moves. */
 static uint32_t heard_span(Buffer *buffer, uint64_t now, bool background, uint32_t *offset)
 {
@@ -424,10 +441,15 @@ static uint32_t heard_span(Buffer *buffer, uint64_t now, bool background, uint32
             place = forward <= ahead + (span - ahead - behind) / 2u ? (int64_t)forward : (int64_t)forward - (int64_t)span;
         }
     }
-    if (place < -(int64_t)behind) {
-        h->model.cursor_bytes = guest->cursor_bytes;
-        h->model.frame_remainder = guest->frame_remainder;
-        place = 0;
+    /* A ring too full to trail its cursor by a frame step moves past it as
+       soon as it trails at all, near the line's start, instead of mid-word. */
+    const uint64_t resume = looping ? bytes_for_ms(guest, HEARD_RESUME_MS) : 0u;
+    if (place < -(int64_t)behind || (behind < resume && place < 0)) {
+        const uint64_t past = resume < ahead ? resume : ahead - ahead % guest->block_align;
+        if (past != 0u) fprintf(stderr, "recomp dsound: ring %u moved %lld ms past the cursor\n",
+            (unsigned)(buffer - buffers), (long long)(((int64_t)past - place) * 1000 / (int64_t)bytes_for_ms(guest, 1000u)));
+        resume_past(h, guest, past);
+        place = (int64_t)past;
     }
     uint32_t bytes = recomp_dsound_buffer_consume(&h->model, wall, offset);
     if (!looping) return bytes; /* a one-shot plays on to its end */

@@ -612,6 +612,33 @@ static void test_real_clock_output(void)
     now = 160; wall = 210; recomp_dsound_buffers_pump();
     CHECK(output.bytes == 20 && first_sample() == 150);
     CHECK(CALL(0x363641, handle) == 0);
+
+    /* CRI's announcer ring: the game refills it to within a frame of the
+       cursor every frame, and guest time steps up to two frames ahead of real
+       time. Output moves past the cursor once, then plays on without the
+       repeated skips that cut each line online. */
+    fixture(1, 1, 0);
+    handle = create();
+    for (uint16_t i = 0; i < 500; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 1000) == 0 && CALL(0x364802, handle, 0, 0, 1) == 0);
+    recomp_dsound_buffers_pump();
+    uint32_t skips = 0u, played = 0u, next = UINT32_MAX;
+    for (uint32_t step = 1u; step <= 60u; ++step) {
+        wall = step * 10u;
+        now = (wall / 17u + 2u) * 17u;
+        calls = output_calls;
+        recomp_dsound_buffers_pump();
+        if (output_calls != calls) {
+            if (next != UINT32_MAX && first_sample() != next) ++skips;
+            next = (first_sample() + output.bytes / 2u) % 500u;
+            played += output.bytes;
+        }
+        /* The game's refill: 450 ms ahead of its cursor, the ring less a frame. */
+        CHECK(CALL(0x3648da, handle, 0, 900, OUTPUT, OUTPUT + 4, OUTPUT + 8, OUTPUT + 12, 1) == 0);
+        CHECK(CALL(0x36363c, handle, DATA, 900, 0, 0) == 0);
+    }
+    CHECK(skips <= 1u && played >= 1000u);
+    CHECK(CALL(0x363641, handle) == 0);
     recomp_dsound_buffer_set_frame_clock(false);
 }
 

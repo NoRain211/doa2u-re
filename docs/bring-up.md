@@ -1409,7 +1409,15 @@ game waits. Host output there keeps its own place per buffer on the real
 clock, outside the rollback state: a one-shot plays on to its end, also
 after the guest's cursor has reached it, a ring
 plays on into its last Lock, at most 300 ms ahead of the guest's cursor, and
-output falls up to 100 ms behind it before it skips to it. Re-simulated frames
+output falls up to 100 ms behind it before it skips to it. Guest time runs up
+to the presenter's two queued frames ahead of real time, and CRI refills the
+announcer's ring to within a frame of its cursor, so what lies behind the
+cursor is already rewritten: a ring too full to trail by 50 ms instead moves
+50 ms past the cursor (within its last Lock) once it trails at all, and each
+move logs `recomp dsound: ring N moved M ms past the cursor`. That costs about
+70 ms at the start of each announcer line, where landing on the cursor fell
+behind again within a frame and skipped 3-6 times a line online, spectating
+too. Re-simulated frames
 neither play nor move that place, and the pump thread feeds only it. A timed
 ring that was muted or frozen for more than 100 ms starts again at the guest's
 cursor. Rings still gap when slow frames outrun the game's refills; a stall
