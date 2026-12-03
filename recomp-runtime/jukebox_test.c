@@ -496,6 +496,8 @@ static void test_assignments(const char *base)
     make_folder(jukebox_root);
     snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
     remove(path);
+    snprintf(path, sizeof path, "%s/doa2u/names.txt", jukebox_root);
+    remove(path); /* an earlier run's names would rename the shared track */
     snprintf(path, sizeof path, "%s/doa3", jukebox_root);
     make_folder(path);
     snprintf(path, sizeof path, "%s/doa3/track.adx", jukebox_root);
@@ -514,7 +516,7 @@ static void test_assignments(const char *base)
     CHECK(target_count == 2u);
     if (target_count == 2u) {
         CHECK(strcmp(targets[0].file, "one.adx") == 0);
-        CHECK(strcmp(targets[0].name, "First Theme") == 0);
+        CHECK(strcmp(targets[0].name, "First Theme / First Again") == 0);
         CHECK(strcmp(targets[1].file, "two.adx") == 0);
         CHECK(strcmp(targets[1].name, "Second Theme") == 0);
         CHECK(targets[0].twin == 2 && targets[1].twin == -1);
@@ -577,6 +579,7 @@ static void test_assignments(const char *base)
         recomp_jukebox_set_online(false);
         CHECK(assigning && entry_byte(overlay, at) == 'Q');
         CHECK(toasts == 3u);
+        CHECK(entry_byte(overlay, twin_at) == 'Q');
         /* Online, the page plays nothing over the game. */
         recomp_jukebox_set_online(true);
         recomp_jukebox_confirm(ROW_TRACK);
@@ -673,6 +676,7 @@ static void test_assignments(const char *base)
         CHECK(targets[1].album == -1 && targets[1].track == -1);
         CHECK(entry_byte(overlay, at) == 0x80u);
         CHECK(entry_byte(overlay, second_at) == 0x80u);
+        CHECK(entry_byte(overlay, twin_at) == 0x80u);
 
         /* IMPORT DISC starts the importer, or says where to import without one. */
         fake_available = false;
@@ -793,7 +797,7 @@ int main(void)
     snprintf(missing.name, sizeof missing.name, "Missing");
     albums[0].tracks = &missing;
     albums[0].count = 1u;
-    Target target = {"original.adx", "Original", 0, 0, 0};
+    Target target = {"original.adx", "Original", 0, -1, 0, 0};
     /* A failed change leaves the target's assignment to its caller. */
     CHECK(!apply(&target) && target.album == 0 && target.track == 0);
     albums[0].tracks = NULL;

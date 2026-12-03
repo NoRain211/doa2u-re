@@ -394,8 +394,9 @@ static void apply_names(Album *album, const char *folder)
 
 /* DOA2.xbe's music table (label, unused, file, unused: 16 bytes an entry, 0
    ending it) names the music bgm.afs holds and gives each its label. A file
-   it names twice is one entry of the archive, labelled for both; its unused
-   slots point at a one-sample placeholder. */
+   it names twice is one track, labelled for both (bgm.afs holds a copy for
+   each, which the track's target assigns together); its unused slots point
+   at a one-sample placeholder. */
 enum { MAX_MUSIC_ENTRIES = 256 };
 static const uint32_t DOA2U_MUSIC = 0x6a0b2cu;
 
@@ -1199,7 +1200,7 @@ void recomp_jukebox_install(bool online)
         for (unsigned e = (unsigned)target->entry + 1u; target->entry >= 0 && target->twin < 0; ++e) {
             const char *name = recomp_mod_entry_name(BGM, e);
             if (name == NULL) break;
-            if (strncmp(name, target->file, 32u) == 0) target->twin = (int)e;
+            if (same_name(name, target->file)) target->twin = (int)e;
         }
         target->album = target->track = -1;
     }
