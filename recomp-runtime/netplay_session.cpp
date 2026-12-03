@@ -400,8 +400,7 @@ static std::uint32_t awaitFrontier(bool last)
         if (started) {
             // Woken by a packet, or in time to repeat this side's pads.
             Clock::time_point until = now + interval;
-            if (sent != Clock::time_point{} && sent + interval > now && sent + interval < until)
-                until = sent + interval;
+            if (sent != Clock::time_point{} && sent + interval < until) until = sent + interval;
             waitForPeer(until, true);
         } else if (rollback.cur.next_frame > now + std::chrono::milliseconds(3)) {
             // A packet wakes it early; the 2 ms cushion keeps the socket wait's ms granularity inside the slot.
@@ -665,6 +664,7 @@ static std::uint32_t hiddenBudget()
     const double avgMs = rollback.measuredRerunMs / static_cast<double>(rollback.measuredRerunFrames);
     if (avgMs <= 0.0) return 2u;
     // Reserve ~9 ms of the 16.6 ms frame for hidden reruns, leaving ~7.6 ms for the visible frame.
+    if (avgMs <= 2.25) return 4u;
     const auto fit = static_cast<std::uint32_t>(9.0 / avgMs);
     return std::clamp(fit, 1u, 4u);
 }
@@ -783,8 +783,7 @@ static void confirmSaveFrame()
         const auto now = std::chrono::steady_clock::now();
         const auto interval = repeatInterval();
         auto until = now + std::chrono::milliseconds(4);
-        if (sent != std::chrono::steady_clock::time_point{} && sent + interval > now && sent + interval < until)
-            until = sent + interval;
+        if (sent != std::chrono::steady_clock::time_point{} && sent + interval < until) until = sent + interval;
         waitForPeer(until, true);
     }
     resumed(began);

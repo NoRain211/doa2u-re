@@ -258,24 +258,27 @@ PC SETTINGS' **Netplay Stats** row, off by default, draws a corner readout
 over every presented frame of a session (`recomp-runtime/netplay_stats.c`):
 
 - `PING`: the transport's pad round trip (`rtt_ms`, `--` until a sample exists
-  and in a Loopback run, which has no peer): the time from stamping a pad to
+  and in a Loopback run, which has no peer), plus `+-jitter` when the smoothed
+  mean deviation (`rtt_jitter_ms`) is non-zero: the time from stamping a pad to
   the other side's ack of it. The ack rides the other side's next packet, so
   the figure is the network plus up to one of its frames, and it keeps its last
   value while a wait goes on, since no new pad is stamped, unless an ack for a
   pad already sent arrives meanwhile. It reads higher than
   an ICMP ping and does not measure a stall.
-- `WINDOW n F`: the frames this side may run ahead of the other's pads
-  (`session.window`, at most `RECOMP_ROLLBACK_WINDOW`), or `LOCKSTEP` while the
-  window is closed (a Live round's first 10 frames). A Loopback run
-  shows its full window; its generated peer's lateness is `RECOMP_ROLLBACK_LAG`.
+- `DELAY d F WIN n F`: the active local input delay and the frames this side
+  may run ahead of the other's pads (`session.window`, at most
+  `RECOMP_ROLLBACK_WINDOW`), or `LOCKSTEP` while the window is closed (a Live
+  round's first 10 frames). A Loopback run shows its full window; its generated
+  peer's lateness is `RECOMP_ROLLBACK_LAG`.
 - `ROLLBACK last/most`: the frames the newest rewind ran again, and the most
   any rewind ran again in the last second.
-- `NET OK`, `NET STALL` or `NET TEST` (Loopback). `NET STALL` shows for a
-  second after a frame waited 17 ms or more for the other player's pads in a
-  rollback window: the other side is more than the window behind, and the
-  player saw a hitch. Lockstep frames wait for the other side by design and
-  never count. A wait of a second or more shows the session's own waiting
-  panel, not this one, and an opponent who left ends the session and hides it.
+- `NET OK P2P`, `NET OK RELAY`, `NET STALL P2P`, `NET STALL RELAY`, or
+  `NET TEST` (Loopback). `NET STALL` shows for a second after a frame waited
+  17 ms or more for the other player's pads in a rollback window: the other
+  side is more than the window behind, and the player saw a hitch. Lockstep
+  frames wait for the other side by design and never count. A wait of a second
+  or more shows the session's own waiting panel, not this one, and an opponent
+  who left ends the session and hides it.
 
 The runner samples it at every presented frame of the session (not the frames
 a rewind runs again unseen), whether the row is on or not, so turning
@@ -297,11 +300,14 @@ configured peer are dropped, and a malformed packet changes nothing.
 A Live fight starts its session from the game's own round handshake
 ([Xbox Live](xbox-live.md)); the transport replaces the game's delay-based
 lockstep and the local pad is this player's controller. Only the local
-player's port in shown frames drives its rumble. Runs with
+player's port drives its rumble; motor changes during hidden rerun frames are
+held and flushed when returning to a visible frame (or when the session ends). Runs with
 `--input-script-only` play a generated stream for each player instead.
 
 While the session is outside its window, the newest frame
-waits and sends every 4 ms directly (or every 16 ms through the relay), for up to 15 s. After 1 s of waiting, the runner presents its last frame again
+waits on socket readability (`recomp_live_transport_wait_readable`, waking as
+soon as a datagram arrives) and sends every 4 ms directly (or every 16 ms
+through the relay), for up to 15 s. After 1 s of waiting, the runner presents its last frame again
 every 100 ms with an opaque WAITING FOR OPPONENT panel and a countdown
 (CONNECTING before first contact), which also keeps the window answering.
 If pads arrive in time the session goes on where it stopped; the log names
@@ -389,17 +395,21 @@ opens: its pads then run that many frames after they are read, and the other
 side predicts that many fewer. The lockstep frames before the window time the
 round trip, from a pad's first send until the other side says it holds it;
 pads first sent before the other side was heard are not counted, so a slow
-start-up does not inflate it. If no such sample has arrived when the window
-opens, the adaptive delay is 0. Otherwise the delay is half the round trip in frames,
-rounded up, plus one, less the two frames a rerun hides within a 60 Hz frame
-on the development machine, at most 4: 0 up to 33 ms, 1 from 34 to 66 ms, 2
-from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. One pad is
+start-up does not inflate it. If no such sample has arrived when the window opens, the adaptive delay is 0.
+Otherwise the adaptive delay uses an effective round trip of `rtt_ms + 2 * rtt_jitter_ms`:
+half that in frames, rounded up, plus one, less the hidden-frame budget (2
+frames by default, then `clamp(floor(9 ms / avg_hidden_ms), 1, 4)` once at
+least 16 rerun frames have been timed in this boot), at most 4. At zero jitter
+and the default 2-frame budget, that gives 0 up to 33 ms, 1 from 34 to 66 ms,
+2 from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. One pad is
 read per frame and queued for the frame that many frames on; the slots the
 chosen delay opens at that frame are neutral pads. Since every pad is sent by its
-frame, the two sides need not agree. `RECOMP_ROLLBACK_DELAY` fixes the delay
-instead: a plain decimal number is used up to 8, and a larger one takes 8;
-anything else, including a negative value, keeps the adaptive delay. The log
-names the delay and the round trip it came from.
+frame, the two sides need not agree. PC SETTINGS' **Input Delay** row (`Auto`
+or `0 F` to `8 F`, saved as `"netplayDelay"`) overrides the adaptive delay, and
+`RECOMP_ROLLBACK_DELAY` overrides both: a plain decimal number is used up to 8,
+and a larger one takes 8; anything else, including a negative value, keeps the
+chosen delay. The log names the delay, round trip, jitter and budget it came
+from.
 
 Lockstep frames, from each KO through the next round's intro, run no frame
 before the other side's pad for it arrives. At delay 0 each one ran half a
@@ -461,7 +471,9 @@ bytes (up to 60 all-distinct RLE pad runs or all 64 identical pads), under
 the matchmaker's 1,200-byte relay limit. Each side keeps its
 last eight and compares the other side's newest with its own for that frame.
 
-A mismatch logs the frame and both hashes, writes guest RAM to
+A mismatch logs the frame, both hashes, and this side's per-span hashes for
+that frame (fight main, fight tail, battle state and RNG) so reports pinpoint
+which region diverged; writes guest RAM to
 `RECOMP_ROLLBACK_DUMP` when that is set (as of the frame that found it, a
 few frames after the checked one), sends this side's hash again so the other
 side finds the desync too, and ends the rollback session, which hands the
