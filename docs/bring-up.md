@@ -1317,15 +1317,21 @@ centred in the 640x480 layer from y 80, just under the info bar, clear of the
 hold-feedback band and of the game's input display along the bottom. It tracks
 attack classes 2, 3, 5, 14 and 16, classifies contacts on the impact frame from
 `fighter_interaction_resolve` (`0x87ae70` new motion and `0x87ae72` hitbox
-overlap: class 7 guard stun, class 8 critical stun, class 9
-`< 0xee` normal hit stun, class 9 `>= 0xee` or 10/11/12/15 knockdown/launch/
-throw/hold), and measures advantage on the same frame clock using the
-defender's stun-end actionable flag (`0x87ae7c`). Each row has the move's frames
-in the bar's lettering, then a result column starting a fixed distance along,
-so it does not move as a result comes and goes: the label ("On Hit", "On Guard")
-then, one space on, the number or KND or Cr, blue for a plus, red for a minus,
-the bar's value colour for zero, KND and Cr. The updated tracking, advantage
-math, bounds checks and visibility gating are verified in `combo_hud_test.c`.
+overlap: class 7 guard stun, class 8 critical stun, class 9 with defender move
+ID `< 0xee` normal hit stun, class 9 with defender move ID `>= 0xee` or classes
+10/11/12/15 knockdown/launch/throw/hold), and measures advantage on the same
+frame clock using the defender's stun-end actionable flag (`0x87ae7c`). Each row
+has the move's frames in the bar's lettering, then a result column starting a
+fixed distance along, so it does not move as a result comes and goes: the label
+("On Hit", "On Guard") then, one space on, the number or KND or Cr, blue for a
+plus, red for a minus, the bar's value colour for zero, KND and Cr. Earlier live
+checks on the panel lettering and layout (Sparring, Kasumi against Kasumi, 720p
+and 21:9 at 1080p) confirmed the bar's lettering and column alignment, and a
+SyncTest run (`loop`, 3 frames) with the panel's online gate lifted by a
+temporary edit drew it through 889 checks that all matched. The reworked class
+7/8/9 contact classification, `0x87ae7c` actionable-flag advantage, bounds
+checks and menu visibility gating are so far verified only against `DOA2.xbe`
+disassembly and in `combo_hud_test.c`, not yet in a live Sparring run.
 
 ## Input API contract
 

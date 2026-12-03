@@ -531,7 +531,7 @@ int main(void)
         panel_runs[2].tone == RECOMP_HUD_TEXT_NEGATIVE && strcmp(panel_runs[2].text, "On Guard") == 0);
 
     /* Visibility gating: pause menu, Sparring menu, suspended tasks, non-fight
-       battle state, or leaving Sparring hide (or reset) the panel. */
+       battle state, or leaving Sparring/Training hide (or reset) the panel. */
     *recomp_memory(PAUSE_MENU_OPEN, 1u) = 1u;
     panel_run_count = 0u; panel_draw();
     expect("frame data hides on pause menu", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
@@ -540,10 +540,18 @@ int main(void)
     panel_run_count = 0u; panel_draw();
     expect("frame data hides on Sparring menu", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
     *recomp_memory(SPARRING_MENU_OPEN, 1u) = 0u;
+    *recomp_memory(TASKS_SUSPENDED, 1u) = 1u;
+    panel_run_count = 0u; panel_draw();
+    expect("frame data hides when tasks are suspended", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
+    *recomp_memory(TASKS_SUSPENDED, 1u) = 0u;
     *recomp_memory(BATTLE_STATE, 1u) = 1u;
     panel_run_count = 0u; panel_draw();
     expect("frame data hides outside active fighting", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
     *recomp_memory(BATTLE_STATE, 1u) = 2u;
+    *recomp_memory(BATTLE_MODE, 1u) = 10u; /* Training mode */
+    panel_run_count = 0u; panel_draw();
+    expect("frame data draws in Training mode", panel_run_count == 3u && recomp_combo_hud_frame_data(1u)->valid);
+    *recomp_memory(BATTLE_MODE, 1u) = 9u;
     *recomp_memory(GAME_MODE_STATE, 1u) = 4u; /* left match for frontend / char select */
     panel_run_count = 0u; panel_draw();
     expect("frame data resets when leaving match", panel_run_count == 0u && !recomp_combo_hud_frame_data(1u)->valid);
@@ -928,7 +936,7 @@ int main(void)
     expect("frame data record past guest RAM reads as none", !recomp_combo_hud_frame_data(0u)->valid);
     put_u32(FRAME_SECTIONS + 0x14u * 4u, 0x80000000u | MOVE_TABLE);
 
-    /* Outside Sparring, hooks track nothing and clear stale moves. */
+    /* Outside Sparring/Training, hooks track nothing and clear stale moves. */
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();
     expect("frame data tracks in Sparring", recomp_combo_hud_frame_data(0u)->valid);
@@ -936,6 +944,11 @@ int main(void)
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();
     expect("frame data clears and ignores non-Sparring fights", !recomp_combo_hud_frame_data(0u)->valid);
+    *recomp_memory(BATTLE_MODE, 1u) = 10u; /* Training */
+    recomp_combo_hud_lookup_manual(MOVE_START)();
+    recomp_combo_hud_lookup_manual(HIT_PASS)();
+    expect("frame data tracks in Training", recomp_combo_hud_frame_data(0u)->valid &&
+        recomp_combo_hud_frame_data(0u)->startup == 11u);
     set_sparring_fight();
 
     /* A Live session in between drops what was tracked: its clock stopped. */
