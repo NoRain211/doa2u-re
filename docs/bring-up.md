@@ -1409,10 +1409,21 @@ game waits. Host output there keeps its own place per buffer on the real
 clock, outside the rollback state: a one-shot plays on to its end, also
 after the guest's cursor has reached it, a ring
 plays on into its last Lock, at most 300 ms ahead of the guest's cursor, and
-output falls up to 100 ms behind it before it skips to it. Re-simulated frames
-neither play nor move that place, and the pump thread feeds only it. A timed
-ring that was muted or frozen for more than 100 ms starts again at the guest's
-cursor. Rings still gap when slow frames outrun the game's refills; a stall
+output falls up to 100 ms behind it before it skips to it. Guest time runs up
+to the presenter's two queued frames ahead of real time, and CRI refills the
+announcer's ring to within a frame of its cursor, so what lies behind the
+cursor is already rewritten: a ring too full to trail by 50 ms instead moves
+50 ms past the cursor (within its last Lock) once it trails at all, and each
+move logs `recomp dsound: ring N moved M ms past the cursor`. Landing on the
+cursor fell behind again within a frame and skipped 3-6 times a line online,
+spectating too. A ring the game filled before Play, as CRI fills its voice
+rings, starts 50 ms past the cursor instead. Once CRI's refills ran at 60 Hz
+its rings stayed full, and a line that started on the cursor moved past it
+mid-line, cutting about 55 ms; now those 50 ms come off the line's lead-in.
+Re-simulated frames neither play nor move that place, and the pump thread
+feeds only it. A timed ring that was muted or frozen for more than 100 ms
+starts again at the guest's cursor. Rings still gap when slow frames outrun
+the game's refills; a stall
 of up to 300 ms within that fill no longer leaves the host with nothing to
 play, which cut the announcer and music at round boundaries online. Longer
 stalls (CRI fills run 360-740 ms) still leave it with nothing. Output that reaches the 300 ms
@@ -1525,7 +1536,16 @@ The Xbox preempts the game at each vblank to run those threads, but here they
 run only when the game yields. A game frame that used the whole refresh
 halved their wakes and speech crackled with stale ring audio (issue #145), so
 a late vblank waiter is handed the refreshes it missed, up to four. The frame
-clock keeps the plain wait for netplay determinism.
+clock has no catch-up, for netplay determinism. There, a thread that already
+woke for a refresh waits for the next one, and each Swap polls the scheduler
+so the threads the new frame's vblank woke run before the game goes on. Both
+CRI vblank threads (priority 9) yield right after each wake. A yield runs a
+ready thread of the same or higher priority first, and lower ones only when
+there is none. A plain round-robin handed the yield to the game (priority 8).
+On the frame clock nothing preempts the game before the next frame, so the
+voice streams refilled at 30 Hz online and the announcer, intro and win
+quotes crackled. Online mode restarts the refresh grid on the frame clock, so
+the vblank wakes at each frame's end on both players.
 
 Movies no longer run CRI's Sofdec player. Its MPEG decoder ran on CRI's file
 server thread, and one decode burst held every other guest thread, the audio
@@ -1565,7 +1585,10 @@ ends by the next frame's end moves time inside the current frame only. A
 wait whose deadline is more than two frames past the frame start moves
 the next frame's start to that deadline, so that Swap advances further. A
 refresh at the current time counts as reached, or every frame that waited
-for vblank would span two. The scheduler slice a clock read offers is gated
+for vblank would span two. A thread or timer deadline within 10 us of the
+current time is due: Swap advances 16,666,666 ns, so a thread sleeping one
+60 Hz period (166,667 x 100 ns) woke 34 ns past the next frame's end and
+waited a second frame. The scheduler slice a clock read offers is gated
 on guest time, so a replay preempts at the same points.
 
 `RECOMP_SYNCTEST=1` saves state at `RECOMP_SYNCTEST_START`, replays
@@ -1576,10 +1599,11 @@ match, 2 on a mismatch and 3 when the saved state cannot be rewound, and in
 the first differing bytes.
 
 The state is a table of modules (`synctest_modules.c`): CPU and FPU, clock
-and vblank marks, XAPI fibers, guest threads, file positions and the handle
-table, kernel allocations, the guest heap cursors, input, the D3D8 device,
-frame and render-state models with completed visibility counts, the
-resource adapter's table of owned resources, and the
+and vblank marks with each thread's last refresh, XAPI fibers, guest
+threads, file positions and the handle table, kernel allocations, the guest
+heap cursors, input, the D3D8 device, frame and render-state models with
+completed visibility counts, the resource adapter's table of owned
+resources, and the
 DirectSound device, buffers and effects. Guest RAM rewinds through
 `guest_snapshot.c`. The compare skips host-scheduled ranges: audio worker
 counters, QPC bookkeeping, XAPI fiber and guest thread stacks, and the whole

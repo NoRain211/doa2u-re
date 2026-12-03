@@ -104,6 +104,9 @@ uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interv
 /* The input delay for a round trip: enough that the other side predicts at
    most the frames a rerun can hide within a 60 Hz frame. */
 uint32_t recomp_netplay_input_delay(uint32_t rtt_ms);
+/* The input delay lockstep frames need so the other side's pad arrives
+   before its frame is due, at most the window. */
+uint32_t recomp_netplay_lockstep_delay(uint32_t rtt_ms);
 /* RECOMP_ROLLBACK_DELAY: frames to fix the input delay at, capped at the
    window. False for anything but a plain decimal number, so a negative or
    malformed value keeps the adaptive delay instead. */

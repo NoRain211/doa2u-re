@@ -876,6 +876,9 @@ static void swap(void)
     recomp_xapi_frame_clock_advance();
     if (recomp_d3d_frame_boundary_hook != NULL)
         recomp_d3d_frame_boundary_hook(result.command.data.present.swap_counter);
+    /* On the frame clock no present wait blocks the game, so the threads the
+       new frame's vblank woke run here, as the Xbox preempts the game for them. */
+    if (recomp_xapi_frame_clock_enabled()) recomp_kernel_poll();
 }
 
 void recomp_d3d8_present_card(const uint32_t *pixels, uint32_t width, uint32_t height,

@@ -9,7 +9,9 @@ extern "C" {
 #endif
 
 void recomp_d3d_vblank_reset(void);
-// The presenter's vblank marks are guest time, so a state rewind restores them.
+// The presenter's vblank marks are guest time, so a state rewind restores them,
+// with the refresh each guest thread last woke for.
+#define RECOMP_D3D_VBLANK_STATE_WORDS 34u
 void recomp_d3d_vblank_state_save(uint64_t *state);
 void recomp_d3d_vblank_state_restore(const uint64_t *state);
 void recomp_d3d_wait_vblank(void);

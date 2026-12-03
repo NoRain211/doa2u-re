@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <thread>
@@ -50,6 +51,7 @@ constexpr auto spin_window = std::chrono::microseconds(500);
    waiter is handed the refreshes it missed, a few at most. */
 struct VblankWaiter { uint32_t thread; Clock::time_point seen; };
 VblankWaiter waiters[16];
+static_assert(2u + 2u * std::size(waiters) == RECOMP_D3D_VBLANK_STATE_WORDS);
 constexpr int max_catch_up = 4;
 
 Clock::time_point guest_now()
@@ -126,12 +128,21 @@ void recomp_d3d_vblank_state_save(uint64_t *state)
         last_vblank.time_since_epoch()).count());
     state[1] = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
         presented_vblank.time_since_epoch()).count());
+    for (unsigned i = 0u; i < std::size(waiters); ++i) {
+        state[2u + 2u * i] = waiters[i].thread;
+        state[3u + 2u * i] = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            waiters[i].seen.time_since_epoch()).count());
+    }
 }
 
 void recomp_d3d_vblank_state_restore(const uint64_t *state)
 {
     last_vblank = Clock::time_point(std::chrono::nanoseconds(state[0]));
     presented_vblank = Clock::time_point(std::chrono::nanoseconds(state[1]));
+    for (unsigned i = 0u; i < std::size(waiters); ++i) {
+        waiters[i].thread = static_cast<uint32_t>(state[2u + 2u * i]);
+        waiters[i].seen = Clock::time_point(std::chrono::nanoseconds(state[3u + 2u * i]));
+    }
 }
 
 // Present's wait for a pending flip passes catch_up false: a missed refresh
@@ -146,20 +157,25 @@ static void waitVblank(bool catch_up)
     // frame's end, which sits on the grid, so rounding past it doubled each frame.
     if (last_vblank < now) last_vblank = nextRefresh(now);
     auto deadline = last_vblank;
-    // The frame clock keeps netplay and synctest deterministic, so it keeps the plain wait.
-    if (!recomp_xapi_frame_clock_enabled()) {
-        const uint32_t thread = recomp_kernel_current_thread_id();
-        VblankWaiter *waiter = nullptr;
-        for (auto &entry : waiters) {
-            if (entry.thread == thread) { waiter = &entry; break; }
-            if (waiter == nullptr && entry.thread == 0u) waiter = &entry;
+    const uint32_t thread = recomp_kernel_current_thread_id();
+    VblankWaiter *waiter = nullptr;
+    for (auto &entry : waiters) {
+        if (entry.thread == thread) { waiter = &entry; break; }
+        if (waiter == nullptr && entry.thread == 0u) waiter = &entry;
+    }
+    if (waiter != nullptr) {
+        if (catch_up && waiter->thread == thread) {
+            if (recomp_xapi_frame_clock_enabled()) {
+                // A thread that already woke for this refresh waits for the
+                // next: a deadline due within the frame would wake it again.
+                // There is no catch-up, which would depend on host timing.
+                if (deadline <= waiter->seen) deadline = waiter->seen + interval;
+            } else {
+                const auto missed = waiter->seen + interval;
+                if (missed < deadline && deadline - missed <= interval * max_catch_up) deadline = missed;
+            }
         }
-        if (waiter != nullptr) {
-            const auto missed = waiter->seen + interval;
-            if (catch_up && waiter->thread == thread && missed < deadline && deadline - missed <= interval * max_catch_up)
-                deadline = missed;
-            *waiter = {thread, deadline};
-        }
+        *waiter = {thread, deadline};
     }
     const auto deadline_ns = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(

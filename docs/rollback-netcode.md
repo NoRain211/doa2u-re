@@ -397,6 +397,15 @@ instead: a plain decimal number is used up to 8, and a larger one takes 8;
 anything else, including a negative value, keeps the adaptive delay. The log
 names the delay and the round trip it came from.
 
+Lockstep frames, from each KO through the next round's intro, run no frame
+before the other side's pad for it arrives. At delay 0 each one ran half a
+round trip late: on a 15 ms link one KO stretch of 191 frames waited 1.4 s,
+and the game and its announcer played at about 70% speed. Once the round trip
+is known, lockstep frames queue their pads at least half the round trip in
+frames, rounded up, plus one ahead, at most 8. The slots that opens are
+neutral pads, which those frames do not read, and when a live round resumes
+at a smaller delay no pad is read until its frames catch up.
+
 Two runners on one machine, each in its own hardlinked play folder, started
 at swap 3000 and stopped at frame 900 with every pad confirmed. The lossy
 link went through a relay that delayed each packet ±20% and dropped some:
@@ -482,6 +491,31 @@ by a direct tail call that the manual lookup never sees. Only the spans where th
 left out of the hash; leftovers from scenes they did not watch may still
 fail the frame-30 check. The bytes between the spans that the
 fight reads stay in.
+
+One such leftover was the CPU level (`g_cpu_ai_level`, `0x87d0d4`). An
+offline fight sets it (7 for some modes, a Story table entry for others), and
+a Live fight neither writes nor reads it: the round's level update skips it
+while the player flag `0x8783a8` is 1, and only the CPU's AI reads it. Two
+runners with different offline histories failed the frame-30 check on that
+one byte, so the round start zeroes it with the bones.
+
+A finished Live match leaves more. Players who had just fought stayed in sync
+with each other, but failed the frame-30 check against a fresh runner whose
+match-load history differed. Every match load advances the
+music rotation (`0x879bf0`), and only the choice of music reads it, so it stays
+out of the hash, as does offline 2P Versus's stage rotation (`0x8783b5`). The
+round start also zeroes the KO replay's position (`0x87d25c`, `0x87ae2c`),
+which every replay leaves at 299; the four hurtbox buffers, whose unused
+slots keep the last fight's values; and fighters 2 and 3's bone banks, which
+a Tag match leaves behind. The attack hitbox radii (`0x87d408`-`0x87d480`)
+are read only for the slots a move turns on, so they stay out whole.
+
+The match load keeps two stages loaded and puts a new stage in whichever of
+its two slots is free. A runner that had played an offline fight on another
+stage loaded the Live stage into slot 1 while a fresh one used slot 0, and
+they failed the frame-30 check on `g_stage_slot` (`0x8783a9`) and
+`g_stage_ids` (`0x87cfa4`) alone. The fight reads the stage through the slot,
+so both played the same stage; those three bytes stay out of the hash.
 
 Two scripted runners on one machine at input delay 0 played six live rounds
 in 15,600 frames, about 10,400 of them with the rollback window open, and

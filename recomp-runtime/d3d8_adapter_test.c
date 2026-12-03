@@ -139,6 +139,7 @@ bool recomp_kernel_wait_host(bool (*done)(void *context), void *context)
     host_wait_polled &= done(context);
     return true;
 }
+void recomp_kernel_poll(void) {}
 RecompD3dPresenterError recomp_d3d_presenter_visibility_result(
     RecompD3dPresenter *presenter, uint32_t index, bool *complete, uint32_t *pixels)
 {

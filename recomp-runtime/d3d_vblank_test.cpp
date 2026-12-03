@@ -185,7 +185,7 @@ int main()
     // Present's wait for a pending flip never takes a missed refresh.
     std::this_thread::sleep_for(35ms);  // two or three refreshes
     recomp_d3d_wait_present();
-    uint64_t pending[2];
+    uint64_t pending[RECOMP_D3D_VBLANK_STATE_WORDS];
     recomp_d3d_vblank_state_save(pending);
     waits = 0;
     recomp_d3d_wait_present();

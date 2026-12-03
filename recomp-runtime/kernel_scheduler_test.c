@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "d3d_vblank.h"
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 #include "xapi_time_adapter.h"
@@ -7,7 +8,7 @@
 #include <string.h>
 
 enum { WORKER = 0x123400u, APC = 0x123410u, HOST_PEER = 0x123420u, HOST_SPINNER = 0x123430u,
-    STATE = 0x2000u, LOCK = 0x2100u, MAIN_ESP = 0x8000u };
+    SLEEPER = 0x123440u, VBLANK_SERVER = 0x123450u, STATE = 0x2000u, LOCK = 0x2100u, INTERVAL = 0x2200u, MAIN_ESP = 0x8000u };
 static uint32_t events[2], handles[2], turns[2], apcs[2];
 static int passed = 1;
 
@@ -119,8 +120,53 @@ static bool host_spin_done(void *context)
     return host_spins >= 100u;
 }
 
+/* Sleeps one 60 Hz period per loop, as CRI's stream server does. */
+static unsigned sleeper_wakes;
+
+static void sleeper(void)
+{
+    for (;;) {
+        KERNEL(99u, 1u, 0u, INTERVAL);
+        ++sleeper_wakes;
+    }
+}
+
+/* CRI's two priority-9 vblank threads yield right after each wake, before
+   their work, which must still run once per frame on the frame clock. */
+static unsigned vblank_work[2];
+
+static void vblank_server(void)
+{
+    const uint32_t index = kernel_arg(1u);
+    for (;;) {
+        recomp_d3d_wait_vblank();
+        call(238u, 0u, NULL);
+        ++vblank_work[index];
+    }
+}
+
+/* The refresh grid sits phase_ns after each frame's end. */
+static void check_vblank_servers(const char *name, uint64_t phase_ns)
+{
+    if (phase_ns != 0u) recomp_xapi_skip_wait(recomp_xapi_performance_counter() + phase_ns);
+    recomp_d3d_vblank_reset();
+    for (unsigned frame = 0u; frame < 2u; ++frame) { /* leave the old grid's deadlines */
+        recomp_xapi_frame_clock_advance();
+        recomp_kernel_poll();
+    }
+    const unsigned first[2] = {vblank_work[0], vblank_work[1]};
+    for (unsigned frame = 0u; frame < 12u; ++frame) {
+        recomp_xapi_frame_clock_advance();
+        recomp_kernel_poll();
+    }
+    check(name, vblank_work[0] - first[0], 12u);
+    check(name, vblank_work[1] - first[1], 12u);
+}
+
 static RecompFunction lookup(uint32_t address)
 {
+    if (address == VBLANK_SERVER) return vblank_server;
+    if (address == SLEEPER) return sleeper;
     if (address == WORKER) return worker;
     if (address == HOST_PEER) return host_peer;
     if (address == HOST_SPINNER) return host_spinner;
@@ -180,5 +226,28 @@ int main(void)
     check("main SEH restored", *recomp_memory_u32(XBOX_PCR_BASE), 0x1122abcdu);
     check("physical page zero survives scheduling", *recomp_memory_u32(0u), 0xccccccccu);
     check("cached physical write survives scheduling", *recomp_memory_u32(0x278u) & 0xffff0000u, 0xdead0000u);
+
+    /* On the frame clock a one-period sleep wakes every frame, not every other one. */
+    recomp_xapi_frame_clock_set_enabled(true);
+    *recomp_memory_u64(INTERVAL) = (uint64_t)-166667;
+    check("create sleeper", KERNEL(255u, STATE, 0u, 0x4000u, 0x40u, 0u, SLEEPER, 0u, 0u, 0u, 0u), 0u);
+    call(238u, 0u, NULL); /* the sleeper starts and sleeps */
+    const unsigned first = sleeper_wakes;
+    for (unsigned frame = 0u; frame < 12u; ++frame) {
+        recomp_xapi_frame_clock_advance();
+        call(238u, 0u, NULL);
+    }
+    check("one-period sleeper wakes per frame", sleeper_wakes - first, 12u);
+
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        check("create vblank server", KERNEL(255u, STATE, 0u, 0x4000u, 0x40u, 0u,
+            VBLANK_SERVER, i, 1u, 0u, 0u), 0u);
+        const uint32_t handle = *recomp_memory_u32(STATE);
+        KERNEL(143u, handle, 1u); /* priority 9 */
+        check("resume vblank server", KERNEL(224u, handle, 0u), 0u);
+    }
+    check_vblank_servers("vblank server work per frame, refresh at the frame's end", 0u);
+    check_vblank_servers("vblank server work per frame, refresh 5 ms later", UINT64_C(5000000));
+    recomp_xapi_frame_clock_set_enabled(false);
     return passed ? 0 : 1;
 }

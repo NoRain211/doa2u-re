@@ -375,6 +375,16 @@ uint32_t recomp_netplay_input_delay(uint32_t rtt_ms)
     return predicted - HIDDEN > MOST ? MOST : predicted - HIDDEN;
 }
 
+uint32_t recomp_netplay_lockstep_delay(uint32_t rtt_ms)
+{
+    /* Lockstep runs no frame before the other side's pad for it arrives, so
+       each pad is sent this far ahead: half the round trip in frames, rounded
+       up, plus the frame a pad waits to be sent. */
+    if (rtt_ms >= 1000u) return RECOMP_ROLLBACK_WINDOW;
+    const uint32_t frames = (rtt_ms * 60u + 1999u) / 2000u + 1u;
+    return frames > RECOMP_ROLLBACK_WINDOW ? RECOMP_ROLLBACK_WINDOW : frames;
+}
+
 bool recomp_netplay_parse_delay(const char *text, uint32_t *delay)
 {
     /* strtoul alone reads "abc" as 0 and "-1" as a wrapped, huge value, so
