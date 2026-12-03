@@ -1066,13 +1066,14 @@ static void testPeerLeftHostAndClientDatagrams()
         bool isHost;
         bool infoKnown;
         bool opponentIsHost;
-        bool expectType6;
+        int expectKind; // 6 = player_left, 17 = leave, 0 = none
     };
     const Case cases[] = {
-        {true, true, false, true},   // host sees client leave -> type 6
-        {false, true, false, true},  // client sees non-host opponent leave -> type 6
-        {false, true, true, false},  // client sees host leave -> type 17
-        {true, false, false, false}, // opponent missing from table -> type 17 fallback
+        {true, true, false, 6},   // host sees client leave -> type 6
+        {false, true, false, 6},  // client sees non-host opponent leave -> type 6
+        {false, true, true, 17},  // client sees host leave -> type 17
+        {false, false, false, 17},// client with opponent missing -> type 17 fallback
+        {true, false, false, 0},  // host with opponent already gone -> no type 17
     };
     for (const Case &c : cases) {
         resetWorld();
@@ -1087,13 +1088,15 @@ static void testPeerLeftHostAndClientDatagrams()
         peer.goodbye();
         const Frame ended = runFrame();
         CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
-        if (c.expectType6) {
+        if (c.expectKind == 6) {
             CHECK(leaves.empty());
             CHECK(playerLeaves.size() == 1u && playerLeaves[0].virtualIna == opponentIna &&
                 playerLeaves[0].xuid == opponentXuid);
-        } else {
+        } else if (c.expectKind == 17) {
             CHECK(playerLeaves.empty());
             CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
+        } else {
+            CHECK(playerLeaves.empty() && leaves.empty());
         }
         ends();
     }

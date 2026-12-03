@@ -500,16 +500,20 @@ static void finishLiveSession()
        A departing non-host client (or any peer leaving a host) sends type 6
        with its XUID, which removes that player from the session table and lets
        the fight end cleanly; a departing host sends type 17, which closes the
-       session on clients. A desync, failed rewind or mispredicted save leaves
-       both players connected, so those do not send either. */
+       session on clients. If the opponent is already absent from a host's
+       session table, the game's own rival-lost check already sees them gone, so
+       a host never queues the client-only type-17 host-closed datagram. A
+       desync, failed rewind or mispredicted save leaves both players connected,
+       so those do not send either. */
     if (peerGone) {
         std::uint64_t opponentXuid = 0u;
         bool opponentIsHost = false;
+        const bool isHost = recomp_game_live_is_host();
         const bool havePeer =
             recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, &opponentIsHost);
-        if (havePeer && (recomp_game_live_is_host() || !opponentIsHost))
+        if (havePeer && (isHost || !opponentIsHost))
             recomp_live_transport_session_player_left(rollback.net.peer_address, opponentXuid);
-        else
+        else if (!isHost)
             recomp_live_transport_session_leave(rollback.net.peer_address);
     }
     /* RECOMP_ROLLBACK_FLIP belongs to the session it was set for; a rematch must
@@ -1273,7 +1277,7 @@ bool recomp_netplay_session_pad(std::uint32_t port, RecompInputGamepad *pad, boo
             return true;
         }
         // Loopback has no local player, so its port stays empty.
-        *present = port != rollback.player;
+        *present = !(rollback.mode == RollbackMode::Loopback && port == rollback.player);
         if (*present) *pad = rollback.cur.pads[port];
         return true;
     }

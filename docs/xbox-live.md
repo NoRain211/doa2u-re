@@ -146,8 +146,9 @@ players with different settings can fight each other. A desync, a timeout, a fai
 stopping the runner; the other player gets a goodbye and the game announces
 that a player left. When a peer times out or sends a goodbye, the runner queues
 the synthetic game datagram matching who left: type 6 (player left with the
-opponent's XUID) on a host or when a non-host opponent leaves, and type 17
-(host closed session) on a client whose host left. A fight waits 15 s for a
+opponent's XUID) when the opponent is in the session table and is a non-host
+client (or this runner is the host), and type 17 (host closed session) on a
+client whose host left or whose opponent is missing from the table. A fight waits 15 s for a
 silent opponent before it ends.
 Start opens the game's own online pause menu on the side whose player pressed
 it. Its pause poll reads the active guest port (`g_frontend_active_pad`,

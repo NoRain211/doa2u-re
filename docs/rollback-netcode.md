@@ -319,8 +319,8 @@ A Live fight starts its session from the game's own round handshake
 ([Xbox Live](xbox-live.md)); the transport replaces the game's delay-based
 lockstep and the local pad is this player's controller, on the active guest
 port (`g_frontend_active_pad`, usually port 0) for either player index. Only
-that guest port drives its host pad's rumble (Loopback's local player is port
-1); motor changes during hidden rerun frames are held and flushed when
+that guest port drives its host pad's rumble (Loopback's rumble target is port
+1 while its pad input stays empty); motor changes during hidden rerun frames are held and flushed when
 returning to a visible frame (or when the session ends). Runs with
 `--input-script-only` play a generated stream for each player instead.
 
