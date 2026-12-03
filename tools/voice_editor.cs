@@ -227,6 +227,8 @@ class VoiceEditor : Form
                 RedirectStandardOutput = true, RedirectStandardError = true,
             };
             info.EnvironmentVariables["PYTHONUTF8"] = "1";
+            info.StandardOutputEncoding = Encoding.UTF8;
+            info.StandardErrorEncoding = Encoding.UTF8;
             if (exe == bundled)
             {
                 info.EnvironmentVariables.Remove("PYTHONHOME");
