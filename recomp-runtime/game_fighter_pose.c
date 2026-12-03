@@ -1,12 +1,76 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Hand-decompiled fighter pose and skeleton, 0x1fef0, 0x2e1c0, 0x4bfe0, 0x4c4d0. Each
-   replacement keeps the lifted function's guest RAM writes, register results
-   and float rounding, so rollback peers and SyncTest see the same state. */
+/* Hand-decompiled fighter pose, skeleton and stage geometry: 0x1fef0,
+   0x2daa0, 0x2e040, 0x2e1c0, 0x2e640, 0x4bfe0 and 0x4c4d0. Each replacement
+   keeps the lifted function's guest RAM writes, register results and float
+   rounding, so rollback peers and SyncTest see the same state. */
 #include "game_decomp.h"
 #include "kernel_abi.h"
+#include "recomp_types.h"
 
 #include <math.h>
 #include <string.h>
+
+#undef memcpy
+#undef memset
+#undef eax
+#undef ecx
+#undef edx
+#undef ebx
+#undef esi
+#undef edi
+#undef esp
+#undef ebp
+#undef g_esp
+#undef g_ebp
+#undef g_seh_ebp
+
+static inline uint8_t *fast_mem(uint32_t address, size_t width)
+{
+    uint8_t *ram = recomp_memory_ram(address, width);
+
+    return ram != NULL ? ram : recomp_memory(address, width);
+}
+
+/* 0x282f50: fast reciprocal square root (RSQRTSS + one Newton step). */
+static inline float pose_rsqrtf(float x)
+{
+    float est;
+    float term;
+
+    if (x == 0.0f) return 0.0f;
+    est = recomp_rsqrtss(x);
+    term = x * est;
+    term = term * est;
+    term = term * est;
+    term = term * 0.5f;
+    return (est * 1.5f) - term;
+}
+
+/* 0x282ef0: fast square root (x * rsqrt(x)), matching the lifted body bit
+   for bit via the runtime's portable Intel RSQRTSS estimate. */
+static inline float pose_sqrtf(float x)
+{
+    float est;
+    float term;
+
+    if (x == 0.0f) return 0.0f;
+    est = recomp_rsqrtss(x);
+    term = x * est;
+    term = term * est;
+    term = term * est;
+    term = term * 0.5f;
+    return ((est * 1.5f) - term) * x;
+}
+
+/* 0x283780: Euclidean distance between two vec3s (z, y, x sum order). */
+static inline float pose_vec3_distance(const float a[3], const float b[3])
+{
+    const float dz = a[2] - b[2];
+    const float dy = a[1] - b[1];
+    const float dx = a[0] - b[0];
+
+    return pose_sqrtf((dz * dz + dy * dy) + dx * dx);
+}
 
 /* The guest stores its floats as little-endian x86 bytes; copy a cell in and
    out of the block instead of aliasing it through a float pointer. */
@@ -319,6 +383,144 @@ static uint32_t fighter_pose_constraints_apply_body(void)
     return 0u;
 }
 
+/* ── 0x2daa0: 4-point Lagrange interpolation ─────────────────────────────
+   Reads {y0, y1, y2, y3, x1, x2, t} (with implicit x0 = 0.0, x3 = 1.0) from
+   arg1, evaluates the cubic Lagrange polynomial in exact SSE single-precision
+   order, writes its stack frame (including overwriting arg1 with the result),
+   and pushes the result onto x87 ST(0). cdecl, 1 pointer arg, ret 0. */
+static void stage_lagrange_interp4(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t arg_addr = *recomp_memory_u32(entry_esp + 4u);
+    float params[7];
+    float xs[4];
+    float ys[4];
+    float t;
+    float sum = 0.0f;
+    float last_den = 1.0f;
+    uint32_t new_top;
+    uint32_t eax_val;
+    uint8_t ah = 0u;
+
+    memcpy(params, fast_mem(arg_addr, sizeof params), sizeof params);
+    ys[0] = params[0];
+    ys[1] = params[1];
+    ys[2] = params[2];
+    ys[3] = params[3];
+    xs[0] = 0.0f;
+    xs[1] = params[4];
+    xs[2] = params[5];
+    xs[3] = 1.0f;
+    t = params[6];
+
+    *recomp_memory_u32(entry_esp - 0x24u) = recomp_runtime.registers.esi;
+    memcpy(fast_mem(entry_esp - 0x20u, sizeof xs), xs, sizeof xs);
+    memcpy(fast_mem(entry_esp - 0x10u, sizeof ys), ys, sizeof ys);
+
+    for (unsigned i = 0u; i < 4u; ++i) {
+        float num = 1.0f;
+        float den = 1.0f;
+
+        if (i != 0u) {
+            num = t;
+            den = xs[i];
+        }
+        if (i != 1u) {
+            num = (t - xs[1]) * num;
+            den = (xs[i] - xs[1]) * den;
+        }
+        if (i != 2u) {
+            num = (t - xs[2]) * num;
+            den = (xs[i] - xs[2]) * den;
+        }
+        if (i != 3u) {
+            num = (t - 1.0f) * num;
+            den = (xs[i] - 1.0f) * den;
+        }
+        last_den = den;
+        /* UCOMISS 0.0f, den; LAHF; TEST AH,0x44; JNP skip -> skips iff den == 0.0f. */
+        if (!(den == 0.0f)) {
+            sum = ((ys[i] * num) / den) + sum;
+        }
+    }
+
+    memcpy(fast_mem(entry_esp + 4u, sizeof sum), &sum, sizeof sum);
+    new_top = (recomp_runtime.fpu_top - 1u) & 7u;
+    recomp_runtime.fpu_top = new_top;
+    recomp_runtime.fpu_stack[new_top] = (double)sum;
+
+    /* Preserve LAHF's AH flags from the final UCOMISS 0.0f, last_den. */
+    if (last_den != last_den) ah = 0x45u;
+    else if (0.0f < last_den) ah = 0x01u;
+    else if (0.0f == last_den) ah = 0x40u;
+    eax_val = (recomp_runtime.registers.eax & 0xffff00ffu) | ((uint32_t)ah << 8);
+    recomp_runtime.registers.ecx = 4u;
+    recomp_runtime.registers.edx = arg_addr;
+    kernel_return_caller_cleanup(eax_val);
+}
+
+/* ── 0x2e040: ray/segment plane crossing ────────────────────────────────
+   Computes normal = normalize(cross(edge_a, edge_b)), plane_d = -dot(plane_pt, normal),
+   denom = dot(dir, normal) + plane_d * 0.0f; returns 0 if denom == 0.0f, else
+   writes out = start + dir * (0.0f - (dot(start, normal) + plane_d) / denom)
+   with out[3] = 1.0f and returns 1. */
+static uint32_t segment_triangle_crossing_eval(
+    float out[4],
+    const float dir[3],
+    const float start[3],
+    const float edge_a[3],
+    const float edge_b[3],
+    const float plane_pt[3])
+{
+    float n[3];
+    float len2;
+    float plane_d;
+    float denom;
+    float numer;
+    float t;
+
+    vec3_cross(edge_a, edge_b, n);
+    /* 0x2837d0: normalize n in place (sum order (x*x + y*y) + z*z, x87 scale). */
+    len2 = (n[0] * n[0] + n[1] * n[1]) + n[2] * n[2];
+    if (len2 > 0.0f) {
+        const double r = (double)pose_rsqrtf(len2);
+
+        n[0] = (float)x87_round(r * (double)n[0]);
+        n[1] = (float)x87_round(r * (double)n[1]);
+        n[2] = (float)x87_round(r * (double)n[2]);
+    }
+
+    plane_d = ((plane_pt[2] * n[2] + plane_pt[1] * n[1]) + plane_pt[0] * n[0]) * (-1.0f);
+    denom = ((dir[2] * n[2] + dir[1] * n[1]) + dir[0] * n[0]) + (plane_d * 0.0f);
+    if (denom == 0.0f) return 0u;
+
+    numer = ((start[2] * n[2] + start[1] * n[1]) + start[0] * n[0]) + plane_d;
+    t = 0.0f - (numer / denom);
+    out[0] = dir[0] * t + start[0];
+    out[1] = t * dir[1] + start[1];
+    out[2] = t * dir[2] + start[2];
+    out[3] = 1.0f;
+    return 1u;
+}
+
+static uint32_t segment_triangle_crossing_body(void)
+{
+    const uint32_t out_addr = kernel_arg(1u);
+    float dir[3], start[3], edge_a[3], edge_b[3], plane_pt[3], out[4];
+
+    memcpy(dir, fast_mem(kernel_arg(2u), sizeof dir), sizeof dir);
+    memcpy(start, fast_mem(kernel_arg(3u), sizeof start), sizeof start);
+    memcpy(edge_a, fast_mem(kernel_arg(4u), sizeof edge_a), sizeof edge_a);
+    memcpy(edge_b, fast_mem(kernel_arg(5u), sizeof edge_b), sizeof edge_b);
+    memcpy(plane_pt, fast_mem(kernel_arg(6u), sizeof plane_pt), sizeof plane_pt);
+
+    if (segment_triangle_crossing_eval(out, dir, start, edge_a, edge_b, plane_pt) == 0u) {
+        return 0u;
+    }
+    memcpy(fast_mem(out_addr, sizeof out), out, sizeof out);
+    return 1u;
+}
+
 /* ── 0x2e1c0: score a segment against one stage triangle ─────────────────
    Rejects a segment whose endpoints are on the same side of the triangle's
    plane, asks 0x2e040 where it crosses, then projects the crossing point onto
@@ -328,37 +530,36 @@ static uint32_t fighter_pose_constraints_apply_body(void)
    the crossing count. cdecl, six pointer arguments, ret 0. */
 static uint32_t fighter_segment_triangle_score_body(void)
 {
-    const uint32_t esp_in = recomp_runtime.registers.esp;
-    uint8_t *const score = recomp_memory(kernel_arg(1u), sizeof(float));
-    const uint32_t p2_address = kernel_arg(2u);
-    const uint32_t p3_address = kernel_arg(3u);
-    const uint32_t v4_address = kernel_arg(4u);
-    const uint32_t v5_address = kernel_arg(5u);
-    const uint32_t v6_address = kernel_arg(6u);
-    const uint8_t *const p2 = recomp_memory(p2_address, 3u * sizeof(float));
-    const uint8_t *const p3 = recomp_memory(p3_address, 3u * sizeof(float));
-    const uint8_t *const v4 = recomp_memory(v4_address, 3u * sizeof(float));
-    const uint8_t *const v5 = recomp_memory(v5_address, 3u * sizeof(float));
-    const uint8_t *const v6 = recomp_memory(v6_address, 3u * sizeof(float));
-    const float zero = guest_float_load(recomp_memory(0x003c2a10u, sizeof(float)), 0u);
-    const float one = guest_float_load(recomp_memory(0x003c1a44u, sizeof(float)), 0u);
+    uint8_t *const score = fast_mem(kernel_arg(1u), sizeof(float));
+    const uint8_t *const p2 = fast_mem(kernel_arg(2u), 3u * sizeof(float));
+    const uint8_t *const p3 = fast_mem(kernel_arg(3u), 3u * sizeof(float));
+    const uint8_t *const v4 = fast_mem(kernel_arg(4u), 3u * sizeof(float));
+    const uint8_t *const v5 = fast_mem(kernel_arg(5u), 3u * sizeof(float));
+    const uint8_t *const v6 = fast_mem(kernel_arg(6u), 3u * sizeof(float));
+    const float zero = 0.0f;
+    const float one = 1.0f;
+    float p2_val[3], p3_val[3], v4_val[3], v5_val[3], v6_val[3];
     float edge45[3]; /* v5 - v4 */
     float edge46[3]; /* v6 - v4 */
     float normal[3];
     float to_p2[3];
     float to_p3[3];
-    uint32_t scratch;
-    uint8_t *work;
-    uint32_t crossing_args[6];
-    uint32_t saved_esp;
+    float dir[3];
+    float crossing[4];
     uint32_t crossings;
     unsigned inside = 0u;
 
+    memcpy(p2_val, p2, sizeof p2_val);
+    memcpy(p3_val, p3, sizeof p3_val);
+    memcpy(v4_val, v4, sizeof v4_val);
+    memcpy(v5_val, v5, sizeof v5_val);
+    memcpy(v6_val, v6, sizeof v6_val);
+
     for (unsigned i = 0u; i < 3u; ++i) {
-        edge45[i] = guest_float_load(v5, i) - guest_float_load(v4, i);
-        edge46[i] = guest_float_load(v6, i) - guest_float_load(v4, i);
-        to_p2[i] = guest_float_load(p2, i) - guest_float_load(v4, i);
-        to_p3[i] = guest_float_load(p3, i) - guest_float_load(v4, i);
+        edge45[i] = v5_val[i] - v4_val[i];
+        edge46[i] = v6_val[i] - v4_val[i];
+        to_p2[i] = p2_val[i] - v4_val[i];
+        to_p3[i] = p3_val[i] - v4_val[i];
     }
     vec3_cross(edge46, edge45, normal);
 
@@ -371,41 +572,19 @@ static uint32_t fighter_segment_triangle_score_body(void)
         if (x87_round(far_side * (double)near_side) > (double)zero) return 0u;
     }
 
-    /* The crossing point and the vectors 0x2e040 reads live in a scratch block
-       below our frame, where the original kept its own; nothing reads them
-       after the call. Layout: crossing point (4 floats), direction, start, then
-       the two triangle edges the callee re-derives its normal from. */
-    /* shortcut: the original builds these in its 0x98-byte frame and calls
-       0x2e040 from entry-0xc0, so the callee's spills land elsewhere here;
-       reproduce that frame if a mixed-build check ever diverges below it. */
-    scratch = esp_in - 0x50u;
-    work = recomp_memory(scratch, 16u * sizeof(float));
     for (unsigned i = 0u; i < 3u; ++i) {
-        guest_float_store(work, 4u + i,
-            guest_float_load(p3, i) - guest_float_load(p2, i));
-        guest_float_store(work, 7u + i, guest_float_load(p2, i));
-        guest_float_store(work, 10u + i, edge46[i]);
-        guest_float_store(work, 13u + i, edge45[i]);
+        dir[i] = p3_val[i] - p2_val[i];
     }
-    crossing_args[0] = scratch;
-    crossing_args[1] = scratch + 4u * 4u;
-    crossing_args[2] = scratch + 7u * 4u;
-    crossing_args[3] = scratch + 10u * 4u;
-    crossing_args[4] = scratch + 13u * 4u;
-    crossing_args[5] = v4_address;
-    saved_esp = recomp_runtime.registers.esp;
-    recomp_runtime.registers.esp = scratch;
-    kernel_call_guest_at(0x0002e370u, 0x0002e040u, crossing_args, 6u);
-    recomp_runtime.registers.esp = saved_esp;
-    crossings = recomp_runtime.registers.eax;
+    crossings = segment_triangle_crossing_eval(
+        crossing, dir, p2_val, edge46, edge45, v4_val);
     if (crossings == 0u) return 0u;
 
     /* Walk the three edges in order: v4->v5 against v6, v5->v6 against v4 and
        v6->v4 against v5. Project the crossing point onto the edge line and ask
        whether it stops short of the opposite vertex. */
     for (unsigned i = 0u; i < 3u; ++i) {
-        const uint8_t *base;
-        const uint8_t *opposite;
+        const float *base;
+        const float *opposite;
         float edge[3];
         float length2;
         float along;
@@ -415,43 +594,170 @@ static uint32_t fighter_segment_triangle_score_body(void)
         float to_crossing[3];
 
         if (i == 0u) {
-            base = v4;
-            opposite = v6;
-            for (unsigned k = 0u; k < 3u; ++k) {
-                edge[k] = guest_float_load(v5, k) - guest_float_load(v4, k);
-            }
+            base = v4_val;
+            opposite = v6_val;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v5_val[k] - v4_val[k];
         } else if (i == 1u) {
-            base = v5;
-            opposite = v4;
-            for (unsigned k = 0u; k < 3u; ++k) {
-                edge[k] = guest_float_load(v6, k) - guest_float_load(v5, k);
-            }
+            base = v5_val;
+            opposite = v4_val;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v6_val[k] - v5_val[k];
         } else {
-            base = v6;
-            opposite = v5;
-            for (unsigned k = 0u; k < 3u; ++k) {
-                edge[k] = guest_float_load(v4, k) - guest_float_load(v6, k);
-            }
+            base = v6_val;
+            opposite = v5_val;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v4_val[k] - v6_val[k];
         }
         length2 = edge[2] * edge[2] + edge[1] * edge[1] + edge[0] * edge[0];
         if (length2 == 0.0f) return 0u;
 
-        along = (((guest_float_load(work, 2u) - guest_float_load(base, 2u)) * edge[2]) +
-                 ((guest_float_load(work, 1u) - guest_float_load(base, 1u)) * edge[1])) +
-                ((guest_float_load(work, 0u) - guest_float_load(base, 0u)) * edge[0]);
+        along = (((crossing[2] - base[2]) * edge[2]) +
+                 ((crossing[1] - base[1]) * edge[1])) +
+                ((crossing[0] - base[0]) * edge[0]);
         step = along * (one / length2);
         for (unsigned k = 0u; k < 3u; ++k) {
-            projected[k] = edge[k] * step + guest_float_load(base, k);
+            projected[k] = edge[k] * step + base[k];
         }
         for (unsigned k = 0u; k < 3u; ++k) {
-            to_opposite[k] = guest_float_load(opposite, k) - projected[k];
-            to_crossing[k] = guest_float_load(work, k) - projected[k];
+            to_opposite[k] = opposite[k] - projected[k];
+            to_crossing[k] = crossing[k] - projected[k];
         }
         /* Unordered (NaN) counts as outside, as the guest's fcomip does. */
         if (dot3(to_opposite, to_crossing) >= (double)zero) ++inside;
     }
 
     guest_float_store(score, 0u, inside == 3u ? 0.0f : one);
+    return crossings;
+}
+
+/* ── 0x2e640: point-to-triangle distance ────────────────────────────────
+   Projects point onto triangle (v0, v1, v2) along its normal via 0x2e040. If
+   the projection lies inside all three edges, stores distance(proj, point);
+   otherwise tests perpendicular projection onto each outside edge segment,
+   falling back to the nearest vertex (capped at sqrt(1e6)). cdecl, five
+   pointer arguments (float *out_dist, point, v0, v1, v2), ret 0. */
+static uint32_t point_triangle_distance_body(void)
+{
+    uint8_t *const out_dist = fast_mem(kernel_arg(1u), sizeof(float));
+    float point[3], v0[3], v1[3], v2[3];
+    float edge01[3], edge02[3], normal[3], proj[4];
+    uint32_t crossings;
+    int side_ok[3] = {0, 0, 0};
+    unsigned inside = 0u;
+    unsigned edge_idx;
+
+    memcpy(point, fast_mem(kernel_arg(2u), sizeof point), sizeof point);
+    memcpy(v0, fast_mem(kernel_arg(3u), sizeof v0), sizeof v0);
+    memcpy(v1, fast_mem(kernel_arg(4u), sizeof v1), sizeof v1);
+    memcpy(v2, fast_mem(kernel_arg(5u), sizeof v2), sizeof v2);
+
+    for (unsigned k = 0u; k < 3u; ++k) {
+        edge01[k] = v1[k] - v0[k];
+        edge02[k] = v2[k] - v0[k];
+    }
+    vec3_cross(edge01, edge02, normal);
+
+    crossings = segment_triangle_crossing_eval(proj, normal, point, edge01, edge02, v0);
+    if (crossings == 0u) return 0u;
+
+    for (unsigned i = 0u; i < 3u; ++i) {
+        const float *base;
+        const float *opp;
+        float edge[3];
+        float len2;
+        float along;
+        float step;
+        float on_edge[3];
+        float to_opp[3];
+        float to_proj[3];
+
+        if (i == 0u) {
+            base = v0;
+            opp = v2;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v1[k] - v0[k];
+        } else if (i == 1u) {
+            base = v1;
+            opp = v0;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v2[k] - v1[k];
+        } else {
+            base = v2;
+            opp = v1;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v0[k] - v2[k];
+        }
+        len2 = (edge[2] * edge[2] + edge[1] * edge[1]) + edge[0] * edge[0];
+        if (len2 == 0.0f) return 0u;
+
+        along = ((proj[2] - base[2]) * edge[2] + (proj[1] - base[1]) * edge[1]) +
+                (proj[0] - base[0]) * edge[0];
+        step = along * (1.0f / len2);
+        for (unsigned k = 0u; k < 3u; ++k) {
+            on_edge[k] = step * edge[k] + base[k];
+        }
+        for (unsigned k = 0u; k < 3u; ++k) {
+            to_opp[k] = opp[k] - on_edge[k];
+            to_proj[k] = proj[k] - on_edge[k];
+        }
+        if (dot3(to_opp, to_proj) >= 0.0) {
+            side_ok[i] = 1;
+            ++inside;
+        }
+    }
+
+    if (inside == 3u) {
+        guest_float_store(out_dist, 0u, pose_vec3_distance(proj, point));
+        return crossings;
+    }
+
+    for (edge_idx = 0u; edge_idx < 3u; ++edge_idx) {
+        const float *base;
+        float edge[3];
+        float len2;
+        float t_num;
+        float t;
+
+        if (side_ok[edge_idx] != 0) continue;
+        if (edge_idx == 0u) {
+            base = v0;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v1[k] - v0[k];
+        } else if (edge_idx == 1u) {
+            base = v1;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v2[k] - v1[k];
+        } else {
+            base = v2;
+            for (unsigned k = 0u; k < 3u; ++k) edge[k] = v0[k] - v2[k];
+        }
+        len2 = (edge[2] * edge[2] + edge[1] * edge[1]) + edge[0] * edge[0];
+        if (len2 == 0.0f) return 0u;
+
+        /* Exact 0x2eb69..0x2eb95 addition order: (z_term + x_term) + y_term. */
+        t_num = ((point[2] - base[2]) * edge[2] + (point[0] - base[0]) * edge[0]) +
+                (point[1] - base[1]) * edge[1];
+        t = t_num / len2;
+        if (t >= 0.0f && t <= 1.0f) {
+            float closest[3];
+
+            closest[0] = t * edge[0] + base[0];
+            closest[1] = t * edge[1] + base[1];
+            closest[2] = t * edge[2] + base[2];
+            guest_float_store(out_dist, 0u, pose_vec3_distance(closest, point));
+            return crossings;
+        }
+    }
+
+    /* Neither inside nor projecting onto an outside edge: nearest vertex. */
+    {
+        const float *const verts[3] = {v0, v1, v2};
+        float min_d2 = 1000000.0f;
+
+        for (unsigned k = 0u; k < 3u; ++k) {
+            const float dx = verts[k][0] - point[0];
+            const float dy = verts[k][1] - point[1];
+            const float dz = verts[k][2] - point[2];
+            /* Exact 0x2ec70..0x2ec9a order: (dy*dy + dx*dx) + dz*dz. */
+            const float d2 = (dy * dy + dx * dx) + dz * dz;
+
+            if (min_d2 > d2) min_d2 = d2;
+        }
+        guest_float_store(out_dist, 0u, pose_sqrtf(min_d2));
+    }
     return crossings;
 }
 
@@ -465,9 +771,19 @@ static void pose_circle_constraint(void)
     kernel_return_caller_cleanup(pose_circle_constraint_body());
 }
 
+static void segment_triangle_crossing(void)
+{
+    kernel_return_caller_cleanup(segment_triangle_crossing_body());
+}
+
 static void fighter_segment_triangle_score(void)
 {
     kernel_return_caller_cleanup(fighter_segment_triangle_score_body());
+}
+
+static void point_triangle_distance(void)
+{
+    kernel_return_caller_cleanup(point_triangle_distance_body());
 }
 
 static void fighter_pose_constraints_apply(void)
@@ -479,7 +795,10 @@ RecompFunction recomp_fighter_pose_lookup_manual(uint32_t address)
 {
     switch (address) {
     case 0x0001fef0u: return mt_next_u32;
+    case 0x0002daa0u: return stage_lagrange_interp4;
+    case 0x0002e040u: return segment_triangle_crossing;
     case 0x0002e1c0u: return fighter_segment_triangle_score;
+    case 0x0002e640u: return point_triangle_distance;
     case 0x0004bfe0u: return fighter_pose_constraints_apply;
     case 0x0004c4d0u: return pose_circle_constraint;
     default: return NULL;

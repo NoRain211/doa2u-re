@@ -47,20 +47,62 @@
        (at node+0x50) is -1 or -2, else through 0x50100, and repeats that for
        the alternate id set at node+0x64 with node+0x50..0x60 swapped in.
 
-   0x591a0 is left lifted, as is 0x51f20 (fighter_cloth_strand_update, 5763
-   bytes): each needs its own full pass over a much larger body than the two
-   above. 0x591a0 has one confirmed blocker: at 0x594fd the original reads the
-   chain axis with `movups xmm1,[eax]`, and EAX is only ever loaded with
-   frame+0x5c once, before the segment loop. Every callee clobbers it, so from
-   the second segment on that read uses whatever the last call left (the
-   lifted body therefore reads recomp_runtime.registers.eax). A replacement has
-   to reproduce that register read bit for bit; reading the frame slot instead
-   matches on the first segment and diverges on every later one for chains
-   whose softness (node+0x38) is non-zero. */
+   0x591a0 is bound here too. At 0x594fd the original reads the segment
+   reference direction via `movups xmm1,[eax]`: EAX is initialized to
+   frame+0x5c (the rotated chain axis) before the segment loop, and at the
+   bottom of each iteration (0x59675) `mov eax,ebx` points EAX at the previous
+   segment's direction (segment+0x10), so segment 0 pulls toward the scaled
+   chain axis and every later segment pulls toward its predecessor's direction.
+   0x51f20 (fighter_cloth_strand_update, 5763 bytes / 1451 instructions / 20
+   callees) stays lifted until it gets its own dedicated verification pass. */
 #include "game_decomp.h"
 #include "kernel_abi.h"
+#include "recomp_types.h"
 
 #include <string.h>
+
+#undef memcpy
+#undef memset
+#undef eax
+#undef ecx
+#undef edx
+#undef ebx
+#undef esi
+#undef edi
+#undef esp
+#undef ebp
+#undef g_esp
+#undef g_ebp
+#undef g_seh_ebp
+
+static inline uint8_t *fast_mem(uint32_t address, size_t width)
+{
+    uint8_t *ram = recomp_memory_ram(address, width);
+
+    return ram != NULL ? ram : recomp_memory(address, width);
+}
+
+static inline double mesh_x87_round(double value)
+{
+    return (recomp_runtime.fpu_control_word & 0x300u) != 0u
+        ? value
+        : recomp_fp_round24(value);
+}
+
+/* 0x282ef0: fast square root matching the lifted body via recomp_rsqrtss. */
+static inline float mesh_sqrtf(float x)
+{
+    float est;
+    float term;
+
+    if (x == 0.0f) return 0.0f;
+    est = recomp_rsqrtss(x);
+    term = x * est;
+    term = term * est;
+    term = term * est;
+    term = term * 0.5f;
+    return ((est * 1.5f) - term) * x;
+}
 
 /* Guest addresses this group works with. */
 enum {
@@ -168,18 +210,23 @@ static uint32_t guest_u32(uint32_t address)
 
 static uint16_t guest_u16(uint32_t address)
 {
-    return *(const uint16_t *)(const void *)recomp_memory(
-        address, sizeof(uint16_t));
+    uint16_t value;
+
+    memcpy(&value, fast_mem(address, sizeof value), sizeof value);
+    return value;
 }
 
 static uint8_t guest_u8(uint32_t address)
 {
-    return *recomp_memory(address, sizeof(uint8_t));
+    return *fast_mem(address, sizeof(uint8_t));
 }
 
 static float guest_f32(uint32_t address)
 {
-    return *(const float *)(const void *)recomp_memory(address, sizeof(float));
+    float value;
+
+    memcpy(&value, fast_mem(address, sizeof value), sizeof value);
+    return value;
 }
 
 /* A slot of a rebuilt guest frame. Every access has the width the original
@@ -212,7 +259,7 @@ static float frame_f32(const uint8_t *frame, uint32_t offset)
 
 static void store_vec3(uint32_t address, const void *source)
 {
-    memcpy(recomp_memory(address, 3u * sizeof(float)), source,
+    memcpy(fast_mem(address, 3u * sizeof(float)), source,
         3u * sizeof(float));
 }
 
@@ -220,13 +267,13 @@ static void store_vec3(uint32_t address, const void *source)
    a list element, so the destination is not always inside its own frame. */
 static void store_vec4(uint32_t address, const float value[4])
 {
-    memcpy(recomp_memory(address, 4u * sizeof(float)), value,
+    memcpy(fast_mem(address, 4u * sizeof(float)), value,
         4u * sizeof(float));
 }
 
 static void load_vec4(uint32_t address, float value[4])
 {
-    memcpy(value, recomp_memory(address, 4u * sizeof(float)),
+    memcpy(value, fast_mem(address, 4u * sizeof(float)),
         4u * sizeof(float));
 }
 
@@ -818,11 +865,308 @@ static void fighter_strand_skin_chain(void)
     kernel_return_caller_cleanup(0u);
 }
 
+/* 0x000591a0: cdecl (FighterStrand *strands, int32_t count). Simulates and
+   skins/draws one fighter's strand chains (hair, ribbons, accessories).
+   Rebuilds the original 0x90-byte aligned frame and calls callees at the exact
+   guest stack depth, keeping all float rounding and guest RAM writes exact. */
+static void fighter_strand_update(void)
+{
+    const uint32_t entry = recomp_runtime.registers.esp;
+    uint32_t strand = guest_u32(entry + 4u);
+    const int32_t count = (int32_t)guest_u32(entry + 8u);
+    const uint32_t base = ((entry - 4u) & 0xfffffff0u) - 0x90u;
+    uint8_t *const frame = fast_mem(base, 0x90u);
+    uint32_t ring_idx = 0u;
+
+    *recomp_memory_u32(entry - 4u) = recomp_runtime.registers.ebp;
+    frame_set_u32(frame, 0x08u, recomp_runtime.registers.ebx);
+    frame_set_u32(frame, 0x04u, recomp_runtime.registers.esi);
+    frame_set_u32(frame, 0x00u, recomp_runtime.registers.edi);
+    frame_set_u32(frame, 0x20u, 0u);
+
+    if (count <= 0) {
+        kernel_return_caller_cleanup((uint32_t)count);
+        return;
+    }
+
+    frame_set_u32(frame, 0x2cu, (uint32_t)count);
+    for (int32_t remaining = count; remaining > 0; --remaining, strand += 0x68u) {
+        const uint8_t seg_count = guest_u8(strand);
+        const uint8_t matrix_idx = guest_u8(strand + 1u);
+
+        if (seg_count == 0u) {
+            frame_set_u32(frame, 0x2cu, (uint32_t)(remaining - 1));
+            continue;
+        }
+        if (matrix_idx == 0x80u && guest_u8(GUEST_ALT_MATRIX_DRAW) == 0u) {
+            frame_set_u32(frame, 0x2cu, (uint32_t)(remaining - 1));
+            continue;
+        }
+
+        if (guest_u8(strand + 2u) != 0u && guest_u8(GUEST_TASKS_SUSPENDED) == 0u) {
+            const uint32_t root_vertex = guest_u32(strand + 0x44u);
+            float offset_scale;
+            float floor_height;
+            float tip_softness;
+            float chain_scale;
+            float seg_len;
+            uint32_t seg_ptr;
+            uint32_t ref_dir_addr;
+
+            (void)call_guest_from(0x00059230u, base, 0x00283ea0u,
+                strand_bone_matrix(strand), 0u, NULL, 0u);
+
+            if (root_vertex != 0u) {
+                const uint32_t obj = strand_object(guest_u8(strand + 3u));
+                const uint32_t lock_args[2] = { guest_u32(obj + 0x24u), 0x80u };
+                const uint32_t locked = call_guest_from(0x00059252u, base,
+                    0x00346190u, 0u, 0u, lock_args, 2u);
+
+                store_vec3(strand + 0x14u, fast_mem(locked + root_vertex, 12u));
+            }
+
+            (void)call_guest_from(0x00059277u, base, 0x002842c0u,
+                strand + 0x14u, base + 0x4cu, NULL, 0u);
+
+            {
+                const uint32_t hist_args[3] = {
+                    GUEST_VERTEX_OFFSET, ring_idx, base + 0x4cu
+                };
+                float voff[3];
+
+                (void)call_guest_from(0x00059287u, base, 0x0026bb80u,
+                    0u, 0u, hist_args, 3u);
+                offset_scale = guest_f32(strand + 0x3cu);
+                memcpy(voff, fast_mem(GUEST_VERTEX_OFFSET, sizeof voff), sizeof voff);
+                voff[0] = offset_scale * voff[0];
+                voff[1] = offset_scale * voff[1];
+                voff[2] = offset_scale * voff[2];
+                memcpy(fast_mem(GUEST_VERTEX_OFFSET, sizeof voff), voff, sizeof voff);
+            }
+
+            ring_idx = (ring_idx + 3u) & 7u;
+            frame_set_u32(frame, 0x20u, ring_idx);
+
+            (void)call_guest_from(0x000592dbu, base, 0x00284370u,
+                strand + 0x24u, base + 0x5cu, NULL, 0u);
+
+            {
+                const uint32_t ground_args[3] = {
+                    GUEST_GROUND_TABLE,
+                    frame_u32(frame, 0x4cu),
+                    frame_u32(frame, 0x54u)
+                };
+                uint32_t top;
+                double ground;
+
+                (void)call_guest_from(0x000592efu, base, 0x00146920u,
+                    0u, 0u, ground_args, 3u);
+                top = recomp_runtime.fpu_top;
+                ground = recomp_runtime.fpu_stack[top];
+                recomp_runtime.fpu_top = (top + 1u) & 7u;
+                /* 0x003c2e88 = 0x3b449ba6 (0.003f). */
+                floor_height = (float)mesh_x87_round(ground + (double)0.003f);
+                frame_set_f32(frame, 0x38u, floor_height);
+            }
+
+            tip_softness = guest_f32(strand + 0x38u);
+            chain_scale = guest_f32(strand + 0x10u);
+            seg_len = guest_f32(strand + 0x04u);
+            seg_ptr = guest_u32(strand + 0x48u);
+            frame_set_f32(frame, 0x30u, tip_softness);
+            frame_set_f32(frame, 0x34u, chain_scale);
+            frame_set_f32(frame, 0x18u, seg_len);
+            frame_set_u32(frame, 0x1cu, seg_ptr);
+
+            ref_dir_addr = base + 0x5cu;
+            frame_set_u32(frame, 0x28u, (uint32_t)seg_count);
+
+            {
+                const float gravity_half = guest_f32(strand + 0x08u) * 0.5f;
+                const float bend = guest_f32(strand + 0x0cu);
+                const float axis_scale = guest_f32(strand + 0x34u);
+                const float max_seg = guest_f32(strand + 0x40u);
+                const uint32_t constraints = guest_u32(strand + 0x4cu);
+                float voff[3];
+
+                memcpy(voff, fast_mem(GUEST_VERTEX_OFFSET, sizeof voff), sizeof voff);
+
+                for (int32_t seg_rem = (int32_t)seg_count; seg_rem > 0; --seg_rem) {
+                    FighterStrandSegment seg;
+                    float root_world[4];
+                    float work[4];
+                    float axis_world[3];
+                    float ref_dir[4];
+                    float pull[4];
+                    float step_x, step_y, step_z;
+                    float step_len;
+
+                    memcpy(&seg, fast_mem(seg_ptr, sizeof seg), sizeof seg);
+                    memcpy(root_world, frame + 0x4cu, sizeof root_world);
+
+                    for (unsigned lane = 0u; lane < 4u; ++lane) {
+                        work[lane] = seg.source[lane] - root_world[lane];
+                    }
+                    work[0] = work[0] + voff[0];
+                    work[1] = work[1] + voff[1];
+                    work[2] = work[2] + voff[2];
+
+                    seg.offset[0] = ((seg.offset[0] + work[0]) - seg.previous[0]) * chain_scale;
+                    seg.offset[1] = ((seg.offset[1] + work[1]) - seg.previous[1]) * chain_scale;
+                    seg.offset[2] = chain_scale * ((work[2] + seg.offset[2]) - seg.previous[2]);
+
+                    seg.previous[0] = work[0];
+                    seg.previous[1] = work[1];
+                    seg.previous[2] = work[2];
+
+                    seg.offset[1] = seg.offset[1] - gravity_half;
+
+                    work[0] = bend * work[0];
+                    work[1] = work[1] * bend;
+                    work[2] = work[2] * bend;
+
+                    memcpy(axis_world, frame + 0x5cu, sizeof axis_world);
+                    step_x = axis_world[0] + (seg.offset[0] + work[0]);
+                    step_y = axis_world[1] + (seg.offset[1] + work[1]);
+                    step_z = axis_world[2] + (work[2] + seg.offset[2]);
+
+                    /* Axis shrinks before ref_dir is read (segment 0 reads frame+0x5c). */
+                    frame_set_f32(frame, 0x5cu, axis_world[0] * axis_scale);
+                    frame_set_f32(frame, 0x60u, axis_world[1] * axis_scale);
+                    frame_set_f32(frame, 0x64u, axis_world[2] * axis_scale);
+
+                    load_vec4(ref_dir_addr, ref_dir);
+                    for (unsigned lane = 0u; lane < 4u; ++lane) {
+                        pull[lane] = ref_dir[lane] - seg.direction[lane];
+                    }
+                    pull[0] = pull[0] * tip_softness;
+                    pull[1] = pull[1] * tip_softness;
+                    pull[2] = pull[2] * tip_softness;
+                    memcpy(frame + 0x6cu, pull, sizeof pull);
+
+                    work[0] = pull[0] + step_x;
+                    work[1] = pull[1] + step_y;
+                    work[2] = pull[2] + step_z;
+                    memcpy(frame + 0x3cu, work, sizeof work);
+
+                    /* 0x00283b20: vec3 length via exact recomp_rsqrtss sqrt. */
+                    step_len = mesh_sqrtf((work[0] * work[0] + work[1] * work[1]) + work[2] * work[2]);
+                    frame_set_f32(frame, 0x24u, step_len);
+                    if (step_len > max_seg) {
+                        const float ratio = max_seg / step_len;
+
+                        work[0] = ratio * work[0];
+                        work[1] = work[1] * ratio;
+                        work[2] = work[2] * ratio;
+                        frame_set_f32(frame, 0x3cu, work[0]);
+                        frame_set_f32(frame, 0x40u, work[1]);
+                        frame_set_f32(frame, 0x44u, work[2]);
+                    }
+
+                    seg.direction[0] = seg.direction[0] + work[0];
+                    seg.direction[1] = work[1] + seg.direction[1];
+                    seg.direction[2] = work[2] + seg.direction[2];
+                    memcpy(fast_mem(seg_ptr, sizeof seg), &seg, sizeof seg);
+
+                    /* Batched cdecl calls at base, base-8, base-24 as original emits. */
+                    {
+                        const uint32_t dir_addr = seg_ptr + 0x10u;
+                        const uint32_t len_bits = frame_u32(frame, 0x18u);
+                        const uint32_t scale_args[2] = { dir_addr, len_bits };
+                        const uint32_t constr_args[4] = {
+                            constraints, len_bits, base + 0x4cu, dir_addr
+                        };
+                        const uint32_t floor_args[4] = {
+                            dir_addr, frame_u32(frame, 0x50u),
+                            frame_u32(frame, 0x38u), len_bits
+                        };
+
+                        (void)call_guest_from(0x000595eeu, base, 0x00283b80u,
+                            0u, 0u, scale_args, 2u);
+                        (void)call_guest_from(0x00059602u, base - 8u, 0x0004bfe0u,
+                            0u, 0u, constr_args, 4u);
+                        (void)call_guest_from(0x00059617u, base - 0x18u, 0x0004bde0u,
+                            0u, 0u, floor_args, 4u);
+
+                        memcpy(root_world, frame + 0x4cu, 3u * sizeof(float));
+                        store_vec3(seg_ptr, root_world);
+
+                        {
+                            float dir_after[3];
+
+                            memcpy(dir_after, fast_mem(dir_addr, sizeof dir_after),
+                                sizeof dir_after);
+                            frame_set_f32(frame, 0x4cu, dir_after[0] + root_world[0]);
+                            frame_set_f32(frame, 0x50u, root_world[1] + dir_after[1]);
+                            frame_set_f32(frame, 0x54u, root_world[2] + dir_after[2]);
+                        }
+
+                        ref_dir_addr = dir_addr;
+                    }
+
+                    seg_ptr += 0x40u;
+                    frame_set_u32(frame, 0x1cu, seg_ptr);
+                    frame_set_u32(frame, 0x28u, (uint32_t)(seg_rem - 1));
+                }
+            }
+        }
+
+        /* Draw / skin the primary id list. */
+        {
+            const uint16_t id = guest_u16(guest_u32(strand + 0x50u));
+            const uint32_t arg = strand;
+
+            if (id == 0xffffu || id == 0xfffeu) {
+                (void)call_guest_from(0x000596a1u, base, 0x00050510u, 0u, 0u, &arg, 1u);
+            } else {
+                (void)call_guest_from(0x00059699u, base, 0x00050100u, 0u, 0u, &arg, 1u);
+            }
+        }
+
+        /* Draw / skin the alternate id list if present, preserving strand+0x50..0x60. */
+        {
+            const uint32_t alt = guest_u32(strand + 0x64u);
+
+            if (alt != 0u) {
+                uint32_t saved_ids[5];
+                uint32_t alt_ids[5];
+                uint16_t id;
+                const uint32_t arg = strand;
+
+                memcpy(saved_ids, fast_mem(strand + 0x50u, sizeof saved_ids),
+                    sizeof saved_ids);
+                frame_set_u32(frame, 0x84u, saved_ids[2]);
+                frame_set_u32(frame, 0x88u, saved_ids[3]);
+                frame_set_u32(frame, 0x8cu, saved_ids[4]);
+
+                memcpy(alt_ids, fast_mem(alt, sizeof alt_ids), sizeof alt_ids);
+                memcpy(fast_mem(strand + 0x50u, sizeof alt_ids), alt_ids,
+                    sizeof alt_ids);
+
+                id = guest_u16(alt_ids[0]);
+                if (id == 0xffffu || id == 0xfffeu) {
+                    (void)call_guest_from(0x00059710u, base, 0x00050510u, 0u, 0u, &arg, 1u);
+                } else {
+                    (void)call_guest_from(0x00059708u, base, 0x00050100u, 0u, 0u, &arg, 1u);
+                }
+
+                memcpy(fast_mem(strand + 0x50u, sizeof saved_ids), saved_ids,
+                    sizeof saved_ids);
+            }
+        }
+
+        frame_set_u32(frame, 0x2cu, (uint32_t)(remaining - 1));
+    }
+
+    kernel_return_caller_cleanup(0u);
+}
+
 RecompFunction recomp_fighter_mesh_lookup_manual(uint32_t address)
 {
     switch (address) {
     case 0x0004fd00u: return fighter_vertex_chain_constrain;
     case 0x00050510u: return fighter_strand_skin_chain;
+    case 0x000591a0u: return fighter_strand_update;
     default: return NULL;
     }
 }

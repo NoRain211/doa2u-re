@@ -267,7 +267,11 @@ add_test(NAME recomp-runtime-models COMMAND recomp_model_test)
 
 add_executable(recomp_manual_test program_manual.c program_manual_test.c)
 add_test(NAME recomp-runtime-unbound-lookups COMMAND recomp_manual_test)
-add_executable(recomp_game_decomp_test game_decomp.c game_decomp_test.c)
+add_executable(recomp_game_decomp_test game_decomp.c game_decomp_test.c
+    game_library_hot.c game_math.c game_fighter_pose.c game_fighter_mesh.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_game_decomp_test PRIVATE m)
+endif()
 add_test(NAME recomp-runtime-game-decomp COMMAND recomp_game_decomp_test)
 
 # WP1 Guest Xbox Live API: the guest's XOnline/XNet thunks over
