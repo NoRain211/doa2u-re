@@ -25,13 +25,17 @@ var settings: [String: Any] = [:]
 var settingsReadable = true
 if FileManager.default.fileExists(atPath: settingsURL.path) {
     if let data = try? Data(contentsOf: settingsURL) {
-        let trimmed = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !trimmed.isEmpty {
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                settings = json
-            } else {
-                settingsReadable = false
+        if let text = String(data: data, encoding: .utf8) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    settings = json
+                } else {
+                    settingsReadable = false
+                }
             }
+        } else {
+            settingsReadable = false
         }
     } else {
         settingsReadable = false
@@ -1167,8 +1171,11 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func play() {
         guard settingsReadable else {
-            launched = true
-            NSApp.terminate(nil)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Cannot save settings"
+            alert.informativeText = "private/launcher.json could not be read. Fix or remove it before launching so your settings are not lost."
+            alert.runModal()
             return
         }
         do {

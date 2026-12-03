@@ -584,13 +584,14 @@ struct Launcher {
         if (update != nullptr) return;
         if (!updater_available) { if (!quietly) notice = updateStatus(); return; }
         if (!pending.empty() && build != nullptr) { notice = "Wait for the build to finish"; return; }
-        installing = !pending.empty();
+        const bool will_install = !pending.empty();
         quiet = quietly;
         const std::string script = root + "/tools/update.py";
         std::string python = root + "/private/venv/bin/python3";
         if (!SDL_GetPathInfo(python.c_str(), nullptr)) python = "python3";
-        const char *args[] = {python.c_str(), script.c_str(), installing ? "install" : "check", nullptr};
+        const char *args[] = {python.c_str(), script.c_str(), will_install ? "install" : "check", nullptr};
         update = SDL_CreateProcess(args, true);
+        installing = update != nullptr && will_install;
         if (installing) task_progress = "Downloading update " + pending + "...";
         if (!quiet) {
             status = update == nullptr ? std::string("Cannot run python3: ") + SDL_GetError()
