@@ -43,8 +43,8 @@ typedef struct Buffer {
     RecompHrtfVoice hrtf;
     /* When the span the game last filled finishes playing; Unlock commits Lock's estimate. */
     uint64_t filled_until_ms, locked_until_ms;
-    /* The game's last Unlock came before Play: CRI fills its ring, then plays it. */
-    bool prefilled;
+    /* Decoded bytes written before Play: CRI fills its ring, then plays it. */
+    uint32_t prefill_bytes;
     /* Names each restart of this buffer's playback for heard[]. */
     uint32_t generation;
 } Buffer;
@@ -407,9 +407,13 @@ static uint32_t heard_span(Buffer *buffer, uint64_t now, bool background, uint32
            filled the ring, what lay behind the cursor was already rewritten and
            output skipped 55 ms mid-line. Those 50 ms now come off the line's
            lead-in. */
-        if (guest->playing && buffer->prefilled && (guest->play_flags & RECOMP_DSOUND_PLAY_LOOPING) &&
-            guest->loop_start_bytes == 0u && guest->loop_end_bytes == guest->size_bytes)
-            resume_past(h, guest, bytes_for_ms(guest, HEARD_RESUME_MS));
+        if (guest->playing && buffer->prefill_bytes != 0u && (guest->play_flags & RECOMP_DSOUND_PLAY_LOOPING) &&
+            guest->loop_start_bytes == 0u && guest->loop_end_bytes == guest->size_bytes) {
+            const uint64_t want = bytes_for_ms(guest, HEARD_RESUME_MS);
+            const uint64_t cap = buffer->prefill_bytes < guest->size_bytes ? buffer->prefill_bytes : guest->size_bytes;
+            const uint64_t past = want < cap ? want : cap - cap % guest->block_align;
+            if (past != 0u) resume_past(h, guest, past);
+        }
         h->hrtf = (RecompHrtfVoice){.filter = buffer->hrtf.filter, .rendered = buffer->hrtf.filter};
         return 0u;
     }
@@ -761,6 +765,9 @@ static uint32_t set_data(Buffer *buffer, uint32_t data, uint32_t size)
     buffer->size = size;
     buffer->pcm = size ? span(data, size) : NULL;
     buffer->model = (RecompDsoundBufferModel){0};
+    buffer->filled_until_ms = 0u;
+    buffer->locked_until_ms = 0u;
+    buffer->prefill_bytes = 0u;
     if (size) recomp_dsound_buffer_configure(&buffer->model, decoded_bytes(buffer, size),
         pitch_hz(buffer), buffer->channels * (buffer->format == 0x69u ? 2u : buffer->bits / 8u), now_ms());
     write32(buffer->settings + 8u, buffer->flags | (owned ? 0x80000000u : 0u));
@@ -920,7 +927,13 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
             (second_size && (offset + size != data + buffer->size || canonical(second) != data))) result = RECOMP_DSOUND_INVALID_PARAM;
         else {
             buffer->filled_until_ms = buffer->locked_until_ms;
-            buffer->prefilled = !buffer->model.playing;
+            if (!buffer->model.playing) {
+                const uint32_t written = second_size ? size + second_size : (offset - data) + size;
+                const uint32_t decoded = decoded_bytes(buffer, written);
+                if (decoded > buffer->prefill_bytes) buffer->prefill_bytes = decoded;
+            } else {
+                buffer->prefill_bytes = 0u;
+            }
         }
         buffer->locked_until_ms = 0u;
         break;

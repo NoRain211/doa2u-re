@@ -612,12 +612,26 @@ static void apply_life(void)
     recomp_hit_voice_pump();
 }
 
+static void preload_banks(void)
+{
+    if (choice == 0u || root[0] == '\0') return;
+    /* Loaded now: reading a bank on a fight's first hit held that frame
+       75-120 ms, which starved netplay audio. Edits still reload in bank_for. */
+    for (unsigned character = 0u; character < CHARACTERS; ++character) {
+        free_bank(&banks[character]);
+        bank_for((uint8_t)character);
+    }
+}
+
 void recomp_hit_voice_set_choice(unsigned value)
 {
+    const unsigned previous = choice;
     choice = value < 4u ? value : 2u;
     if (choice == 0u) {
         stop(0u);
         stop(1u);
+    } else if (previous == 0u) {
+        preload_banks();
     }
 }
 
@@ -638,12 +652,8 @@ void recomp_hit_voice_install(const char *directory)
         voice->last_ko = -1;
         for (unsigned level = 0u; level <= LEVELS; ++level) voice->last_hit[level] = -1;
     }
-    /* Loaded now: reading a bank on a fight's first hit held that frame
-       75-120 ms, which starved netplay audio. Edits still reload in bank_for. */
-    for (unsigned character = 0u; character < CHARACTERS; ++character) {
-        free_bank(&banks[character]);
-        bank_for((uint8_t)character);
-    }
+    for (unsigned character = 0u; character < CHARACTERS; ++character) free_bank(&banks[character]);
+    preload_banks();
 }
 
 RecompFunction recomp_hit_voice_lookup_manual(uint32_t guest_address)

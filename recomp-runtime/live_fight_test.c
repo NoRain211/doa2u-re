@@ -676,7 +676,9 @@ static void test_round_start(void)
     round_start();
     CHECK(original_round_starts == 2u);
     CHECK(round_starts == 1u);
-    CHECK(fight_ram[0x00875c20u - FIGHT_BASE] == 0xa5u && fight_ram[0x0087d0d4u - FIGHT_BASE] == 0xa5u);
+    size_t untouched = 0u;
+    for (size_t i = 0u; i < sizeof fight_ram; ++i) untouched += fight_ram[i] == 0xa5u;
+    CHECK(untouched == sizeof fight_ram);
 }
 
 int main(void)

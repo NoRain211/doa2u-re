@@ -668,6 +668,30 @@ static void test_real_clock_output(void)
     }
     CHECK(first == 50u && skips == 0u && played >= 1000u); /* 50 ms in, then no skip */
     CHECK(CALL(0x363641, handle) == 0);
+
+    /* A short prefill (< 50 ms) caps the start offset to what was written, and
+       replacing the buffer's DATA clears the old prefill state. */
+    fixture(1, 1, 0);
+    handle = create();
+    for (uint16_t i = 0; i < 500; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 1000) == 0);
+    CHECK(CALL(0x3648da, handle, 0, 40, OUTPUT, OUTPUT + 4, OUTPUT + 8, OUTPUT + 12, 1) == 0);
+    CHECK(CALL(0x36363c, handle, DATA, 40, 0, 0) == 0); /* 20 ms prefilled */
+    CHECK(CALL(0x364802, handle, 0, 0, 1) == 0);
+    recomp_dsound_buffers_pump();
+    wall = 10u; now = 17u;
+    calls = output_calls;
+    recomp_dsound_buffers_pump();
+    CHECK(output_calls != calls && first_sample() == 20u);
+    CHECK(CALL(0x365793, handle, DATA + 1024u, 1000) == 0); /* new DATA clears prefill */
+    for (uint16_t i = 0; i < 500; ++i) write16(DATA + 1024u + i * 2u, i);
+    CHECK(CALL(0x364802, handle, 0, 0, 1) == 0);
+    recomp_dsound_buffers_pump();
+    wall = 20u; now = 34u;
+    calls = output_calls;
+    recomp_dsound_buffers_pump();
+    CHECK(output_calls != calls && first_sample() == 0u);
+    CHECK(CALL(0x363641, handle) == 0);
     recomp_dsound_buffer_set_frame_clock(false);
 }
 

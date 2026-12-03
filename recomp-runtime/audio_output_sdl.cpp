@@ -556,8 +556,9 @@ extern "C" void recomp_audio_output_submit(
     const bool starved = queued <= 0;
     if (starved && voice.bytes_submitted > 0) {
         ++underruns;
-        // Each one, so a log places it against the netplay round switches.
-        std::fprintf(stderr, "[audio-output] underrun=%llu slot=%u\n", underruns, slot);
+        // Rate-limited like dropBuffer so an underrun storm does not stall the 5 ms pump.
+        if (underruns <= 8 || (underruns & (underruns - 1)) == 0)
+            std::fprintf(stderr, "[audio-output] underrun=%llu slot=%u\n", underruns, slot);
     }
     float queued_ms = queued > 0 ?
         static_cast<float>(queued / stream_align) * 1000.0f / sample_rate : 0.0f;

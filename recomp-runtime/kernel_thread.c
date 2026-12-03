@@ -418,6 +418,15 @@ static void preempt_higher_priority(void)
     if (selected != current_thread) switch_thread(selected);
 }
 
+static void drain_expired_timers(void)
+{
+    if (recomp_kernel_expire_timers() != 0u) {
+        RecompRegisters saved = recomp_runtime.registers;
+        recomp_kernel_drain_dpcs();
+        recomp_runtime.registers = saved;
+    }
+}
+
 static void schedule(void)
 {
     GuestThread *outgoing = &threads[current_thread];
@@ -428,11 +437,7 @@ static void schedule(void)
         uint64_t earliest = UINT64_MAX;
         bool host_wait = false;
         /* Idle time is when the real kernel would run expired timer DPCs. */
-        if (recomp_kernel_expire_timers() != 0u) {
-            RecompRegisters saved = recomp_runtime.registers;
-            recomp_kernel_drain_dpcs();
-            recomp_runtime.registers = saved;
-        }
+        drain_expired_timers();
         for (unsigned i = 0u; i < MAX_EVENTS; ++i) {
             uint64_t due = armed_timers[i] ? *recomp_memory_u64(armed_timers[i] + TIMER_DUE_TIME) : 0u;
             if (due != 0u && due < earliest) earliest = due;
@@ -1025,6 +1030,7 @@ static void bridge_nt_user_io_apc_dispatcher(void)
    still lets lower ones run, as NT's does. */
 static void bridge_nt_yield_execution(void)
 {
+    drain_expired_timers();
     const unsigned selected = ready_peer_or_higher();
     if (selected != current_thread) switch_thread(selected);
     else schedule();

@@ -500,8 +500,8 @@ runners with different offline histories failed the frame-30 check on that
 one byte, so the round start zeroes it with the bones.
 
 A finished Live match leaves more. Players who had just fought stayed in sync
-with each other but failed the frame-30 check against a fresh runner, unless
-the fresh runner had spectated the same match. Every match load advances the
+with each other, but failed the frame-30 check against a fresh runner whose
+match-load history differed. Every match load advances the
 music rotation (`0x879bf0`), and only the choice of music reads it, so it stays
 out of the hash, as does offline 2P Versus's stage rotation (`0x8783b5`). The
 round start also zeroes the KO replay's position (`0x87d25c`, `0x87ae2c`),
