@@ -122,8 +122,9 @@ struct RollbackSession {
     std::chrono::steady_clock::time_point hitchSince{}, frameLeft{};
     std::uint32_t hitchFrom = 0u, heldBack = 0u;
     double peerWaitMs = 0.0, longestWaitMs = 0.0, slowestFrameMs = 0.0;
-    // Frames run again after rewinds this second, each timed from its load to the frontier.
-    std::chrono::steady_clock::time_point rerunFrom{};
+    // Frames run again after rewinds this second, each timed from its load to the frontier;
+    // rerunSimFrom starts after the ring load so hiddenBudget measures per-frame simulation only.
+    std::chrono::steady_clock::time_point rerunFrom{}, rerunSimFrom{};
     std::uint32_t rerunDepth = 0u, rerunFrames = 0u;
     double rerunMs = 0.0;
     double rerunTotalMs = 0.0, saveMs = 0.0, loadMs = 0.0; // the session's totals for the summary
@@ -823,15 +824,17 @@ static void hashCheckFrame()
     recomp_live_hash_spans(&kept, &keptCount, &own, &ownCount);
     if (!recomp_rollback_ring_hash_kept(kept, keptCount, own, ownCount, &rollback.cur.checkHash))
         recomp_stop(4, "rollback:hash");
+    rollback.cur.slowestHashMs = std::max(rollback.cur.slowestHashMs,
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
     // Each kept span alone, so a desync line can say which span differs; the wire hash stays the combined one.
     rollback.cur.checkSpanCount = std::min(keptCount, RollbackSession::maxDiagSpans);
     for (std::size_t i = 0u; i < rollback.cur.checkSpanCount; ++i) {
-        if (!recomp_rollback_ring_hash_kept(&kept[i], 1u, own, ownCount, &rollback.cur.checkSpans[i]))
+        const bool overlapsOwn = ownCount != 0u && kept[i].start < own[ownCount - 1u].stop && kept[i].stop > own[0].start;
+        if (!recomp_rollback_ring_hash_kept(&kept[i], 1u, overlapsOwn ? own : nullptr, overlapsOwn ? ownCount : 0u,
+                &rollback.cur.checkSpans[i]))
             rollback.cur.checkSpans[i] = 0u;
     }
     rollback.cur.checkFrame = frame;
-    rollback.cur.slowestHashMs = std::max(rollback.cur.slowestHashMs,
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
 }
 
 /* A rewind goes back to the first frame whose guessed remote pad was wrong,
@@ -949,11 +952,13 @@ static void onRollbackFrame(std::uint32_t swap)
             const double rerunElapsedMs =
                 std::chrono::duration<double, std::milli>(entered - rollback.cur.rerunFrom).count();
             rollback.cur.rerunTotalMs += rerunElapsedMs;
-            // The adaptive input delay's budget learns from the frames run again.
-            if (rollback.cur.rerunDepth != 0u) {
+            // The adaptive input delay's budget learns from hidden simulation time, excluding the ring load.
+            if (rollback.cur.rerunDepth != 0u && rollback.cur.rerunSimFrom != std::chrono::steady_clock::time_point{}) {
                 rollback.measuredRerunFrames += rollback.cur.rerunDepth;
-                rollback.measuredRerunMs += rerunElapsedMs;
+                rollback.measuredRerunMs +=
+                    std::chrono::duration<double, std::milli>(entered - rollback.cur.rerunSimFrom).count();
             }
+            rollback.cur.rerunSimFrom = {};
         }
         const std::uint32_t target = awaitFrontier(s.frame == rollback.cur.stop);
         if (networked()) measureHitch(entered);
@@ -971,8 +976,9 @@ static void onRollbackFrame(std::uint32_t swap)
                 failSession(RECOMP_LIVE_END_REWIND);
                 if (liveSessionEnded()) return;
             }
-            rollback.cur.loadMs += std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - rollback.cur.rerunFrom).count();
+            const auto loaded = std::chrono::steady_clock::now();
+            rollback.cur.loadMs += std::chrono::duration<double, std::milli>(loaded - rollback.cur.rerunFrom).count();
+            rollback.cur.rerunSimFrom = loaded;
             ++rollback.cur.rollbacks;
             rollback.cur.replayed += rollback.cur.frontier - target;
         } else if (s.frame == rollback.cur.stop) {

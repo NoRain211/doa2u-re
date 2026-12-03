@@ -103,9 +103,10 @@ has the short version.
   and whether the fight is P2P or relayed and just waited a frame or more on the
   other player ([details](rollback-netcode.md#netplay-stats)). PC SETTINGS'
   **Input Delay** row (`Auto` or `0 F` to `8 F`, saved as `"netplayDelay"` in
-  `private\launcher.json`) overrides the adaptive delay unless
+  `private\launcher.json`) overrides the adaptive delay for each match unless
   `RECOMP_ROLLBACK_DELAY` is set. Both read or steer host session state only,
-  changing no guest state, input or traffic; online they apply at once.
+  changing no guest state, input or traffic; online, **Netplay Stats** applies
+  at once and **Input Delay** takes effect on the next match without restarting.
 - **Hit voices.** DOA2U's fighters are silent when hit; with your own copy
   of Dead or Alive 4, drop its ISO on the launcher (or choose it with
   **Import DOA4 Voices** on its **AUDIO** page): it imports the disc's music for
