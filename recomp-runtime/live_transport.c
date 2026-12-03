@@ -31,6 +31,8 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #endif
@@ -1189,8 +1191,11 @@ void recomp_live_transport_nonce(uint8_t nonce[8])
 
 bool recomp_live_transport_wait_readable(unsigned milliseconds)
 {
+    /* A rollback packet already queued is readable now, whatever the socket holds. */
+    if (live.rollback_count != 0u) return true;
     if (!live.open) return false;
     const SOCKET handle = (SOCKET)live.net.socket;
+#ifdef _WIN32
     fd_set readable;
     FD_ZERO(&readable);
     FD_SET(handle, &readable);
@@ -1198,6 +1203,14 @@ bool recomp_live_transport_wait_readable(unsigned milliseconds)
     timeout.tv_sec = (long)(milliseconds / 1000u);
     timeout.tv_usec = (long)(milliseconds % 1000u) * 1000L;
     return select((int)handle + 1, &readable, NULL, NULL, &timeout) > 0;
+#else
+    struct pollfd pfd;
+    pfd.fd = (int)handle;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    const int timeout = milliseconds > (unsigned)INT_MAX ? INT_MAX : (int)milliseconds;
+    return poll(&pfd, 1, timeout) > 0;
+#endif
 }
 
 /* Whether an introduction names the endpoints and pair token the peer holds. */

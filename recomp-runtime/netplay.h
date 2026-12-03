@@ -64,6 +64,7 @@ typedef struct RecompNetplay {
        time the peer's start-up, not the round trip. */
     uint64_t contact_ms;
     uint32_t rtt_ms; /* smoothed over the last few samples */
+    uint32_t rtt_jitter_ms; /* smoothed mean deviation of pad round trip */
     bool rtt_known;
     bool peer_left; /* the other runner said goodbye */
     /* Desync checks: hashes of guest RAM at frames both sides' pads are
@@ -109,6 +110,8 @@ uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interv
 /* The input delay for a round trip: enough that the other side predicts at
    most the frames a rerun can hide within a 60 Hz frame. */
 uint32_t recomp_netplay_input_delay(uint32_t rtt_ms);
+/* Input delay for a measured round trip, jitter and hidden-frame budget. */
+uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uint32_t hidden_frames);
 /* The input delay lockstep frames need so the other side's pad arrives
    before its frame is due, at most the window. */
 uint32_t recomp_netplay_lockstep_delay(uint32_t rtt_ms);

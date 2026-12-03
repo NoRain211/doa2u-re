@@ -113,6 +113,12 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         if (ack <= net->pads_stamped && ack + RECOMP_NETPLAY_MAX_PADS > net->pads_stamped &&
             sent >= net->contact_ms) {
             const uint64_t sample = netplay_now_ms() - sent;
+            if (net->rtt_known) {
+                const uint64_t diff = sample > net->rtt_ms ? sample - net->rtt_ms : net->rtt_ms - sample;
+                net->rtt_jitter_ms = (uint32_t)((net->rtt_jitter_ms * 7u + diff) / 8u);
+            } else {
+                net->rtt_jitter_ms = 0u;
+            }
             net->rtt_ms = net->rtt_known ? (uint32_t)((net->rtt_ms * 7u + sample) / 8u) : (uint32_t)sample;
             net->rtt_known = true;
         }
@@ -380,19 +386,28 @@ uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interv
     return step;
 }
 
+uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uint32_t hidden_frames)
+{
+    /* The other side should predict at most hidden_frames: half the effective
+       round trip in frames, rounded up, plus the frame a pad waits to be sent.
+       Jitter counts twice so the delay covers a slow pad, not only the average. */
+    enum { MOST = 4u };
+    if (rtt_ms >= 1000u || jitter_ms >= 500u) return MOST;
+    const uint32_t effective = rtt_ms + 2u * jitter_ms;
+    if (effective >= 1000u) return MOST;
+    const uint32_t predicted = (effective * 60u + 1999u) / 2000u + 1u;
+    if (predicted <= hidden_frames) return 0u;
+    return predicted - hidden_frames > MOST ? MOST : predicted - hidden_frames;
+}
+
 uint32_t recomp_netplay_input_delay(uint32_t rtt_ms)
 {
-    /* At input delay 2 on a 100 ms round trip both sides kept 60 Hz, and at 0
-       they fell behind (docs/rollback-netcode.md), so the other side should
-       predict at most HIDDEN frames: half the round trip in frames, rounded
-       up, plus the frame a pad waits to be sent.
-       shortcut: HIDDEN is the development machine's; derive it from measured
-       rerun cost if slower PCs still drop below 60 Hz. */
-    enum { HIDDEN = 2u, MOST = 4u };
-    if (rtt_ms >= 1000u) return MOST;
-    const uint32_t predicted = (rtt_ms * 60u + 1999u) / 2000u + 1u;
-    if (predicted <= HIDDEN) return 0u;
-    return predicted - HIDDEN > MOST ? MOST : predicted - HIDDEN;
+    /* Keeps the default 2-frame hidden budget with zero jitter. At input delay 2
+       on a 100 ms round trip both sides kept 60 Hz, and at 0 they fell behind
+       (docs/rollback-netcode.md).
+       shortcut: the default budget is the development machine's; derive it from
+       measured rerun cost if slower PCs still drop below 60 Hz. */
+    return recomp_netplay_input_delay_for(rtt_ms, 0u, 2u);
 }
 
 uint32_t recomp_netplay_lockstep_delay(uint32_t rtt_ms)
