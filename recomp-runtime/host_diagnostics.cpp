@@ -25,13 +25,59 @@ void bufferStderr()
 #include <windows.h>
 
 namespace {
+/* ASLR makes a bare address useless in a user's log, so the crash line names
+   the module holding it. The wide calls copy the loader's own path without
+   the heap, which the crash may have broken. Not inlined, so the path buffer
+   is not on the filter's own frame. */
+__declspec(noinline) HMODULE findModule(const void *address, char *name, size_t size)
+{
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCWSTR>(address), &module)) {
+        return nullptr;
+    }
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+    if (length == 0u || length >= MAX_PATH) return module;
+    DWORD start = length;
+    while (start != 0u && path[start - 1u] != L'\\') {
+        --start;
+    }
+    size_t out = 0u;
+    for (DWORD i = start; i < length && out + 1u < size; ++i) {
+        name[out++] = path[i] < 0x80 ? static_cast<char>(path[i]) : '?';
+    }
+    name[out] = '\0';
+    return module;
+}
+
 LONG CALLBACK reportUnhandledException(EXCEPTION_POINTERS *info)
 {
+    const EXCEPTION_RECORD *record = info->ExceptionRecord;
+    HMODULE module = nullptr;
+    char name[64] = "?";
+    // An overflowed stack has no room for the lookup's path buffer and calls.
+    if (record->ExceptionCode != EXCEPTION_STACK_OVERFLOW)
+        module = findModule(record->ExceptionAddress, name, sizeof name);
+    const unsigned long long offset = module != nullptr
+        ? static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(record->ExceptionAddress) -
+              reinterpret_cast<ULONG_PTR>(module))
+        : 0ull;
+    char access[64] = "";
+    if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2u) {
+        const ULONG_PTR kind = record->ExceptionInformation[0];
+        std::snprintf(access, sizeof access, " access=%s target=0x%llx",
+            kind == 0u ? "read" : kind == 1u ? "write" : kind == 8u ? "execute" : "unknown",
+            static_cast<unsigned long long>(record->ExceptionInformation[1]));
+    }
+    /* One call, so another thread's output cannot land inside the line. */
     std::fprintf(stderr,
         "recomp host: event=host-crash kind=unhandled-exception"
-        " exception_code=0x%08lx address=%p expectation_applied=false\n",
-        static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
-        info->ExceptionRecord->ExceptionAddress);
+        " exception_code=0x%08lx address=%p module=%s offset=0x%llx thread=%lu%s"
+        " expectation_applied=false\n",
+        static_cast<unsigned long>(record->ExceptionCode), record->ExceptionAddress,
+        name, offset, static_cast<unsigned long>(GetCurrentThreadId()), access);
     std::fflush(stderr);
     return EXCEPTION_EXECUTE_HANDLER;
 }
