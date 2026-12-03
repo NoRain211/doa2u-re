@@ -322,6 +322,18 @@ int main(void)
     check("delay by round trip", recomp_netplay_input_delay(34u) == 1u && recomp_netplay_input_delay(100u) == 2u &&
         recomp_netplay_input_delay(101u) == 3u);
     check("delay capped", recomp_netplay_input_delay(500u) == 4u && recomp_netplay_input_delay(UINT32_MAX) == 4u);
+    // The jitter- and budget-aware delay: zero jitter and the default budget give the same delay.
+    bool same_default = true;
+    for (uint32_t rtt = 0u; rtt < 1200u; ++rtt)
+        same_default = same_default && recomp_netplay_input_delay_for(rtt, 0u, 2u) == recomp_netplay_input_delay(rtt);
+    check("delay for matches the default", same_default);
+    check("jitter raises the delay", recomp_netplay_input_delay_for(20u, 15u, 2u) == 1u &&
+        recomp_netplay_input_delay_for(20u, 0u, 2u) == 0u);
+    check("hidden budget scales the delay", recomp_netplay_input_delay_for(50u, 0u, 1u) == 2u &&
+        recomp_netplay_input_delay_for(50u, 0u, 2u) == 1u && recomp_netplay_input_delay_for(50u, 0u, 3u) == 0u &&
+        recomp_netplay_input_delay_for(50u, 0u, 0u) == 3u);
+    check("delay for saturates without overflow", recomp_netplay_input_delay_for(UINT32_MAX, UINT32_MAX, 2u) == 4u &&
+        recomp_netplay_input_delay_for(900u, 100u, 2u) == 4u && recomp_netplay_input_delay_for(0u, 0u, UINT32_MAX) == 0u);
     // Lockstep: every pad is sent ahead by half the round trip plus a frame.
     check("lockstep delay", recomp_netplay_lockstep_delay(0u) == 1u && recomp_netplay_lockstep_delay(15u) == 2u &&
         recomp_netplay_lockstep_delay(33u) == 2u && recomp_netplay_lockstep_delay(34u) == 3u &&
@@ -369,6 +381,32 @@ int main(void)
     recomp_rollback_init(&b, 0u);
     for (int i = 0; i < 5; ++i) recomp_netplay_decode(&net_b, &b, packet, size);
     check("one sample per peer frame", net_b.peer_count == 1u && net_b.peer_samples[0] == 6);
+
+    // Round trip jitter: the first ack sets the round trip with none, and a later one that differs adds some.
+    {
+        static RecompRollbackSession sender, receiver;
+        static RecompNetplay snd, rx;
+        recomp_rollback_init(&sender, 0u);
+        recomp_rollback_init(&receiver, 0u);
+        const RecompInputGamepad value = pad(5, 0);
+        for (uint16_t i = 0u; i < 2u; ++i) recomp_rollback_add_local(&receiver, &value);
+        // Contact at 0 so both pads count; pad 1 was sent 100 ms ago, pad 2 160 ms ago.
+        const uint64_t jitter_now = netplay_now_ms();
+        rx.peer_seen = true;
+        rx.pads_stamped = 2u;
+        rx.pad_sent_ms[0] = jitter_now - 100u;
+        rx.pad_sent_ms[1] = jitter_now - 160u;
+        recomp_rollback_add_remote(&sender, &value); /* the peer holds our pad 1: ack 1 */
+        size_t size_one = recomp_netplay_encode(&snd, &sender, 0, packet);
+        check("first ack sets the round trip with no jitter", recomp_netplay_decode(&rx, &receiver, packet, size_one) &&
+            rx.rtt_known && rx.rtt_jitter_ms == 0u);
+        recomp_rollback_add_remote(&sender, &value); /* and pad 2: ack 2 */
+        size_one = recomp_netplay_encode(&snd, &sender, 0, packet);
+        check("a differing ack moves the jitter", recomp_netplay_decode(&rx, &receiver, packet, size_one) &&
+            rx.rtt_jitter_ms > 0u);
+        recomp_netplay_reset_session(&rx);
+        check("reset clears the jitter", rx.rtt_jitter_ms == 0u && !rx.rtt_known);
+    }
 
     // Real sockets on loopback: pads cross both ways.
     recomp_rollback_init(&a, 0u);

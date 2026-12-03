@@ -1137,6 +1137,14 @@ int main(void)
             ++goodbyes;
     }
     check("a leave crosses more than once", goodbyes >= 3u);
+    /* A rollback packet pumped into the queue is readable with nothing left on the socket. */
+    check("nothing pending is not readable", !recomp_live_transport_wait_readable(0u));
+    size = (int)guest_wire(packet, ina_b, port_1000, goodbye, sizeof goodbye);
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("a queued rollback packet is readable at once", recomp_live_transport_wait_readable(0u));
+    recomp_netplay_receive(&net, &session);
+    check("once read, nothing is readable", !recomp_live_transport_wait_readable(0u));
     recomp_live_transport_unbind_rollback();
     /* A goodbye that arrives after this side's session ended belongs to no session and
        must not reach the game's recvfrom as one of its own datagrams. */

@@ -47,6 +47,8 @@ void recomp_netplay_session_install();
 /* Input: true when the session decides the guest port's pad, with present set. */
 bool recomp_netplay_session_pad(std::uint32_t port, RecompInputGamepad *pad, bool *present);
 void recomp_netplay_session_set_vibration(std::uint32_t port, std::uint16_t left, std::uint16_t right);
+/* PC SETTINGS' Input Delay row: 0 is Auto; 1..9 fix 0..8 frames unless RECOMP_ROLLBACK_DELAY overrides it. */
+void recomp_netplay_session_set_delay_choice(unsigned choice);
 // Each presented frame: the Live transport's pump.
 void recomp_netplay_session_on_swap();
 // At exit: tells the other player.

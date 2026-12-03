@@ -176,6 +176,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
     case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
+    case RECOMP_PC_NETPLAY_DELAY: recomp_netplay_session_set_delay_choice(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -306,6 +307,7 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_frame_data(choices[RECOMP_PC_FRAME_DATA] == 1u);
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
+    recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
         recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName};

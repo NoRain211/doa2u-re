@@ -30,6 +30,9 @@ typedef struct RecompNetplayStatsSample {
     uint32_t rewinds;    /* rewinds this session has taken */
     uint32_t rewound;    /* frames the most recent rewind ran again; stays until the next */
     double blocked_ms;   /* how long the newest frame lacked the other player's pads */
+    uint32_t jitter_ms;  /* smoothed pad round-trip jitter in ms; 0 when unknown or steady */
+    uint32_t delay;      /* active local input delay in frames */
+    bool relay;          /* routed through the matchmaker relay, not direct P2P */
 } RecompNetplayStatsSample;
 
 /* A wait of this long in a rollback window means the other player is more
