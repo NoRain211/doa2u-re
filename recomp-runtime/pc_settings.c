@@ -578,7 +578,7 @@ bool recomp_pc_settings_quick_open(void)
 
 /* The page's input, as pc_input and category_input read the game's: up and
    down move (wrapping), right or confirm goes into a category, left and right
-   step a setting (wrapping), and back goes out a level. The host's buttons are
+   step a setting (wrapping, but a volume stops at 0 and 100), and back goes out a level. The host's buttons are
    the pause menu's, from the pad of whoever paused, with the game's hold-repeat. */
 void recomp_pc_settings_quick_input(void)
 {
@@ -627,12 +627,17 @@ void recomp_pc_settings_quick_input(void)
     if (setting < 0) return;
     uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
     const uint16_t before = *value;
-    if ((pressed & 0x40004u) != 0u) *value = (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
-    else if ((pressed & 0x80008u) != 0u) *value = (uint16_t)((*value + 1u) % CHOICES[setting]);
+    const bool volume = game_volume((unsigned)setting) >= 0; /* stops at 0 and 100, as the game's page does */
+    if ((pressed & 0x40004u) != 0u)
+        *value = volume ? (uint16_t)(*value > 0u ? *value - 1u : 0u)
+                        : (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
+    else if ((pressed & 0x80008u) != 0u)
+        *value = volume ? (uint16_t)(*value < VOLUME_MAX ? *value + 1u : VOLUME_MAX)
+                        : (uint16_t)((*value + 1u) % CHOICES[setting]);
     if (*value != before) {
         play_sound(0x23u);
         quick_dirty = true;
-        if (host.changed != NULL) host.changed((unsigned)setting, *value, host.context);
+        change((unsigned)setting, *value);
     }
 }
 
@@ -684,8 +689,7 @@ void recomp_pc_settings_quick_draw(void)
         if (label != 0u)
             host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
         const uint16_t choice = u16(values + 2u * (unsigned)setting);
-        const uint32_t value = text_in(language, value_message((unsigned)setting) +
-            (choice < CHOICES[setting] ? choice : 0u));
+        const uint32_t value = value_for((unsigned)setting, choice);
         if (value != 0u)
             host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
     }
