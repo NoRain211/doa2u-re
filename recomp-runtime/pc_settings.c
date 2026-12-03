@@ -415,7 +415,7 @@ static void change(unsigned setting, uint16_t choice)
 }
 
 /* A row's value text: a volume's number, or the choice's message. */
-static uint32_t value_for(unsigned setting, unsigned choice)
+static uint32_t value_for(unsigned language, unsigned setting, unsigned choice)
 {
     const int which = game_volume(setting);
     if (which >= 0) {
@@ -423,7 +423,7 @@ static uint32_t value_for(unsigned setting, unsigned choice)
         snprintf(number, sizeof number, "%u", choice < VOLUME_MAX ? choice : VOLUME_MAX);
         return put_text(volume_text + 2u * VOLUME_TEXT * (unsigned)which, VOLUME_TEXT, number);
     }
-    return text_for(value_message(setting) + (choice < CHOICES[setting] ? choice : 0u));
+    return text_in(language, value_message(setting) + (choice < CHOICES[setting] ? choice : 0u));
 }
 
 /* ---- Install -------------------------------------------------------- */
@@ -689,7 +689,7 @@ void recomp_pc_settings_quick_draw(void)
         if (label != 0u)
             host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
         const uint16_t choice = u16(values + 2u * (unsigned)setting);
-        const uint32_t value = value_for((unsigned)setting, choice);
+        const uint32_t value = value_for(language, (unsigned)setting, choice);
         if (value != 0u)
             host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
     }
@@ -1038,7 +1038,7 @@ static void page_text(void)
         }
         if (key >= VALUE_KIND && key < VALUE_KIND + SHOWN && setting >= 0) {
             const uint32_t choice = kernel_arg(2u) & 0xffffu;
-            kernel_return_caller_cleanup(value_for((unsigned)setting, choice));
+            kernel_return_caller_cleanup(value_for(game_language(), (unsigned)setting, choice));
             return;
         }
     }

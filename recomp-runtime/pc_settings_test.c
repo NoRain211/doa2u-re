@@ -931,6 +931,11 @@ int main(void)
         changed_setting == 99u);
     quick_press(0x4u);
     expect("quick volume steps down", *recomp_memory(PROFILE + 0x1cu, 1u) == 99u && volume_set[2] == 99u);
+    for (unsigned i = 0u; i < 99u; ++i) quick_press(0x4u);
+    changed_setting = 99u;
+    quick_press(0x4u);
+    expect("quick volume stops at 0", recomp_pc_settings_choice(RECOMP_PC_VOICE_VOLUME) == 0u &&
+        *recomp_memory(PROFILE + 0x1cu, 1u) == 0u && volume_set[2] == 0u && changed_setting == 99u);
     recomp_pc_settings_quick_close();
     quick_buttons_value = 0x110u;
     expect("no input once closed", (recomp_pc_settings_quick_input(), !recomp_pc_settings_quick_active()));
