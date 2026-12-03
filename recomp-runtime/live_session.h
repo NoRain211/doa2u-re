@@ -14,6 +14,9 @@ extern "C" {
 /* Read by live_transport.c and live_xapi.c. */
 bool recomp_live_rollback_active(void);
 bool recomp_live_rollback_hidden(void); /* a frame run again after a rewind */
+/* True on hidden rollback rerun frames where audited pure-draw passes may skip:
+   always in Live rollback; in Loopback only when RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1. */
+bool recomp_live_skip_hidden_draw(void);
 uint32_t recomp_live_rollback_frame(void);
 /* The session's player index (0 or 1), the same order on both sides. It orders the pads
    inside the session; the active guest port (recomp_game_active_pad(), usually 0) is the

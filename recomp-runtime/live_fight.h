@@ -15,14 +15,16 @@
 extern "C" {
 #endif
 
-/* NULL for every address unless Live is on this boot
-   (recomp_netplay_session_set_live). The hooks forward to the game's own
-   bodies whenever no session runs. */
+/* NULL for every address unless a rollback session is enabled this boot
+   (Live lockstep hooks require Live; audited hidden-draw skip hooks also
+   register for Loopback). Every hook forwards to the game's own body when
+   its session or hidden-draw skip is inactive. */
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address);
 
-/* netplay_session.cpp: Live is on for this boot. Declared here because
-   live_fight.c is C and netplay_session.h is C++. */
+/* netplay_session.cpp: Live / rollback session state for this boot. Declared
+   here because live_fight.c is C and netplay_session.h is C++. */
 bool recomp_netplay_session_live(void);
+bool recomp_netplay_session_enabled(void);
 
 #ifdef __cplusplus
 }

@@ -1,9 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Hand-decompiled renderer draw submission, 0x288a00-0x288e40. Each
-   replacement keeps the lifted function's guest RAM writes, register results
-   and float rounding, so rollback peers and SyncTest see the same state. */
+/* Hand-decompiled renderer draw submission, 0x288a00-0x288e40. On visible
+   frames and default Loopback runs, each replacement keeps the lifted
+   function's guest RAM writes, register results and float rounding so rollback
+   peers and SyncTest see the same state. On hidden rollback rerun frames when
+   recomp_live_skip_hidden_draw() is true, 0x288aa0 and 0x288e40 return early
+   leaving RENDER_LIST0..2 empty; render_reset_frame_queues (0x288960) and
+   render_reset_d3d_state (0x289680) reinitialize the queues, transforms and
+   D3D shadow globals before the next visible frame, and none of the skipped
+   writes touch recomp_live_hash_spans or RNG. */
 #include "game_decomp.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 
 #include <string.h>
 
@@ -411,6 +418,10 @@ static void render_draw_flush_lists(void)
    matrix and the model's material. fastcall, so ECX is the model. */
 static void render_draw_model(void)
 {
+    if (recomp_live_skip_hidden_draw()) {
+        kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+        return;
+    }
     const uint32_t model = recomp_runtime.registers.ecx;
     const uint32_t saved_ebx = recomp_runtime.registers.ebx;
     const uint32_t saved_esi = recomp_runtime.registers.esi;
@@ -475,6 +486,10 @@ static void render_draw_model(void)
    of them. */
 static void render_draw_model_faded(void)
 {
+    if (recomp_live_skip_hidden_draw()) {
+        kernel_return(1u, recomp_runtime.registers.eax);
+        return;
+    }
     const uint32_t model = recomp_runtime.registers.ecx;
     const uint32_t flags = recomp_runtime.registers.edx;
     const float fade = guest_float(recomp_runtime.registers.esp + 4u);

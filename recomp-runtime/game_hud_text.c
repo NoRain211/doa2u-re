@@ -2,6 +2,7 @@
 #include "game_hud_text.h"
 #include "d3d8_adapter.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 #include "runner_assets.h"
 
 #include <math.h>
@@ -578,12 +579,29 @@ static void demo_draw(void)
 
 /* ---- The flush hook ----------------------------------------------------- */
 
+/* Rollback session state lives in netplay_session.cpp. Targets that link this
+   module without a rollback session never skip hidden draws. */
+#if defined(_MSC_VER)
+#if defined(_M_IX86)
+#pragma comment(linker, "/alternatename:_recomp_live_skip_hidden_draw=_recomp_live_skip_hidden_draw_unbound")
+#else
+#pragma comment(linker, "/alternatename:recomp_live_skip_hidden_draw=recomp_live_skip_hidden_draw_unbound")
+#endif
+bool recomp_live_skip_hidden_draw_unbound(void) { return false; }
+#else
+__attribute__((weak)) bool recomp_live_skip_hidden_draw(void) { return false; }
+#endif
+
 /* The game's 2D list flush: run the draw callbacks once per presented frame
    into the list just before the flush draws it, then the game's flush, then
    put the list back. Every scene that draws 2D passes through here, fights
    and menus alike. With no callback it is the flush alone. */
 static void list_draw(void)
 {
+    if (recomp_live_skip_hidden_draw()) {
+        recomp_runtime.registers.esp += 4u;
+        return;
+    }
     const uint32_t swaps = recomp_d3d8_swap_counter();
     if (draw_count != 0u && swaps != *recomp_memory_u32(frame_mark)) {
         *recomp_memory_u32(frame_mark) = swaps;

@@ -65,6 +65,8 @@ struct RollbackConfig {
     // For the stats readout: the sessions this boot has started.
     std::uint32_t sessions = 0u;
     const char *dump = nullptr;
+    // RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1 enables audited pure-draw skips in Loopback too.
+    bool skipHiddenDrawEnv = false;
     // PC SETTINGS' Input Delay choice: 0 is Auto; 1..9 fix 0..8 frames.
     unsigned delayChoice = 0u;
     // Measured hidden-frame cost across matches in this boot for the adaptive delay budget.
@@ -945,10 +947,12 @@ static void onRollbackFrame(std::uint32_t swap)
             startLiveSession(swap);
         } else {
             if (swap < rollback.start || recomp_fiber_adapter_model()->current_handle == 0u) return;
+            const std::uint32_t stop = rollback.cur.stop;
+            rollback.cur = RollbackSession{};
+            rollback.cur.stop = stop;
             recomp_rollback_init(&s, 0u);
             if (!recomp_rollback_ring_init(RECOMP_ROLLBACK_WINDOW)) recomp_stop(4, "rollback:ring");
             rollback.cur.active = true;
-            rollback.cur.lastRewind = 0u;
             ++rollback.sessions;
             rollback.cur.started = std::chrono::steady_clock::now();
             if (const char *flip = std::getenv("RECOMP_ROLLBACK_FLIP"); flip != nullptr)
@@ -1151,6 +1155,12 @@ bool recomp_live_rollback_hidden(void)
     return rollback.cur.hidden;
 }
 
+bool recomp_live_skip_hidden_draw(void)
+{
+    return rollback.cur.active && rollback.cur.hidden &&
+        (rollback.mode == RollbackMode::Live || rollback.skipHiddenDrawEnv);
+}
+
 std::uint32_t recomp_live_rollback_frame(void)
 {
     return rollback.cur.session.frame;
@@ -1226,6 +1236,12 @@ bool recomp_netplay_session_read_env()
     rollback.dump = std::getenv("RECOMP_ROLLBACK_DUMP");
     // Live starts its sessions from the game's own pages, not from an env switch.
     if (rollback.mode == RollbackMode::Live) return true;
+    const char *skip = std::getenv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW");
+    if (skip != nullptr && skip[0] != '\0' && std::strcmp(skip, "0") != 0 && std::strcmp(skip, "1") != 0) {
+        std::fprintf(stderr, "recomp rollback: RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW must be 0 or 1, not '%s'\n", skip);
+        return false;
+    }
+    rollback.skipHiddenDrawEnv = skip != nullptr && std::strcmp(skip, "1") == 0;
     return readRollbackConfig();
 }
 
