@@ -624,7 +624,7 @@ void recomp_pc_settings_quick_input(void)
         return;
     }
     const int setting = setting_at(*cursor);
-    if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show */
+    if (setting < 0) return;
     uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
     const uint16_t before = *value;
     const bool volume = game_volume((unsigned)setting) >= 0; /* stops at 0 and 100, as the game's page does */
@@ -685,23 +685,21 @@ void recomp_pc_settings_quick_draw(void)
         host.draw_plate(right_x, BAR_Y + (int)row * ROW_H, ROW_W, chosen);
         const int setting = setting_at(row);
         if (setting < 0) continue;
-        const bool port = setting >= PC_ROWS;
-        const uint32_t label = port ? port_label((unsigned)setting - PORT_ROW)
-                                    : text_in(language, MSG_ROWS + (unsigned)setting);
+        const uint32_t label = text_in(language, MSG_ROWS + (unsigned)setting);
         if (label != 0u)
             host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
-        const uint32_t value = port ? port_value((unsigned)setting - PORT_ROW)
-                                    : value_for(language, (unsigned)setting, u16(values + 2u * (unsigned)setting));
+        const uint16_t choice = u16(values + 2u * (unsigned)setting);
+        const uint32_t value = value_for(language, (unsigned)setting, choice);
         if (value != 0u)
             host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
     }
     drawing_pc = false;
 
     uint32_t help;
-    const int setting = setting_at(cursor);
-    if (on_categories || setting >= PC_ROWS) { /* the controller rows have their category's help, as PC SETTINGS' */
+    if (on_categories) {
         help = text_in(language, MSG_CATEGORY_HELP + category);
     } else {
+        const int setting = setting_at(cursor);
         help = text_in(language, MSG_HELP + (setting < 0 ? HELP_NEXT
             : live[setting] ? HELP_NOW : after_online[setting] ? HELP_LEAVE : HELP_NEXT));
     }

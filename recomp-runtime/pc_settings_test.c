@@ -938,18 +938,6 @@ int main(void)
     expect("quick volume stops at 0", recomp_pc_settings_choice(RECOMP_PC_VOICE_VOLUME) == 0u &&
         *recomp_memory(PROFILE + 0x1cu, 1u) == 0u && volume_set[2] == 0u && changed_setting == 99u);
     recomp_pc_settings_quick_close();
-
-    /* Controllers' rows show their ports and do not step. */
-    recomp_pc_settings_quick_open();
-    quick_press(0x1u), quick_press(0x8u); /* up wraps to Controllers, right goes in */
-    changed_setting = 99u;
-    const unsigned quick_sounds = sounds;
-    quick_press(0x8u), quick_press(0x4u);
-    right_texts = left_texts = 0u;
-    recomp_pc_settings_quick_draw();
-    expect("quick controller rows", changed_setting == 99u && sounds == quick_sounds &&
-        left_texts == 4u && right_texts == 4u && right_text[0] != 0u);
-    recomp_pc_settings_quick_close();
     quick_buttons_value = 0x110u;
     expect("no input once closed", (recomp_pc_settings_quick_input(), !recomp_pc_settings_quick_active()));
     return fails == 0 ? 0 : 1;
