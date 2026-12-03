@@ -695,11 +695,85 @@ static void test_real_clock_output(void)
     recomp_dsound_buffer_set_frame_clock(false);
 }
 
+/* Resuming after hidden rerun frames reconciles host voices: one whose
+   generation or identity diverged from what host output last heard drops its
+   stale PCM; an unchanged one keeps playing. */
+static void test_rollback_voice_reconcile(void)
+{
+    uint8_t *saved = malloc(recomp_dsound_buffer_state_size());
+    CHECK(saved);
+
+    /* A predicted one-shot rolled back to before its Play: its host PCM is reset, and nothing more plays. */
+    fixture(1, 1, 0);
+    recomp_dsound_buffer_set_frame_clock(true);
+    uint32_t handle = create();
+    for (uint16_t i = 0; i < 200; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 400) == 0);
+    recomp_dsound_buffer_state_save(saved);
+    CHECK(CALL(0x364802, handle, 0, 0, 0) == 0);
+    now = 0; wall = 0; recomp_dsound_buffers_pump();
+    now = 10; wall = 20; recomp_dsound_buffers_pump();
+    CHECK(output.bytes == 40 && first_sample() == 0);
+    uint32_t before = resets;
+    recomp_dsound_buffer_set_output_suppressed(true);
+    recomp_dsound_buffer_state_restore(saved);
+    recomp_dsound_buffer_set_output_suppressed(false);
+    CHECK(resets == before + 1u);
+    uint32_t calls = output_calls;
+    now = 30; wall = 40; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
+    CHECK(CALL(0x363641, handle) == 0);
+
+    /* A one-shot rewound to the same generation is not reset and plays on from where it was heard. */
+    fixture(1, 1, 0);
+    recomp_dsound_buffer_set_frame_clock(true);
+    handle = create();
+    for (uint16_t i = 0; i < 200; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 400) == 0 && CALL(0x364802, handle, 0, 0, 0) == 0);
+    now = 0; wall = 0; recomp_dsound_buffers_pump();
+    now = 10; wall = 20; recomp_dsound_buffers_pump();
+    CHECK(output.bytes == 40);
+    recomp_dsound_buffer_state_save(saved);
+    before = resets;
+    recomp_dsound_buffer_set_output_suppressed(true);
+    recomp_dsound_buffer_state_restore(saved);
+    recomp_dsound_buffer_set_output_suppressed(false);
+    CHECK(resets == before);
+    now = 20; wall = 30; recomp_dsound_buffers_pump();
+    CHECK(output.bytes == 20 && first_sample() == 20);
+    CHECK(CALL(0x363641, handle) == 0);
+
+    /* A one-shot stopped, then restarted by a rerun hidden frame: the stale host
+       PCM is reset on resume, and the restarted sound plays from its start. */
+    fixture(1, 1, 0);
+    recomp_dsound_buffer_set_frame_clock(true);
+    handle = create();
+    for (uint16_t i = 0; i < 200; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 400) == 0 && CALL(0x364802, handle, 0, 0, 0) == 0);
+    now = 0; wall = 0; recomp_dsound_buffers_pump();
+    now = 10; wall = 20; recomp_dsound_buffers_pump();
+    CHECK(output.bytes == 40);
+    CHECK(CALL(0x364826, handle) == 0);
+    recomp_dsound_buffer_state_save(saved);
+    before = resets;
+    recomp_dsound_buffer_set_output_suppressed(true);
+    recomp_dsound_buffer_state_restore(saved);
+    CHECK(CALL(0x364802, handle, 0, 0, 2) == 0 && resets == before);
+    recomp_dsound_buffer_set_output_suppressed(false);
+    CHECK(resets == before + 1u);
+    calls = output_calls;
+    now = 10; wall = 30; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
+    now = 20; wall = 40; recomp_dsound_buffers_pump();
+    CHECK(output_calls == calls + 1u && output.bytes == 20 && first_sample() == 0);
+    CHECK(CALL(0x363641, handle) == 0);
+    recomp_dsound_buffer_set_frame_clock(false);
+    free(saved);
+}
+
 int main(void)
 {
     test_pcm_and_headroom(); test_ownership_and_lock(); test_clock_and_loop();
     test_adpcm(); test_validation_and_guards(); test_capacity_and_owner(); test_3d();
-    test_hidden_frames(); test_real_clock_output();
+    test_hidden_frames(); test_real_clock_output(); test_rollback_voice_reconcile();
     recomp_dsound_buffers_reset(); CHECK(allocated == freed);
     puts("PASS 5849 buffer RAM layout, PCM/ADPCM output, headroom, clocks, locks, aliases, ownership, 3D voices and guards");
     return 0;

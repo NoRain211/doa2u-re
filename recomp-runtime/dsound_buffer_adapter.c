@@ -61,6 +61,7 @@ static Heard heard[BUFFER_COUNT];
    so a create run again gets a new name and SyncTest sees the same buffers. */
 static uint32_t identity[BUFFER_COUNT], identities;
 static void update_3d(Buffer *buffer);
+static void apply_routing(Buffer *buffer);
 
 /* Guards buffers[] and host output calls shared with the output pump thread.
    Never held across generated code. Synthetic tests are single-threaded and
@@ -112,7 +113,25 @@ static bool frame_clock;       /* read and written only under the output lock */
 void recomp_dsound_buffer_set_output_suppressed(bool suppressed)
 {
     recomp_dsound_output_lock();
+    const bool resuming = output_suppressed && !suppressed;
     output_suppressed = suppressed;
+    /* Reconcile voices after a rollback's hidden rerun frames: any slot whose
+       generation or identity diverged from what host output last heard (a
+       phantom predicted sound rolled back, or a voice started/replaced during
+       hidden frames) drops its stale host PCM queue and re-applies routing on
+       this owner thread. Voices unchanged across the rewind keep playing smoothly. */
+    if (resuming && frame_clock) {
+        for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot) {
+            if (heard[slot].identity == 0u) continue;
+            const bool alive = buffers[slot].root != 0u;
+            if (!alive || heard[slot].identity != identity[slot] ||
+                heard[slot].generation != buffers[slot].generation) {
+                recomp_audio_output_reset_voice(slot);
+                heard[slot].identity = 0u;
+                if (alive) apply_routing(&buffers[slot]);
+            }
+        }
+    }
     recomp_dsound_output_unlock();
 }
 
