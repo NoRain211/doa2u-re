@@ -26,6 +26,17 @@ static uint8_t test_cookie[8];
 static uint8_t asked[RECOMP_LIVE_PACKET_BYTES]; /* the transport's last request, for its one retry */
 static size_t asked_size;
 static uint32_t local_ina;
+
+/* A virtual address as the guest holds it: the number the wire carries
+   (10.1.0.3 is 0x0a010003), as four octets in order. */
+static uint32_t net_ina(uint32_t number)
+{
+    const uint8_t bytes[4] = {(uint8_t)(number >> 24), (uint8_t)(number >> 16), (uint8_t)(number >> 8),
+        (uint8_t)number};
+    uint32_t value;
+    memcpy(&value, bytes, sizeof value);
+    return value;
+}
 static RecompLivePeerIntro last_intro;
 static unsigned intro_count;
 
@@ -418,7 +429,7 @@ static void runStep(Step *step, uint64_t now)
     } else if (!strcmp(call, "find")) {
         request = backend->find(backend->self, step->kid);
     } else if (!strcmp(call, "connect")) {
-        backend->connect(backend->self, (uint32_t)step->ina);
+        backend->connect(backend->self, net_ina((uint32_t)step->ina));
     } else if (!strcmp(call, "friends")) {
         request = backend->friends_enumerate(backend->self);
     } else if (!strcmp(call, "friend_request")) {
@@ -459,7 +470,7 @@ static void runStep(Step *step, uint64_t now)
     }
     check(call, replay(step));
     if (strcmp(call, "connect") == 0) {
-        check("connect introduces the player", intro_count == 1u && last_intro.virtual_ina == (uint32_t)step->ina);
+        check("connect introduces the player", intro_count == 1u && last_intro.virtual_ina == net_ina((uint32_t)step->ina));
         return;
     }
     if (strcmp(call, "presence") == 0 || strcmp(call, "members") == 0) return; /* not requests the game polls */
@@ -467,8 +478,10 @@ static void runStep(Step *step, uint64_t now)
     check(call, done(request));
     if (!strcmp(call, "logon")) {
         RecompLiveUser user;
-        check("logon keeps the address", backend->local_user(backend->self, &user) && local_ina == 0x0a010003u &&
-            user.address.virtual_ina == 0x0a010003u && user.address.port == 1000u && user.address.mac[1] == 0x50u);
+        check("logon keeps the address", backend->local_user(backend->self, &user) && local_ina == net_ina(0x0a010003u) &&
+            user.address.virtual_ina == net_ina(0x0a010003u) && user.address.port == 1000u && user.address.mac[1] == 0x50u);
+        const uint8_t ten_1_0_3[4] = {10u, 1u, 0u, 3u};
+        check("the logon address holds 10.1.0.3 in order", memcmp(&user.address.virtual_ina, ten_1_0_3, 4u) == 0);
     } else if (!strcmp(call, "session_create") || !strcmp(call, "session_update")) {
         uint8_t kid[8] = {0u};
         if (step->has_kid) memcpy(kid, step->kid, 8u);
@@ -611,7 +624,7 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     check("a new XUID registers with its proof", captured_count == 2u && captured[1][5] == LIVE_LOGON &&
         read32be(captured[1] + MATCH_ASKED) == read32be(captured[0] + MATCH_ASKED) &&
         memcmp(captured[1] + MATCH_ASKED + 12u, copy.proof, sizeof copy.proof) == 0);
-    check("the logon answer names the player", done(request) && local_ina == 0x0a010009u);
+    check("the logon answer names the player", done(request) && local_ina == net_ina(0x0a010009u));
     backend->release(backend->self, request);
     /* 5 s on, the heartbeat is a logon of its own: its CHALLENGE goes again
        until the NONCE comes, and its LOGON answers that nonce. MEMBERS goes
@@ -633,7 +646,7 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     check("a heartbeat answers the nonce with its key", captured_count == 4u && captured[3][5] == LIVE_LOGON &&
         captured_size[3] == MATCH_ASKED + 140u && recomp_live_hmac(copy.key, message, sizeof message, answer) &&
         memcmp(captured[3] + MATCH_ASKED + 12u, answer, sizeof answer) == 0);
-    check("a heartbeat answer is adopted", local_ina == 0x0a01000au);
+    check("a heartbeat answer is adopted", local_ina == net_ina(0x0a01000au));
     /* A NONCE said again finds the heartbeat done, and nothing more goes out until the next one. */
     uint8_t nonce[21];
     memset(nonce, 0x5a, sizeof nonce);
@@ -648,6 +661,11 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     const unsigned before = forget_calls;
     backend->logoff(backend->self);
     check("a logoff forgets every peer", forget_calls == before + 1u && forget_ina == 0u);
+    /* A signed-off client sends no more heartbeats. */
+    captured_count = 0u;
+    recomp_live_client_tick(60000u);
+    recomp_live_client_tick(120000u);
+    check("a logoff stops the heartbeat", captured_count == 0u);
     recomp_live_client_detach();
 }
 
@@ -828,7 +846,7 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     backend->release(backend->self, logon);
 
     captured_count = 0u;
-    backend->connect(backend->self, 0x0a010002u);
+    backend->connect(backend->self, net_ina(0x0a010002u));
     check("the first datagram asks for a pairing", captured_count == 1u && captured[0][5] == LIVE_CONNECT &&
         read32be(captured[0] + MATCH_ASKED) != 0u && read32be(captured[0] + MATCH_ASKED + 4u) == 0x0a010002u);
     const uint32_t id = read32be(captured[0] + MATCH_ASKED);
@@ -848,13 +866,13 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     put32be(body, 0x0a010002u);
     feed_body(LIVE_LPEER, body, 25u); /* LPEER */
     check("the pair's LPEER reaches the transport",
-        intro_count == intros + 1u && last_intro.virtual_ina == 0x0a010002u);
+        intro_count == intros + 1u && last_intro.virtual_ina == net_ina(0x0a010002u));
     captured_count = 0u;
     recomp_live_client_tick(4000u);
     check("the LPEER alone does not end the connect", captured_kind(LIVE_CONNECT) == 1u &&
         read32be(captured[0] + MATCH_ASKED) == id);
     /* Hearing the other player does. */
-    heard_inas[0] = 0x0a010002u;
+    heard_inas[0] = net_ina(0x0a010002u);
     captured_count = 0u;
     recomp_live_client_tick(5000u);
     check("hearing the player ends the connect", captured_kind(LIVE_CONNECT) == 0u);
@@ -874,7 +892,7 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     recomp_live_client_tick(6100u);
     check("and repeats it while it is unanswered", captured_kind(LIVE_CONNECT) == 1u);
     feed_body(LIVE_LPEER, body, 25u); /* the answer to this side's CONNECT: the same introduction */
-    heard_inas[1] = 0x0a010004u;
+    heard_inas[1] = net_ina(0x0a010004u);
     captured_count = 0u;
     recomp_live_client_tick(8000u);
     check("an answered host does not ask again", captured_kind(LIVE_CONNECT) == 0u);
@@ -882,7 +900,7 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     /* The transport asks again when a player it sends to falls silent: a fresh
        request id, since the old answer may name a dead endpoint. */
     captured_count = 0u;
-    backend->connect(backend->self, 0x0a010002u);
+    backend->connect(backend->self, net_ina(0x0a010002u));
     check("a silent player is asked for again", captured_count == 1u && captured_kind(LIVE_CONNECT) == 1u &&
         read32be(captured[0] + MATCH_ASKED + 4u) == 0x0a010002u && read32be(captured[0] + MATCH_ASKED) != id);
 
@@ -918,7 +936,7 @@ static void checkHeartbeatRefused(const RecompLiveIdentity *identity)
     captured_count = 0u;
     const RecompLiveRequest request = backend->logon(backend->self);
     answer_logon(false, 0u, 0x0a010009u);
-    check("the refused heartbeat test logs on", done(request) && local_ina == 0x0a010009u);
+    check("the refused heartbeat test logs on", done(request) && local_ina == net_ina(0x0a010009u));
     backend->release(backend->self, request);
     const unsigned before = forget_calls;
     captured_count = 0u;
@@ -1001,6 +1019,152 @@ static bool serversHold(const char *path, const char *text)
     const size_t got = fread(held, 1, sizeof held - 1u, file);
     fclose(file);
     return text != NULL && got == strlen(text) && memcmp(held, text, got) == 0;
+}
+
+/* Two FRIENDS requests in flight (the guest's, then another): a push asks for
+   nothing more until the last one is out, however each one ends. */
+static void checkOverlappingFriends(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the overlapping friends test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    const RecompLiveRequest first = backend->friends_enumerate(backend->self);
+    const RecompLiveRequest second = backend->friends_enumerate(backend->self);
+    check("two friend lists are asked", first != 0u && second != 0u && first != second && captured_count == 2u);
+    uint8_t body[17], answer[46];
+    push_body(body, 1u, 0x0009000000000030ull);
+    captured_count = 0u;
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("a push waits for both", captured_count == 0u);
+    friend_empty_body(answer, first);
+    feed_body(LIVE_FRIEND, answer, sizeof answer);
+    check("the first answer is in", done(first));
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("a push still waits for the second", captured_count == 0u);
+    backend->release(backend->self, first); /* a finished request is not counted again */
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("and releasing the first changes nothing", captured_count == 0u);
+    backend->release(backend->self, second); /* released before it was answered */
+    feed_body(LIVE_PUSH, body, sizeof body);
+    check("a push asks once both are gone", captured_count == 1u && captured_kind(LIVE_FRIENDS) == 1u);
+    recomp_live_client_detach();
+}
+
+/* A LOGGED's gamertag is cut at its own length byte, whatever follows it. */
+static void checkLoggedTagLength(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the tag length test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    const RecompLiveRequest request = backend->logon(backend->self);
+    const uint32_t id = challenge_id();
+    uint8_t nonce[21], logged[28];
+    memset(nonce, 0x5a, sizeof nonce);
+    put32be(nonce, id);
+    nonce[4] = 1u;
+    feed_body(LIVE_NONCE, nonce, sizeof nonce);
+    memset(logged, 0, sizeof logged);
+    put32be(logged, id);
+    put32be(logged + 8u, 0x0a010009u);
+    logged[12] = 3u;
+    memcpy(logged + 13u, "ABCDEFG", 7u); /* bytes past the length are not the name */
+    feed_body(LIVE_LOGGED, logged, sizeof logged);
+    RecompLiveUser user;
+    check("the logon is done", done(request));
+    check("the tag stops at its length", backend->local_user(backend->self, &user) &&
+        strcmp(user.gamertag, "ABC") == 0);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+}
+
+/* A request's rows are not cleared with its slot: a later request in the same
+   slot sees only what its own answer wrote, and a row that never came is not
+   passed off as one that did. */
+static void checkRowsAfterReuse(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    static RecompLiveLeaderRow rows[RECOMP_LIVE_MAX_LEADER_ROWS];
+    uint8_t body[43u + 3u * 11u];
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the row reuse test", backend != NULL);
+    recomp_live_client_tick(1000u);
+
+    captured_count = 0u;
+    RecompLiveRequest request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[9] = 1u;
+    body[42] = 3u;
+    memcpy(body + 22u, "OLDNAME", 7u);
+    for (unsigned i = 0u; i < 3u; ++i) {
+        body[43u + i * 11u + 1u] = (uint8_t)(i + 1u);
+        body[43u + i * 11u + 2u] = 1u;
+        body[43u + i * 11u + 10u] = 0x77u;
+    }
+    feed_body(LIVE_STATROW, body, sizeof body);
+    check("the poisoning row is in", done(request) &&
+        backend->stat_results(backend->self, request, rows, RECOMP_LIVE_MAX_LEADER_ROWS) == 1u &&
+        rows[0].stat_count == 3u);
+    backend->release(backend->self, request);
+
+    captured_count = 0u;
+    request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[9] = 1u;
+    body[42] = 1u;
+    memcpy(body + 22u, "NEW", 3u);
+    body[43u + 1u] = 9u;
+    body[43u + 2u] = 1u;
+    body[43u + 10u] = 5u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    check("the reusing row is in", done(request) &&
+        backend->stat_results(backend->self, request, rows, RECOMP_LIVE_MAX_LEADER_ROWS) == 1u);
+    check("nothing of the old row is left", strcmp(rows[0].gamertag, "NEW") == 0 && rows[0].stat_count == 1u &&
+        rows[0].stats[0].id == 9u && rows[0].stats[0].value == 5 &&
+        rows[0].stats[1].id == 0u && rows[0].stats[1].type == 0u && rows[0].stats[1].value == 0 &&
+        rows[0].stats[2].id == 0u && rows[0].stats[2].value == 0);
+    backend->release(backend->self, request);
+
+    /* Two rows are due and the server sends row 1 and a row 5: row 0 never
+       came, so the request does not finish with a hole in it. */
+    captured_count = 0u;
+    request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[8] = 1u;
+    body[9] = 2u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    body[8] = 5u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    uint32_t hresult = 0u;
+    check("a row past the total does not complete the answer",
+        backend->poll(backend->self, request, &hresult) == RECOMP_LIVE_PENDING);
+    backend->release(backend->self, request);
+
+    /* Changing total mid-answer (row 3 of 5, then row 0 of 2) must not finish
+       with an unpopulated hole at row 1. */
+    captured_count = 0u;
+    request = backend->leader_enumerate(backend->self, 1u, 0u, 0u, 5u);
+    memset(body, 0, sizeof body);
+    put32be(body, read32be(captured[0] + MATCH_ASKED));
+    body[8] = 3u;
+    body[9] = 5u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    body[8] = 0u;
+    body[9] = 2u;
+    feed_body(LIVE_STATROW, body, sizeof body);
+    check("a shrunk total mid-answer does not complete with a hole",
+        backend->poll(backend->self, request, &hresult) == RECOMP_LIVE_PENDING);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
 }
 
 /* The proof registers an account with a matchmaker once. A NONCE that says
@@ -1204,6 +1368,41 @@ static void checkLocalBackend(void)
         rows[0].xuid == 0x0009000000a1b2c4ull && rows[0].rank == 2u && rows[1].rank == 3u);
     local->release(local->self, request);
 
+    /* A board ranks by the rating stat (-2) first, then by the lowest stat id
+       for rows without one, as board_tally() in tools/matchmaker.py does. */
+    const uint64_t ann = 0x0009000000a1b2c3ull, bob = 0x0009000000a1b2c4ull, cara = 0x0009000000a1b2c5ull;
+    const RecompLiveStat ann_stats[2] = {{1u, 2u, 100}, {0xfffeu, 2u, 5}};
+    const RecompLiveStat bob_stats[1] = {{1u, 2u, 1000}};
+    const RecompLiveStat cara_stats[1] = {{0xfffeu, 2u, 9}};
+    local->release(local->self, local->stat_write(local->self, 3u, ann, ann_stats, 2u));
+    local->release(local->self, local->stat_write(local->self, 3u, bob, bob_stats, 1u));
+    local->release(local->self, local->stat_write(local->self, 3u, cara, cara_stats, 1u));
+    request = local->leader_enumerate(local->self, 3u, 0u, 1u, 3u);
+    check("the local board ranks by the rating, unrated rows last", request != 0u &&
+        local->stat_results(local->self, request, rows, 8u) == 3u &&
+        rows[0].xuid == cara && rows[1].xuid == ann && rows[2].xuid == bob);
+    local->release(local->self, request);
+
+    /* An empty write changes nothing and takes no row. */
+    uint32_t hresult = 1u;
+    request = local->stat_write(local->self, 5u, ann, ann_stats, 0u);
+    check("an empty local stat write succeeds", request != 0u &&
+        local->poll(local->self, request, &hresult) == RECOMP_LIVE_DONE && hresult == 0u);
+    local->release(local->self, request);
+    request = local->leader_enumerate(local->self, 5u, 0u, 1u, 3u);
+    check("an empty local stat write makes no row", request != 0u &&
+        local->leader_total(local->self, request) == 0u);
+    local->release(local->self, request);
+
+    /* A player with no row reads as a row with no stats and rank 0. */
+    const uint64_t asked[2] = {ann, 0x1234ull};
+    request = local->stat_read(local->self, 5u, asked, 2u);
+    check("a missing xuid reads as an empty row", request != 0u &&
+        local->stat_results(local->self, request, rows, 8u) == 2u &&
+        rows[0].xuid == ann && rows[0].stat_count == 0u && rows[0].rank == 0u &&
+        rows[1].xuid == 0x1234ull && rows[1].stat_count == 0u && rows[1].rank == 0u);
+    local->release(local->self, request);
+
     /* A full request table refuses a create without using up a session slot:
        two of the eight slots hold the seed, so six creates still fit. */
     RecompLiveRequest filled[64];
@@ -1320,6 +1519,9 @@ int main(int argc, char **argv)
     checkStatTypes(&mine);
     checkGroupChildren(&mine);
     checkInviteNeedsEverySlot(&mine);
+    checkOverlappingFriends(&mine);
+    checkLoggedTagLength(&mine);
+    checkRowsAfterReuse(&mine);
     checkDowngradeGuard(&mine);
     checkIdentityFile();
     checkLocalBackend();

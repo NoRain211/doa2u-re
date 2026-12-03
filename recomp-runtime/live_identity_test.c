@@ -6,6 +6,7 @@
    there; neither may keep Live unavailable or hand the secret to the target. */
 
 #include "live_identity.h"
+#include "platform_random.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -147,6 +148,18 @@ int main(void)
     check("second use", recomp_live_identity_load(storage, &again));
     check("the same account", again.xuid == identity.xuid &&
         memcmp(again.proof, identity.proof, sizeof again.proof) == 0);
+
+    /* The shared CSPRNG fills valid buffers, accepts length 0, and rejects NULL with length > 0. */
+    uint8_t draw_a[16], draw_b[16];
+    check("the shared CSPRNG fills and refuses as asked", recomp_platform_random_bytes(draw_a, sizeof draw_a) &&
+        recomp_platform_random_bytes(draw_b, sizeof draw_b) &&
+        recomp_platform_random_bytes(NULL, 0u) && !recomp_platform_random_bytes(NULL, 1u));
+    remove(identity_path);
+    RecompLiveIdentity fresh;
+    check("a new file makes a new account", recomp_live_identity_load(storage, &fresh) &&
+        memcmp(fresh.secret, identity.secret, sizeof fresh.secret) != 0 && fresh.xuid != identity.xuid);
+    check("and a clean round trip", recomp_live_identity_load(storage, &again) && again.xuid == fresh.xuid &&
+        file_size(temporary) < 0);
 
     /* A planted link is dropped as a name: the file it points at keeps its
        bytes, and the identity is made beside it. */

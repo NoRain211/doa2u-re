@@ -53,7 +53,8 @@ ordinary disc reads. The account page's `XOnlineLogon` (bound as
 `live_logon`) switches to online mode at the next presented frame. Leaving
 DOA ONLINE ends `online_logoff` (`0x2a4010`) with
 `XOnlineTaskClose(g_online_logon_task)`, whose binding `live_task_close`
-switches back; a failed logon the game then closes counts as leaving.
+switches back and calls `backend->logoff()` (`live_xonline_cleanup` calls it
+too); a failed logon the game then closes counts as leaving.
 
 Online, what the rollback fights need is on: guest time is locked to the
 frame, disc reads are synchronous and DirectSound buffers follow the same
@@ -72,7 +73,8 @@ whole run.
 The game links Microsoft's XOnline and XNet libraries statically. The port
 replaces them at the API boundary, like the D3D8 and DirectSound adapters:
 
-- `recomp-runtime/live_xapi.c` binds the guest's XOnline and XNet entry
+- `recomp-runtime/live_xapi.c` (with stat/leaderboard marshaling in
+  `recomp-runtime/live_xapi_stats.c`) binds the guest's XOnline and XNet entry
   points (`recomp_live_lookup`, reached from `recomp_lookup_manual`). It
   writes the records the game reads (logon users, search results, friends,
   stats, QoS) and runs the game's asynchronous tasks. A stored stat the service
@@ -113,7 +115,8 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   forgotten mid-request is the console's no-reply entry. Probes are at most one per 100 ms and are not
   sent while a rollback session is bound.
 - The guest's `recvfrom` passes only datagrams shaped as the game's own
-  senders build them (`recomp_live_game_datagram_ok`): each type's exact
+  senders build them (`recomp_live_game_datagram_ok` in
+  `recomp-runtime/live_game_datagram.c`): each type's exact
   length, at most 8 players in a list, names that end inside their fields,
   type 15's handler index below 12, and the lockstep start's frames and delay
   in the host's own ranges. The game's handlers trust these fields as Xbox
@@ -200,8 +203,8 @@ connection errors may include the configured matchmaker hostname or IP address.
 ## Testing
 
 The Live unit tests are the ctest entries `recomp-runtime-live-xapi`,
-`-live-transport`, `-live-identity`, `-live-client`, `-live-fight` and
-`-game-state`, and
+`-live-transport`, `-live-identity`, `-live-client`, `-live-fight`,
+`-netplay-session` and `-game-state`, and
 `tools/test_matchmaker.py`. The client test and the
 Python test share the byte transcript in `tools/live_vectors.json`.
 

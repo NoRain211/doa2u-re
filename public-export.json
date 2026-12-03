@@ -34,6 +34,7 @@
     "docs/rollback-netcode.md",
     "docs/matchmaking.md",
     "docs/xbox-live.md",
+    "docs/netcode-audit.md",
     "private/README.md",
     "recomp-runtime/**",
     "tools/extract_iso.py",

@@ -2,7 +2,7 @@
 /* Xbox Live's transport (live_transport.h). The game's one UDP socket on port
    1000 is carried as "D2GD" datagrams over the host's single Live socket,
    beside the matchmaker's "D2MM" packets (tools/matchmaker.py, docs/
-   matchmaking.md) and the rollback session's "D2RB"/"D2BY" packets on the
+   matchmaking.md) and the rollback session's "D2R2"/"D2BY" packets on the
    same socket. The matchmaker must see the endpoint the peers punch to, so
    nothing here opens a second one.
 
@@ -78,7 +78,6 @@ enum {
        the fight-start wait short. Two answers are the least a median can be
        trusted from; fewer fall back to the shipped 50 ms. A peer that is
        introduced but still punching gets this long to open a path first. */
-    LIVE_QOS_PROBES = 5,
     LIVE_QOS_PROBE_MS = 100u,
     LIVE_QOS_WINDOW_MS = 650u,
     LIVE_QOS_PATH_MS = 1500u,
@@ -129,12 +128,13 @@ typedef struct LiveGuestPacket {
     uint8_t data[LIVE_GUEST_BYTES];
 } LiveGuestPacket;
 
+/* The log's metadata is kept apart from the payloads, so a scan for a frame's
+   entries touches 3 KB, not the 300 KB of datagrams. */
 typedef struct LiveLogEntry {
     uint32_t frame;
     uint32_t virtual_ina;
     uint16_t port;
-    uint16_t size;
-    uint8_t data[LIVE_GUEST_BYTES];
+    uint16_t size; /* 0: no datagram */
 } LiveLogEntry;
 
 typedef struct LiveRollbackPacket {
@@ -149,11 +149,11 @@ typedef struct LiveRollbackPacket {
 typedef struct LiveQosPeer {
     uint32_t virtual_ina;
     uint8_t state;    /* RecompLiveQosState */
-    uint8_t sent;     /* probes sent, at most LIVE_QOS_PROBES */
+    uint8_t sent;     /* probes sent, at most RECOMP_LIVE_QOS_PROBES */
     uint8_t received;
     uint8_t answered; /* a bit per probe sequence that came back */
-    uint16_t rtt[LIVE_QOS_PROBES];
-    uint64_t sent_ms[LIVE_QOS_PROBES];
+    uint16_t rtt[RECOMP_LIVE_QOS_PROBES];
+    uint64_t sent_ms[RECOMP_LIVE_QOS_PROBES];
     uint64_t next_ms;
     uint64_t path_ms;     /* a peer with no route is given up here */
     uint64_t deadline_ms; /* the window closes here once probing starts */
@@ -170,11 +170,19 @@ typedef struct LiveQosRequest {
     LiveQosPeer peers[RECOMP_LIVE_MAX_RESULTS];
 } LiveQosRequest;
 
+/* A peer slot: free, claimed by a datagram or a request for the player, or
+   introduced by a LPEER. The route flags below are orthogonal to it: a relayed
+   peer may also have set a direct path, which only the receive check uses. */
+typedef enum PeerState {
+    PEER_FREE,
+    PEER_CLAIMED,
+    PEER_INTRODUCED,
+} PeerState;
+
 /* One other player: where the matchmaker said it is, and how it answers. */
 typedef struct LivePeer {
-    bool used;
+    PeerState state;
     uint32_t virtual_ina; /* network order */
-    bool introduced;      /* a LPEER named it */
     /* The public and LAN endpoints the matchmaker gave, network order, port 0
        when unknown. Punching sends to both until one answers. */
     uint32_t address[2];
@@ -236,11 +244,13 @@ static struct {
     uint16_t guest_head;
     uint16_t guest_count;
     LiveGuestPacket guest[LIVE_GUEST_QUEUE];
-    /* What each session frame received the first time it ran. */
+    /* What each session frame received the first time it ran; log_head counts
+       the datagrams logged since the session began. */
     uint32_t log_head;
     uint32_t replay_frame;
     uint32_t replay_at;
     LiveLogEntry log[LIVE_RECV_LOG];
+    uint8_t log_data[LIVE_RECV_LOG][LIVE_GUEST_BYTES];
     /* Matchmaker: the last request, sent again when a new cookie answers it. */
     uint8_t asked[MATCH_ASKED + LIVE_GUEST_BYTES];
     size_t asked_size;
@@ -263,11 +273,12 @@ static struct {
 } live;
 
 /* A virtual address for the log. The peer table holds it as the matchmaker's
-   big-endian number (live_client.c reads it with get32be), first octet on top. */
+   network-order word the wire and the guest hold, first octet first in memory. */
 static void ina_text(uint32_t virtual_ina, char out[16])
 {
-    snprintf(out, 16, "%u.%u.%u.%u", (unsigned)(virtual_ina >> 24), (unsigned)(virtual_ina >> 16 & 0xffu),
-        (unsigned)(virtual_ina >> 8 & 0xffu), (unsigned)(virtual_ina & 0xffu));
+    uint8_t b[4];
+    memcpy(b, &virtual_ina, sizeof b);
+    snprintf(out, 16, "%u.%u.%u.%u", (unsigned)b[0], (unsigned)b[1], (unsigned)b[2], (unsigned)b[3]);
 }
 
 static unsigned log_type(const uint8_t *data, size_t size)
@@ -309,7 +320,7 @@ static bool replaying(void)
 static LivePeer *peer_find(uint32_t virtual_ina)
 {
     for (unsigned i = 0u; i < LIVE_PEERS; ++i)
-        if (live.peers[i].used && live.peers[i].virtual_ina == virtual_ina) return &live.peers[i];
+        if (live.peers[i].state != PEER_FREE && live.peers[i].virtual_ina == virtual_ina) return &live.peers[i];
     return NULL;
 }
 
@@ -346,7 +357,7 @@ static LivePeer *peer_claim(uint32_t virtual_ina, bool keep_heard)
     const uint64_t now = netplay_now_ms();
     LivePeer *free_slot = NULL, *stale = NULL;
     for (unsigned i = 0u; i < LIVE_PEERS; ++i) {
-        if (!live.peers[i].used) {
+        if (live.peers[i].state == PEER_FREE) {
             free_slot = &live.peers[i];
             break;
         }
@@ -366,7 +377,7 @@ static LivePeer *peer_claim(uint32_t virtual_ina, bool keep_heard)
     }
     if (free_slot == NULL) return NULL;
     memset(free_slot, 0, sizeof *free_slot);
-    free_slot->used = true;
+    free_slot->state = PEER_CLAIMED;
     free_slot->virtual_ina = virtual_ina;
     free_slot->last_ms = now;
     free_slot->heard_ms = free_slot->last_ms;
@@ -390,14 +401,11 @@ static void peer_ask(LivePeer *peer, uint64_t now)
     if (backend != NULL && backend->connect != NULL) backend->connect(backend->self, peer->virtual_ina);
 }
 
-/* A guest header's sender address is big-endian on the wire, as the
+/* A guest header's sender address is on the wire in network order, as the
    matchmaker writes it into LOGGED, LPEER and a relayed datagram. */
 static void put_ina(uint8_t *at, uint32_t virtual_ina)
 {
-    at[0] = (uint8_t)(virtual_ina >> 24);
-    at[1] = (uint8_t)(virtual_ina >> 16);
-    at[2] = (uint8_t)(virtual_ina >> 8);
-    at[3] = (uint8_t)virtual_ina;
+    memcpy(at, &virtual_ina, 4u);
 }
 
 /* Sends one guest datagram to one endpoint. */
@@ -462,7 +470,7 @@ static void send_relay(uint32_t destination_ina, uint16_t guest_port, uint8_t ki
 
 static void peer_send_kind(LivePeer *peer, uint16_t port, uint8_t kind, const uint8_t *data, size_t size)
 {
-    if (peer == NULL || !peer->introduced) return;
+    if (peer == NULL || peer->state != PEER_INTRODUCED) return;
     peer->last_ms = netplay_now_ms();
     if (peer->relay) {
         send_relay(peer->virtual_ina, port, kind, data, size);
@@ -523,7 +531,7 @@ static void qos_finish(LiveQosPeer *entry, uint8_t state)
 {
     entry->state = state;
     if (state == RECOMP_LIVE_QOS_ANSWERED) {
-        uint16_t sorted[LIVE_QOS_PROBES];
+        uint16_t sorted[RECOMP_LIVE_QOS_PROBES];
         const unsigned count = entry->received;
         memcpy(sorted, entry->rtt, count * sizeof *sorted);
         for (unsigned i = 1u; i < count; ++i) { /* a handful: insertion sort */
@@ -564,7 +572,7 @@ static void qos_packet(LivePeer *peer, const uint8_t *body)
         if (!request->used || request->tag != tag || index >= request->count) continue;
         LiveQosPeer *entry = &request->peers[index];
         if (entry->virtual_ina != peer->virtual_ina || entry->state != RECOMP_LIVE_QOS_PENDING) return;
-        if (sequence >= LIVE_QOS_PROBES || sequence >= entry->sent ||
+        if (sequence >= RECOMP_LIVE_QOS_PROBES || sequence >= entry->sent ||
             (entry->answered & (1u << sequence)) != 0u)
             return;
         entry->answered |= (uint8_t)(1u << sequence);
@@ -651,12 +659,13 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
     if (size < GUEST_HEADER || memcmp(raw, GUEST_MAGIC, sizeof GUEST_MAGIC) != 0 ||
         (raw[4] != GUEST_VERSION && raw[4] != GUEST_PUNCH && raw[4] != GUEST_QOS))
         return;
-    uint32_t virtual_ina = (uint32_t)raw[5] << 24 | (uint32_t)raw[6] << 16 | (uint32_t)raw[7] << 8 | raw[8];
+    uint32_t virtual_ina;
+    memcpy(&virtual_ina, raw + 5u, 4u);
     uint16_t port;
     memcpy(&port, raw + 9u, 2u);
     if (virtual_ina == 0u || virtual_ina == live.local_ina) return;
     LivePeer *peer = peer_find(virtual_ina);
-    if (peer == NULL || !peer->introduced) return;
+    if (peer == NULL || peer->state != PEER_INTRODUCED) return;
     const uint8_t *payload = raw + GUEST_HEADER;
     const size_t payload_size = size - GUEST_HEADER;
     if (raw[4] == GUEST_QOS) {
@@ -801,7 +810,7 @@ static void peer_tick(LivePeer *peer, uint64_t now)
     if (peer->waiting && now > peer->waiting_ms + LIVE_SILENT_MS && peer->sent_ms >= peer->asked_ms &&
         now > peer->asked_ms + LIVE_SILENT_MS)
         peer_ask(peer, now);
-    if (!peer->introduced) return;
+    if (peer->state != PEER_INTRODUCED) return;
     if (peer->relay || peer->connected) {
         peer_flush(peer);
         return;
@@ -857,7 +866,7 @@ static void qos_tick(uint64_t now)
                 continue;
             }
             LivePeer *peer = peer_find(entry->virtual_ina);
-            const bool path = peer != NULL && peer->introduced && (peer->relay || peer->connected);
+            const bool path = peer != NULL && peer->state == PEER_INTRODUCED && (peer->relay || peer->connected);
             if (!entry->started) {
                 /* Never paired with this runner: a search result. Empty bars on
                    every listed host would read as a bad line, not an unknown one.
@@ -866,7 +875,7 @@ static void qos_tick(uint64_t now)
                     qos_finish(entry, entry->paired ? RECOMP_LIVE_QOS_NO_REPLY : RECOMP_LIVE_QOS_FALLBACK);
                     continue;
                 }
-                if (peer->introduced) entry->paired = true; /* its LPEER may arrive after the start */
+                if (peer->state == PEER_INTRODUCED) entry->paired = true; /* its LPEER may arrive after the start */
                 if (entry->path_ms == 0u) entry->path_ms = now + LIVE_QOS_PATH_MS;
                 if (path) {
                     entry->started = true;
@@ -879,7 +888,7 @@ static void qos_tick(uint64_t now)
                     continue; /* still punching, or waiting for the relay */
                 }
             }
-            if (entry->sent < LIVE_QOS_PROBES) {
+            if (entry->sent < RECOMP_LIVE_QOS_PROBES) {
                 /* A fight's rollback traffic has the link to itself; the game
                    asks for QoS before the session starts. */
                 if (live.rollback_bound) {
@@ -902,7 +911,7 @@ static void qos_tick(uint64_t now)
             /* Every probe answered: the counts are final. Otherwise wait for
                the window to pass, so a slow last answer is not counted as
                loss, and even then one answer is not a median. */
-            if (entry->sent == LIVE_QOS_PROBES && entry->received == entry->sent) {
+            if (entry->sent == RECOMP_LIVE_QOS_PROBES && entry->received == entry->sent) {
                 qos_finish(entry, RECOMP_LIVE_QOS_ANSWERED);
             } else if (now >= entry->deadline_ms) {
                 qos_finish(entry, entry->received >= LIVE_QOS_MIN_REPLIES ? RECOMP_LIVE_QOS_ANSWERED
@@ -921,7 +930,7 @@ static void log_peers(uint64_t now)
     live.log_ms = now;
     for (unsigned i = 0u; i < LIVE_PEERS; ++i) {
         LivePeer *peer = &live.peers[i];
-        if (!peer->used) continue;
+        if (peer->state == PEER_FREE) continue;
         char ina[16], heard[32];
         ina_text(peer->virtual_ina, ina);
         /* A packet heard after the pump's clock read is newer than now. */
@@ -975,7 +984,7 @@ bool recomp_live_transport_qos_start(unsigned slot, const uint32_t *virtual_inas
         request->peers[i].state = RECOMP_LIVE_QOS_PENDING;
         /* A slot claimed only because the game sent to it has not paired yet. */
         const LivePeer *known = virtual_inas[i] != 0u ? peer_find(virtual_inas[i]) : NULL;
-        request->peers[i].paired = known != NULL && known->introduced;
+        request->peers[i].paired = known != NULL && known->state == PEER_INTRODUCED;
     }
     return true;
 }
@@ -1013,7 +1022,7 @@ void recomp_live_transport_pump(uint64_t now_ms)
     live.clock_ms = now_ms;
     receive_all();
     for (unsigned i = 0u; i < LIVE_PEERS; ++i)
-        if (live.peers[i].used) peer_tick(&live.peers[i], now_ms);
+        if (live.peers[i].state != PEER_FREE) peer_tick(&live.peers[i], now_ms);
     qos_tick(now_ms);
     log_peers(now_ms);
 }
@@ -1096,15 +1105,9 @@ static LiveLookup *lookup_start(const char *host)
 /* An address needs no lookup. */
 static bool literal_address(const char *host, uint32_t *address)
 {
-    unsigned part[4];
-    uint8_t bytes[4];
-    char rest;
-    if (sscanf(host, "%3u.%3u.%3u.%3u%c", &part[0], &part[1], &part[2], &part[3], &rest) != 4) return false;
-    for (unsigned i = 0u; i < 4u; ++i) {
-        if (part[i] > 255u) return false;
-        bytes[i] = (uint8_t)part[i];
-    }
-    memcpy(address, bytes, sizeof bytes);
+    struct in_addr parsed;
+    if (inet_pton(AF_INET, host, &parsed) != 1) return false;
+    *address = parsed.s_addr;
     return true;
 }
 
@@ -1197,24 +1200,26 @@ bool recomp_live_transport_wait_readable(unsigned milliseconds)
     return select((int)handle + 1, &readable, NULL, NULL, &timeout) > 0;
 }
 
+/* Whether an introduction names the endpoints and pair token the peer holds. */
+static bool intro_same_route(const LivePeer *peer, const RecompLivePeerIntro *intro)
+{
+    return peer->address[0] == intro->public_address && peer->port[0] == intro->public_port &&
+        peer->address[1] == intro->lan_address && peer->port[1] == intro->lan_port &&
+        memcmp(peer->token, intro->token, sizeof peer->token) == 0;
+}
+
 void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
 {
     if (!live.open || intro == NULL || intro->virtual_ina == 0u || intro->virtual_ina == live.local_ina) return;
     LivePeer *peer = peer_claim(intro->virtual_ina, true);
     if (peer == NULL) return;
+    const bool known = peer->state == PEER_INTRODUCED;
+    const bool moved = known && !intro_same_route(peer, intro);
     /* The same introduction again says nothing new, and it must not restart a
        punch that is already under way. */
-    if (peer->introduced && peer->address[0] == intro->public_address &&
-        peer->port[0] == intro->public_port && peer->address[1] == intro->lan_address &&
-        peer->port[1] == intro->lan_port && memcmp(peer->token, intro->token, sizeof peer->token) == 0 &&
-        peer->relay == intro->relay)
-        return;
-    const bool known = peer->introduced;
-    const bool moved = known && (peer->address[0] != intro->public_address ||
-        peer->port[0] != intro->public_port || peer->address[1] != intro->lan_address ||
-        peer->port[1] != intro->lan_port || memcmp(peer->token, intro->token, sizeof peer->token) != 0);
+    if (known && !moved && peer->relay == intro->relay) return;
     const uint64_t now = netplay_now_ms();
-    peer->introduced = true;
+    peer->state = PEER_INTRODUCED;
     peer->address[0] = intro->public_address;
     peer->port[0] = intro->public_port;
     peer->address[1] = intro->lan_address;
@@ -1248,7 +1253,7 @@ void recomp_live_transport_forget(uint32_t virtual_ina)
     if (virtual_ina == 0u) {
         unsigned forgot = 0u;
         for (unsigned i = 0u; i < LIVE_PEERS; ++i)
-            if (live.peers[i].used) {
+            if (live.peers[i].state != PEER_FREE) {
                 peer_clear(&live.peers[i]);
                 ++forgot;
             }
@@ -1275,7 +1280,7 @@ bool recomp_live_transport_reachable(uint32_t virtual_ina)
 bool recomp_live_transport_heard(uint32_t virtual_ina)
 {
     const LivePeer *peer = peer_find(virtual_ina);
-    return peer != NULL && peer->introduced && peer->heard;
+    return peer != NULL && peer->state == PEER_INTRODUCED && peer->heard;
 }
 
 bool recomp_live_transport_relay(uint32_t virtual_ina)
@@ -1322,15 +1327,20 @@ static int replay_frame(uint32_t frame, uint8_t *data, size_t capacity, uint32_t
         live.replay_frame = frame;
         live.replay_at = 0u;
     }
+    if (live.log_head == 0u) return -1;
+    /* Only the slots written this session hold entries, oldest first; once the
+       log has wrapped that is all of them, starting at the next to be written. */
+    const uint32_t count = live.log_head < LIVE_RECV_LOG ? live.log_head : LIVE_RECV_LOG;
+    const uint32_t first = live.log_head < LIVE_RECV_LOG ? 0u : live.log_head % LIVE_RECV_LOG;
     uint32_t seen = 0u;
-    for (unsigned i = 0u; i < LIVE_RECV_LOG; ++i) {
-        const uint32_t slot = (live.log_head + i) % LIVE_RECV_LOG;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint32_t slot = (first + i) % LIVE_RECV_LOG;
         const LiveLogEntry *entry = &live.log[slot];
         if (entry->frame != frame || entry->size == 0u) continue;
         if (seen++ < live.replay_at) continue;
         ++live.replay_at;
         const size_t copied = entry->size < capacity ? entry->size : capacity;
-        if (copied != 0u) memcpy(data, entry->data, copied);
+        if (copied != 0u) memcpy(data, live.log_data[slot], copied);
         if (virtual_ina != NULL) *virtual_ina = entry->virtual_ina;
         if (port != NULL) *port = entry->port;
         return (int)copied;
@@ -1343,8 +1353,9 @@ int recomp_live_transport_guest_receive(uint8_t *data, size_t capacity, uint32_t
     if (!live.open) return -1;
     const uint32_t frame = session_frame();
     if (frame != UINT32_MAX && replaying()) return replay_frame(frame, data, capacity, virtual_ina, port);
-    /* The pump runs here too, so a recvfrom-only frame still hears the socket. */
-    recomp_live_transport_pump(netplay_now_ms());
+    /* The pump runs here too, so a recvfrom-only frame still hears the socket;
+       a queued datagram needs no read, and the queue's next empty call makes one. */
+    if (live.guest_count == 0u) recomp_live_transport_pump(netplay_now_ms());
     if (live.guest_count == 0u) return -1;
     const LiveGuestPacket *slot = &live.guest[live.guest_head];
     const size_t size = slot->size;
@@ -1353,12 +1364,13 @@ int recomp_live_transport_guest_receive(uint8_t *data, size_t capacity, uint32_t
     if (virtual_ina != NULL) *virtual_ina = slot->virtual_ina;
     if (port != NULL) *port = slot->port;
     if (frame != UINT32_MAX) {
-        LiveLogEntry *entry = &live.log[live.log_head++ % LIVE_RECV_LOG];
+        const uint32_t at = live.log_head++ % LIVE_RECV_LOG;
+        LiveLogEntry *entry = &live.log[at];
         entry->frame = frame;
         entry->virtual_ina = slot->virtual_ina;
         entry->port = slot->port;
         entry->size = slot->size;
-        if (size != 0u) memcpy(entry->data, slot->data, size);
+        if (size != 0u) memcpy(live.log_data[at], slot->data, size);
     }
     live.guest_head = (uint16_t)((live.guest_head + 1u) % LIVE_GUEST_QUEUE);
     --live.guest_count;
@@ -1385,7 +1397,7 @@ static int rollback_receive(RecompNetplay *net, uint8_t *packet, size_t capacity
     (void)net;
     /* The session's wait loops do not return to the runner's frame, so its
        receives read the socket too, as the guest's recvfrom does. */
-    recomp_live_transport_pump(netplay_now_ms());
+    if (live.rollback_count == 0u) recomp_live_transport_pump(netplay_now_ms());
     if (!live.rollback_bound || live.rollback_count == 0u) return -1;
     const LiveRollbackPacket *slot = &live.rollback[live.rollback_head];
     const size_t size = slot->size < capacity ? slot->size : capacity;
@@ -1439,8 +1451,7 @@ void recomp_live_transport_unbind_rollback(void)
    their rollback packets are dropped, as they would reach the new session. */
 static void clear_log(void)
 {
-    memset(live.log, 0, sizeof live.log);
-    live.log_head = 0u;
+    live.log_head = 0u; /* the entries are read only below it */
     live.replay_frame = UINT32_MAX;
     live.replay_at = 0u;
 }
@@ -1451,7 +1462,7 @@ static void clear_rollback(void)
     live.rollback_count = 0u;
     for (unsigned i = 0u; i < LIVE_PEERS; ++i) {
         LivePeer *peer = &live.peers[i];
-        if (!peer->used) continue;
+        if (peer->state == PEER_FREE) continue;
         for (uint16_t n = peer->queue_count; n != 0u; --n) {
             const LiveQueued front = peer->queue[peer->queue_head];
             peer->queue_head = (uint16_t)((peer->queue_head + 1u) % LIVE_PEER_QUEUE);
@@ -1496,156 +1507,6 @@ void recomp_live_transport_session_leave(uint32_t virtual_ina)
     static const uint8_t leave[3] = {1u, 0u, 17u};
     if (virtual_ina == 0u) return;
     queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
-}
-
-/* --- what the game may receive ---
-
-   The game's receive loop (online_receive_datagrams, 0x2a4b90) trusts its
-   peers as Xbox Live's signed consoles were trusted: no handler is told the
-   datagram's length, counts and string lengths come from the datagram, and
-   type 15 calls through a table indexed by it. So only datagrams shaped as the
-   game's own senders build them reach it. Offsets are from the datagram's
-   start; byte 2 is the type and the body starts at 3. */
-enum {
-    GAME_RECV_BYTES = 0x329,  /* the game's recvfrom buffer */
-    GAME_PLAYERS = 8,         /* g_session_players' slots */
-    GAME_PLAYER_BYTES = 0x5e, /* one slot: XNADDR, XUID, name, wide name */
-    GAME_MSG0F_HANDLERS = 12, /* g_online_msg0f_handlers (0x7bfacc) */
-};
-
-/* A NUL within bytes [at, at + size): lstrcpyA copies until one. */
-static bool game_text_ends(const uint8_t *datagram, size_t at, size_t size)
-{
-    return memchr(datagram + at, 0, size) != NULL;
-}
-
-/* A wide NUL within units [at, at + 2 * units): lstrcpyW copies until one. */
-static bool game_wide_ends(const uint8_t *datagram, size_t at, size_t units)
-{
-    for (size_t i = 0u; i < units; ++i)
-        if (datagram[at + 2u * i] == 0u && datagram[at + 2u * i + 1u] == 0u) return true;
-    return false;
-}
-
-/* A player list: a count byte at count_at, then that many slots from
-   players_at to the datagram's end. session_load_player_list copies count
-   slots into the 8 of g_session_players, and recent_player_add copies each
-   slot's names unbounded. */
-static bool game_players_ok(const uint8_t *datagram, size_t size, size_t count_at, size_t players_at)
-{
-    if (size < players_at) return false;
-    const size_t count = datagram[count_at];
-    if (count > GAME_PLAYERS || size != players_at + count * GAME_PLAYER_BYTES) return false;
-    for (size_t i = 0u; i < count; ++i) {
-        const size_t slot = players_at + i * GAME_PLAYER_BYTES;
-        if (!game_text_ends(datagram, slot + 0x2cu, 16u) || !game_wide_ends(datagram, slot + 0x3cu, 16u))
-            return false;
-    }
-    return true;
-}
-
-static uint16_t game_u16(const uint8_t *at) { return (uint16_t)(at[0] | at[1] << 8); }
-static uint32_t game_u32(const uint8_t *at) { return (uint32_t)game_u16(at) | (uint32_t)game_u16(at + 2u) << 16; }
-
-/* A type-16 record's size by subtype, as online_msg10_record_size (0x294bb0)
-   gives it to the sender. online_receive_msg10 (0x2999f0) never reads the
-   length; it reads the subtype's fields, and 0x294c40 copies 4's and 5's
-   whole, so a shorter record would be filled from the last datagram. */
-static uint32_t game_msg10_record_bytes(uint32_t subtype)
-{
-    switch (subtype) {
-    case 2u: return 0x1du;
-    case 3u: return 0x21u;
-    case 4u: return 0x170u;
-    case 5u: return 0x19du;
-    case 0u: case 1u: case 6u: case 7u: case 8u: case 9u: case 10u: return 0x19u;
-    default: return 0x18u;
-    }
-}
-
-bool recomp_live_game_datagram_ok(const uint8_t *datagram, size_t size)
-{
-    if (datagram == NULL || size < 3u || size > GAME_RECV_BYTES) return false;
-    switch (datagram[2]) {
-    case 0u: /* a join (online_session_join): name, wide name, XUID */
-    case 1u:
-        return size == 0x3cu && game_text_ends(datagram, 3u, 16u) && game_wide_ends(datagram, 0x13u, 16u);
-    case 2u: /* the joined session: its settings record (type 14's), then the players */
-        return size >= 0x39u && game_wide_ends(datagram, 3u, 17u) && game_players_ok(datagram, size, 0x34u, 0x39u);
-    case 3u: case 5u: case 11u: case 17u: /* no body */
-        return size == 3u;
-    case 6u: /* a XUID */
-        return size == 11u;
-    case 7u: /* a count, then that many 10-byte records */
-        return size >= 4u && size == 4u + datagram[3] * 10u;
-    case 8u:
-        return size == 20u;
-    case 9u: { /* lockstep: id, batch, then batch_frames 20-byte pads */
-        if (size < 0xfu + 20u || (size - 0xfu) % 20u != 0u || (size - 0xfu) / 20u > 4u) return false;
-        /* The batch that starts lockstep carries the frames per batch and the
-           delay, which online_lockstep_receive takes as they come and copies
-           frames * 20 bytes into an 84-byte local. The host clamps them to
-           1-4 and 2-7 (0x293a90, 0x293a60). */
-        if (game_u32(datagram + 3u + 8u) != 0xffffffffu) return true;
-        const uint8_t frames = datagram[3u + 0x10u], delay = datagram[3u + 0x11u];
-        return frames >= 1u && frames <= 4u && delay >= 2u && delay <= 7u;
-    }
-    case 10u: /* the player list */
-        return game_players_ok(datagram, size, 3u, 8u);
-    case 12u: /* the session key, then the player list */
-        return game_players_ok(datagram, size, 0x1bu, 0x20u);
-    case 13u: /* a slot, which the game checks */
-        return size == 4u;
-    case 14u: /* the settings record: its wide name is lstrcpyW'd into 17 units */
-        return size == 0x34u && game_wide_ends(datagram, 3u, 17u);
-    case 15u: { /* a handler index, ..., the payload's length at 0x13, the payload */
-        if (size < 0x15u) return false;
-        const uint32_t handler = game_u32(datagram + 3u);
-        const uint16_t payload = game_u16(datagram + 0x13u);
-        if (handler >= GAME_MSG0F_HANDLERS || size != 0x15u + payload) return false;
-        /* Character select: 0x130f90 and 0x130ef0 copy a 0x14-byte record
-           without its length. The empty reply a sender makes before it has
-           chosen (0x130d30, 0x130e10) would copy the last datagram's bytes
-           whenever the id it names, which the peer sets, passes their check.
-           The game asks again every second (0x133539) until it has a record;
-           recomp_live_game_datagram_expected_drop tells these apart. */
-        if (handler <= 3u) return payload == 0x14u;
-        /* Match settings: controller settings, 0x42 bytes, then the stage's
-           own state, which 0x268320 copies as payload - 0x54 bytes; the
-           largest a stage sends is 0x1d (0x268d00). An empty one would make
-           that copy 0xffac bytes. */
-        if (handler == 4u) return payload >= 0x54u && payload <= 0x54u + 0x1du;
-        /* Controller settings: 0xcffc0 reads a fixed 0x16 bytes, so the empty
-           not-ready reply (0xd00b0) would apply stale ones. Asked again
-           every second (0xd1874). */
-        if (handler == 5u) return payload == 0x16u;
-        /* Indexes 6-11 are the builders, which online_send_msg0f_request
-           (0x2995f0) calls locally; its datagram carries 0-5. One received
-           at an even index on slot 0 makes online_dispatch_msg0f (0x29da50)
-           call the builder at index + 7, past the 12-entry table. */
-        return false;
-    }
-    case 16u: { /* a record from byte 3: its subtype at 0x13, its own length at 0x17 */
-        if (size < 3u + 0x18u) return false;
-        const uint32_t record = game_u32(datagram + 0x17u);
-        return record == size - 3u && record == game_msg10_record_bytes(game_u32(datagram + 0x13u) & 0x7fffffffu);
-    }
-    case 19u:
-        return size == 0x78u;
-    case 20u:
-        return size == 200u;
-    case 21u: /* a recent player's record: a name, a wide name */
-        return size == 0x60u && game_text_ends(datagram, 0x0bu, 0x27u) && game_wide_ends(datagram, 0x32u, 16u);
-    default: /* 4, 18 and above 21 have no handler */
-        return false;
-    }
-}
-
-bool recomp_live_game_datagram_expected_drop(const uint8_t *datagram, size_t size)
-{
-    if (datagram == NULL || size != 0x15u || datagram[2] != 15u || game_u16(datagram + 0x13u) != 0u) return false;
-    const uint32_t handler = game_u32(datagram + 3u);
-    return handler <= 3u || handler == 5u;
 }
 
 /* --- the guest's winsock and XNet transport thunks --- */

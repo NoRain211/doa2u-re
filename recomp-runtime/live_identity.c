@@ -1,26 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_identity.h"
 
+#include "platform_random.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <bcrypt.h>
 #include <fcntl.h>
 #include <io.h>
 #include <sys/stat.h>
-#elif defined(__APPLE__)
-#include <fcntl.h>
-#include <stdlib.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #else
 #include <fcntl.h>
-#include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -32,25 +25,6 @@ bool doaxbv_sha256_digest(const uint8_t *bytes, size_t size, uint8_t digest[32])
 static const char identity_file[] = "live-identity.bin";
 static const char servers_suffix[] = ".servers.txt";
 static const char proof_prefix[] = "doa2u-live";
-
-static bool random_secret(uint8_t secret[RECOMP_LIVE_IDENTITY_SECRET_BYTES])
-{
-#ifdef _WIN32
-    return BCryptGenRandom(NULL, secret, RECOMP_LIVE_IDENTITY_SECRET_BYTES,
-        BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
-#elif defined(__APPLE__)
-    arc4random_buf(secret, RECOMP_LIVE_IDENTITY_SECRET_BYTES);
-    return true;
-#else
-    size_t got = 0u;
-    while (got < RECOMP_LIVE_IDENTITY_SECRET_BYTES) {
-        const ssize_t count = getrandom(secret + got, RECOMP_LIVE_IDENTITY_SECRET_BYTES - got, 0);
-        if (count <= 0) return false;
-        got += (size_t)count;
-    }
-    return true;
-#endif
-}
 
 /* Creates a new file only, readable by the player alone: the secret is the
    whole account, and a name already taken, by a file or by a symlink, belongs
@@ -108,6 +82,7 @@ static bool write_file(const char *path, const void *bytes, size_t size, bool re
 #else
         close(fd);
 #endif
+        remove(temporary);
         return false;
     }
     /* On disk before the rename: after a power loss the new name could
@@ -203,7 +178,7 @@ bool recomp_live_identity_load(const char *storage, RecompLiveIdentity *identity
         const int extra = fgetc(file);
         fclose(file);
         if (got != sizeof secret || extra != EOF) return false; /* a damaged file is not replaced */
-    } else if (errno != ENOENT || !random_secret(secret) || !write_file(path, secret, sizeof secret, false)) {
+    } else if (errno != ENOENT || !recomp_platform_random_bytes(secret, sizeof secret) || !write_file(path, secret, sizeof secret, false)) {
         /* Only a missing file is a first use: one that is there but cannot be
            opened (permissions, a sharing lock) keeps its account. */
         return false;
@@ -214,7 +189,7 @@ bool recomp_live_identity_load(const char *storage, RecompLiveIdentity *identity
     }
     if (!recomp_live_identity_from_secret(secret, identity)) return false;
     memcpy(identity->servers, servers, (size_t)listed + 1u);
-    return identity->xuid != 0u;
+    return true;
 }
 
 /* Whether the list names the server: 1, 0, or -1 for a list that is there but cannot be read. */

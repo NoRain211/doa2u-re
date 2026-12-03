@@ -7,7 +7,7 @@
    with the current opponent. The matchmaker must see the same socket the peers
    punch to, so nothing else opens one. live_transport.c owns it and demuxes by
    magic: "D2MM" to the server handler, "D2GD" to the guest queues, the
-   rollback magics ("D2RB", "D2BY", ...) to the rollback queue. */
+   rollback magics ("D2R2", "D2BY", ...) to the rollback queue. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

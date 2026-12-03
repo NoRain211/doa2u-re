@@ -86,9 +86,15 @@ typedef struct RecompLiveFriend {
 
 typedef enum RecompLiveAnswer { RECOMP_LIVE_NO = 0, RECOMP_LIVE_YES = 1, RECOMP_LIVE_NEVER = 2 } RecompLiveAnswer;
 
+enum { /* RecompLiveStat.type, matching XONLINE_STAT */
+    RECOMP_LIVE_STAT_INT32 = 1u,
+    RECOMP_LIVE_STAT_INT64 = 2u,
+    RECOMP_LIVE_STAT_DOUBLE = 3u,
+};
+
 typedef struct RecompLiveStat {
     uint16_t id;
-    uint8_t type; /* 1 = int32, 2 = int64, 3 = double, as XONLINE_STAT */
+    uint8_t type; /* RECOMP_LIVE_STAT_* */
     int64_t value;
 } RecompLiveStat;
 

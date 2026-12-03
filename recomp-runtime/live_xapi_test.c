@@ -456,6 +456,14 @@ static const RecompLiveBackend *presence_inner;
 static unsigned presence_calls;
 static RecompLiveBackend presence_backend;
 
+static unsigned logoff_calls;
+
+static void counting_logoff(void *self)
+{
+    ++logoff_calls;
+    if (presence_inner != NULL && presence_inner->logoff != NULL) presence_inner->logoff(self);
+}
+
 static void counting_presence(void *self, uint32_t state, const uint8_t kid[8])
 {
     ++presence_calls;
@@ -564,6 +572,7 @@ int main(void)
     presence_inner = recomp_live_backend_local();
     presence_backend = *presence_inner;
     presence_backend.presence = counting_presence;
+    presence_backend.logoff = counting_logoff;
     presence_backend.members = counting_members;
     recomp_live_backend_set(&presence_backend);
 
@@ -611,6 +620,7 @@ int main(void)
         call2(thunk_service_info, 14u, 0u) == 0u);
     close_task(logon_task);
     check("closing the logon task reports offline", online_changes == 2u && !online_last);
+    check("closing the logon task logs the backend off", logoff_calls == 1u);
 
     /* The account page can put the account in another of the four user slots;
        the logon user record has to land there. */
@@ -1508,14 +1518,27 @@ int main(void)
 
     /* Logging off forgets every peer and route the account introduced. */
     const unsigned forgotten = forget_calls;
+    const unsigned logoffs = logoff_calls;
     check("xonline cleanup", call0(thunk_xonline_cleanup) == 0u && forget_calls == forgotten + 1u &&
         forget_ina == 0u);
+    check("xonline cleanup logs the backend off", logoff_calls == logoffs + 1u);
 
     /* --- handles the game closes twice, or closes with none --- */
     check("close zero", call1(thunk_task_close, 0u) == 0u);
     check("close unknown", call1(thunk_task_close, 0x12345678u) == 0u);
     check("continue unknown", call1(thunk_task_continue, 0x12345678u) == E_INVALIDARG);
     check("logon results unknown", call1(thunk_logon_results, 0x12345678u) == E_INVALIDARG);
+
+    /* A reset leaves no task and no guest pool address behind. */
+    check("a feedback task starts for the reset", call(thunk_feedback, feedback_args, 8u) == 0u);
+    const uint32_t reset_task = peek32(TASK_OUT);
+    check("the logon users array is set before the reset", call0(thunk_logon_users) != 0u);
+    const unsigned forgets_before_reset = forget_calls;
+    forget_ina = 0x12345678u;
+    recomp_live_xapi_reset();
+    check("a reset forgets the logon users array", call0(thunk_logon_users) == 0u);
+    check("a reset forgets the tasks", call1(thunk_task_continue, reset_task) == E_INVALIDARG);
+    check("a reset forgets transport routes", forget_calls == forgets_before_reset + 1u && forget_ina == 0u);
 
     recomp_live_backend_set(NULL);
     check("live is off again", recomp_live_lookup(thunk_get_users) == NULL);
