@@ -1234,14 +1234,14 @@ bool recomp_netplay_session_read_env()
 {
     // Live writes it on a desync, Loopback at its last frame.
     rollback.dump = std::getenv("RECOMP_ROLLBACK_DUMP");
+    // Live starts its sessions from the game's own pages, not from an env switch.
+    if (rollback.mode == RollbackMode::Live) return true;
     const char *skip = std::getenv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW");
     if (skip != nullptr && skip[0] != '\0' && std::strcmp(skip, "0") != 0 && std::strcmp(skip, "1") != 0) {
         std::fprintf(stderr, "recomp rollback: RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW must be 0 or 1, not '%s'\n", skip);
         return false;
     }
     rollback.skipHiddenDrawEnv = skip != nullptr && std::strcmp(skip, "1") == 0;
-    // Live starts its sessions from the game's own pages, not from an env switch.
-    if (rollback.mode == RollbackMode::Live) return true;
     return readRollbackConfig();
 }
 
