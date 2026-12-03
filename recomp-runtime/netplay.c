@@ -115,11 +115,11 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
             const uint64_t sample = netplay_now_ms() - sent;
             if (net->rtt_known) {
                 const uint64_t diff = sample > net->rtt_ms ? sample - net->rtt_ms : net->rtt_ms - sample;
-                net->rtt_jitter_ms = (uint32_t)((net->rtt_jitter_ms * 7u + diff) / 8u);
+                net->rtt_jitter_ms = (uint32_t)(((uint64_t)net->rtt_jitter_ms * 7u + diff) / 8u);
             } else {
                 net->rtt_jitter_ms = 0u;
             }
-            net->rtt_ms = net->rtt_known ? (uint32_t)((net->rtt_ms * 7u + sample) / 8u) : (uint32_t)sample;
+            net->rtt_ms = net->rtt_known ? (uint32_t)(((uint64_t)net->rtt_ms * 7u + sample) / 8u) : (uint32_t)sample;
             net->rtt_known = true;
         }
         net->peer_ack = ack;

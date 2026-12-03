@@ -1191,9 +1191,9 @@ void recomp_live_transport_nonce(uint8_t nonce[8])
 
 bool recomp_live_transport_wait_readable(unsigned milliseconds)
 {
+    if (!live.open) return false;
     /* A rollback packet already queued is readable now, whatever the socket holds. */
     if (live.rollback_count != 0u) return true;
-    if (!live.open) return false;
     const SOCKET handle = (SOCKET)live.net.socket;
 #ifdef _WIN32
     fd_set readable;
@@ -1209,7 +1209,7 @@ bool recomp_live_transport_wait_readable(unsigned milliseconds)
     pfd.events = POLLIN;
     pfd.revents = 0;
     const int timeout = milliseconds > (unsigned)INT_MAX ? INT_MAX : (int)milliseconds;
-    return poll(&pfd, 1, timeout) > 0;
+    return poll(&pfd, 1, timeout) > 0 && (pfd.revents & POLLIN) != 0;
 #endif
 }
 
