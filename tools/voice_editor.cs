@@ -193,42 +193,65 @@ class VoiceEditor : Form
             int code = -1;
             try { output = RunPython(repo, args, out code); }
             catch (Exception e) { output = e.Message; }
-            BeginInvoke((MethodInvoker)delegate
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try
             {
-                Enabled = true;
-                UseWaitCursor = false;
-                Say(code == 0 ? "Mapping saved to tools\\doa4_voice_selections.json." : "Saving the mapping failed.");
-                MessageBox.Show(this, output.Trim(), code == 0 ? "Mapping saved" : "Saving the mapping failed");
-            });
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (IsDisposed) return;
+                    Enabled = true;
+                    UseWaitCursor = false;
+                    Say(code == 0 ? "Mapping saved to tools\\doa4_voice_selections.json." : "Saving the mapping failed.");
+                    MessageBox.Show(this, output.Trim(), code == 0 ? "Mapping saved" : "Saving the mapping failed");
+                });
+            }
+            catch (InvalidOperationException) { }
         });
         worker.IsBackground = true;
         worker.Start();
     }
 
-    // python, else the py launcher; stdout and stderr together.
+    // The release ZIP's bundled Python first, else python or the py launcher on PATH; stdout and stderr together.
     static string RunPython(string directory, string args, out int code)
     {
-        foreach (var exe in new[] { "python", "py" })
+        var candidates = new List<string>();
+        string bundled = Path.Combine(directory, @"tools\python\python.exe");
+        if (File.Exists(bundled)) candidates.Add(bundled);
+        candidates.Add("python");
+        candidates.Add("py");
+        foreach (var exe in candidates)
         {
             var info = new ProcessStartInfo(exe, (exe == "py" ? "-3 " : "") + args)
             {
                 WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
             };
+            info.EnvironmentVariables["PYTHONUTF8"] = "1";
+            info.StandardOutputEncoding = Encoding.UTF8;
+            info.StandardErrorEncoding = Encoding.UTF8;
+            if (exe == bundled)
+            {
+                info.EnvironmentVariables.Remove("PYTHONHOME");
+                info.EnvironmentVariables.Remove("PYTHONPATH");
+                info.EnvironmentVariables["PYTHONNOUSERSITE"] = "1";
+            }
             Process process;
             try { process = Process.Start(info); }
             catch (System.ComponentModel.Win32Exception) { continue; }
-            var errors = new StringBuilder();
-            process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+            using (process)
             {
-                if (e.Data != null && e.Data.IndexOf("Invalid data", StringComparison.Ordinal) < 0 &&
-                    e.Data.IndexOf("would have to skip", StringComparison.Ordinal) < 0) errors.AppendLine(e.Data);
-            };
-            process.BeginErrorReadLine();
-            var text = process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-            code = process.ExitCode;
-            return text + errors;
+                var errors = new StringBuilder();
+                process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null && e.Data.IndexOf("Invalid data", StringComparison.Ordinal) < 0 &&
+                        e.Data.IndexOf("would have to skip", StringComparison.Ordinal) < 0) errors.AppendLine(e.Data);
+                };
+                process.BeginErrorReadLine();
+                var text = process.StandardOutput.ReadToEnd();
+                process.WaitForExit();
+                code = process.ExitCode;
+                return text + errors;
+            }
         }
         code = -1;
         return "Python was not found. Install Python 3 and make sure it is on PATH.";
