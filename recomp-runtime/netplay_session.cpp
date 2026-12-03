@@ -1215,6 +1215,18 @@ void recomp_netplay_session_install()
     recomp_d3d8_set_save_waits_for_visibility(!networked());
 }
 
+/* pads[] holds the frame's pads by session player: this side's at rollback.player, the
+   other's at 1 - player, so both sides order them alike. A Live fight's guest ports are
+   not player-ordered: as on the Xbox, port 0 is this console's own controller (the game's
+   pause menu and rumble read it alone) and port 1 the opponent's, on both sides.
+   live_fight.c copies them to the virtual slots 5 (local) and 6 (remote) the fight reads.
+   Loopback keeps the player order. */
+static const RecompInputGamepad &guestPortPad(std::uint32_t port)
+{
+    if (rollback.mode != RollbackMode::Live) return rollback.cur.pads[port];
+    return rollback.cur.pads[port == 0u ? rollback.player : 1u - rollback.player];
+}
+
 bool recomp_netplay_session_pad(std::uint32_t port, RecompInputGamepad *pad, bool *present)
 {
     // Both runners must see the same controllers: the session's two ports, once it runs.
@@ -1226,21 +1238,23 @@ bool recomp_netplay_session_pad(std::uint32_t port, RecompInputGamepad *pad, boo
         }
         // Loopback has no local player, so its port stays empty.
         *present = !(rollback.mode == RollbackMode::Loopback && port == rollback.player);
-        if (*present) *pad = rollback.cur.pads[port];
+        if (*present) *pad = guestPortPad(port);
         return true;
     }
     return false;
 }
 
-// The local player's port drives the local pad; the peer's port stays silent. A hidden frame's
-// motor state waits for the next visible frame, so the pad shows what the player last saw.
+// The local player's port drives the local pad; the peer's port stays silent. That port is
+// guest port 0 in Live (the game rumbles its own controller there on both sides) and the
+// session's player port in Loopback. A hidden frame's motor state waits for the next visible
+// frame, so the pad shows what the player last saw.
 void recomp_netplay_session_set_vibration(std::uint32_t port, std::uint16_t left, std::uint16_t right)
 {
     if (!rollback.cur.active) {
         recomp_input_host_set_vibration(port, left, right);
         return;
     }
-    if (port != rollback.player) return;
+    if (port != (rollback.mode == RollbackMode::Live ? 0u : rollback.player)) return;
     if (rollback.cur.hidden) {
         rollback.cur.rumblePending = true;
         rollback.cur.rumbleLeft = left;

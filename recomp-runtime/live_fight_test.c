@@ -426,12 +426,22 @@ static void test_lockstep_frame(void)
     CHECK(*(uint32_t *)recomp_memory(0x00f0a560u, 4u) == 42u);
     CHECK(recomp_runtime.registers.esp == 0x1008u); /* cdecl: the caller's arguments stay */
 
-    /* The higher-addressed fighter is player 1, so its pads swap sides. */
+    /* Guest port 0 is this console's own controller and port 1 the opponent's on both
+       sides (netplay_session.cpp), so the higher-addressed fighter, player 1, copies the
+       same ports: nothing swaps. */
     session_player = 1u;
+    memset(pad(5u), 0, 0x30u);
+    memset(pad(6u), 0, 0x30u);
     recomp_runtime.registers.esp = 0x1004u;
     frame();
-    CHECK(memcmp(pad(5u), pad(1u), 0x30u) == 0);
-    CHECK(memcmp(pad(6u), pad(0u), 0x30u) == 0);
+    CHECK(memcmp(pad(5u), pad(0u), 0x30u) == 0);
+    CHECK(memcmp(pad(6u), pad(1u), 0x30u) == 0);
+    CHECK(memcmp(pad(5u), pad(6u), 0x30u) != 0);
+    /* The pause menu's port stays this console's own: the copy never writes ports 0 and 1. */
+    for (unsigned i = 0u; i < 0x30u; ++i) {
+        CHECK(pad(0u)[i] == (uint8_t)(0x10u + i));
+        CHECK(pad(1u)[i] == (uint8_t)(0x80u + i));
+    }
 }
 
 static void test_request_stop(void)

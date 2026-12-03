@@ -238,22 +238,30 @@ side only. The game counts frames since each player's last datagram and
 forces a winner past 1,200 (`online_emergency_rival_lost`), so that side's
 fight ended alone: 3 of 21 relayed test runs desynced so.
 
-Start opens the game's online pause menu on both sides. The game's pause poll
-(`pause_menu_poll`, `0xdbb90`; online branch at `pause_menu_open`, `0xdbb50`)
-reads the lockstepped per-player pads,
-so the side that pressed Start and the other side both open their own menu on
-the same frame: PAUSED with CONTINUE, COMMAND LIST, FRIENDS, PLAYERS, ONLINE
-OPTIONS and QUIT SESSION (`pause_menu_page_update`, `0xdb400`, items from
-`0x695ae0`; the offline menu also offers CHARACTER SELECT and QUIT). The fight
-keeps running behind the
-menus with the same two pad streams, so the round timer and both fighters
-advance, and the pauser's local pads are cleared once (`0x292e50`). Each side
-closes only its own menu with A or B (`pause_menu_close`, `0xdb280`); the
-rollback session keeps supplying both pad slots until the session ends. The menu's two bytes, `g_pause_menu_player`
-(`0x878390`) and
+Start opens the game's online pause menu on the side whose player pressed it,
+and only there. As on the Xbox, each console's own controller is guest port 0
+(`g_frontend_active_pad`), and the opponent's pad is port 1, on both sides.
+`recomp_netplay_session_pad` maps them that way for either player index, and
+`live_lockstep_frame` copies port 0 to slot 5 and port 1 to slot 6, so the fight
+still reads the local pad in slot 5 and the remote pad in slot 6 and no fighter
+swaps. The game's pause poll (`pause_menu_poll`, `0xdbb90`; online branch at
+`pause_menu_open`, `0xdbb50`) and the menu's page update (`pause_menu_page_update`,
+`0xdb400`) read port 0 alone, so the other player's Start and menu input never
+reaches this side's menu, and a joiner (player 1) can open its own: PAUSED with
+CONTINUE, COMMAND LIST, FRIENDS, PLAYERS, ONLINE OPTIONS and QUIT SESSION (items
+from `0x695ae0`; the offline menu also offers CHARACTER SELECT and QUIT). The fight
+keeps running behind the menu with the same two pad streams, so the round timer
+and both fighters advance, and the pauser's local pads are cleared once
+(`0x292e50`). The pauser closes its menu with A or B (`pause_menu_close`,
+`0xdb280`); the rollback session keeps supplying both pad slots until the
+session ends. The menu's two bytes, `g_pause_menu_player` (`0x878390`) and
 `g_pause_menu_open` (`0x87ae02`), are therefore one side's own; the fight
 never reads them, so the desync check leaves them out (see "Desync checks",
-and `live_fight_rules.c`).
+and `live_fight_rules.c`). `g_pad_state` ports 0 and 1 now differ per side and
+sit outside the hashed ranges. Rumble follows the same port: the game drives its
+local controller through port 0, so only guest port 0 reaches the host pad.
+Loopback keeps its own order (its generated peer on port 0, the local port 1
+empty).
 
 ## Netplay stats
 
@@ -302,8 +310,8 @@ configured peer are dropped, and a malformed packet changes nothing.
 
 A Live fight starts its session from the game's own round handshake
 ([Xbox Live](xbox-live.md)); the transport replaces the game's delay-based
-lockstep and the local pad is this player's controller. Only the local
-player's port drives its rumble; motor changes during hidden rerun frames are
+lockstep and the local pad is this player's controller, on guest port 0 for either player index. Only
+guest port 0 drives its rumble (Loopback's local player is port 1); motor changes during hidden rerun frames are
 held and flushed when returning to a visible frame (or when the session ends). Runs with
 `--input-script-only` play a generated stream for each player instead.
 

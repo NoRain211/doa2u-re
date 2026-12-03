@@ -15,6 +15,8 @@ extern "C" {
 bool recomp_live_rollback_active(void);
 bool recomp_live_rollback_hidden(void); /* a frame run again after a rewind */
 uint32_t recomp_live_rollback_frame(void);
+/* The session's player index (0 or 1), the same order on both sides. It orders the pads
+   inside the session; guest port 0 is the local pad whatever it is. */
 unsigned recomp_live_rollback_player(void);
 
 /* live_fight.c -> netplay_session.cpp */
