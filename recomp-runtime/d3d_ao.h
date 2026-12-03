@@ -13,21 +13,25 @@
 #ifndef DOA2U_RECOMP_D3D_AO_H
 #define DOA2U_RECOMP_D3D_AO_H
 
+#include "d3d_presenter_common.h"
+
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 
-/* HLSL for the three passes. The presenter declares ao_depth (the main depth
-   buffer's sampleable view) and ao_value (the half-resolution occlusion
-   target), and recompAoDepthAt / recompAoAt load a texel of each. Depth is
-   loaded with sample 0 under RECOMP_AO_MSAA. */
-#define RECOMP_AO_FIELDS "float4 ao_proj; float4 ao_params; float4 ao_screen;"
+/* HLSL for the four passes (occlusion, horizontal blur, vertical blur, apply).
+   The presenter declares ao_depth (the main depth buffer's sampleable view)
+   and ao_value (the half-resolution R16G16_FLOAT (ao, linear_z) target);
+   recompAoDepthAt and recompAoSampleAt load a texel of each. Depth is loaded
+   with sample 0 under RECOMP_AO_MSAA. */
+#define RECOMP_AO_FIELDS "float4 ao_proj; float4 ao_params; float4 ao_screen; float4 ao_blur_step;"
 
 #define RECOMP_AO_DEPTH_HLSL \
     "float recompAoDepthAt(int2 p) {\n" \
     "#ifdef RECOMP_AO_MSAA\n" \
     " return ao_depth.Load(p, 0).x;\n" \
+    "#elif defined(RECOMP_AO_REVERSED_DEPTH)\n" \
+    " return 1.0 - ao_depth.Load(int3(p, 0)).x;\n" \
     "#else\n" \
     " return ao_depth.Load(int3(p, 0)).x;\n" \
     "#endif\n" \
@@ -57,6 +61,7 @@
     " int2 c = int2(position.xy);\n" \
     " int2 full = int2(ao_screen.xy);\n" \
     " int2 p = clamp(c * 2, int2(0, 0), full - 1);\n" \
+    " if (recompAoDepthAt(p) >= 0.9999) return float4(1.0, 0.0, 0.0, 1.0);\n" \
     " float3 P = recompAoPosition(p);\n" \
     " float3 dx = recompAoPosition(clamp(p + int2(2, 0), int2(0, 0), full - 1)) - P;\n" \
     " float3 dy = recompAoPosition(clamp(p + int2(0, 2), int2(0, 0), full - 1)) - P;\n" \
@@ -81,26 +86,91 @@
     "  }\n" \
     "  ao = saturate(1.0 - ao_params.y * occ * (1.0 / 12.0));\n" \
     " }\n" \
-    " return float4(ao, ao, ao, 1.0); }\n"
+    " return float4(ao, min(P.z, 65000.0), 0.0, 1.0); }\n"
 
+/* Half-res linear view depth, one texel per full-res pixel c * 2; sky is 0. The
+   65000 cap keeps it in R16_FLOAT. */
+#define RECOMP_AO_LINEAR_Z_HLSL \
+    "float recompAoLinearZ(float4 position) {\n" \
+    " int2 c = int2(position.xy);\n" \
+    " int2 full = int2(ao_screen.xy);\n" \
+    " int2 p = clamp(c * 2, int2(0, 0), full - 1);\n" \
+    " float d = recompAoDepthAt(p);\n" \
+    " if (d >= 0.9999) return 0.0;\n" \
+    " float invz = (d - ao_proj.z) * ao_proj.w;\n" \
+    " return min(1.0 / max(invz, 1.0e-6), 65000.0); }\n"
+
+/* recompAoOcclusion over the half-res linear depth. The backend defines
+   recompAoLinearZAt(int2) for its R16_FLOAT texture and includes RECOMP_AO_KERNEL_HLSL.
+   Neighbours next to sky take the sky depth for normals and are skipped as taps. */
+#define RECOMP_AO_HALF_OCCLUSION_HLSL \
+    "float3 recompAoHalfPosition(int2 c, float z) {\n" \
+    " int2 p = clamp(c * 2, int2(0, 0), int2(ao_screen.xy) - 1);\n" \
+    " float2 uv = (float2(p) + 0.5) / ao_screen.xy;\n" \
+    " return float3((uv.x * 2.0 - 1.0) * z * ao_proj.x, (1.0 - uv.y * 2.0) * z * ao_proj.y, z);\n" \
+    "}\n" \
+    "float4 recompAoHalfOcclusion(float4 position) {\n" \
+    " int2 c = int2(position.xy);\n" \
+    " int2 half_size = int2(ao_screen.zw);\n" \
+    " float zc = recompAoLinearZAt(c);\n" \
+    " if (zc <= 0.0) return float4(1.0, 0.0, 0.0, 1.0);\n" \
+    " float sky_z = 1.0 / max((1.0 - ao_proj.z) * ao_proj.w, 1.0e-6);\n" \
+    " float3 P = recompAoHalfPosition(c, zc);\n" \
+    " int2 xq = clamp(c + int2(1, 0), int2(0, 0), half_size - 1);\n" \
+    " int2 yq = clamp(c + int2(0, 1), int2(0, 0), half_size - 1);\n" \
+    " float zx = recompAoLinearZAt(xq);\n" \
+    " float zy = recompAoLinearZAt(yq);\n" \
+    " float3 dx = recompAoHalfPosition(xq, zx > 0.0 ? zx : sky_z) - P;\n" \
+    " float3 dy = recompAoHalfPosition(yq, zy > 0.0 ? zy : sky_z) - P;\n" \
+    " float3 n = cross(dx, dy);\n" \
+    " float len = length(n);\n" \
+    " float ao = 1.0;\n" \
+    " if (len > 1.0e-7) {\n" \
+    "  n /= len;\n" \
+    "  if (dot(n, P) > 0.0) n = -n;\n" \
+    "  float world = clamp(P.z * ao_params.x, 0.03, 2.0);\n" \
+    "  float pixels = clamp(world * (ao_screen.y * 0.5) / (ao_proj.y * max(P.z, 1.0e-3)), 2.0, 64.0);\n" \
+    "  float radius = pixels * 0.5;\n" \
+    "  float angle = frac(sin(dot(float2(c), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n" \
+    "  float co = cos(angle), si = sin(angle);\n" \
+    "  float occ = 0.0;\n" \
+    "  [unroll] for (int i = 0; i < 12; ++i) {\n" \
+    "   float2 o = float2(kAoSamples[i].x * co - kAoSamples[i].y * si,\n" \
+    "    kAoSamples[i].x * si + kAoSamples[i].y * co) * radius;\n" \
+    "   int2 q = clamp(c + int2(floor(o)), int2(0, 0), half_size - 1);\n" \
+    "   float zq = recompAoLinearZAt(q);\n" \
+    "   if (zq <= 0.0) continue;\n" \
+    "   float3 v = recompAoHalfPosition(q, zq) - P;\n" \
+    "   float d2 = dot(v, v);\n" \
+    "   if (d2 > 1.0e-8 && d2 < world * world)\n" \
+    "    occ += saturate((dot(n, v) * rsqrt(d2) - ao_params.z) / (1.0 - ao_params.z)) * (1.0 - d2 / (world * world));\n" \
+    "  }\n" \
+    "  ao = saturate(1.0 - ao_params.y * occ * (1.0 / 12.0));\n" \
+    " }\n" \
+    " return float4(ao, zc, 0.0, 1.0); }\n"
+
+/* Separable 5-tap bilateral pass over half-res (ao, linear_z). Runs horizontal
+   then vertical with ao_blur_step set to (1, 0) then (0, 1); sky (z <= 0) stays 1. */
 #define RECOMP_AO_BLUR_HLSL \
     "float4 recompAoBlur(float4 position) {\n" \
     " int2 c = int2(position.xy);\n" \
     " int2 half_size = int2(ao_screen.zw);\n" \
-    " int2 full = int2(ao_screen.xy);\n" \
-    " float zc = recompAoPosition(clamp(c * 2, int2(0, 0), full - 1)).z;\n" \
+    " float2 center = recompAoSampleAt(c);\n" \
+    " float zc = center.y;\n" \
+    " if (zc <= 0.0) return float4(1.0, 0.0, 0.0, 1.0);\n" \
+    " int2 dir = int2(ao_blur_step.xy);\n" \
     " float sum = 0.0, weight = 0.0;\n" \
-    " [unroll] for (int y = -2; y <= 2; ++y) {\n" \
-    "  [unroll] for (int x = -2; x <= 2; ++x) {\n" \
-    "   int2 q = clamp(c + int2(x, y), int2(0, 0), half_size - 1);\n" \
-    "   float z = recompAoPosition(clamp(q * 2, int2(0, 0), full - 1)).z;\n" \
-    "   float w = exp(-float(x * x + y * y) * 0.25) / (1.0 + abs(z - zc) / max(zc * 0.02, 1.0e-4));\n" \
-    "   sum += recompAoAt(q) * w;\n" \
+    " [unroll] for (int i = -2; i <= 2; ++i) {\n" \
+    "  int2 q = clamp(c + dir * i, int2(0, 0), half_size - 1);\n" \
+    "  float2 s = recompAoSampleAt(q);\n" \
+    "  if (s.y > 0.0) {\n" \
+    "   float w = exp(-float(i * i) * 0.25) / (1.0 + abs(s.y - zc) / max(zc * 0.02, 1.0e-4));\n" \
+    "   sum += s.x * w;\n" \
     "   weight += w;\n" \
     "  }\n" \
     " }\n" \
-    " float ao = weight > 0.0 ? sum / weight : 1.0;\n" \
-    " return float4(ao, ao, ao, 1.0); }\n"
+    " float ao = weight > 0.0 ? sum / weight : center.x;\n" \
+    " return float4(ao, zc, 0.0, 1.0); }\n"
 
 #define RECOMP_AO_APPLY_HLSL \
     "float4 recompAoApply(float2 uv) {\n" \
@@ -116,6 +186,8 @@ struct RecompAoConstants {
     float params[4];
     /* Full-resolution width and height, then the occlusion target's. */
     float screen[4];
+    /* 1D blur direction in half-res texels: (1, 0) horizontal, (0, 1) vertical. */
+    float blur_step[4];
 };
 
 /* False when the projection cannot reconstruct view space: a matrix that
@@ -154,11 +226,46 @@ inline RecompAoConstants recomp_ao_constants(const float projection[16],
     return constants;
 }
 
-/* RECOMP_D3D_AO: 1 turns it on; unset or 0 leaves it off. */
+/* RECOMP_D3D_AO: 1/true/on/yes turns it on; unset or 0/false/off/no leaves it off. */
 inline bool recomp_ao_env_enabled()
 {
-    const char *value = std::getenv("RECOMP_D3D_AO");
-    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+    return recompD3dEnvFlag("RECOMP_D3D_AO", false);
+}
+
+/* A draw that writes the scene's depth into the main target is the scene the
+   occlusion covers. Everything else that follows one, before the frame ends,
+   is a layer the game drew on top: run the pass before it so the HUD, menus,
+   fonts and full-screen effects keep their pixels. In a fight the stage's
+   blended layer comes first, and the fighters drawn after it keep theirs. */
+inline bool recompD3dAoSceneDraw(
+    const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout)
+{
+    return !draw.target.offscreen && !draw.target.no_depth && !draw.target.custom_depth &&
+        !layout.pretransformed &&
+        (draw.has_transform || draw.program_count != 0u) &&
+        draw.depth.depth_test_enable && draw.depth.depth_write_enable;
+}
+
+template <typename RunAoFn>
+inline void recompD3dAoDrawBoundary(
+    bool ao_enabled,
+    bool &ao_scene,
+    bool ao_done,
+    float ao_projection[16],
+    const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout,
+    RunAoFn &&run_ao)
+{
+    if (!ao_enabled) return;
+    if (recompD3dAoSceneDraw(draw, layout)) {
+        /* Stages are prelit; the fighters are lit, so a character on its own,
+           as in the character select portrait, is no scene. */
+        if (draw.directional.enabled) return;
+        ao_scene = true;
+        std::memcpy(ao_projection, draw.projection, 16u * sizeof(float));
+    } else if (ao_scene && !ao_done && !draw.target.offscreen) {
+        run_ao();
+    }
 }
 
 #endif

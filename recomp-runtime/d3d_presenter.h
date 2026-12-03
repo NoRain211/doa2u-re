@@ -123,11 +123,10 @@ typedef struct RecompD3dDirectionalLighting {
     float stage[4];
 } RecompD3dDirectionalLighting;
 
-typedef enum RecompD3dCullMode {
-    RECOMP_D3D_CULL_NONE,
-    RECOMP_D3D_CULL_CLOCKWISE,
-    RECOMP_D3D_CULL_COUNTER_CLOCKWISE,
-} RecompD3dCullMode;
+typedef struct RecompD3dVertexProgram {
+    uint32_t tokens[RECOMP_D3D_BOOT_PROGRAM_TOKENS][4];
+    float constants[192][4];
+} RecompD3dVertexProgram;
 
 /* One indexed draw. Buffer contents stay in guest memory: the adapter passes
    host pointers and byte counts it has already bounds-checked, so the
@@ -148,11 +147,13 @@ typedef struct RecompD3dPresenterDrawCommand {
     uint32_t fvf;
     /* Bounded API-level vertex program; zero count selects fixed function. */
     uint32_t program_count;
-    uint32_t program[136][4];
-    float program_constants[192][4];
+    /* Non-null when program_count > 0; points to host-readable tokens and
+       constants valid for the duration of the submit. */
+    const RecompD3dVertexProgram *program;
     bool program_alpha_mask;
     float program_mask_lod_bias;
-    /* Capture copies all but enabled/normalize/stage_mode/count/stage only when enabled. */
+    /* Fixed-function capture always copies enabled/normalize/stage_mode/count
+       and stage; normal_transforms through view are copied only when enabled. */
     RecompD3dDirectionalLighting directional;
     const void *vertex_bytes;
     const void *index_bytes;
@@ -372,8 +373,9 @@ typedef enum RecompD3dPresenterError {
 
 /* Lifecycle calls and submissions occur on one owning thread. Create requires
    a null output handle, and destroy releases all adapter state and nulls the
-   handle. The D3D11 build copies each submit and renders it on a worker thread
-   at the next PRESENT. A failed draw is counted as a decline, as in the
+   handle. On Windows, both the D3D11 and SDL_GPU builds copy each submit and
+   render it on a worker thread at the next PRESENT (macOS and Linux run inline
+   on the owning thread). A failed draw is counted as a decline, as in the
    synchronous path; other errors surface on a later call or on destroy. */
 #ifdef __cplusplus
 extern "C" {
@@ -416,12 +418,11 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
 RecompD3dPresenterError recomp_d3d_presenter_invalidate_textures(
     RecompD3dPresenter *presenter, uint32_t base, uint32_t size);
 
-/* Process-wide host pacing toggle. When enabled, presents use
-   DXGI_PRESENT_DO_NOT_WAIT instead of vsync so the guest frame loop runs at
-   CPU speed. The guest does not depend on wall-clock time (kernel waits are
-   already immediate), so this only removes unintended host pacing; it does
-   not force guest state. Intended for the full-program runner; the default
-   (vsync) remains for windowed tests. */
+/* Process-wide host pacing toggle for tests and unpaced benchmarks (off by
+   default; the game paces itself to 60 Hz, and VRR overrides this toggle).
+   When enabled, presents skip vsync (DXGI_PRESENT_DO_NOT_WAIT on D3D11,
+   MAILBOX when available on SDL_GPU) so submissions run unpaced by the
+   display without forcing guest state. */
 void recomp_d3d_presenter_set_immediate_present(bool enabled);
 
 /* PC Settings: asks for a new resolution scale (1-8, as RECOMP_D3D_SCALE),

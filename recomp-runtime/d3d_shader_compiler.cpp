@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_shader_compiler.h"
+#include "d3d_shader_cache.h"
 
 #include <cctype>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <mutex>
 #include <type_traits>
 
 #ifdef RECOMP_SHADERC_LINKED
 #include <shaderc/shaderc.h>
-#elif defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <dlfcn.h>
 #endif
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <SDL3_shadercross/SDL_shadercross.h>
+#else
+#ifndef RECOMP_SHADERC_LINKED
+#include <dlfcn.h>
+#endif
 #endif
 #ifdef __APPLE__
 #include <spirv_cross/spirv_cross_c.h>
@@ -379,14 +379,12 @@ std::string recomp_shader_draw_bindings(const std::string &hlsl)
     std::string text = hlsl;
     replaceOnce(text, "cbuffer Transform : register(b0) {",
         "[[vk::binding(0, RECOMP_UNIFORM_SET)]] cbuffer Transform : register(b0) {");
-    if (replaceOnce(text, "    float4 vc[192];\n", "")) {
-        const size_t transform = text.find("cbuffer Transform");
-        const size_t close = text.find("}\n", transform);
-        if (close != std::string::npos) {
-            text.insert(close + 2u, "[[vk::binding(1, RECOMP_UNIFORM_SET)]] cbuffer ProgramConstants : register(b1) {\n"
-                "    float4 vc[192];\n}\n");
-        }
-    }
+    replaceOnce(text, "cbuffer ProgramConstants : register(b1) {",
+        "[[vk::binding(1, RECOMP_UNIFORM_SET)]] cbuffer ProgramConstants : register(b1) {");
+    replaceOnce(text, "cbuffer LightingConstants : register(b2) {",
+        "[[vk::binding(2, RECOMP_UNIFORM_SET)]] cbuffer LightingConstants : register(b2) {");
+    replaceOnce(text, "cbuffer ExtraTransform : register(b3) {",
+        "[[vk::binding(3, RECOMP_UNIFORM_SET)]] cbuffer ExtraTransform : register(b3) {");
     static const char *const resources[][2] = {
         {"Texture2D guest_texture", "[[vk::binding(0, 2)]] Texture2D guest_texture"},
         {"SamplerState guest_sampler", "[[vk::binding(0, 2)]] SamplerState guest_sampler"},
@@ -493,10 +491,11 @@ std::string recomp_shader_emulate_sampler_bias(const std::string &hlsl)
     const size_t prologue = text.find("struct VSIn");
     if (prologue != std::string::npos) {
         /* Both stages parse ps_main; only the fragment stage uses the buffer,
-           so the vertex declaration never reaches its interface. */
+           so the vertex declaration never reaches its interface. Fragment slot 1
+           is free because ProgramConstants (b1) is vertex-only. */
         text.insert(prologue, "#if RECOMP_UNIFORM_SET == 3\n[[vk::binding(1, 3)]]\n#else\n"
-            "[[vk::binding(2, 1)]]\n#endif\n"
-            "cbuffer SamplerBias : register(b2) { float4 recomp_sampler_bias; }\n");
+            "[[vk::binding(4, 1)]]\n#endif\n"
+            "cbuffer SamplerBias : register(b4) { float4 recomp_sampler_bias; }\n");
     }
     return text;
 }
@@ -534,56 +533,110 @@ static bool compileUncached(const std::string &hlsl, const char *entry_point, bo
 
 namespace {
 
-/* RECOMP_SHADER_CACHE names a folder for compiled shaders, so a later launch
-   skips shaderc and SPIRV-Cross. Entries are keyed by everything that goes
-   into a compile; a missing or unreadable entry is simply compiled again. */
-std::string cachePath(const std::string &hlsl, const char *entry_point, bool vertex,
+/* RECOMP_SHADER_CACHE stores compiled shaders via d3d_shader_cache.h, so a
+   later launch skips shaderc, DXC, and SPIRV-Cross. Entries are keyed by
+   everything that goes into a compile and wrapped with a small header for
+   entry-point name and checksum; missing, unreadable, or corrupt entries
+   compile again. */
+constexpr uint32_t kMaxCachedEntryPoint = 256u;
+constexpr char kCacheMagic[8] = {'D', 'O', 'A', '2', 'S', 'H', 'C', '2'};
+
+struct ShaderCacheHeader {
+    char magic[8];
+    uint32_t entry_len;
+    uint32_t code_size;
+    uint64_t checksum;
+};
+static_assert(sizeof(ShaderCacheHeader) == 24u, "ShaderCacheHeader must stay packed");
+
+uint64_t fnv1aUpdate(uint64_t hash, const void *bytes, size_t count)
+{
+    const auto *data = static_cast<const uint8_t *>(bytes);
+    for (size_t i = 0u; i < count; ++i) hash = (hash ^ data[i]) * 0x100000001b3ull;
+    return hash;
+}
+
+uint64_t cacheChecksum(const char *entry_point, size_t entry_len, const uint8_t *code, size_t code_size)
+{
+    uint64_t hash = 0xcbf29ce484222325ull;
+    hash = fnv1aUpdate(hash, entry_point, entry_len);
+    hash = (hash ^ 0xffu) * 0x100000001b3ull;
+    hash = fnv1aUpdate(hash, code, code_size);
+    return hash;
+}
+
+const char *cacheExtension(RecompShaderTarget target)
+{
+    return target == RecompShaderTarget::Msl ? "msl"
+        : target == RecompShaderTarget::Dxil ? "dxil" : "spv";
+}
+
+std::string cacheKeyHex(const std::string &hlsl, const char *entry_point, bool vertex,
     RecompShaderTarget target, const std::vector<std::string> &defines)
 {
-    const char *folder = std::getenv("RECOMP_SHADER_CACHE");
-    if (folder == nullptr || folder[0] == '\0') return {};
     uint64_t hash = 0xcbf29ce484222325ull;
     const auto mix = [&hash](const std::string &text) {
-        for (const unsigned char c : text) hash = (hash ^ c) * 0x100000001b3ull;
+        hash = fnv1aUpdate(hash, text.data(), text.size());
         hash = (hash ^ 0xffu) * 0x100000001b3ull;
     };
-    mix("doa2u-shader-cache-1");
+    const char *format_tag = target == RecompShaderTarget::Msl ? "msl-2.1"
+        : target == RecompShaderTarget::Dxil ? "dxil" : "spirv";
+    mix("doa2u-shader-cache-2");
+    mix(format_tag);
+    mix("hlsl-offsets=1;auto-loc=1;opt=perf");
     mix(hlsl);
     mix(entry_point);
     mix(vertex ? "vertex" : "fragment");
     for (const std::string &define : defines) mix(define);
-    char name[48];
-    const char *extension = target == RecompShaderTarget::Msl ? "msl"
-        : target == RecompShaderTarget::Dxil ? "dxil" : "spv";
-    std::snprintf(name, sizeof name, "/%016llx.%s", static_cast<unsigned long long>(hash), extension);
-    return std::string(folder) + name;
+    return recompD3dShaderCacheHexKey(hash);
 }
 
-/* An entry is the entry point name, a newline, then the code. */
-bool readCache(const std::string &path, RecompCompiledShader &out)
+/* An entry starts with ShaderCacheHeader (magic, lengths, FNV-1a checksum),
+   followed by the entry point name and compiled bytes. */
+bool readCache(const char *extension, const std::string &key_hex, RecompCompiledShader &out)
 {
-    std::ifstream file(path, std::ios::binary);
-    if (!file || !std::getline(file, out.entry_point) || out.entry_point.empty()) return false;
-    out.code.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    return !out.code.empty();
-}
-
-void writeCache(const std::string &path, const RecompCompiledShader &shader)
-{
-    // A runner started without tools/run_game.py names a folder nobody made.
-    std::error_code ignored;
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ignored);
-    // Written beside the entry and renamed, so a reader never sees half of one.
-    const std::string partial = path + ".tmp" + std::to_string(reinterpret_cast<uintptr_t>(&shader));
-    {
-        std::ofstream file(partial, std::ios::binary | std::ios::trunc);
-        if (!file) return;
-        file << shader.entry_point << '\n';
-        file.write(reinterpret_cast<const char *>(shader.code.data()),
-            static_cast<std::streamsize>(shader.code.size()));
-        if (!file) return;
+    std::vector<uint8_t> raw;
+    if (!recompD3dShaderCacheRead(extension, key_hex.c_str(), raw) || raw.size() < sizeof(ShaderCacheHeader)) {
+        return false;
     }
-    std::rename(partial.c_str(), path.c_str());
+    ShaderCacheHeader header{};
+    std::memcpy(&header, raw.data(), sizeof header);
+    if (std::memcmp(header.magic, kCacheMagic, sizeof kCacheMagic) != 0 ||
+        header.entry_len == 0u || header.entry_len > kMaxCachedEntryPoint ||
+        header.code_size == 0u ||
+        sizeof(ShaderCacheHeader) + static_cast<uint64_t>(header.entry_len) + header.code_size != raw.size()) {
+        return false;
+    }
+    const char *entry_ptr = reinterpret_cast<const char *>(raw.data() + sizeof(ShaderCacheHeader));
+    const uint8_t *code_ptr = raw.data() + sizeof(ShaderCacheHeader) + header.entry_len;
+    if (cacheChecksum(entry_ptr, header.entry_len, code_ptr, header.code_size) != header.checksum) {
+        return false;
+    }
+    out.entry_point.assign(entry_ptr, header.entry_len);
+    out.code.assign(code_ptr, code_ptr + header.code_size);
+    return true;
+}
+
+void writeCache(const char *extension, const std::string &key_hex, const RecompCompiledShader &shader)
+{
+    if (shader.entry_point.empty() || shader.entry_point.size() > kMaxCachedEntryPoint ||
+        shader.code.empty()) {
+        return;
+    }
+    const size_t total = sizeof(ShaderCacheHeader) + shader.entry_point.size() + shader.code.size();
+    if (total > kRecompD3dShaderCacheMaxBytes) return;
+    ShaderCacheHeader header{};
+    std::memcpy(header.magic, kCacheMagic, sizeof kCacheMagic);
+    header.entry_len = static_cast<uint32_t>(shader.entry_point.size());
+    header.code_size = static_cast<uint32_t>(shader.code.size());
+    header.checksum = cacheChecksum(shader.entry_point.data(), shader.entry_point.size(),
+        shader.code.data(), shader.code.size());
+    std::vector<uint8_t> payload(total);
+    std::memcpy(payload.data(), &header, sizeof header);
+    std::memcpy(payload.data() + sizeof header, shader.entry_point.data(), shader.entry_point.size());
+    std::memcpy(payload.data() + sizeof header + shader.entry_point.size(),
+        shader.code.data(), shader.code.size());
+    recompD3dShaderCacheWrite(extension, key_hex.c_str(), payload.data(), payload.size());
 }
 
 } // namespace
@@ -592,10 +645,12 @@ bool recomp_shader_compile(const std::string &hlsl, const char *entry_point, boo
     RecompShaderTarget target, const std::vector<std::string> &defines,
     RecompCompiledShader &out, std::string &error)
 {
-    const std::string cached = cachePath(hlsl, entry_point, vertex, target, defines);
-    if (!cached.empty() && readCache(cached, out)) return true;
+    const bool caching = recompD3dShaderCacheEnabled();
+    const char *extension = cacheExtension(target);
+    const std::string key_hex = caching ? cacheKeyHex(hlsl, entry_point, vertex, target, defines) : std::string{};
+    if (caching && readCache(extension, key_hex, out)) return true;
     if (!compileUncached(hlsl, entry_point, vertex, target, defines, out, error)) return false;
-    if (!cached.empty()) writeCache(cached, out);
+    if (caching) writeCache(extension, key_hex, out);
     return true;
 }
 

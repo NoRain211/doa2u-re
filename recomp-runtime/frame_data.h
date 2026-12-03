@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef DOA2U_RECOMP_FRAME_DATA_H
+#define DOA2U_RECOMP_FRAME_DATA_H
+
+#include "runtime.h"
+#include "game_hud_text.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* PC Settings' Frame Data row: a panel in Sparring with each side's last move:
+   its own startup, active and recovery frames and the frame advantage on hit
+   or on guard, measured from the game's motion and hit state, never a table.
+   A hit that throws, launches or knocks the defender down, or puts it in a
+   critical stun, has no advantage to measure (Free Step Dodge's frame data
+   gives KND and Cr there), and shows that. */
+
+/* The last move measured for a side. Startup, active and recovery are the
+   game's own frames from its per-move record (character data section 0x14).
+   `outcome` is the last contact of that move: a hit, a guard, or a hit that
+   knocked the defender down (KNOCKDOWN) or put it in a critical stun
+   (CRITICAL), which have no advantage. `advantage` is the defender's
+   remaining stun less the attacker's remaining recovery: positive is the
+   attacker's. The outcome is cleared when the side's next move starts. */
+typedef struct RecompFrameDataMove {
+    bool valid;
+    uint16_t move;          /* the game's own move id (0x87ae62) */
+    uint16_t startup;
+    uint16_t active;
+    uint16_t recovery;
+    enum {
+        RECOMP_FRAME_DATA_NONE = 0, RECOMP_FRAME_DATA_HIT = 1, RECOMP_FRAME_DATA_GUARD = 2,
+        RECOMP_FRAME_DATA_KNOCKDOWN = 3, RECOMP_FRAME_DATA_CRITICAL = 4
+    } outcome;
+    int advantage;
+} RecompFrameDataMove;
+
+/* One side's panel row: the move's frames, then the one result that applies.
+   The outcome label is empty until the move connects. `value` is its number
+   (or KND, Cr), drawn in `tone`: the game's blue for plus, red for minus, the
+   info bar's value colour for zero and for a knockdown or critical stun. */
+typedef struct RecompFrameDataText {
+    char frames[96];        /* "P1  Startup 14  Active 2  Recovery 25" */
+    char outcome[16];       /* "On Hit" or "On Guard"; empty when none */
+    char value[8];          /* "+9", "-8", "0", "KND" or "Cr"; empty when none */
+    RecompHudTextTone tone;
+} RecompFrameDataText;
+
+/* One frame of the fight state the frame data follows. The runner's hooks
+   fill it from guest memory; tests fill it by hand. */
+typedef struct RecompFrameDataSample {
+    uint16_t move[2];       /* 0x87ae62 + 0x94 side: the move id */
+    uint8_t state[2];       /* 0x87ae67 + 0x94 side: the motion class */
+    uint8_t connected[2];   /* 0x87ae86 + 0x94 side: a hitbox connected */
+    uint8_t critical[2];    /* 0xdf38c0 + side: in a critical stun */
+    uint8_t started[2];     /* fighter_move_start ran for this side this frame */
+    uint16_t damage[2];     /* 0x87ae56 + 0x94 side: the side's hit damage */
+    uint16_t record[2][3];  /* section 0x14 per move: startup, active, recovery */
+} RecompFrameDataSample;
+
+/* Call at each boot (recomp_combo_hud_install calls this). */
+void recomp_frame_data_install(void);
+/* PC Settings' Frame Data row: the panel in Sparring. */
+void recomp_frame_data_set_enabled(bool on);
+/* Online the game's own Sparring cannot start, and the panel never shows. */
+void recomp_frame_data_set_online(bool online);
+const RecompFrameDataMove *recomp_frame_data_move(unsigned side);
+/* One side's panel text, drawn in the game's lettering (game_hud_text.h). */
+void recomp_frame_data_text(unsigned side, RecompFrameDataText *text);
+/* Adds one frame: what the move-start hook and a hit pass, before and after
+   the game's own processing, saw. The hit-pass hook calls this. */
+void recomp_frame_data_sample(const RecompFrameDataSample *sample);
+RecompFunction recomp_frame_data_lookup_manual(uint32_t guest_address);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

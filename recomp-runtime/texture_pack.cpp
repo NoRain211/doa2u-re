@@ -6,12 +6,15 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -22,16 +25,21 @@ namespace fs = std::filesystem;
 
 constexpr uint32_t kPaletteBytes = 256u * 4u;
 constexpr uint32_t kMaxSide = 16384u;
+constexpr uint64_t kMaxImageBytes = 64ull * 1024ull * 1024ull;
 constexpr size_t kKeyDigits = 16u;
 
 /* The 64x64 to 128 bit product the mix uses. clang and gcc have
-   unsigned __int128; MSVC, which builds the runtime's own tests here, needs
-   the same exact product from 32-bit halves. */
+   unsigned __int128, MSVC x64 has _umul128, and other targets fall back to
+   32-bit halves with the exact same product. */
 uint64_t mix64(uint64_t a, uint64_t b)
 {
 #if defined(__SIZEOF_INT128__)
     const unsigned __int128 product = static_cast<unsigned __int128>(a) * b;
     return static_cast<uint64_t>(product) ^ static_cast<uint64_t>(product >> 64);
+#elif defined(_MSC_VER) && defined(_M_X64)
+    unsigned __int64 high = 0u;
+    const unsigned __int64 low = _umul128(a, b, &high);
+    return static_cast<uint64_t>(low ^ high);
 #else
     const uint64_t a0 = a & 0xffffffffull, a1 = a >> 32;
     const uint64_t b0 = b & 0xffffffffull, b1 = b >> 32;
@@ -145,6 +153,14 @@ uint32_t read32(const uint8_t *bytes)
     uint32_t value;
     std::memcpy(&value, bytes, 4u);
     return value;
+}
+
+uint32_t readBe32(const uint8_t *bytes)
+{
+    return (static_cast<uint32_t>(bytes[0]) << 24) |
+        (static_cast<uint32_t>(bytes[1]) << 16) |
+        (static_cast<uint32_t>(bytes[2]) << 8) |
+        static_cast<uint32_t>(bytes[3]);
 }
 
 void write32(uint8_t *bytes, uint32_t value)
@@ -309,10 +325,18 @@ RecompTexturePackFormat mapPackedFormat(uint32_t format_byte)
 
 bool readDds(const fs::path &path, RecompTexturePackImage &image)
 {
-    std::ifstream input(path, std::ios::binary);
-    const std::vector<uint8_t> file{std::istreambuf_iterator<char>(input),
-        std::istreambuf_iterator<char>()};
-    if (file.size() < kDdsHeaderBytes || read32(file.data()) != kDdsMagic) return false;
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) return false;
+    const std::streampos end = input.tellg();
+    if (end < static_cast<std::streampos>(kDdsHeaderBytes)) return false;
+    const uint64_t file_size = static_cast<uint64_t>(end);
+    /* A full mip chain of a kMaxImageBytes level-0 image is at most 4/3 its size, plus header. */
+    if (file_size > kDdsHeaderBytes + kMaxImageBytes + kMaxImageBytes / 2u) return false;
+    std::vector<uint8_t> file(static_cast<size_t>(file_size));
+    input.seekg(0, std::ios::beg);
+    if (!input.read(reinterpret_cast<char *>(file.data()), static_cast<std::streamsize>(file.size())))
+        return false;
+    if (read32(file.data()) != kDdsMagic) return false;
 
     const uint32_t pixel_flags = read32(file.data() + kDdsPixelFlags);
     RecompTexturePackFormat format = RECOMP_TEXTURE_PACK_BGRA8;
@@ -331,14 +355,18 @@ bool readDds(const fs::path &path, RecompTexturePackImage &image)
         }
         compressed = true;
     } else {
+        alpha_pixels = (pixel_flags & kDdpfAlphaPixels) != 0u;
+        const uint32_t alpha_mask = read32(file.data() + kDdsAlphaMask);
+        const bool valid_alpha = alpha_pixels
+            ? (alpha_mask == 0xff000000u)
+            : (alpha_mask == 0u || alpha_mask == 0xff000000u);
         if ((pixel_flags & kDdpfRgb) == 0u || read32(file.data() + kDdsBitCount) != 32u ||
             read32(file.data() + kDdsRedMask) != 0x00ff0000u ||
             read32(file.data() + kDdsGreenMask) != 0x0000ff00u ||
             read32(file.data() + kDdsBlueMask) != 0x000000ffu ||
-            read32(file.data() + kDdsAlphaMask) != 0xff000000u) {
+            !valid_alpha) {
             return false;
         }
-        alpha_pixels = (pixel_flags & kDdpfAlphaPixels) != 0u;
     }
 
     const uint32_t width = read32(file.data() + kDdsWidth);
@@ -428,23 +456,54 @@ bool writeDds(const fs::path &path, const RecompTexturePackImage &image)
 bool readPng(const fs::path &path, RecompTexturePackImage &image)
 {
     const std::string name = pathText(path);
+    /* Validate PNG signature and IHDR dimensions before SDL_LoadPNG decodes the
+       stream, so a crafted header cannot trigger a huge allocation. */
+    {
+        std::ifstream input(path, std::ios::binary);
+        uint8_t header[24];
+        static constexpr char kPngSignature[] = "\x89PNG\r\n\x1a\n";
+        if (!input.read(reinterpret_cast<char *>(header), sizeof header) ||
+            std::memcmp(header, kPngSignature, 8u) != 0 ||
+            readBe32(header + 8u) != 13u ||
+            std::memcmp(header + 12u, "IHDR", 4u) != 0) {
+            std::fprintf(stderr, "recomp texture pack: %s: invalid PNG header\n", name.c_str());
+            return false;
+        }
+        const uint32_t ihdr_width = readBe32(header + 16u);
+        const uint32_t ihdr_height = readBe32(header + 20u);
+        const uint64_t ihdr_bytes = static_cast<uint64_t>(ihdr_width) * ihdr_height * 4u;
+        if (ihdr_width == 0u || ihdr_height == 0u || ihdr_width > kMaxSide || ihdr_height > kMaxSide ||
+            ihdr_bytes > kMaxImageBytes) {
+            std::fprintf(stderr, "recomp texture pack: %s: %ux%u is empty, over %u pixels a side, or over %u MiB\n",
+                name.c_str(), ihdr_width, ihdr_height, static_cast<unsigned>(kMaxSide),
+                static_cast<unsigned>(kMaxImageBytes / (1024ull * 1024ull)));
+            return false;
+        }
+    }
     SDL_Surface *loaded = SDL_LoadPNG(name.c_str());
     if (loaded == nullptr) {
         std::fprintf(stderr, "recomp texture pack: %s: %s\n", name.c_str(), SDL_GetError());
         return false;
     }
-    SDL_Surface *bgra = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_BGRA32);
-    SDL_DestroySurface(loaded);
-    if (bgra == nullptr) {
-        std::fprintf(stderr, "recomp texture pack: %s: %s\n", name.c_str(), SDL_GetError());
+    const uint32_t width = loaded->w > 0 ? static_cast<uint32_t>(loaded->w) : 0u;
+    const uint32_t height = loaded->h > 0 ? static_cast<uint32_t>(loaded->h) : 0u;
+    const uint64_t decoded_bytes = static_cast<uint64_t>(width) * height * 4u;
+    if (width == 0u || height == 0u || width > kMaxSide || height > kMaxSide ||
+        decoded_bytes > kMaxImageBytes) {
+        std::fprintf(stderr, "recomp texture pack: %s: %ux%u is empty, over %u pixels a side, or over %u MiB\n",
+            name.c_str(), width, height, static_cast<unsigned>(kMaxSide),
+            static_cast<unsigned>(kMaxImageBytes / (1024ull * 1024ull)));
+        SDL_DestroySurface(loaded);
         return false;
     }
-    const uint32_t width = static_cast<uint32_t>(bgra->w), height = static_cast<uint32_t>(bgra->h);
-    if (width == 0u || height == 0u || width > kMaxSide || height > kMaxSide) {
-        std::fprintf(stderr, "recomp texture pack: %s: %ux%u is empty or over %u pixels a side\n",
-            name.c_str(), width, height, static_cast<unsigned>(kMaxSide));
-        SDL_DestroySurface(bgra);
-        return false;
+    SDL_Surface *bgra = loaded;
+    if (loaded->format != SDL_PIXELFORMAT_BGRA32) {
+        bgra = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_BGRA32);
+        SDL_DestroySurface(loaded);
+        if (bgra == nullptr) {
+            std::fprintf(stderr, "recomp texture pack: %s: %s\n", name.c_str(), SDL_GetError());
+            return false;
+        }
     }
     image = {};
     image.format = RECOMP_TEXTURE_PACK_BGRA8;
@@ -548,13 +607,14 @@ bool decodeGuest(const void *guest, size_t guest_bytes, uint32_t format_byte, ui
 struct State {
     fs::path replacement;
     fs::path dumps;
-    bool dumping = false;
+    std::atomic<bool> replacing{false};
+    std::atomic<bool> dumping{false};
     bool dds = false;
     std::unordered_map<uint64_t, fs::path> files;
     std::unordered_set<uint64_t> failed;
     std::unordered_set<uint64_t> logged;
     std::unordered_set<uint64_t> dumped;
-    std::mutex lock;  // files is read-only after configure; the rest changes
+    std::mutex lock;
 };
 
 State &state()
@@ -581,13 +641,13 @@ void recomp_texture_pack_configure(const std::string &textures_folder)
     s.failed.clear();
     s.logged.clear();
     s.dumped.clear();
-    s.dumping = false;
+    bool dumping = false;
     s.dds = false;
     if (const char *dump = std::getenv("RECOMP_TEXTURE_DUMP"); dump != nullptr) {
         if (std::strcmp(dump, "png") == 0) {
-            s.dumping = true;
+            dumping = true;
         } else if (std::strcmp(dump, "dds") == 0) {
-            s.dumping = true;
+            dumping = true;
             s.dds = true;
         }
     }
@@ -607,19 +667,21 @@ void recomp_texture_pack_configure(const std::string &textures_folder)
             if (key != 0u) s.files.emplace(key, it->path());
         }
     }
-    if (s.dumping) fs::create_directories(s.dumps, error);
+    if (dumping) fs::create_directories(s.dumps, error);
+    s.dumping.store(dumping, std::memory_order_release);
+    s.replacing.store(!s.files.empty(), std::memory_order_release);
     std::fprintf(stderr, "recomp texture pack: %zu replacement image(s) in %s%s\n", s.files.size(),
-        pathText(s.replacement).c_str(), s.dumping ? s.dds ? ", dumping DDS" : ", dumping PNG" : "");
+        pathText(s.replacement).c_str(), dumping ? s.dds ? ", dumping DDS" : ", dumping PNG" : "");
 }
 
 bool recomp_texture_pack_replacing()
 {
-    return !state().files.empty();
+    return state().replacing.load(std::memory_order_acquire);
 }
 
 bool recomp_texture_pack_dumping()
 {
-    return state().dumping;
+    return state().dumping.load(std::memory_order_acquire);
 }
 
 uint32_t recomp_texture_pack_level0_bytes(uint32_t format_byte, uint32_t width,
@@ -690,24 +752,30 @@ void recomp_texture_pack_dump(uint64_t key, uint32_t format_byte, uint32_t width
     const void *palette)
 {
     State &s = state();
-    if (!s.dumping || key == 0u || guest == nullptr || !packedFormat(format_byte)) return;
+    if (!s.dumping.load(std::memory_order_acquire) || key == 0u || guest == nullptr ||
+        !packedFormat(format_byte)) return;
+    bool dds = false;
+    fs::path dumps;
     {
         std::lock_guard<std::mutex> lock(s.lock);
+        if (!s.dumping.load(std::memory_order_relaxed)) return;
         if (s.files.count(key) != 0u) return;
         if (!s.dumped.insert(key).second) return;
+        dds = s.dds;
+        dumps = s.dumps;
     }
     /* shortcut: synchronous dump; a worker thread like the other port's if
        a dump ever hitches the frame. */
     RecompTexturePackImage image;
-    if (!decodeGuest(guest, guest_bytes, format_byte, width, height, levels, palette, s.dds, image)) {
+    if (!decodeGuest(guest, guest_bytes, format_byte, width, height, levels, palette, dds, image)) {
         std::fprintf(stderr, "recomp texture pack: %016llx did not decode for dumping\n",
             static_cast<unsigned long long>(key));
         return;
     }
     const std::string name = recomp_texture_pack_file_name(format_byte, width, height, key,
-        s.dds ? "dds" : "png");
-    const fs::path path = s.dumps / fs::u8path(name);
-    const bool ok = s.dds ? writeDds(path, image) : writePng(path, image);
+        dds ? "dds" : "png");
+    const fs::path path = dumps / fs::u8path(name);
+    const bool ok = dds ? writeDds(path, image) : writePng(path, image);
     std::fprintf(stderr, "recomp texture pack: %s %s\n", ok ? "dumped" : "could not dump",
         pathText(path).c_str());
 }

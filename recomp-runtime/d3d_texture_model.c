@@ -1,6 +1,7 @@
 #include "d3d_texture_model.h"
 
 #include <stddef.h>
+#include <string.h>
 
 static uint32_t lowest_bit(uint32_t mask)
 {
@@ -84,6 +85,42 @@ static uint32_t mip_level_count(uint32_t width, uint32_t height)
     return levels;
 }
 
+/* Copies one row of a swizzled surface using Morton counter increments:
+   (sx - mask_x) & mask_x advances through spread_bits(0..width-1, mask_x)
+   with one subtraction and mask per texel instead of a bit-scatter loop. */
+static void unswizzle_row(
+    const uint8_t *source,
+    uint8_t *destination,
+    uint32_t width,
+    uint32_t mask_x,
+    uint32_t row_base,
+    uint32_t bytes_per_texel)
+{
+    switch (bytes_per_texel) {
+    case 4u:
+        for (uint32_t x = 0u, sx = 0u; x < width; ++x, sx = (sx - mask_x) & mask_x) {
+            memcpy(destination + (size_t)x * 4u, source + (size_t)(row_base | sx) * 4u, 4u);
+        }
+        break;
+    case 2u:
+        for (uint32_t x = 0u, sx = 0u; x < width; ++x, sx = (sx - mask_x) & mask_x) {
+            memcpy(destination + (size_t)x * 2u, source + (size_t)(row_base | sx) * 2u, 2u);
+        }
+        break;
+    case 1u:
+        for (uint32_t x = 0u, sx = 0u; x < width; ++x, sx = (sx - mask_x) & mask_x) {
+            destination[x] = source[row_base | sx];
+        }
+        break;
+    default:
+        for (uint32_t x = 0u, sx = 0u; x < width; ++x, sx = (sx - mask_x) & mask_x) {
+            memcpy(destination + (size_t)x * bytes_per_texel,
+                source + (size_t)(row_base | sx) * bytes_per_texel, bytes_per_texel);
+        }
+        break;
+    }
+}
+
 bool recomp_d3d_texture_unswizzle(
     const uint8_t *source,
     uint8_t *destination,
@@ -93,29 +130,17 @@ bool recomp_d3d_texture_unswizzle(
 {
     uint32_t mask_x = 0u;
     uint32_t mask_y = 0u;
-    uint32_t y;
 
     if (source == NULL || destination == NULL || bytes_per_texel == 0u ||
         bytes_per_texel > 4u || !is_power_of_two(width) ||
-        !is_power_of_two(height)) {
+        !is_power_of_two(height) || width > 16384u || height > 16384u) {
         return false;
     }
     recomp_d3d_texture_swizzle_masks(width, height, &mask_x, &mask_y);
 
-    for (y = 0u; y < height; ++y) {
-        const uint32_t row = spread_bits(y, mask_y);
-        uint32_t x;
-
-        for (x = 0u; x < width; ++x) {
-            const uint32_t from =
-                (spread_bits(x, mask_x) | row) * bytes_per_texel;
-            const uint32_t to = ((y * width) + x) * bytes_per_texel;
-            uint32_t byte;
-
-            for (byte = 0u; byte < bytes_per_texel; ++byte) {
-                destination[to + byte] = source[from + byte];
-            }
-        }
+    for (uint32_t y = 0u, sy = 0u; y < height; ++y, sy = (sy - mask_y) & mask_y) {
+        unswizzle_row(source, destination + (size_t)y * width * bytes_per_texel,
+            width, mask_x, sy, bytes_per_texel);
     }
     return true;
 }
@@ -138,15 +163,11 @@ bool recomp_d3d_texture_unswizzle_volume(
             if (bit < dimensions[axis]) { masks[axis] |= slot; slot <<= 1u; }
         }
     }
-    for (uint32_t z = 0u; z < depth; ++z) {
-        for (uint32_t y = 0u; y < height; ++y) {
-            const uint32_t row = spread_bits(z, masks[2]) | spread_bits(y, masks[1]);
-            for (uint32_t x = 0u; x < width; ++x) {
-                const uint32_t from = (row | spread_bits(x, masks[0])) * bytes_per_texel;
-                const uint32_t to = ((z * height + y) * width + x) * bytes_per_texel;
-                for (uint32_t byte = 0u; byte < bytes_per_texel; ++byte)
-                    destination[to + byte] = source[from + byte];
-            }
+    for (uint32_t z = 0u, sz = 0u; z < depth; ++z, sz = (sz - masks[2]) & masks[2]) {
+        for (uint32_t y = 0u, sy = 0u; y < height; ++y, sy = (sy - masks[1]) & masks[1]) {
+            unswizzle_row(source,
+                destination + ((size_t)z * height + y) * width * bytes_per_texel,
+                width, masks[0], sz | sy, bytes_per_texel);
         }
     }
     return true;
@@ -224,9 +245,8 @@ bool recomp_d3d_texture_describe(
 
     if (size_dword != 0u) {
         desc.linear = true;
-        desc.width = (size_dword & 0xfffu) + 1u;
-        desc.height = ((size_dword >> 12u) & 0xfffu) + 1u;
-        desc.pitch = ((size_dword >> 24u) + 1u) * 64u;
+        recomp_d3d_surface_decode_size(
+            size_dword, &desc.width, &desc.height, &desc.pitch);
     } else {
         desc.linear = false;
         desc.width = 1u << ((format_dword >> 20u) & 0xfu);
@@ -354,7 +374,8 @@ uint32_t recomp_d3d_texture_uncompressed_mip_span(
     }
     levels = desc->mip_levels == 0u ? 1u : desc->mip_levels;
     if (levels > mip_level_count(desc->width, desc->height) ||
-        !recomp_d3d_texture_uncompressed_level(desc, levels - 1u, &last)) {
+        !recomp_d3d_texture_uncompressed_level(desc, levels - 1u, &last) ||
+        last.bytes > UINT32_MAX - last.offset) {
         return 0u;
     }
     return last.offset + last.bytes;

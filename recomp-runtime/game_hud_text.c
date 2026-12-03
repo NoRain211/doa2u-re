@@ -72,18 +72,26 @@ enum { STACK_SPAN = 0x800u };
    it was. The sprite queue (tail 0x8a0754, nodes) is not here: restoring it
    per run would rewind the queue over the runs just drawn. It is put back
    once, after the flush (frame_close). */
+#define HUD_TEXT_STATE_ENTRIES(X) \
+    X(0x0088ee90u, 8u)    /* clip */ \
+    X(0x0088eeb0u, 8u)    /* text scale */ \
+    X(0x0089c058u, 4u) \
+    X(0x008a017cu, 4u) \
+    X(0x008a0758u, 4u)    /* clip depth: the reset zeroes it and the sprite size reads it */ \
+    X(0x008a0910u, 4u)    /* text fit width */ \
+    X(0x008a0938u, 8u) \
+    X(0x008a0980u, 0x24u) /* origin, size, scale, mode, viewport, flip */ \
+    X(0x00692250u, 0x24u) /* the score digits' own state: draw_score_digits keeps its text pointer there */
+
+#define HUD_TEXT_STATE_ITEM(at, size) {at, size},
 static const struct { uint32_t at, size; } STATE[] = {
-    {0x0088ee90u, 8u},    /* clip */
-    {0x0088eeb0u, 8u},    /* text scale */
-    {0x0089c058u, 4u},
-    {0x008a017cu, 4u},
-    {0x008a0758u, 4u},    /* clip depth: the reset zeroes it and the sprite size reads it */
-    {0x008a0910u, 4u},    /* text fit width */
-    {0x008a0938u, 8u},
-    {0x008a0980u, 0x24u}, /* origin, size, scale, mode, viewport, flip */
-    {0x00692250u, 0x24u}, /* the score digits' own state: draw_score_digits keeps its text pointer there */
+    HUD_TEXT_STATE_ENTRIES(HUD_TEXT_STATE_ITEM)
 };
-enum { STATE_BYTES = 8 + 8 + 4 + 4 + 4 + 4 + 8 + 0x24 + 0x24 };
+#undef HUD_TEXT_STATE_ITEM
+#define HUD_TEXT_STATE_SIZE(at, size) + (size)
+enum { STATE_BYTES = 0u HUD_TEXT_STATE_ENTRIES(HUD_TEXT_STATE_SIZE) };
+#undef HUD_TEXT_STATE_SIZE
+#undef HUD_TEXT_STATE_ENTRIES
 
 /* The sprite queue: entries are built at the tail (0x8a0754) up to 0x89bed8,
    list nodes (0x89c178..0x8a0178) and the nodes' list heads and the text

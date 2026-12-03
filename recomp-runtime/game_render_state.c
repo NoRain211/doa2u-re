@@ -182,34 +182,10 @@ enum {
     VIEW_HALF_TAN_Y = 0x00877e9cu,     /* g_view_half_tan_y */
     VIEW_HALF_COS_X = 0x0087d228u,     /* g_view_half_cos_x */
     VIEW_HALF_COS_Y = 0x0087839cu,     /* g_view_half_cos_y */
-    /* The renderer's current 4x4 (g_matrix_current) and the camera's view
-       matrix, in the row-vector form 0x00284480 transforms a point with. */
-    MATRIX_CURRENT = 0x00ea6080u,
+    /* The camera's view matrix, paired with RECOMP_GAME_MATRIX_CURRENT in the
+       row-vector form 0x00284480 transforms a point with. */
     MATRIX_VIEW = 0x00879c10u,         /* g_view_matrix */
 };
-
-static float load_f32(uint32_t address)
-{
-    float value;
-
-    memcpy(&value, recomp_memory(address, sizeof value), sizeof value);
-    return value;
-}
-
-static void store_f32(uint32_t address, float value)
-{
-    memcpy(recomp_memory(address, sizeof value), &value, sizeof value);
-}
-
-/* x87 arithmetic rounds every result to the control word's precision; the
-   lifted code applies the same rule (RECOMP_FP_PC in recomp_types.h). Only a
-   product well inside the float range reaches this, where rounding to float
-   precision is the whole of it. */
-static double fp_precision(double value)
-{
-    return (recomp_runtime.fpu_control_word & 0x300u) != 0u
-        ? value : (double)(float)value;
-}
 
 /* bind_material and bind_material_stages open with PUSH EBX, EBP, ESI, EDI
    and make every call below those four words; the words and the callees'
@@ -218,7 +194,7 @@ static double fp_precision(double value)
 static uint32_t enter_saved_registers(void)
 {
     const uint32_t entry = recomp_runtime.registers.esp;
-    uint32_t *const saves = (uint32_t *)(void *)recomp_memory(entry - 16u, 16u);
+    uint32_t *const saves = (uint32_t *)(void *)game_guest_memory(entry - 16u, 16u);
 
     saves[3] = recomp_runtime.registers.ebx;
     saves[2] = recomp_runtime.registers.ebp;
@@ -251,8 +227,8 @@ static uint32_t round_to_integer(double value)
    which is what a stage reading TEXTUREFACTOR needs re-sent. */
 static uint32_t packed_texture_factor(void)
 {
-    const double scaled = fp_precision(
-        (double)load_f32(MATERIAL_OPACITY) * (double)load_f32(MATERIAL_OPACITY_255));
+    const double scaled = game_x87_round(
+        (double)game_guest_read_f32(MATERIAL_OPACITY) * (double)game_guest_read_f32(MATERIAL_OPACITY_255));
 
     return (round_to_integer(scaled) << 24) | 0x00ffffffu;
 }
@@ -283,52 +259,41 @@ static void set_texcoord_index(uint32_t return_address, uint32_t stage, uint32_t
    the transform only has to produce the three the tests read. */
 static uint32_t sphere_visible(void)
 {
-    float sphere[3];
-    float matrix[16];
-    float view[3];
+    float sphere[4];
+    float view[4];
     float radius;
     float sin_x;
     float sin_y;
 
-    memcpy(sphere, recomp_memory(recomp_runtime.registers.ecx, sizeof sphere),
-        sizeof sphere);
-    radius = load_f32(recomp_runtime.registers.ecx + 3u * sizeof(float));
+    memcpy(sphere, game_guest_memory(recomp_runtime.registers.ecx, 3u * sizeof(float)),
+        3u * sizeof(float));
+    radius = game_guest_read_f32(recomp_runtime.registers.ecx + 3u * sizeof(float));
 
-    memcpy(matrix, recomp_memory(MATRIX_CURRENT, sizeof matrix), sizeof matrix);
-    for (int lane = 0; lane < 3; ++lane) {
-        const float moved = matrix[8 + lane] * sphere[2] + matrix[12 + lane];
-
-        view[lane] = (matrix[lane] * sphere[0] + matrix[4 + lane] * sphere[1]) + moved;
-    }
-    memcpy(matrix, recomp_memory(MATRIX_VIEW, sizeof matrix), sizeof matrix);
-    for (int lane = 0; lane < 3; ++lane) {
-        const float moved = matrix[8 + lane] * view[2] + matrix[12 + lane];
-
-        sphere[lane] = (matrix[lane] * view[0] + matrix[4 + lane] * view[1]) + moved;
-    }
+    game_pose_transform_point(sphere, view);
+    game_matrix_transform_point(MATRIX_VIEW, view, sphere);
 
     /* sphere[] is now the centre in view space: x, y, z. */
-    if (load_f32(VIEW_NEAR_LIMIT) > radius + sphere[2]) {
+    if (game_guest_read_f32(VIEW_NEAR_LIMIT) > radius + sphere[2]) {
         return 0u;
     }
-    if (sphere[2] - radius > load_f32(VIEW_FAR_LIMIT)) {
+    if (sphere[2] - radius > game_guest_read_f32(VIEW_FAR_LIMIT)) {
         return 0u;
     }
 
     /* sin_x and sin_y are how far inside the two side planes the centre sits:
        both are the plane's slope over the radius added to the centre's depth. */
-    sin_x = load_f32(VIEW_HALF_SIN_X) * radius + sphere[2];
-    sin_y = load_f32(VIEW_HALF_SIN_Y) * radius + sphere[2];
+    sin_x = game_guest_read_f32(VIEW_HALF_SIN_X) * radius + sphere[2];
+    sin_y = game_guest_read_f32(VIEW_HALF_SIN_Y) * radius + sphere[2];
     if (!(0.0f > sin_x) || !(0.0f > sin_y)) {
         /* The centre is inside a side plane, so how far the sphere reaches past
            that plane at this depth decides; the other plane's limit is negative
            and cannot reject it. */
         const float along_x = (0.0f < sphere[0] ? sphere[0] : 0.0f - sphere[0]) -
-            load_f32(VIEW_HALF_COS_X) * radius;
-        const float limit_x = load_f32(VIEW_HALF_TAN_X) * sin_x;
+            game_guest_read_f32(VIEW_HALF_COS_X) * radius;
+        const float limit_x = game_guest_read_f32(VIEW_HALF_TAN_X) * sin_x;
         const float along_y = (0.0f < sphere[1] ? sphere[1] : 0.0f - sphere[1]) -
-            load_f32(VIEW_HALF_COS_Y) * radius;
-        const float limit_y = load_f32(VIEW_HALF_TAN_Y) * sin_y;
+            game_guest_read_f32(VIEW_HALF_COS_Y) * radius;
+        const float limit_y = game_guest_read_f32(VIEW_HALF_TAN_Y) * sin_y;
 
         if (along_x > limit_x) {
             return 0u;
@@ -374,7 +339,7 @@ static void bind_material_stages(void)
         const uint32_t index = (uint32_t)stage;
         const uint32_t stage_descriptor = descriptor + index * STAGE_STRIDE;
         const uint32_t state = DEFERRED_TEXTURE_STATE + index * STAGE_STATE_STRIDE;
-        StageCache *const cache = (StageCache *)(void *)recomp_memory(
+        StageCache *const cache = (StageCache *)(void *)game_guest_memory(
             STAGE_CACHE + index * sizeof(StageCache), sizeof(StageCache));
         const uint32_t texture = *recomp_memory_u32(stage_descriptor + STAGE_TEXTURE);
 
@@ -399,7 +364,6 @@ static void bind_material_stages(void)
             *recomp_memory_u32(state + STAGE_COLOR_ARG2) =
                 *recomp_memory_u32(record + STAGE_OP_ARG2);
             if (kind == D3DTOP_BLEND_FACTOR_ALPHA) {
-                *dirty |= DIRTY_COLOR_COMBINE;
                 *recomp_memory_u32(state + STAGE_COLOR_OP_TEXTURE_FACTOR) = 1u;
             }
         }
@@ -425,19 +389,20 @@ static void bind_material_stages(void)
             }
         }
 
-        const uint8_t mip_factor = *recomp_memory(
-            stage_descriptor + STAGE_MIP_FACTOR, 1u);
+        const uint8_t mip_factor = game_guest_read_u8(
+            stage_descriptor + STAGE_MIP_FACTOR);
 
         if (cache->mip_factor != mip_factor) {
-            const float value = (float)(int32_t)mip_factor * load_f32(MIP_BIAS_SCALE);
+            const float value = (float)(int32_t)mip_factor * game_guest_read_f32(MIP_BIAS_SCALE);
 
             cache->mip_factor = mip_factor;
             *dirty |= 1u << index;
-            store_f32(state + STAGE_MIP_LOD_BIAS, value);
-            store_f32(entry + 4u, value); /* the original spills it over its argument */
+            game_guest_write_f32(state + STAGE_MIP_LOD_BIAS, value);
+            game_guest_write_f32(entry + 4u, value); /* the original spills it over its argument */
         }
 
-        const uint8_t texcoord = *recomp_memory(stage_descriptor + STAGE_TEXCOORD, 1u);
+        const uint8_t texcoord = game_guest_read_u8(
+            stage_descriptor + STAGE_TEXCOORD);
 
         if ((uint32_t)cache->texcoord != texcoord) {
             const uint32_t record = TEXCOORD_MODES + (uint32_t)texcoord * TEXCOORD_MODE_STRIDE;
@@ -456,7 +421,7 @@ static void bind_material_stages(void)
     for (int32_t stage = count; stage < (int32_t)STAGE_COUNT; ++stage) {
         const uint32_t index = (uint32_t)stage;
         const uint32_t state = DEFERRED_TEXTURE_STATE + index * STAGE_STATE_STRIDE;
-        StageCache *const cache = (StageCache *)(void *)recomp_memory(
+        StageCache *const cache = (StageCache *)(void *)game_guest_memory(
             STAGE_CACHE + index * sizeof(StageCache), sizeof(StageCache));
 
         if (cache->texture != 0u) {
@@ -476,8 +441,8 @@ static void bind_material_stages(void)
         if (cache->mip_factor != 0u) {
             *dirty |= 1u << index;
             cache->mip_factor = 0u;
-            store_f32(state + STAGE_MIP_LOD_BIAS, 0.0f);
-            store_f32(entry + 4u, 0.0f);
+            game_guest_write_f32(state + STAGE_MIP_LOD_BIAS, 0.0f);
+            game_guest_write_f32(entry + 4u, 0.0f);
         }
         if (cache->texcoord != 0u) {
             const uint32_t value =
@@ -549,17 +514,17 @@ static void bind_material(void)
 
     {
         const uint32_t arguments[1] = {material + MATERIAL_START};
-        const float opacity = load_f32(MATERIAL_OPACITY);
+        const float opacity = game_guest_read_f32(MATERIAL_OPACITY);
 
-        if (opacity == load_f32(MATERIAL_OPAQUE)) {
+        if (opacity == game_guest_read_f32(MATERIAL_OPAQUE)) {
             kernel_call_guest_at(0x00286d25u, SDK_SET_MATERIAL, arguments, 1u);
         } else {
-            const float saved = load_f32(material + MATERIAL_SPECULAR_POWER);
+            const float saved = game_guest_read_f32(material + MATERIAL_SPECULAR_POWER);
 
-            store_f32(entry + 4u, saved); /* the original keeps it over its argument */
-            store_f32(material + MATERIAL_SPECULAR_POWER, saved * opacity);
+            game_guest_write_f32(entry + 4u, saved); /* the original keeps it over its argument */
+            game_guest_write_f32(material + MATERIAL_SPECULAR_POWER, saved * opacity);
             kernel_call_guest_at(0x00286d0au, SDK_SET_MATERIAL, arguments, 1u);
-            store_f32(material + MATERIAL_SPECULAR_POWER, saved);
+            game_guest_write_f32(material + MATERIAL_SPECULAR_POWER, saved);
         }
     }
 
@@ -582,7 +547,7 @@ static void bind_material(void)
 static void draw_mesh_chunk(void)
 {
     const uint32_t entry = recomp_runtime.registers.esp;
-    uint32_t *const saves = (uint32_t *)(void *)recomp_memory(entry - 16u, 16u);
+    uint32_t *const saves = (uint32_t *)(void *)game_guest_memory(entry - 16u, 16u);
     const uint32_t chunk = kernel_arg(1u);
     const uint32_t binding = *recomp_memory_u16(chunk + CHUNK_BINDING);
 

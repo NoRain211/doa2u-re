@@ -24,6 +24,7 @@ uint8_t *recomp_fast_ram;
 static uint8_t ram[RECOMP_XBOX_RAM_SIZE];
 static RecompD3dRenderStateModel state;
 static RecompD3dPresenterCommand submitted;
+static RecompD3dVertexProgram captured_program;
 static uint16_t captured_indices[131070];
 static float captured_vertices[64];
 /* The first pieces of each submission: submit_pieces sends a screen-space
@@ -104,7 +105,11 @@ bool recomp_d3d8_resource_inline_texture(uint32_t stage, RecompD3dTextureDesc *o
     return true;
 }
 void recomp_d3d8_fit_2d_layer(RecompD3dPresenterDrawCommand *draw) { (void)draw; }
-void recomp_d3d8_fit_3d_viewport(RecompD3dPresenterDrawCommand *draw) { (void)draw; }
+void recomp_d3d8_fit_3d_viewport(RecompD3dPresenterDrawCommand *draw, RecompD3dVertexProgram *program)
+{
+    (void)draw;
+    (void)program;
+}
 bool recomp_d3d8_draw_has_coverage(const RecompD3dPresenterDrawCommand *draw)
 {
     ++coverage_queries;
@@ -115,6 +120,10 @@ bool recomp_d3d8_draw_has_coverage(const RecompD3dPresenterDrawCommand *draw)
 void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
 {
     submitted = *command;
+    if (command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && command->data.draw.program != NULL) {
+        captured_program = *command->data.draw.program;
+        submitted.data.draw.program = &captured_program;
+    }
     memcpy(captured_indices, command->data.draw.index_bytes, command->data.draw.index_count * 2u);
     const size_t vertex_bytes = (size_t)command->data.draw.vertex_stride * command->data.draw.vertex_count;
     memcpy(captured_vertices, command->data.draw.vertex_bytes,
@@ -1383,23 +1392,23 @@ static int program_tests(void)
     invoke(0x348240u, 5u, 3u, VERTICES, 32u);
     const RecompD3dPresenterDrawCommand *draw = &submitted.data.draw;
     CHECK(submits == 1u && draw->fvf == 0x112u && draw->program_count == 1u);
-    CHECK(draw->program[0][3] == 4u && draw->program_constants[96][0] == 7.0f);
-    CHECK(draw->program_constants[58][0] == 360.0f && draw->program_constants[58][1] == -240.0f);
-    CHECK(draw->program_constants[58][2] == 2.0f && draw->program_constants[59][0] == 360.53125f);
-    CHECK(draw->program_constants[59][1] == 240.53125f && draw->program_constants[59][2] == 0.0f);
+    CHECK(draw->program != NULL && draw->program->tokens[0][3] == 4u && draw->program->constants[96][0] == 7.0f);
+    CHECK(draw->program->constants[58][0] == 360.0f && draw->program->constants[58][1] == -240.0f);
+    CHECK(draw->program->constants[58][2] == 2.0f && draw->program->constants[59][0] == 360.53125f);
+    CHECK(draw->program->constants[59][1] == 240.53125f && draw->program->constants[59][2] == 0.0f);
     CHECK(!draw->has_transform && draw->screen_space_offset[0] == 0.0f && !draw->program_alpha_mask);
     /* A 2x supersampled back buffer keeps the host at its logical 720 pixels. */
     recomp_guest_store(DEVICE + 0x95cu, &two, 4u);
     recomp_guest_store(DEVICE + 0x96cu, &two, 4u);
     invoke(0x348240u, 5u, 3u, VERTICES, 32u);
-    CHECK(draw->program_constants[58][0] == 360.0f && draw->program_constants[59][0] == 360.53125f);
+    CHECK(draw->program->constants[58][0] == 360.0f && draw->program->constants[59][0] == 360.53125f);
     recomp_guest_store(DEVICE + 0x95cu, &one, 4u);
     recomp_guest_store(DEVICE + 0x96cu, &one, 4u);
     /* Multisampled back-buffer rendering shifts the sample grid by half a pixel. */
     *recomp_memory_u32(DEVICE + 8u) = 0x8000u;
     *recomp_memory_u32(0x3554c0u) = 1u;
     invoke(0x348240u, 5u, 3u, VERTICES, 32u);
-    CHECK(draw->program_constants[59][0] == 360.03125f);
+    CHECK(draw->program->constants[59][0] == 360.03125f);
     /* Stage 1 masks alpha with its own texture. */
     const uint32_t mask_stage[6][2] = {{48u, 2u}, {56u, 1u}, {60u, 0u}, {64u, 4u}, {72u, 1u}, {76u, 2u}};
     for (uint32_t i = 0u; i < 6u; ++i) *recomp_memory_u32(STAGES + 128u + mask_stage[i][0]) = mask_stage[i][1];

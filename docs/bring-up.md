@@ -188,7 +188,8 @@ The D3D8
 adapter scales on-screen pretransformed draws narrower than the target, the
 game's 16:9 HUD and menus, about the viewport center into the screen's
 largest 16:9 area, scissor included; quads as wide as the target (fades,
-backdrops) keep filling it. A 3D draw into a viewport narrower than the
+backdrops) and height-spanning screen effects drawn from the game's own render
+targets (`widescreen.h`) keep filling it. A 3D draw into a viewport narrower than the
 target, such as the character select portrait in its panel, moves toward
 the center with that panel and keeps its size, since its projection already
 has the screen's shape; its scissor fits the same way, and program draws
@@ -215,8 +216,8 @@ the projection the adapter attached to the scene's draws (`d3d_ao.h`), at half
 resolution with a depth-aware blur. Direct3D 11 reads sample 0 of its
 multisampled depth; at feature level 10.0 it cannot, and AO stays off with MSAA. SDL_GPU can neither sample nor resolve a multisampled
 depth, so with MSAA the main target's draws also write their depth to an
-R32_FLOAT color target, which AO resolves and reads; silhouette edges then
-see the samples' average depth.
+`R32_FLOAT` color target whenever AO or motion vectors are enabled, which those
+passes resolve and read; silhouette edges then see the samples' average depth.
 `RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
 position; vertex programs keep their own lighting. Native GPU tests compare each mode
@@ -282,10 +283,12 @@ presenter ported from the sister project: Direct3D 11 on the default Windows
 runner, and SDL_GPU on the others: Vulkan on the Windows Vulkan runner (or
 Direct3D 12 under `SDL_GPU_DRIVER=direct3d12`) and on Linux, Metal on macOS.
 The plain device, frame and tile
-models remain callable independently of interception. Creation accepts the
-verified 720x480 linear BGRA8/D24S8 mode and two caller-provided color headers
-plus depth. It validates their storage before creating the host device and
-publishes the static guest device only after host creation succeeds.
+models remain callable independently of interception. Creation shares its mode
+check with `Reset` (`recomp_d3d_create_request_supported`), accepting the
+verified 720x480 linear BGRA8/D24S8 mode (including the 2x horizontal
+supersample type `0x2021`) and two caller-provided color headers plus depth. It
+validates their storage before creating the host device and publishes the
+static guest device only after host creation succeeds.
 
 On a window with HDR on, the SDL_GPU presenter's Vulkan driver presents
 through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain (`d3d_hdr_sdl.h`); the
@@ -519,11 +522,13 @@ Other third-stage combiners and coordinate sources remain guarded.
 A capture packet also keeps standing texture bytes: a copy keyed by guest
 address, length and sampled contents survives the present that queued it, so
 the next frame's draws reuse it instead of copying it again. A write lock,
-Register or free, the events that also invalidate presenter textures, drops
-the span in every packet; linear surfaces and palettes are rewritten in place
-and stay per-present. A raw guest store that skips those wrappers can leave
-later binds with the previous contents until the span is locked, registered or
-freed.
+Register, guest heap free (through `kernel_memory.c`), or rollback state
+restore (which invalidates cached CPU texture uploads across guest RAM), the
+events that also invalidate presenter textures, drops the affected spans in
+every packet; linear surfaces and palettes are rewritten in place and stay
+per-present. A raw guest store that skips those wrappers can leave later binds
+with the previous contents until the span is locked, registered, freed, or
+invalidated.
 
 Vertex records may overlap: SetStateUP (0x3506f0) and DrawVerticesUP copy the
 full declaration and advance by the caller's stride, even when it is smaller
@@ -675,7 +680,9 @@ the stage, not the fighters' shadows, and each shadow is a small hull, alpha-ble
 per-character 128x128 A8R8G8B8 texture, with depth write off. Custom depth
 follows the matching color size. The 64 MiB offscreen budget counts guest storage, preserving scene
 capacity across resolution and AA settings. Host color storage and resolve
-textures grow with those settings; D3D11 allocation failures remain explicit.
+textures grow with those settings; in the threaded presenter, per-draw host or
+allocation failures are counted and logged as draw declines while clear,
+present, and other non-draw failures stop explicitly.
 
 KickPushBuffer publishes queued native commands. WaitForIdle drains them.
 InsertFence returns an even sequence and BlockOnFence returns at once: queued
@@ -685,8 +692,8 @@ PersistDisplay retains the native displayed image, and same-mode Reset replaces
 the guest surface headers, viewport and scissors while preserving other state
 and frame count. Reset clears depth/stencil only. Resizing and other display modes
 need further bindings. The lifter handles WBINVD over coherent host memory;
-Reset also accepts the 2x horizontal supersample type 0x2021 used by character
-select. The game supplies 1440-wide back and depth headers and a 720-wide front
+Reset (sharing the mode check with `CreateDevice`) also accepts the 2x
+horizontal supersample type 0x2021 used by character select. The game supplies 1440-wide back and depth headers and a 720-wide front
 header; the guest device keeps the SDK's scale, physical size and swap-filter
 fields, while the host target and vertex-shader viewport constants stay in
 logical 720x480 units. PersistDisplay publishes an SDK-shaped saved surface
@@ -843,7 +850,8 @@ GetVisibilityTestResult(index, &result, NULL) (`0x344450`, stdcall) while it
 returns D3DERR_TESTINCOMPLETE. The visible/total ratio of two tests feeds the
 fade, so only relative counts matter. The presenter counts each END's draws in
 a Direct3D 11 occlusion query, or on SDL_GPU in a count target whose mip
-levels sum the samples, and resolves it without waiting.
+levels sum the samples, and resolves it without waiting; `draw_coverage` waits
+only on pending command packets, not on unrelated GPU visibility queries.
 Counts are normalized to guest target pixels and scaled by the back buffer's
 supersample factor, as Xbox reports count samples. A pending poll publishes
 queued work, as the SDK's fence kick does. No guest report slot is written.

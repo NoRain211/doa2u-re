@@ -56,6 +56,14 @@ void recomp_d3d8_state_reset(void) {}
 void recomp_d3d8_state_write_defaults(bool auto_depth) { (void)auto_depth; }
 void recomp_d3d8_render_state_save(RecompD3dRenderStateModel *state) { (void)state; }
 void recomp_d3d8_render_state_restore(const RecompD3dRenderStateModel *state) { (void)state; }
+bool recomp_d3d8_state_read_gamma(uint8_t out[3][256])
+{
+    const uint32_t device = recomp_d3d8_require_device();
+    const uint32_t bank = *recomp_memory_u32(device + 0x240cu);
+    if (bank > 1u) return false;
+    memcpy(out, recomp_memory(device + 0x1e04u + bank * 0x300u, 3u * 256u), 3u * 256u);
+    return true;
+}
 void recomp_d3d8_resource_reset(void) {}
 bool recomp_d3d8_resource_describe(uint32_t resource, RecompD3dTextureDesc *out)
 {
@@ -111,6 +119,7 @@ RecompD3dPresenterError recomp_d3d_presenter_flush(RecompD3dPresenter *presenter
     return RECOMP_D3D_PRESENTER_OK;
 }
 static RecompD3dPresenterError memory_error = RECOMP_D3D_PRESENTER_OK;
+static unsigned invalidate_textures_count;
 RecompD3dPresenterError recomp_d3d_presenter_release_memory(
     RecompD3dPresenter *presenter, uint32_t base, uint32_t size)
 {
@@ -121,6 +130,7 @@ RecompD3dPresenterError recomp_d3d_presenter_invalidate_textures(
     RecompD3dPresenter *presenter, uint32_t base, uint32_t size)
 {
     (void)presenter; (void)base; (void)size;
+    ++invalidate_textures_count;
     return memory_error;
 }
 void recomp_d3d_wait_vblank(void) { ++wait_vblank_count; }
@@ -465,6 +475,7 @@ static int fit_tests(void)
         effect.scissor[3] == 480);
     /* A 3D view in a menu panel moves with the panel and keeps its size. */
     RecompD3dPresenterDrawCommand view = {0};
+    RecompD3dVertexProgram program = {0};
     view.target.color.width = 720u;
     view.target.color.height = 480u;
     const float panel[6] = {100.0f, 0.0f, 200.0f, 100.0f, 0.0f, 1.0f};
@@ -473,20 +484,69 @@ static int fit_tests(void)
     const int32_t panel_clip[4] = {100, 0, 300, 100};
     memcpy(view.scissor, panel_clip, sizeof panel_clip);
     view.program_count = 1u;
-    view.program_constants[58][0] = 100.0f;
-    view.program_constants[59][0] = 200.0f;
+    view.program = &program;
+    program.constants[58][0] = 100.0f;
+    program.constants[59][0] = 200.0f;
     passed &= create_wide(32.0f / 9.0f);
-    recomp_d3d8_fit_3d_viewport(&view);
+    recomp_d3d8_fit_3d_viewport(&view, &program);
     passed &= expect("ultrawide moves a 3D panel view toward the center with its scissor",
         view.viewport[0] == 180.0f && view.viewport[2] == 200.0f && view.viewport[1] == 0.0f &&
         view.viewport[3] == 100.0f && view.scissor[0] == 230 &&
-        view.scissor[2] == 330 && view.program_constants[59][0] == 280.0f);
+        view.scissor[2] == 330 && program.constants[59][0] == 280.0f);
     view.viewport[0] = 0.0f;
     view.viewport[2] = 720.0f;
-    recomp_d3d8_fit_3d_viewport(&view);
+    recomp_d3d8_fit_3d_viewport(&view, &program);
     passed &= expect("a full-width 3D view stays", view.viewport[0] == 0.0f && view.viewport[2] == 720.0f &&
         view.viewport[1] == 0.0f && view.viewport[3] == 100.0f);
     widescreen_aspect = 16.0f / 9.0f;
+    return passed;
+}
+
+static int state_save_restore_tests(void)
+{
+    int passed = create_wide(16.0f / 9.0f);
+    const size_t size = recomp_d3d8_state_size();
+    unsigned char *a = malloc(size), *b = malloc(size);
+    passed &= expect("save/restore buffers allocated", a != NULL && b != NULL);
+    if (a != NULL && b != NULL) {
+        /* Reused dirty buffers must produce byte-identical snapshots (SyncTest). */
+        memset(a, 0xaa, size);
+        memset(b, 0x55, size);
+        recomp_d3d8_state_save(a);
+        recomp_d3d8_state_save(b);
+        passed &= expect("state_save zeroes stale tail and padding bytes deterministically",
+            memcmp(a, b, size) == 0);
+        /* Restore must not nuke cached GPU textures and only submits gamma on change. */
+        const unsigned invalidations_before = invalidate_textures_count;
+        uint32_t submits_before = submit_count;
+        recomp_d3d8_state_restore(a);
+        passed &= expect("restore does not invalidate cached GPU textures",
+            invalidate_textures_count == invalidations_before);
+        passed &= expect("first restore submits initial gamma when none was submitted yet",
+            submit_count == submits_before + 1u &&
+            submitted.type == RECOMP_D3D_PRESENTER_COMMAND_GAMMA);
+        submits_before = submit_count;
+        recomp_d3d8_state_restore(a);
+        passed &= expect("repeated restore with identical gamma skips gamma submit",
+            submit_count == submits_before &&
+            invalidate_textures_count == invalidations_before);
+        /* Submit a different gamma ramp, then restore the earlier snapshot. */
+        RecompD3dPresenterCommand gamma = {.type = RECOMP_D3D_PRESENTER_COMMAND_GAMMA};
+        memset(gamma.data.gamma, 0x7fu, sizeof gamma.data.gamma);
+        recomp_d3d8_submit(&gamma);
+        submits_before = submit_count;
+        recomp_d3d8_state_restore(a);
+        passed &= expect("restore after gamma change submits restored gamma",
+            submit_count == submits_before + 1u &&
+            submitted.type == RECOMP_D3D_PRESENTER_COMMAND_GAMMA &&
+            submitted.data.gamma[0][0] == 0u && submitted.data.gamma[0][255] == 255u);
+        submits_before = submit_count;
+        recomp_d3d8_state_restore(a);
+        passed &= expect("subsequent restore with matching gamma skips gamma submit",
+            submit_count == submits_before);
+    }
+    free(a);
+    free(b);
     return passed;
 }
 
@@ -1300,8 +1360,10 @@ int main(void)
     passed &= coverage_tests();
     passed &= closed_window_tests();
     passed &= fit_tests();
+    passed &= state_save_restore_tests();
     recomp_d3d8_shutdown();
-    passed &= expect("shutdown destroys presenter once", destroy_count == 1u);
+    passed &= expect("shutdown destroys presenter once and resets aspect",
+        destroy_count == 1u && recomp_d3d8_content_aspect() == 0.0f);
     recomp_d3d8_shutdown();
     passed &= expect("repeated shutdown is safe", destroy_count == 1u);
     return passed ? 0 : 1;

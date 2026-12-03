@@ -16,6 +16,37 @@ enum {
     RECOMP_D3D_SIMPLE_METHOD_COUNT = 0x800u,
 };
 
+/* Xbox D3D8 texture stage state (D3DTSS_*) indices in the 32-entry stage table. */
+enum {
+    RECOMP_D3D_TSS_ADDRESSU = 0u,
+    RECOMP_D3D_TSS_ADDRESSV = 1u,
+    RECOMP_D3D_TSS_ADDRESSW = 2u,
+    RECOMP_D3D_TSS_MINFILTER = 3u,
+    RECOMP_D3D_TSS_MAGFILTER = 4u,
+    RECOMP_D3D_TSS_MIPFILTER = 5u,
+    RECOMP_D3D_TSS_MIPMAPLODBIAS = 6u,
+    RECOMP_D3D_TSS_MAXMIPLEVEL = 7u,
+    RECOMP_D3D_TSS_COLORKEYOP = 9u,
+    RECOMP_D3D_TSS_COLORSIGN = 10u,
+    RECOMP_D3D_TSS_ALPHAKILL = 11u,
+    RECOMP_D3D_TSS_COLOROP = 12u,
+    RECOMP_D3D_TSS_COLORARG1 = 14u,
+    RECOMP_D3D_TSS_COLORARG2 = 15u,
+    RECOMP_D3D_TSS_ALPHAOP = 16u,
+    RECOMP_D3D_TSS_ALPHAARG1 = 18u,
+    RECOMP_D3D_TSS_ALPHAARG2 = 19u,
+    RECOMP_D3D_TSS_RESULTARG = 20u,
+    RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS = 21u,
+    RECOMP_D3D_TSS_BUMPENVMAT00 = 22u,
+    RECOMP_D3D_TSS_TEXCOORDINDEX = 28u,
+};
+
+typedef enum RecompD3dCullMode {
+    RECOMP_D3D_CULL_NONE = 0,
+    RECOMP_D3D_CULL_CLOCKWISE = 1,
+    RECOMP_D3D_CULL_COUNTER_CLOCKWISE = 2,
+} RecompD3dCullMode;
+
 typedef struct RecompD3dRenderStateModel {
     /* Raw Xbox D3DCULL value; host winding translation belongs to a future
        renderer-state consumer. */
@@ -138,6 +169,9 @@ bool recomp_d3d_stencil_op_from_nv(uint32_t value, RecompD3dStencilOp *op);
 void recomp_d3d_depth_state(
     const RecompD3dRenderStateModel *model,
     RecompD3dDepthState *state);
+
+/* Translates the guest's raw NV2A cull mode into host-neutral ordering. */
+RecompD3dCullMode recomp_d3d_cull_state(const RecompD3dRenderStateModel *model);
 
 /* Polygon offset in D24 storage units. Disabled offset ignores its parameters.
    Fractional/out-of-range units and nonfinite active values are unsupported. */

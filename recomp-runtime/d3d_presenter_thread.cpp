@@ -1,5 +1,6 @@
 #include "d3d_presenter_capture.h"
 #include "d3d_presenter_backend.h"
+#include "d3d_presenter_common.h"
 #include "d3d_vblank.h"
 #include "xapi_time_adapter.h"
 
@@ -7,11 +8,10 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -19,32 +19,21 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 
 namespace {
 
+constexpr unsigned kPacketCount = 3u;
+constexpr unsigned kMaxInFlight = kPacketCount - 1u;
+static_assert(kPacketCount >= 3u && kMaxInFlight == kPacketCount - 1u,
+    "presenter packet ring requires one open slot and at least two in-flight slots");
+constexpr auto kShutdownTimeout = std::chrono::seconds(5);
+
 struct PresenterThread {
-    DWORD owner_thread = GetCurrentThreadId();
-    std::thread worker;
-    std::mutex mutex;
-    std::condition_variable changed;
-    HANDLE wake = nullptr;
-    D3dCapturePacket packets[3];
-    unsigned open = 0;
-    unsigned front = 0;
-    unsigned pending = 0; // Includes the packet executing outside the mutex.
-    bool started = false;
-    bool shutdown = false;
-    bool finished = false; // run() has released the backend
-    RecompD3dPresenterError created = RECOMP_D3D_PRESENTER_OK;
-    RecompD3dPresenterError status = RECOMP_D3D_PRESENTER_OK;
-    RecompD3dPresenterError destroyed = RECOMP_D3D_PRESENTER_OK;
-    unsigned draw_declines = 0;
-    bool covered = true;
-    // Guest visibility indices: ENDs submitted but unresolved, and the latest count.
-    struct Visibility { unsigned pending = 0; uint32_t pixels = 0; };
-    std::unordered_map<uint32_t, Visibility> visibility;
-    unsigned visibility_outstanding = 0u;
+    // Producer-only (owner thread, hot on every submit/present).
+    alignas(64) DWORD owner_thread = GetCurrentThreadId();
+    unsigned open = 0u;
     // RECOMP_PERF_COUNTER pacing on the game side, reported once per second.
     bool pacing = false;
     double last_frame_ms = 0.0;
@@ -54,6 +43,32 @@ struct PresenterThread {
     unsigned frames = 0u;
     double queue_wait_ms = 0.0;
     ULONGLONG pacing_start = 0u;
+
+    // Shared synchronization state, protected by mutex (status is read lock-free, written only on create/failure).
+    alignas(64) std::mutex mutex;
+    std::atomic<RecompD3dPresenterError> status{RECOMP_D3D_PRESENTER_OK};
+    std::condition_variable changed;
+    HANDLE wake = nullptr;
+    unsigned front = 0u;
+    unsigned pending = 0u; // Includes the packet executing outside the mutex.
+    bool started = false;
+    bool shutdown = false;
+    bool finished = false; // run() has released the backend
+    RecompD3dPresenterError created = RECOMP_D3D_PRESENTER_OK;
+    RecompD3dPresenterError destroyed = RECOMP_D3D_PRESENTER_OK;
+    bool covered = true;
+    // Guest visibility indices: ENDs submitted but unresolved, and the latest count.
+    struct Visibility { unsigned pending = 0u; uint32_t pixels = 0u; };
+    std::unordered_map<uint32_t, Visibility> visibility;
+    unsigned visibility_outstanding = 0u;
+
+    // Worker-only (consumer-hot).
+    alignas(64) unsigned draw_declines = 0u;
+    std::thread worker;
+    // Isolate each ring slot on its own cache lines so producer fills never share a line with consumer reads.
+    struct alignas(64) PacketSlot : D3dCapturePacket {};
+    static_assert(sizeof(PacketSlot) % 64u == 0u, "packet ring slots must stay cache-line isolated");
+    PacketSlot packets[kPacketCount];
 
     ~PresenterThread() { if (wake != nullptr) CloseHandle(wake); }
 };
@@ -70,10 +85,9 @@ RecompD3dPresenterError validate(RecompD3dPresenter *presenter)
         ? RECOMP_D3D_PRESENTER_OK : RECOMP_D3D_PRESENTER_WRONG_THREAD;
 }
 
-RecompD3dPresenterError status(PresenterThread &thread)
+RecompD3dPresenterError status(const PresenterThread &thread)
 {
-    std::lock_guard<std::mutex> lock(thread.mutex);
-    return thread.status;
+    return thread.status.load(std::memory_order_acquire);
 }
 
 void fail(PresenterThread &thread, RecompD3dPresenterError error)
@@ -81,26 +95,45 @@ void fail(PresenterThread &thread, RecompD3dPresenterError error)
     if (error == RECOMP_D3D_PRESENTER_OK) return;
     {
         std::lock_guard<std::mutex> lock(thread.mutex);
-        if (thread.status == RECOMP_D3D_PRESENTER_OK) thread.status = error;
+        RecompD3dPresenterError expected = RECOMP_D3D_PRESENTER_OK;
+        thread.status.compare_exchange_strong(expected, error,
+            std::memory_order_release, std::memory_order_relaxed);
     }
     thread.changed.notify_all();
 }
 
-void pump(PresenterThread &thread)
+template <typename Fn, typename LogPred>
+RecompD3dPresenterError catchHostError(const char *context, LogPred &&should_log, Fn &&fn)
 {
-    MSG message{};
-    while (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE)) {
-        if (message.message == WM_QUIT) {
-            std::fprintf(stderr, "recomp d3d presenter: WM_QUIT\n");
-            fail(thread, RECOMP_D3D_PRESENTER_HOST_FAILURE);
-            continue;
+    try {
+        return fn();
+    } catch (const std::bad_alloc &) {
+        return RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
+    } catch (const std::exception &exception) {
+        if (should_log()) {
+            if (context != nullptr) {
+                std::fprintf(stderr, "recomp d3d presenter: host exception %s: %s\n", context, exception.what());
+            } else {
+                std::fprintf(stderr, "recomp d3d presenter: host exception: %s\n", exception.what());
+            }
         }
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
-        if (message.message == WM_CLOSE && message.hwnd != nullptr) {
-            fail(thread, RECOMP_D3D_PRESENTER_CLOSED);
+        return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+    } catch (...) {
+        if (should_log()) {
+            if (context != nullptr) {
+                std::fprintf(stderr, "recomp d3d presenter: host exception of unknown type %s\n", context);
+            } else {
+                std::fprintf(stderr, "recomp d3d presenter: host exception of unknown type\n");
+            }
         }
+        return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
+}
+
+template <typename Fn>
+RecompD3dPresenterError catchHostError(const char *context, Fn &&fn)
+{
+    return catchHostError(context, [] { return true; }, std::forward<Fn>(fn));
 }
 
 void execute(PresenterThread &thread, RecompD3dPresenter *backend,
@@ -109,46 +142,36 @@ void execute(PresenterThread &thread, RecompD3dPresenter *backend,
     for (size_t i = 0; i < packet.count(); ++i) {
         if (status(thread) != RECOMP_D3D_PRESENTER_OK) break;
         const auto &record = packet.record(i);
-        RecompD3dPresenterError error = RECOMP_D3D_PRESENTER_OK;
         bool draw = false;
         // A draw's exception logs with its decline line, at power-of-two counts.
         const unsigned next_decline = thread.draw_declines + 1u;
         const auto log_exception = [&] { return !draw || (next_decline & (next_decline - 1u)) == 0u; };
-        try {
+        const RecompD3dPresenterError error = catchHostError(nullptr, log_exception, [&]() -> RecompD3dPresenterError {
             switch (record.kind) {
             case D3dCapturePacket::COMMAND: {
                 const auto &command = packet.command(i);
                 draw = command.type == RECOMP_D3D_PRESENTER_COMMAND_DRAW;
                 if (command.type == RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE) {
                     bool covered = true;
-                    error = d3d_backend_draw_coverage(backend, &command.data.draw, &covered);
+                    const auto result = d3d_backend_draw_coverage(backend, &command.data.draw, &covered);
                     std::lock_guard<std::mutex> lock(thread.mutex);
                     thread.covered = covered;
-                } else {
-                    if (command.type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT &&
-                        !d3d_backend_paces_present(backend)) recomp_d3d_pace_present(d3d_backend_flush, backend);
-                    error = d3d_backend_submit(backend, &command);
+                    return result;
                 }
-                break;
+                if (command.type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT &&
+                    !d3d_backend_paces_present(backend)) recomp_d3d_pace_present(d3d_backend_flush, backend);
+                return d3d_backend_submit(backend, &command);
             }
             case D3dCapturePacket::RELEASE:
             case D3dCapturePacket::INVALIDATE:
-                error = d3d_backend_release_memory(backend, record.base, record.size,
+                return d3d_backend_release_memory(backend, record.base, record.size,
                     record.kind == D3dCapturePacket::RELEASE);
-                break;
             case D3dCapturePacket::REPORT:
                 d3d_backend_report_draw_textures();
-                break;
+                return RECOMP_D3D_PRESENTER_OK;
             }
-        } catch (const std::bad_alloc &) {
-            error = RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
-        } catch (const std::exception &exception) {
-            if (log_exception()) std::fprintf(stderr, "recomp d3d presenter: host exception: %s\n", exception.what());
-            error = RECOMP_D3D_PRESENTER_HOST_FAILURE;
-        } catch (...) {
-            if (log_exception()) std::fprintf(stderr, "recomp d3d presenter: host exception of unknown type\n");
-            error = RECOMP_D3D_PRESENTER_HOST_FAILURE;
-        }
+            return RECOMP_D3D_PRESENTER_OK;
+        });
         if (draw && error != RECOMP_D3D_PRESENTER_OK &&
             error != RECOMP_D3D_PRESENTER_CLOSED) {
             const unsigned declines = ++thread.draw_declines;
@@ -181,91 +204,114 @@ void execute(PresenterThread &thread, RecompD3dPresenter *backend,
 // Publishes every resolved query; returns true while one is still pending.
 bool resolveVisibility(PresenterThread &thread, RecompD3dPresenter *backend)
 {
-    for (;;) {
-        uint32_t index = 0u, pixels = 0u;
-        const auto state = d3d_backend_poll_visibility(backend, &index, &pixels);
-        if (state == D3D_BACKEND_VISIBILITY_FAILED) {
-            fail(thread, RECOMP_D3D_PRESENTER_HOST_FAILURE);
-            return false;
-        }
-        if (state != D3D_BACKEND_VISIBILITY_READY) return state == D3D_BACKEND_VISIBILITY_PENDING;
-        {
-            std::lock_guard<std::mutex> lock(thread.mutex);
-            const auto found = thread.visibility.find(index);
-            if (found != thread.visibility.end() && found->second.pending != 0u) {
-                found->second.pixels = pixels;
-                --found->second.pending;
-                if (thread.visibility_outstanding != 0u) --thread.visibility_outstanding;
+    bool pending = false;
+    const auto error = catchHostError("at visibility poll", [&]() -> RecompD3dPresenterError {
+        for (;;) {
+            uint32_t index = 0u, pixels = 0u;
+            const auto state = d3d_backend_poll_visibility(backend, &index, &pixels);
+            if (state == D3D_BACKEND_VISIBILITY_FAILED) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+            if (state != D3D_BACKEND_VISIBILITY_READY) {
+                pending = state == D3D_BACKEND_VISIBILITY_PENDING;
+                return RECOMP_D3D_PRESENTER_OK;
             }
+            {
+                std::lock_guard<std::mutex> lock(thread.mutex);
+                const auto found = thread.visibility.find(index);
+                if (found != thread.visibility.end() && found->second.pending != 0u) {
+                    found->second.pixels = pixels;
+                    --found->second.pending;
+                    if (thread.visibility_outstanding != 0u) --thread.visibility_outstanding;
+                }
+            }
+            thread.changed.notify_all();
         }
-        thread.changed.notify_all();
+    });
+    if (error != RECOMP_D3D_PRESENTER_OK) {
+        fail(thread, error);
+        return false;
     }
+    return pending;
 }
+
+thread_local PresenterThread *timer_thread;
+thread_local RecompD3dPresenter *timer_backend;
+thread_local bool timer_querying;
+thread_local bool in_run_packet;
 
 // Runs the oldest submitted packet; false when none is waiting.
 bool runPacket(PresenterThread &thread, RecompD3dPresenter *backend, bool &querying)
 {
+    if (in_run_packet) return false;
     D3dCapturePacket *packet = nullptr;
     {
         std::lock_guard<std::mutex> lock(thread.mutex);
-        if (thread.pending != 0) packet = &thread.packets[thread.front];
+        if (thread.pending != 0u) packet = &thread.packets[thread.front];
     }
     if (packet == nullptr) return false;
+    struct Guard {
+        Guard() { in_run_packet = true; }
+        ~Guard() { in_run_packet = false; }
+    } guard;
     execute(thread, backend, *packet);
     packet->clear();
     querying = resolveVisibility(thread, backend);
     {
         std::lock_guard<std::mutex> lock(thread.mutex);
-        thread.front = (thread.front + 1) % 3;
+        thread.front = (thread.front + 1u) % kPacketCount;
         --thread.pending;
     }
     thread.changed.notify_all();
     return true;
 }
 
-/* Dragging or resizing the window runs Windows' own message loop inside
-   pump() until the mouse is released. That loop still delivers the window's
-   timer to this callback, which keeps drawing, so the game never waits on a
-   full queue. A timer without a window is not delivered there. */
-thread_local PresenterThread *timer_thread;
-thread_local RecompD3dPresenter *timer_backend;
-thread_local bool timer_querying;
+thread_local HWND timer_window;
+thread_local HHOOK modal_hook;
 
+/* Dragging or resizing the window runs Windows' own message loop inside
+   d3d_backend_pump() until the mouse is released. Arming the timer only
+   between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE keeps normal gameplay free of
+   10 ms idle timer wakeups and pump jitter while still drawing live during
+   drag/resize on both D3D11 and SDL_GPU. in_run_packet remains a defensive
+   guard against unexpected driver-internal message pumping. */
 VOID CALLBACK drawDuringModalLoop(HWND, UINT, UINT_PTR, DWORD)
 {
-    // At most one queue's worth, so the modal loop still gets the mouse release.
-    for (int packets = 0; packets < 3 && runPacket(*timer_thread, timer_backend, timer_querying); ++packets) {
-    }
+    if (in_run_packet || timer_thread == nullptr || timer_backend == nullptr) return;
+    fail(*timer_thread, catchHostError("in modal loop", [] {
+        // At most one queue's worth, so the modal loop still gets the mouse release.
+        for (unsigned packets = 0u;
+            packets < kPacketCount && runPacket(*timer_thread, timer_backend, timer_querying);
+            ++packets) {
+        }
+        return RECOMP_D3D_PRESENTER_OK;
+    }));
 }
 
-BOOL CALLBACK findPresenterWindow(HWND window, LPARAM found)
+LRESULT CALLBACK modalLoopHook(int code, WPARAM wparam, LPARAM lparam)
 {
-    wchar_t name[32];
-    if (GetClassNameW(window, name, 32) == 0 || std::wcscmp(name, L"DOA2URecompPresenterWindow") != 0) return TRUE;
-    *reinterpret_cast<HWND *>(found) = window;
-    return FALSE;
+    if (code >= 0 && lparam != 0 && timer_window != nullptr) {
+        const auto *msg = reinterpret_cast<const CWPSTRUCT *>(lparam);
+        if (msg->hwnd == timer_window) {
+            if (msg->message == WM_ENTERSIZEMOVE) {
+                SetTimer(timer_window, 1, USER_TIMER_MINIMUM, drawDuringModalLoop);
+            } else if (msg->message == WM_EXITSIZEMOVE) {
+                KillTimer(timer_window, 1);
+            }
+        }
+    }
+    return CallNextHookEx(modal_hook, code, wparam, lparam);
 }
 
 void run(PresenterThread &thread, RecompD3dPresenterConfig config)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     RecompD3dPresenter *backend = nullptr;
-    RecompD3dPresenterError created;
-    try {
-        created = d3d_backend_create(&config, &backend);
-    } catch (const std::bad_alloc &) {
-        created = RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
-    } catch (const std::exception &exception) {
-        std::fprintf(stderr, "recomp d3d presenter: host exception at create: %s\n", exception.what());
-        created = RECOMP_D3D_PRESENTER_HOST_FAILURE;
-    } catch (...) {
-        std::fprintf(stderr, "recomp d3d presenter: host exception of unknown type at create\n");
-        created = RECOMP_D3D_PRESENTER_HOST_FAILURE;
-    }
+    const RecompD3dPresenterError created = catchHostError("at create", [&] {
+        return d3d_backend_create(&config, &backend);
+    });
     {
         std::lock_guard<std::mutex> lock(thread.mutex);
         thread.created = created;
-        thread.status = created;
+        thread.status.store(created, std::memory_order_release);
         thread.started = true;
     }
     thread.changed.notify_all();
@@ -273,16 +319,21 @@ void run(PresenterThread &thread, RecompD3dPresenterConfig config)
 
     timer_thread = &thread;
     timer_backend = backend;
-    HWND window = nullptr;
-    EnumThreadWindows(GetCurrentThreadId(), findPresenterWindow, reinterpret_cast<LPARAM>(&window));
-    if (window != nullptr) SetTimer(window, 1, USER_TIMER_MINIMUM, drawDuringModalLoop);
+    HWND window = static_cast<HWND>(d3d_backend_hwnd(backend));
+    timer_window = window;
+    if (window != nullptr) {
+        modal_hook = SetWindowsHookExW(WH_CALLWNDPROC, modalLoopHook, nullptr, GetCurrentThreadId());
+    }
     bool &querying = timer_querying;
     for (;;) {
-        pump(thread);
-        if (runPacket(thread, backend, querying)) continue;
+        if (runPacket(thread, backend, querying)) {
+            fail(thread, catchHostError("at pump", [&] { return d3d_backend_pump(backend); }));
+            continue;
+        }
+        fail(thread, catchHostError("at pump", [&] { return d3d_backend_pump(backend); }));
         {
             std::lock_guard<std::mutex> lock(thread.mutex);
-            if (thread.pending != 0) continue;
+            if (thread.pending != 0u) continue;
             if (thread.shutdown) break;
         }
         // Resolve queries off the GPU while idle, polling until none remain.
@@ -292,8 +343,17 @@ void run(PresenterThread &thread, RecompD3dPresenterConfig config)
             fail(thread, RECOMP_D3D_PRESENTER_HOST_FAILURE);
         }
     }
+    if (modal_hook != nullptr) {
+        UnhookWindowsHookEx(modal_hook);
+        modal_hook = nullptr;
+    }
     if (window != nullptr && IsWindow(window)) KillTimer(window, 1);
-    thread.destroyed = d3d_backend_destroy(&backend);
+    timer_window = nullptr;
+    timer_thread = nullptr;
+    timer_backend = nullptr;
+    thread.destroyed = catchHostError("at destroy", [&] {
+        return d3d_backend_destroy(&backend);
+    });
     std::fprintf(stderr, "recomp d3d presenter thread: draw declines=%u\n",
         thread.draw_declines);
     {
@@ -345,22 +405,51 @@ void notePacing(PresenterThread &thread, double wait_start_ms, double wait_end_m
    in a loop, and a host wait there blocked every guest thread. */
 bool canPublish(const PresenterThread &thread, bool destroying, unsigned limit = 1u)
 {
-    return thread.pending < limit || (!destroying && thread.status != RECOMP_D3D_PRESENTER_OK);
+    return thread.pending < limit || (!destroying && status(thread) != RECOMP_D3D_PRESENTER_OK);
 }
 
 RecompD3dPresenterError publish(PresenterThread &thread, bool destroying, unsigned limit = 1u)
 {
+    thread.packets[thread.open].seal();
     const double wait_start_ms = thread.pacing ? clock_ms() : 0.0;
     std::unique_lock<std::mutex> lock(thread.mutex);
-    thread.changed.wait(lock, [&] { return canPublish(thread, destroying, limit); });
+    if (destroying) {
+        if (!thread.changed.wait_for(lock, kShutdownTimeout,
+                [&] { return canPublish(thread, true, limit); })) {
+            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        }
+    } else {
+        thread.changed.wait(lock, [&] { return canPublish(thread, false, limit); });
+    }
     if (thread.pacing) notePacing(thread, wait_start_ms, clock_ms());
-    if (!destroying && thread.status != RECOMP_D3D_PRESENTER_OK) return thread.status;
-    thread.packets[thread.open].seal();
-    thread.open = (thread.open + 1) % 3;
+    const auto current_status = status(thread);
+    if (!destroying && current_status != RECOMP_D3D_PRESENTER_OK) return current_status;
+    thread.open = (thread.open + 1u) % kPacketCount;
     ++thread.pending;
     lock.unlock();
     SetEvent(thread.wake);
     return RECOMP_D3D_PRESENTER_OK;
+}
+
+RecompD3dPresenterError flush(RecompD3dPresenter *presenter, bool wait_packets, bool wait_visibility)
+{
+    auto error = validate(presenter);
+    if (error != RECOMP_D3D_PRESENTER_OK) return error;
+    auto &thread = *active_thread;
+    error = status(thread);
+    if (error != RECOMP_D3D_PRESENTER_OK) return error;
+    if (thread.packets[thread.open].count() != 0u) {
+        error = publish(thread, false, kMaxInFlight);
+        if (error != RECOMP_D3D_PRESENTER_OK) return error;
+    }
+    if (!wait_packets) return RECOMP_D3D_PRESENTER_OK;
+    std::unique_lock<std::mutex> lock(thread.mutex);
+    thread.changed.wait(lock, [&] {
+        return (thread.pending == 0u &&
+            (!wait_visibility || thread.visibility_outstanding == 0u)) ||
+            status(thread) != RECOMP_D3D_PRESENTER_OK;
+    });
+    return status(thread);
 }
 
 } // namespace
@@ -380,8 +469,7 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     std::unique_ptr<PresenterThread> thread;
     try {
         thread = std::make_unique<PresenterThread>();
-        const char *performance = std::getenv("RECOMP_PERF_COUNTER");
-        thread->pacing = performance != nullptr && std::strcmp(performance, "1") == 0;
+        thread->pacing = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
         thread->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (thread->wake == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
         thread->worker = std::thread(run, std::ref(*thread), *config);
@@ -437,7 +525,7 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
     /* Under the frame clock Swap skips its guest wait, so this publish blocks
        the host: the spare queued frame absorbs a slow one and keeps netplay at speed. */
     return command->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT
-        ? publish(thread, false, recomp_xapi_frame_clock_enabled() ? 2u : 1u)
+        ? publish(thread, false, recomp_xapi_frame_clock_enabled() ? kMaxInFlight : 1u)
         : RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -452,7 +540,7 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
     // Standing texture bytes live in every packet, and the worker may still be
     // reading one of them; none may hand out bytes this range just released.
     // addRelease drops the open packet, the only one this scan can skip.
-    for (size_t i = 0u; i < 3u; ++i) {
+    for (size_t i = 0u; i < kPacketCount; ++i) {
         if (i != thread.open) thread.packets[i].dropResident(base, size);
     }
     return thread.packets[thread.open].addRelease(base, size);
@@ -467,7 +555,7 @@ RecompD3dPresenterError recomp_d3d_presenter_invalidate_textures(
     error = status(thread);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
     // addInvalidate drops the open packet, so only the other two need this scan.
-    for (size_t i = 0u; i < 3u; ++i) {
+    for (size_t i = 0u; i < kPacketCount; ++i) {
         if (i != thread.open) thread.packets[i].dropResident(base, size);
     }
     return thread.packets[thread.open].addInvalidate(base, size);
@@ -475,21 +563,7 @@ RecompD3dPresenterError recomp_d3d_presenter_invalidate_textures(
 
 RecompD3dPresenterError recomp_d3d_presenter_flush(RecompD3dPresenter *presenter, bool wait)
 {
-    auto error = validate(presenter);
-    if (error != RECOMP_D3D_PRESENTER_OK) return error;
-    auto &thread = *active_thread;
-    error = status(thread);
-    if (error != RECOMP_D3D_PRESENTER_OK) return error;
-    if (thread.packets[thread.open].count() != 0u) {
-        error = publish(thread, false, 2u);
-        if (error != RECOMP_D3D_PRESENTER_OK) return error;
-    }
-    if (!wait) return RECOMP_D3D_PRESENTER_OK;
-    std::unique_lock<std::mutex> lock(thread.mutex);
-    thread.changed.wait(lock, [&] { return (thread.pending == 0u &&
-        thread.visibility_outstanding == 0u) ||
-        thread.status != RECOMP_D3D_PRESENTER_OK; });
-    return thread.status;
+    return flush(presenter, wait, wait);
 }
 
 bool recomp_d3d_presenter_present_ready(RecompD3dPresenter *presenter)
@@ -510,7 +584,8 @@ RecompD3dPresenterError recomp_d3d_presenter_draw_coverage(
     command.data.draw = *draw;
     error = recomp_d3d_presenter_submit(presenter, &command);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
-    error = recomp_d3d_presenter_flush(presenter, true);
+    // Only wait for queued packets, not unrelated GPU occlusion queries.
+    error = flush(presenter, true, false);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
     std::lock_guard<std::mutex> lock(active_thread->mutex);
     *covered = active_thread->covered;
@@ -525,7 +600,8 @@ RecompD3dPresenterError recomp_d3d_presenter_visibility_result(
     if (complete == nullptr || pixels == nullptr) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     auto &thread = *active_thread;
     std::lock_guard<std::mutex> lock(thread.mutex);
-    if (thread.status != RECOMP_D3D_PRESENTER_OK) return thread.status;
+    const auto current_status = status(thread);
+    if (current_status != RECOMP_D3D_PRESENTER_OK) return current_status;
     const auto found = thread.visibility.find(index);
     if (found == thread.visibility.end()) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     *complete = found->second.pending == 0u;
@@ -539,7 +615,10 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(RecompD3dPresenter **presen
     const auto error = validate(*presenter);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
     auto &thread = *active_thread;
-    if (thread.packets[thread.open].count() != 0) publish(thread, true);
+    bool publish_timed_out = false;
+    if (thread.packets[thread.open].count() != 0u) {
+        publish_timed_out = publish(thread, true) != RECOMP_D3D_PRESENTER_OK;
+    }
     {
         std::lock_guard<std::mutex> lock(thread.mutex);
         thread.shutdown = true;
@@ -550,7 +629,8 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(RecompD3dPresenter **presen
            backend release must not keep the process alive: give the worker a
            few seconds, then leave it (and its state) to the process exit. */
         std::unique_lock<std::mutex> lock(thread.mutex);
-        if (!thread.changed.wait_for(lock, std::chrono::seconds(5), [&] { return thread.finished; })) {
+        if ((publish_timed_out && !thread.finished) ||
+            !thread.changed.wait_for(lock, kShutdownTimeout, [&] { return thread.finished; })) {
             lock.unlock();
             std::fprintf(stderr, "recomp d3d presenter: render thread did not finish its release"
                 " in 5 s; leaving it to the process exit\n");
@@ -562,8 +642,9 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(RecompD3dPresenter **presen
     }
     thread.worker.join();
     // A close already reached the owner through PRESENT; report other pending work errors.
-    const auto pending = thread.status == RECOMP_D3D_PRESENTER_CLOSED
-        ? RECOMP_D3D_PRESENTER_OK : thread.status;
+    const auto final_status = status(thread);
+    const auto pending = final_status == RECOMP_D3D_PRESENTER_CLOSED
+        ? RECOMP_D3D_PRESENTER_OK : final_status;
     const auto destroyed = thread.destroyed != RECOMP_D3D_PRESENTER_OK
         ? thread.destroyed : pending;
     delete active_thread;

@@ -46,11 +46,13 @@ int main()
     draw.reflection_texture.format_byte = 0x12u;
     draw.depth_bias = -1;
     draw.slope_scaled_depth_bias = -0.25f;
+    RecompD3dVertexProgram program{};
+    program.tokens[135][3] = 0x12345678u;
+    program.constants[191][3] = 1.25f;
     draw.program_count = 1u;
+    draw.program = &program;
     draw.target.color.data = 0x404000u;
     draw.target.depth.data = 0x505000u;
-    draw.program[135][3] = 0x12345678u;
-    draw.program_constants[191][3] = 1.25f;
     draw.directional.colors[7][3] = 0.75f;
     for (size_t i = 0u; i < sources.size(); ++i) {
         sources[i].assign(sizes[i], static_cast<uint8_t>(i + 1u));
@@ -65,6 +67,7 @@ int main()
     CHECK(packet.add(input) == RECOMP_D3D_PRESENTER_OK);
     CHECK(packet.addRelease(0x123000u, 0x456u) == RECOMP_D3D_PRESENTER_OK);
     for (auto &source : sources) std::fill(source.begin(), source.end(), 0xeeu);
+    std::memset(&program, 0xee, sizeof program);
     packet.seal();
     CHECK(packet.count() == 3u);
     CHECK(packet.record(0).kind == D3dCapturePacket::COMMAND);
@@ -87,11 +90,14 @@ int main()
         CHECK(captured.reflection_texture.data == draw.reflection_texture.data);
         CHECK(captured.target.color.data == draw.target.color.data);
         CHECK(captured.target.depth.data == draw.target.depth.data);
-        CHECK(captured.program[135][3] == 0x12345678u);
-        CHECK(captured.program_constants[191][3] == 1.25f);
+        CHECK(captured.program != nullptr && captured.program != &program);
+        CHECK(reinterpret_cast<uintptr_t>(captured.program) % alignof(RecompD3dVertexProgram) == 0u);
+        CHECK(captured.program->tokens[135][3] == 0x12345678u);
+        CHECK(captured.program->constants[191][3] == 1.25f);
         CHECK(captured.directional.colors[7][3] == 0.75f);
         CHECK(captured.depth_bias == -1 && captured.slope_scaled_depth_bias == -0.25f);
     }
+    CHECK(packet.command(0).data.draw.program == packet.command(1).data.draw.program);
     const uint64_t sealed_bytes = packet.bytes();
     CHECK(packet.add(input) == RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
     CHECK(packet.addRelease(0u, 1u) == RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
@@ -101,13 +107,19 @@ int main()
 
     D3dCapturePacket moved(std::move(packet));
     const void *moved_vertices = moved.command(0).data.draw.vertex_bytes;
+    const RecompD3dVertexProgram *moved_program = moved.command(0).data.draw.program;
     packet.clear();
     packet = std::move(moved);
     CHECK(packet.command(0).data.draw.vertex_bytes == moved_vertices);
+    CHECK(packet.command(0).data.draw.program == moved_program);
+    CHECK(moved_program->tokens[135][3] == 0x12345678u && moved_program->constants[191][3] == 1.25f);
     CHECK(*static_cast<const uint8_t *>(moved_vertices) == 1u);
     packet.clear();
     CHECK(packet.count() == 0u && packet.bytes() == 0u);
 
+    program = {};
+    program.tokens[135][3] = 0x12345678u;
+    program.constants[191][3] = 1.25f;
     CHECK(packet.add(input) == RECOMP_D3D_PRESENTER_OK);
     const uint64_t first_bytes = packet.bytes();
     CHECK(packet.add(input) == RECOMP_D3D_PRESENTER_OK);
@@ -121,6 +133,14 @@ int main()
     const uint64_t before_reverted = packet.bytes();
     CHECK(packet.add(input) == RECOMP_D3D_PRESENTER_OK);
     CHECK(packet.bytes() - before_reverted == dedup_delta);
+    program.constants[0][0] = 9.5f;
+    const uint64_t before_program_change = packet.bytes();
+    CHECK(packet.add(input) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(packet.bytes() - before_program_change == dedup_delta + sizeof(RecompD3dVertexProgram));
+    program.constants[0][0] = 0.0f;
+    const uint64_t before_program_revert = packet.bytes();
+    CHECK(packet.add(input) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(packet.bytes() - before_program_revert == dedup_delta);
 
     const size_t before_count = packet.count();
     const uint64_t before_bytes = packet.bytes();
@@ -149,6 +169,64 @@ int main()
     CHECK(packet.command(0).data.draw.vertex_bytes == packet.command(3).data.draw.vertex_bytes);
     CHECK(*static_cast<const uint8_t *>(packet.command(2).data.draw.vertex_bytes) == 0xabu);
     CHECK(packet.command(0).data.draw.texture_bytes == packet.command(2).data.draw.texture_bytes);
+    CHECK(packet.command(0).data.draw.program == packet.command(5).data.draw.program);
+    CHECK(packet.command(4).data.draw.program != packet.command(0).data.draw.program);
+    CHECK(packet.command(4).data.draw.program->constants[0][0] == 9.5f);
+    CHECK(packet.command(0).data.draw.program->constants[0][0] == 0.0f);
+
+    // Out-of-line RecompD3dVertexProgram survives caller stack buffer destruction,
+    // and fixed-function draws (program_count == 0) clear captured.program to null.
+    {
+        D3dCapturePacket scoped_packet;
+        {
+            RecompD3dVertexProgram stack_program{};
+            stack_program.tokens[0][0] = 0xdeadbeefu;
+            stack_program.tokens[135][3] = 0xcafebabeu;
+            stack_program.constants[42][2] = -3.75f;
+            RecompD3dPresenterCommand cmd{};
+            cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+            cmd.data.draw.program_count = 4u;
+            cmd.data.draw.program = &stack_program;
+            CHECK(scoped_packet.add(cmd) == RECOMP_D3D_PRESENTER_OK);
+            cmd.data.draw.program_count = 0u;
+            CHECK(scoped_packet.add(cmd) == RECOMP_D3D_PRESENTER_OK);
+            std::memset(&stack_program, 0xa5, sizeof stack_program);
+        }
+        scoped_packet.seal();
+        const auto &prog_draw = scoped_packet.command(0).data.draw;
+        CHECK(prog_draw.program != nullptr);
+        CHECK(prog_draw.program->tokens[0][0] == 0xdeadbeefu);
+        CHECK(prog_draw.program->tokens[135][3] == 0xcafebabeu);
+        CHECK(prog_draw.program->constants[42][2] == -3.75f);
+        CHECK(scoped_packet.command(1).data.draw.program == nullptr);
+    }
+
+    // Regression: stage1_mask_transform without has_reflection/texgen must still
+    // copy reflection_stage1_transform instead of leaving reused slot garbage.
+    {
+        D3dCapturePacket mask_packet;
+        RecompD3dPresenterCommand poison{};
+        poison.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        poison.data.draw.has_reflection = true;
+        for (float &v : poison.data.draw.reflection_stage1_transform) v = 999.0f;
+        CHECK(mask_packet.add(poison) == RECOMP_D3D_PRESENTER_OK);
+        mask_packet.clear(); // Retains capacity; next emplace_back reuses poisoned storage.
+
+        RecompD3dPresenterCommand mask_draw{};
+        mask_draw.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        mask_draw.data.draw.stage1_alpha_mask = true;
+        mask_draw.data.draw.stage1_mask_transform = true;
+        for (size_t i = 0u; i < 16u; ++i) {
+            mask_draw.data.draw.reflection_stage1_transform[i] = static_cast<float>(i + 1u);
+        }
+        CHECK(mask_packet.add(mask_draw) == RECOMP_D3D_PRESENTER_OK);
+        mask_packet.seal();
+        const auto &captured = mask_packet.command(0).data.draw;
+        CHECK(!captured.has_reflection && captured.stage1_mask_transform);
+        for (size_t i = 0u; i < 16u; ++i) {
+            CHECK(captured.reflection_stage1_transform[i] == static_cast<float>(i + 1u));
+        }
+    }
 
     packet.clear();
     RecompD3dPresenterCommand value{};
@@ -257,6 +335,7 @@ int main()
         CHECK(std::memcmp(geometry.*fields[i], sources[i].data(), sizes[i]) == 0);
     }
     for (size_t i = 2u; i < sources.size(); ++i) CHECK(geometry.*fields[i] == nullptr);
+    CHECK(geometry.program == nullptr);
 
     packet.clear();
     RecompD3dPresenterCommand vertices{};
@@ -473,6 +552,130 @@ int main()
     CHECK(packet.add(standingDraw(true)) == RECOMP_D3D_PRESENTER_OK);
     packet.seal();
     CHECK(static_cast<const uint8_t *>(packet.command(0).data.draw.texture_bytes)[0] == 0x99u);
+
+    // Small swizzled textures (<= 1024 B, including non-multiple-of-8 tail lengths)
+    // hash every byte in residentKey() so any single-byte edit copies afresh.
+    {
+        const size_t small_sizes[] = {1u, 7u, 13u, 64u, 1023u, 1024u};
+        for (size_t sz : small_sizes) {
+            D3dCapturePacket small_packet;
+            std::vector<uint8_t> data(sz);
+            for (size_t i = 0u; i < sz; ++i) data[i] = static_cast<uint8_t>(i * 37u + 5u);
+            auto makeSmallDraw = [&] {
+                RecompD3dPresenterCommand cmd = standingDraw(false);
+                cmd.data.draw.texture.data = 0x800000u;
+                cmd.data.draw.texture_bytes = data.data();
+                cmd.data.draw.texture_byte_count = static_cast<uint32_t>(sz);
+                cmd.data.draw.palette_bytes = nullptr;
+                cmd.data.draw.palette_byte_count = 0u;
+                return cmd;
+            };
+            CHECK(small_packet.add(makeSmallDraw()) == RECOMP_D3D_PRESENTER_OK);
+            small_packet.seal();
+            const void *baseline = small_packet.command(0).data.draw.texture_bytes;
+            CHECK(std::memcmp(baseline, data.data(), sz) == 0);
+
+            // Unchanged bytes reuse the standing copy across clear().
+            small_packet.clear();
+            CHECK(small_packet.add(makeSmallDraw()) == RECOMP_D3D_PRESENTER_OK);
+            small_packet.seal();
+            CHECK(small_packet.command(0).data.draw.texture_bytes == baseline);
+            const uint64_t reused_bytes = small_packet.bytes();
+
+            // Every byte for small sizes, or head/middle/full tail for 1023/1024 B.
+            std::vector<size_t> positions;
+            if (sz <= 64u) {
+                for (size_t p = 0u; p < sz; ++p) positions.push_back(p);
+            } else {
+                const size_t probes[] = {0u, 1u, 7u, 8u, 9u, 15u, 16u, sz / 2u - 1u, sz / 2u, sz / 2u + 1u};
+                for (size_t p : probes) positions.push_back(p);
+                for (size_t p = sz - 16u; p < sz; ++p) positions.push_back(p);
+            }
+            for (size_t pos : positions) {
+                data[pos] ^= 0x5au;
+                small_packet.clear();
+                CHECK(small_packet.add(makeSmallDraw()) == RECOMP_D3D_PRESENTER_OK);
+                small_packet.seal();
+                const auto *copied = static_cast<const uint8_t *>(small_packet.command(0).data.draw.texture_bytes);
+                CHECK(small_packet.bytes() > reused_bytes);
+                CHECK(copied[pos] == data[pos]);
+                CHECK(std::memcmp(copied, data.data(), sz) == 0);
+                data[pos] ^= 0x5au;
+            }
+            // Reverting to the baseline bytes reuses the original standing copy (0 new resident bytes).
+            small_packet.clear();
+            CHECK(small_packet.add(makeSmallDraw()) == RECOMP_D3D_PRESENTER_OK);
+            small_packet.seal();
+            CHECK(small_packet.bytes() == reused_bytes);
+            CHECK(std::memcmp(small_packet.command(0).data.draw.texture_bytes, data.data(), sz) == 0);
+        }
+    }
+
+    // Resident arena resets once it reaches the 28 MiB threshold (7/8 of 32 MiB)
+    // and a new empty packet opens, without disturbing an in-progress fill.
+    {
+        constexpr size_t kChunkBytes = 4u * 1024u * 1024u;
+        D3dCapturePacket arena_packet;
+        std::vector<uint8_t> big(kChunkBytes, 0x11u);
+        auto makeBigDraw = [&](uint32_t index, size_t byte_count) {
+            RecompD3dPresenterCommand cmd = standingDraw(false);
+            cmd.data.draw.texture.data = 0x01000000u + index * static_cast<uint32_t>(kChunkBytes);
+            cmd.data.draw.texture_bytes = big.data();
+            cmd.data.draw.texture_byte_count = static_cast<uint32_t>(byte_count);
+            cmd.data.draw.palette_bytes = nullptr;
+            cmd.data.draw.palette_byte_count = 0u;
+            return cmd;
+        };
+
+        // 6 * 4 MiB = 24 MiB (below 28 MiB): standing copies survive across clear().
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            big[0] = static_cast<uint8_t>(i + 1u);
+            big[8] = 0x22u;
+            CHECK(arena_packet.add(makeBigDraw(i, kChunkBytes)) == RECOMP_D3D_PRESENTER_OK);
+        }
+        arena_packet.seal();
+        const void *tex0_ptr = arena_packet.command(0).data.draw.texture_bytes;
+        CHECK(static_cast<const uint8_t *>(tex0_ptr)[0] == 1u);
+
+        arena_packet.clear();
+        big[0] = 1u;
+        big[8] = 0x33u; // unsampled byte; stays stale while below reset threshold
+        CHECK(arena_packet.add(makeBigDraw(0u, kChunkBytes)) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(arena_packet.bytes() < kChunkBytes);
+
+        // Push to 28 MiB (7th 4 MiB chunk) and 29 MiB (1 MiB extra) within the same fill:
+        // commands_ is non-empty, so the arena must not reset mid-fill.
+        big[0] = 7u;
+        big[8] = 0x44u;
+        CHECK(arena_packet.add(makeBigDraw(6u, kChunkBytes)) == RECOMP_D3D_PRESENTER_OK);
+        big[0] = 8u;
+        CHECK(arena_packet.add(makeBigDraw(7u, 1024u * 1024u)) == RECOMP_D3D_PRESENTER_OK);
+        arena_packet.seal();
+        // Vector growth from 24 to 29 MiB may relocate resident_bytes_, so verify
+        // standing-copy survival via the retained unsampled byte (0x22 vs 0x33).
+        CHECK(static_cast<const uint8_t *>(arena_packet.command(0).data.draw.texture_bytes)[0] == 1u);
+        CHECK(static_cast<const uint8_t *>(arena_packet.command(0).data.draw.texture_bytes)[8] == 0x22u);
+        CHECK(static_cast<const uint8_t *>(arena_packet.command(1).data.draw.texture_bytes)[0] == 7u);
+        CHECK(static_cast<const uint8_t *>(arena_packet.command(2).data.draw.texture_bytes)[0] == 8u);
+
+        // Opening a new empty packet after >= 28 MiB resets the resident arena:
+        // texture 0 is copied afresh (picking up the unsampled byte) into the clean arena.
+        arena_packet.clear();
+        big[0] = 1u;
+        big[8] = 0x77u;
+        CHECK(arena_packet.add(makeBigDraw(0u, kChunkBytes)) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(arena_packet.bytes() >= kChunkBytes);
+        arena_packet.seal();
+        const auto *refreshed = static_cast<const uint8_t *>(arena_packet.command(0).data.draw.texture_bytes);
+        CHECK(refreshed[0] == 1u && refreshed[8] == 0x77u);
+
+        // Now back at 4 MiB resident, the next fill reuses it again without copying.
+        arena_packet.clear();
+        CHECK(arena_packet.add(makeBigDraw(0u, kChunkBytes)) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(arena_packet.bytes() < kChunkBytes);
+        arena_packet.seal();
+        CHECK(arena_packet.command(0).data.draw.texture_bytes == refreshed);
+    }
 
     std::puts("PASS capture ownership, order, deduplication, overflow, alignment, move and reuse");
     return 0;

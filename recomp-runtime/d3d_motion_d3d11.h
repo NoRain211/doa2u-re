@@ -13,10 +13,6 @@ bool ensureMotion(RecompD3dPresenter *presenter)
     if (presenter->motion_pixel != nullptr && presenter->motion_width == width &&
         presenter->motion_height == height && presenter->motion_samples == presenter->msaa) return true;
     releaseMotion(presenter);
-    static const char vertex_source[] =
-        "float4 vs(uint id : SV_VertexID) : SV_Position {\n"
-        " float2 p = float2((id << 1) & 2, id & 2);\n"
-        " return float4(p * float2(2,-2) + float2(-1,1), 0, 1); }\n";
     static const char motion_source[] =
         "#ifdef RECOMP_MOTION_MSAA\nTexture2DMS<float4> motion_depth_texture : register(t0);\n"
         "float recompMotionDepthAt(int2 p) { return motion_depth_texture.Load(p, 0).x; }\n"
@@ -31,41 +27,24 @@ bool ensureMotion(RecompD3dPresenter *presenter)
         RECOMP_MOTION_DEBUG_HLSL
         "float4 ps(float4 p : SV_Position) : SV_Target { return recompMotionDebug(p); }\n";
     const D3D_SHADER_MACRO msaa_macro[] = {{"RECOMP_MOTION_MSAA", "1"}, {nullptr, nullptr}};
-    const auto compile = [&](const char *source, size_t size, const char *entry, const char *profile,
-        const D3D_SHADER_MACRO *defines, ID3DBlob **blob) {
-        ID3DBlob *errors = nullptr;
-        const HRESULT result = D3DCompile(source, size, nullptr, defines, nullptr, entry, profile,
-            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, blob, &errors);
-        if (FAILED(result) && errors != nullptr) {
-            std::fprintf(stderr, "recomp d3d presenter: motion vectors %s: %s\n", entry,
-                static_cast<const char *>(errors->GetBufferPointer()));
-        }
-        releaseCom(errors);
-        return SUCCEEDED(result);
-    };
-    ID3DBlob *vertex = nullptr, *motion = nullptr, *debug = nullptr;
-    HRESULT result = E_FAIL;
-    if (compile(vertex_source, sizeof vertex_source - 1u, "vs", "vs_4_0", nullptr, &vertex)) {
-        result = presenter->device->CreateVertexShader(
-            vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &presenter->motion_vertex_shader);
-    }
+    HRESULT result = createCachedVertexShader(presenter->device,
+        kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
+        "vs", "vs_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "motion",
+        &presenter->motion_vertex_shader);
     // An unsized Texture2DMS needs shader model 4.1, as ambient occlusion's does.
-    if (SUCCEEDED(result)) result = compile(motion_source, sizeof motion_source - 1u, "ps",
-        presenter->msaa > 1u ? "ps_4_1" : "ps_4_0", presenter->msaa > 1u ? msaa_macro : nullptr, &motion)
-        ? S_OK : E_FAIL;
     if (SUCCEEDED(result)) {
-        result = presenter->device->CreatePixelShader(
-            motion->GetBufferPointer(), motion->GetBufferSize(), nullptr, &presenter->motion_pixel);
+        result = createCachedPixelShader(presenter->device,
+            motion_source, sizeof motion_source - 1u,
+            "ps", presenter->msaa > 1u ? "ps_4_1" : "ps_4_0",
+            presenter->msaa > 1u ? msaa_macro : nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            "motion", &presenter->motion_pixel);
     }
-    if (SUCCEEDED(result)) result = compile(debug_source, sizeof debug_source - 1u, "ps", "ps_4_0", nullptr, &debug)
-        ? S_OK : E_FAIL;
     if (SUCCEEDED(result)) {
-        result = presenter->device->CreatePixelShader(
-            debug->GetBufferPointer(), debug->GetBufferSize(), nullptr, &presenter->motion_debug_pixel);
+        result = createCachedPixelShader(presenter->device,
+            debug_source, sizeof debug_source - 1u,
+            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            "motion debug", &presenter->motion_debug_pixel);
     }
-    releaseCom(vertex);
-    releaseCom(motion);
-    releaseCom(debug);
     if (SUCCEEDED(result)) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = width;
@@ -166,7 +145,9 @@ bool runMotion(RecompD3dPresenter *presenter)
         context->OMSetBlendState(presenter->motion_blend, nullptr, 0xffffffffu);
         context->Draw(3u, 0u);
         context->PSSetShaderResources(0u, 1u, &none);
+        presenter->main_dirty = true;
     }
+    invalidateBoundState(presenter);
     return true;
 }
 

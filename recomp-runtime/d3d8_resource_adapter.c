@@ -34,6 +34,7 @@ void recomp_d3d8_resource_reset(void)
         }
     }
     memset(owned, 0, sizeof owned);
+    inline_texture = (RecompD3dTextureDesc){0};
     inline_texture_active = false;
 }
 
@@ -51,9 +52,12 @@ size_t recomp_d3d8_resource_state_size(void) { return sizeof(ResourceState); }
 void recomp_d3d8_resource_state_save(void *state)
 {
     ResourceState *out = state;
-    /* Padding and the texture while unused stay zero, so stale bytes never reach SyncTest's compare. */
-    memset(out, 0, sizeof *out);
+    _Static_assert(sizeof(OwnedResource) == 2u * sizeof(uint32_t),
+        "OwnedResource must have no padding");
     memcpy(out->owned, owned, sizeof owned);
+    /* Zero only the tail after owned (padding and inactive inline texture), so
+       stale bytes never reach SyncTest's compare without zeroing 32 KB twice. */
+    memset((uint8_t *)out + sizeof out->owned, 0, sizeof *out - sizeof out->owned);
     if (inline_texture_active) out->inline_texture = inline_texture;
     out->inline_texture_active = inline_texture_active;
 }
@@ -291,11 +295,15 @@ static void create_vertex_buffer(void)
     header = recomp_kernel_allocate_pool(12u);
     if (header == 0u) goto returned;
     allocation = recomp_kernel_allocate_pool(length + 255u);
-    if (allocation == 0u || !own(header, allocation)) {
-        if (allocation != 0u) recomp_kernel_free_pool(allocation);
+    if (allocation == 0u) {
         recomp_kernel_free_pool(header);
         header = 0u;
         goto returned;
+    }
+    if (!own(header, allocation)) {
+        recomp_kernel_free_pool(allocation);
+        recomp_kernel_free_pool(header);
+        recomp_stop(2, "d3d8:owned-table-full");
     }
     put(header, 0x01000001u);
     put(header + 4u, (allocation + 255u) & ~255u);
@@ -348,11 +356,11 @@ static void get_surface_level(void)
     uint32_t texture = arg(0u), level = arg(1u);
     LevelView view = level_view(texture, level);
     uint32_t header = recomp_kernel_allocate_pool(24u);
-    if (header != 0u && !own(header, 0u)) {
-        recomp_kernel_free_pool(header);
-        header = 0u;
-    }
     if (header != 0u) {
+        if (!own(header, 0u)) {
+            recomp_kernel_free_pool(header);
+            recomp_stop(2, "d3d8:owned-table-full");
+        }
         reference(texture, false);
         const uint32_t words[6] = {0x01050001u, view.desc.data, 0u, view.format, view.size, texture};
         memcpy(recomp_memory(header, sizeof words), words, sizeof words);
