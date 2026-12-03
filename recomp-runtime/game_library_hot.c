@@ -1,13 +1,62 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Hand-decompiled hot library routines at 0x30bf90, 0x30c280 and 0x2bffba.
-   Both replacements keep the lifted function's guest RAM writes, register
-   results and float rounding, so rollback peers and SyncTest see the same
-   state. The dispatcher at 0x30c280 is bound too because its tail jumps go
-   straight to the lifted bodies, so binding the decoder alone never ran. */
+/* Hand-decompiled hot library routines at 0x30bf90, 0x30c280, 0x2bffba and
+   0x3354e0. Each replacement keeps the lifted function's guest RAM writes,
+   register results and float rounding, so rollback peers and SyncTest see the
+   same state. The dispatcher at 0x30c280 is bound too because its tail jumps
+   go straight to the lifted bodies, so binding the decoder alone never ran. */
 #include "game_decomp.h"
 #include "kernel_abi.h"
 
+#include <limits.h>
+#include <math.h>
 #include <string.h>
+
+static inline uint8_t *fast_mem(uint32_t address, size_t width)
+{
+    uint8_t *ram = recomp_memory_ram(address, width);
+    return ram != NULL ? ram : recomp_memory(address, width);
+}
+
+static inline double ftol2_x87_round(double value)
+{
+    const double magnitude = fabs(value);
+    int exponent;
+
+    if ((recomp_runtime.fpu_control_word & 0x300u) != 0u) return value;
+    if ((magnitude <= 3.4028234663852886e38 && magnitude >= 1.1754943508222875e-38) ||
+        magnitude == 0.0 || value != value || magnitude == INFINITY) {
+        return (double)(float)value;
+    }
+    value = frexp(value, &exponent);
+    return ldexp((double)(float)value, exponent);
+}
+
+static inline int64_t ftol2_fist64(double value, uint16_t control)
+{
+    double rounded;
+    const double limit = 9223372036854775808.0; /* 2^63 */
+
+    if (!isfinite(value)) return INT64_MIN;
+    switch ((control >> 10) & 3u) {
+    case 1u: rounded = floor(value); break;
+    case 2u: rounded = ceil(value); break;
+    case 3u: rounded = trunc(value); break;
+    default: {
+        const double low = floor(value);
+        const double fraction = value - low;
+
+        rounded = low;
+        if (fraction > 0.5 || (fraction == 0.5 && fmod(low, 2.0) != 0.0)) {
+            rounded = low + 1.0;
+        }
+        break;
+    }
+    }
+    if (!isfinite(rounded) || rounded < -limit || rounded >= limit) {
+        return INT64_MIN;
+    }
+    return (int64_t)rounded;
+}
 
 /* 0x0030bc30, the mono-downmix decoder, stays lifted: the dispatcher below
    tail jumps into its body, so calling it directly has the same effect. */
@@ -178,13 +227,82 @@ static void matrix_4x4_multiply(void)
         }
     }
 
-    memcpy(recomp_memory(output_address, sizeof product), product, sizeof product);
+    memcpy(fast_mem(output_address, sizeof product), product, sizeof product);
     kernel_return(3u, output_address);
 }
 
-/* Temporary seam: CRI ADX and the SDK's matrix multiply are library code,
-   which AGENTS.md replaces wholesale rather than decompiles. No native ADX
-   or D3DX replacement exists yet, and both are hot in rollback re-runs, so
+/* MSVC CRT __ftol2, 0x003354e0: converts x87 ST(0) to a truncated 64-bit
+   signed integer in EDX:EAX and pops ST(0), without touching the x87 control
+   word. It rounds via FISTP qword, subtracts the integer back from ST(0) in
+   x87 precision, and adjusts the 64-bit result by +/-1 when the single-
+   precision residual overshot away from zero. The stack frame spills and
+   scratch registers (ECX, FPU slots) match the lifted body so leftover stack
+   and rollback RAM checks stay identical. */
+static void crt_ftol2(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t frame_address = (entry_esp - 0x24u) & 0xfffffff0u;
+    const uint32_t top0 = recomp_runtime.fpu_top;
+    const uint32_t prev_slot = (top0 - 1u) & 7u;
+    const double x = recomp_runtime.fpu_stack[top0];
+    const float fx = (float)x;
+    const int64_t q = ftol2_fist64(x, recomp_runtime.fpu_control_word);
+    uint32_t u_fx;
+    uint32_t eax_out = (uint32_t)(uint64_t)q;
+    uint32_t edx_out = (uint32_t)((uint64_t)q >> 32);
+    uint32_t sign_word;
+
+    memcpy(&u_fx, &fx, sizeof u_fx);
+    *recomp_memory_u32(entry_esp - 4u) = recomp_runtime.registers.ebp;
+    memcpy(fast_mem(frame_address + 0x10u, sizeof q), &q, sizeof q);
+    memcpy(fast_mem(frame_address + 0x18u, sizeof u_fx), &u_fx, sizeof u_fx);
+    recomp_runtime.fpu_stack[prev_slot] = (double)q;
+
+    sign_word = u_fx;
+    if (eax_out == 0u) {
+        sign_word = edx_out;
+        if ((edx_out & 0x7fffffffu) == 0u) {
+            recomp_runtime.fpu_top = (top0 + 1u) & 7u;
+            recomp_runtime.registers.edx = edx_out;
+            kernel_return_caller_cleanup(eax_out);
+            return;
+        }
+    }
+
+    {
+        const double diff = ftol2_x87_round(x - (double)q);
+        const float fdiff = (float)diff;
+        uint32_t u_fdiff;
+        uint64_t adjusted;
+
+        memcpy(&u_fdiff, &fdiff, sizeof u_fdiff);
+        memcpy(fast_mem(frame_address, sizeof u_fdiff), &u_fdiff, sizeof u_fdiff);
+        recomp_runtime.fpu_stack[top0] = diff;
+        recomp_runtime.fpu_top = (top0 + 1u) & 7u;
+
+        if ((int32_t)sign_word < 0) {
+            const uint32_t flipped = u_fdiff ^ 0x80000000u;
+            const uint32_t carry = flipped > 0x80000000u ? 1u : 0u;
+
+            recomp_runtime.registers.ecx = flipped + 0x7fffffffu;
+            adjusted = (uint64_t)q + carry;
+        } else {
+            const uint32_t borrow = u_fdiff > 0x80000000u ? 1u : 0u;
+
+            recomp_runtime.registers.ecx = u_fdiff + 0x7fffffffu;
+            adjusted = (uint64_t)q - borrow;
+        }
+        eax_out = (uint32_t)adjusted;
+        edx_out = (uint32_t)(adjusted >> 32);
+    }
+
+    recomp_runtime.registers.edx = edx_out;
+    kernel_return_caller_cleanup(eax_out);
+}
+
+/* Temporary seam: CRI ADX, the SDK's matrix multiply and CRT __ftol2 are
+   library code, which AGENTS.md replaces wholesale rather than decompiles. No
+   native replacement exists yet, and all three are hot in rollback re-runs, so
    these exact copies stand in until one does; that replacement must keep
    their guest RAM writes. sub_0030BC30 is the lifted mono decoder the
    dispatcher reaches by a tail jump, so it binds to the lifter's name. */
@@ -194,6 +312,7 @@ RecompFunction recomp_library_hot_lookup_manual(uint32_t address)
     case 0x0030c280u: return adx_decode_frames;
     case 0x0030bf90u: return adx_decode_stereo_frames;
     case 0x002bffbau: return matrix_4x4_multiply;
+    case 0x003354e0u: return crt_ftol2;
     default: return NULL;
     }
 }
