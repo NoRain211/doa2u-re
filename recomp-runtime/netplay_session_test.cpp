@@ -131,9 +131,11 @@ void recomp_hit_voice_set_rollback_frame(std::uint32_t frame, bool replaying)
     voiceReplaying = replaying;
 }
 
+static unsigned sleepCalls;
 // Spinning here is the pacing wait; a frame that never becomes ready is a hang, not a 15 s timeout.
 void recomp_d3d_sleep_until(long long)
 {
+    ++sleepCalls;
     if (std::chrono::steady_clock::now() - frameStarted > std::chrono::seconds(5)) raiseHang();
 }
 
@@ -185,7 +187,8 @@ void recomp_live_client_stop(void) {}
 void recomp_live_backend_set(const RecompLiveBackend *) {}
 void recomp_live_pump(std::uint64_t) {}
 void recomp_live_transport_pump(std::uint64_t) {}
-bool recomp_live_transport_relay(std::uint32_t) { return false; }
+static bool relayOn = false;
+bool recomp_live_transport_relay(std::uint32_t) { return relayOn; }
 
 /* --- the transport's rollback route, in memory --------------------------- */
 
@@ -196,6 +199,21 @@ static RecompNetplay *boundNet;
 static bool bindOk = true;
 static unsigned binds, unbinds, sessionBegins, sessionEnds;
 static std::vector<std::uint32_t> leaves;
+
+/* The socket is readable when a packet waits in the inbox. A wait runs `arrival` once
+   first when set, so a test can have the other player's packet arrive mid-wait. */
+static unsigned waitReadableCalls;
+static void (*arrival)();
+bool recomp_live_transport_wait_readable(unsigned)
+{
+    ++waitReadableCalls;
+    if (arrival != nullptr) {
+        void (*arrive)() = arrival;
+        arrival = nullptr;
+        arrive();
+    }
+    return !inbox.empty();
+}
 
 static void routeSend(const RecompNetplay *, const std::uint8_t *packet, std::size_t size)
 {
@@ -412,6 +430,7 @@ static void resetWorld()
     lockstepStops = 0u;
     binds = unbinds = sessionBegins = sessionEnds = 0u;
     pairCalls = 0u;
+    arrival = nullptr;
 }
 
 // A round start naming opponent 10.0.0.2: this side (10.0.0.1) is player 0.
@@ -429,6 +448,17 @@ static RecompNetplayStatsSample stats()
     RecompNetplayStatsSample sample;
     recomp_netplay_session_stats(&sample);
     return sample;
+}
+
+// RECOMP_ROLLBACK_DELAY for the next session; null unsets it.
+static void setRollbackDelayEnv(const char *value)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_ROLLBACK_DELAY", value != nullptr ? value : "");
+#else
+    if (value != nullptr) setenv("RECOMP_ROLLBACK_DELAY", value, 1);
+    else unsetenv("RECOMP_ROLLBACK_DELAY");
+#endif
 }
 
 /* The ring keeps a save per frame that started without the other player's pad
@@ -554,8 +584,11 @@ static void testMispredictionRewind()
         CHECK(frame.ran && frame.number == 12u + i);
         CHECK(frame.hidden && frame.present && frame.gpu && frame.output);
         CHECK(recomp_live_rollback_hidden() && voiceReplaying && voiceFrame == 12u + i);
+        // Hidden motor writes wait: the run's last write is the one the pad shows, and the peer's port never is.
+        const std::uint16_t motor = static_cast<std::uint16_t>(1u + i);
         vibrations.clear();
-        recomp_netplay_session_set_vibration(0u, 1u, 1u);
+        recomp_netplay_session_set_vibration(0u, motor, motor);
+        recomp_netplay_session_set_vibration(1u, 50u, 50u);
         CHECK(vibrations.empty());
     }
     CHECK(stats().rewinds == 1u && stats().rewound == 4u);
@@ -564,6 +597,8 @@ static void testMispredictionRewind()
     CHECK(shown.ran && shown.number == 16u);
     CHECK(!shown.hidden && !shown.present && !shown.gpu && !shown.output);
     CHECK(!voiceReplaying && voiceFrame == 16u);
+    CHECK(vibrations.size() == 1u && vibrations[0].port == 0u && vibrations[0].left == 4u && vibrations[0].right == 4u);
+    vibrations.clear();
     recomp_netplay_session_set_vibration(0u, 7u, 8u);
     CHECK(vibrations.size() == 1u && vibrations[0].left == 7u && vibrations[0].right == 8u);
     CHECK(frames.size() == before + 5u);
@@ -756,6 +791,96 @@ static void testRematchResetsSession()
     ends();
 }
 
+static void testRumbleFlushesAtSessionEnd()
+{
+    resetWorld();
+    remoteChanges[12u] = 0x2u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+    // The other player's real pads arrive, so frames 12..15 run again hidden.
+    peer.know(60u);
+    peer.send();
+    runFrames(4u);
+    CHECK(recomp_live_rollback_hidden());
+    vibrations.clear();
+    recomp_netplay_session_set_vibration(0u, 6u, 7u);
+    CHECK(vibrations.empty());
+    // The other player leaves at the frontier: the last hidden motor write still reaches the pad.
+    peer.goodbye();
+    const Frame last = runFrame();
+    CHECK(!last.ran && stops == 0u);
+    CHECK(!recomp_live_rollback_active());
+    CHECK(vibrations.size() == 1u && vibrations[0].port == 0u && vibrations[0].left == 6u && vibrations[0].right == 7u);
+    ends();
+}
+
+static void testSocketWakeup()
+{
+    resetWorld();
+    // Frame 0 is lockstep and waits for the other player's pads. Its first packet arrives during that wait.
+    arrival = [] {
+        peer.know(60u);
+        peer.send();
+    };
+    const unsigned waits = waitReadableCalls;
+    const unsigned sleeps = sleepCalls;
+    CHECK(startSession());
+    // The wait asked the socket once, woke on the packet, and no timed pacing sleep ran.
+    CHECK(waitReadableCalls == waits + 1u && sleepCalls == sleeps);
+    CHECK(recomp_live_rollback_active() && recomp_live_rollback_frame() == 1u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
+// A session to its window, with PC SETTINGS' choice and RECOMP_ROLLBACK_DELAY set; returns the stats it shows there.
+static RecompNetplayStatsSample sessionAtWindow(unsigned choice, const char *env)
+{
+    resetWorld();
+    setRollbackDelayEnv(env);
+    recomp_netplay_session_set_delay_choice(choice);
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    // A 1 s round trip: Auto picks its 4-frame maximum whatever the hidden budget.
+    boundNet->rtt_known = true;
+    boundNet->rtt_ms = 1000u;
+    runFrames(12u); // the window opens at frame 10, and the delay is chosen then
+    const RecompNetplayStatsSample sample = stats();
+    peer.goodbye();
+    runFrame();
+    ends();
+    return sample;
+}
+
+static void testInputDelayChoice()
+{
+    // The PC SETTINGS choice holds unless RECOMP_ROLLBACK_DELAY is set; choice 0 is Auto.
+    CHECK(sessionAtWindow(3u, nullptr).delay == 2u);
+    CHECK(sessionAtWindow(3u, "0").delay == 0u);
+    CHECK(sessionAtWindow(0u, nullptr).delay == 4u);
+    setRollbackDelayEnv("0");
+    recomp_netplay_session_set_delay_choice(0u);
+}
+
+static void testNetplayStats()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    boundNet->rtt_jitter_ms = 7u;
+    CHECK(stats().jitter_ms == 7u && !stats().relay);
+    relayOn = true;
+    CHECK(stats().relay);
+    relayOn = false;
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
 /* --- main ----------------------------------------------------------------- */
 
 static void run(const char *name, void (*test)())
@@ -811,6 +936,10 @@ int main()
     run("desync hands the fight back", testDesyncHandsBack);
     run("peer left", testPeerLeft);
     run("rematch resets the session", testRematchResetsSession);
+    run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
+    run("the frontier wait wakes on a packet", testSocketWakeup);
+    run("input delay choice and env precedence", testInputDelayChoice);
+    run("netplay stats report jitter and relay", testNetplayStats);
 
     recomp_guest_ram_free(ram);
     if (failures != 0) {
