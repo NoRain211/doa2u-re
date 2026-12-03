@@ -136,12 +136,14 @@ hashes fight state only, since the Live pages around the fight differ per
 side. It also leaves out what each player's own widescreen and 5.1 choices
 shape inside the fight block (the camera's framing, field of view and
 matrices, which the 16:9 camera sets differently, and the music track), so
-players with different settings can fight each other. A desync, a timeout or a failed rewind ends the session without
-stopping the runner, and the other runner is told so it ends its session too.
-After a timeout, both games are told that a player left; when a runner
-quits, the game left behind is told. After a desync or a failed rewind, found by either side, both players
-stay connected and both games' own lockstep carries the match on. A fight
-waits 15 s for a silent opponent before it ends.
+players with different settings can fight each other. A desync, a timeout or
+a failed rewind ends the session without stopping the runner, and the other
+runner is told so it ends its session too. After a timeout, both games are
+told that a player left; when a runner quits, the game left behind is told.
+After a desync or a failed rewind on either side, both players stay
+connected and both games' own lockstep carries the match on. A 0.6.0 or
+older runner does not understand that message, so it waits out the timeout
+and leaves. A fight waits 15 s for a silent opponent before it ends.
 Start opens the game's own online pause menu on both sides, since its pause
 poll reads the lockstepped pads; the fight keeps running behind the menus and
 each side closes its own. A save the game writes mid-fight waits for the
