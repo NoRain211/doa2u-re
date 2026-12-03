@@ -765,9 +765,11 @@ static void setWindow(std::uint32_t window)
 
 /* A profile write cannot be rewound (synctest_modules.c, save storage), so
    it waits until the peer's pads through the running frame have arrived.
-   The window is normally closed long before, and this never waits. A pad
-   that differs from the prediction means the frame is already wrong; the
-   session then ends before the write. */
+   The window is normally closed long before, and this never waits: a Live
+   fight closes it while a save-writing page is open (recomp_live_window). A
+   pad that differs from the prediction means the frame is already wrong, and
+   the session ends before the write: a Live fight hands back to the game's own
+   Live code and the runner keeps running; a Loopback test stops the runner. */
 static void confirmSaveFrame()
 {
     RecompRollbackSession &s = rollback.cur.session;
@@ -790,7 +792,9 @@ static void confirmSaveFrame()
         waitForPeer(until, true);
     }
     resumed(began);
-    if (s.rewind_to <= running) recomp_stop(4, "rollback:save-mispredicted");
+    // Live: this save goes ahead unsynced once the session is ending, and the end is told once.
+    if (endRequested()) return;
+    if (s.rewind_to <= running) failSession(RECOMP_LIVE_END_SAVE);
 }
 
 static void sayGoodbye()
@@ -933,7 +937,7 @@ static void onRollbackFrame(std::uint32_t swap)
             // rematch saves meanwhile. The match ends where the game stops its lockstep, on the
             // same frame on both sides; what follows (results, the return to the lobby) runs on
             // the game's own Live messages, unsynced.
-            setWindow(recomp_live_window(recomp_game_round_live(), s.frame));
+            setWindow(recomp_live_window(recomp_game_round_live(), recomp_game_live_overlay_saves(), s.frame));
             if (s.window != 0u && !rollback.cur.delayChosen) chooseDelay();
             if (rollback.cur.lockstepStopped && rollback.cur.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: lockstep stopped, session ends at frame %u\n", s.frame);

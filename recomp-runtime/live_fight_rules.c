@@ -35,11 +35,11 @@ bool recomp_live_pads_carry_stop(uint16_t local, uint16_t remote)
     return ((local | remote) & RECOMP_LIVE_STOP_BUTTON) != 0u;
 }
 
-uint32_t recomp_live_window(bool round_live, uint32_t frame)
+uint32_t recomp_live_window(bool round_live, bool save_overlay, uint32_t frame)
 {
     /* The fight holds still until lockstep batch 10 (game_mode_match_update),
        and a rematch saves meanwhile. */
-    return round_live && frame >= 10u ? RECOMP_ROLLBACK_WINDOW : 0u;
+    return round_live && !save_overlay && frame >= 10u ? RECOMP_ROLLBACK_WINDOW : 0u;
 }
 
 /* Each side's Live layer, profile, HUD and draw state differ by design, as
@@ -168,6 +168,7 @@ const char *recomp_live_end_stop_id(RecompLiveEnd end)
     case RECOMP_LIVE_END_TIMEOUT: return "rollback:peer-timeout";
     case RECOMP_LIVE_END_REWIND: return "rollback:unrestorable";
     case RECOMP_LIVE_END_PEER_LEFT: return "rollback:peer-left";
+    case RECOMP_LIVE_END_SAVE: return "rollback:save-mispredicted";
     }
     return "rollback:end";
 }

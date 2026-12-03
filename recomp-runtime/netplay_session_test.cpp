@@ -163,6 +163,8 @@ bool recomp_input_pulse_source_sample(RecompInputPulseSource *, RecompInputGamep
 
 static bool roundLive = true;
 bool recomp_game_round_live(void) { return roundLive; }
+static bool saveOverlay;
+bool recomp_game_live_overlay_saves(void) { return saveOverlay; }
 
 static bool pairOk = true;
 static std::uint32_t pairLocal = 0x0100000au; // network order: 10.0.0.1
@@ -418,6 +420,7 @@ static void resetWorld()
     std::memset(ram, 0, ramSize);
     ram[modeAddress] = 5u; // a fight
     roundLive = true;
+    saveOverlay = false;
     pairOk = true;
     pairLocal = 0x0100000au;
     bindOk = true;
@@ -608,6 +611,89 @@ static void testMispredictionRewind()
 
     // The rewound frames ran again with the real pad: the guest's state is what it would have been.
     CHECK(acc() == expectedAcc(17u));
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
+// A save-writing Live page (voice or volume settings) over the fight closes the window; closing it reopens it.
+static void testSaveOverlayClosesWindow()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 14u) runFrame();
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+
+    // voice_settings or volume_settings opens: lockstep from the next frame on.
+    saveOverlay = true;
+    runFrames(3u);
+    CHECK(stats().window == 0u);
+    CHECK(recomp_live_rollback_active());
+    // Still open many frames later, as when the player backs out: the save is on a confirmed frame.
+    runFrames(10u);
+    CHECK(stats().window == 0u);
+
+    // A page that writes nothing (friend_list, recent_player_list) leaves the window open.
+    saveOverlay = false;
+    runFrames(2u);
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+    CHECK(stops == 0u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
+// A profile write on a frame the other player's pads proved wrong hands the fight back to the game.
+static void testSaveOnMispredictedFrameHandsBack()
+{
+    resetWorld();
+    // Pads through frame 11 are here; frame 12 differs from the guess, and frames 12..15 run on it.
+    remoteChanges[12u] = 0x2u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+
+    // The real pads arrive while the save waits; the frame was wrong, so no runner stop, only a hand-back.
+    peer.know(60u);
+    peer.send();
+    const unsigned endsBefore = sessionEnds;
+    recomp_kernel_profile_mutation_hook();
+    CHECK(stops == 0u);
+    CHECK(recomp_live_rollback_active()); // the session ends at the next frame boundary
+    const unsigned goodbyes = goodbyesSent();
+    CHECK(goodbyes >= 1u);
+    // A second write in the same frame neither waits nor tells the other player again.
+    recomp_kernel_profile_mutation_hook();
+    CHECK(stops == 0u && goodbyesSent() == goodbyes);
+
+    const Frame ended = runFrame();
+    CHECK(!ended.ran && stops == 0u);
+    CHECK(!recomp_live_rollback_active() && !stats().active);
+    CHECK(sessionEnds == endsBefore + 1u);
+    CHECK(leaves.empty()); // the other player is still connected
+    CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
+    ends();
+}
+
+// A profile write on a frame whose pads all came true changes nothing.
+static void testSaveOnConfirmedFrameGoesAhead()
+{
+    resetWorld();
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+    peer.know(60u);
+    peer.send();
+    recomp_kernel_profile_mutation_hook();
+    CHECK(stops == 0u && goodbyesSent() == 0u);
+    CHECK(recomp_live_rollback_active());
+    runFrame();
+    CHECK(recomp_live_rollback_active());
     peer.goodbye();
     runFrame();
     ends();
@@ -1035,6 +1121,9 @@ int main()
     run("start failures", testStartFailures);
     run("confirmed check frame skips its save", testConfirmedCheckFrameSkipsSave);
     run("misprediction rewinds and reruns hidden", testMispredictionRewind);
+    run("a save-writing Live page closes the window", testSaveOverlayClosesWindow);
+    run("a save on a mispredicted frame hands back", testSaveOnMispredictedFrameHandsBack);
+    run("a save on a confirmed frame goes ahead", testSaveOnConfirmedFrameGoesAhead);
     run("pad and rumble routing", testPadAndRumbleRouting);
     run("player 1's hidden rumble reaches port 0", testPlayerOneHiddenRumble);
     run("stop bit handshake", testStopBitHandshake);

@@ -86,11 +86,60 @@ static void test_screen(void)
     CHECK(strcmp(recomp_game_live_page_name(27), "none") == 0);
 }
 
+/* The pages that write the profile are the voice and volume settings, and only
+   while one is on top of the overlay stack. */
+static void test_overlay_saves(void)
+{
+    memset(recomp_fast_ram + 0x00f25bc0u, 0, 0xa0u);
+    CHECK(!recomp_game_live_overlay_saves()); /* no overlay: the shown flag is clear */
+    *recomp_memory(0x00f25c5cu, 1u) = 1u;     /* shown, index 0 */
+
+    put32(0x00f25bc0u, 16u);
+    CHECK(strcmp(recomp_game_live_page_name(16), "voice_settings") == 0);
+    CHECK(recomp_game_live_overlay_saves());
+    put32(0x00f25bc0u, 17u);
+    CHECK(strcmp(recomp_game_live_page_name(17), "volume_settings") == 0);
+    CHECK(recomp_game_live_overlay_saves());
+    put32(0x00f25bc0u, 7u); /* friend_list */
+    CHECK(!recomp_game_live_overlay_saves());
+    put32(0x00f25bc0u, 11u); /* recent_player_list */
+    CHECK(!recomp_game_live_overlay_saves());
+    put32(0x00f25bc0u, 15u); /* recent_player_feedback, next to the settings pages */
+    CHECK(!recomp_game_live_overlay_saves());
+    put32(0x00f25bc0u, 18u); /* ranking_select */
+    CHECK(!recomp_game_live_overlay_saves());
+
+    /* A settings page under another one is not on top. */
+    put32(0x00f25bc0u, 16u);
+    put32(0x00f25bc4u, 7u);
+    *recomp_memory(0x00f25c56u, 1u) = 1u;
+    CHECK(!recomp_game_live_overlay_saves());
+    *recomp_memory(0x00f25c56u, 1u) = 0u;
+    CHECK(recomp_game_live_overlay_saves());
+    /* The shown flag clear (the page popped): nothing is open. */
+    *recomp_memory(0x00f25c5cu, 1u) = 0u;
+    CHECK(!recomp_game_live_overlay_saves());
+
+    /* The main page stack never counts: only the overlay stack writes. */
+    put32(0x00f25208u, 16u);
+    *recomp_memory(0x00f2529eu, 1u) = 0u;
+    *recomp_memory(0x00f252a4u, 1u) = 1u;
+    CHECK(!recomp_game_live_overlay_saves());
+
+    CHECK(!recomp_game_live_page_saves(-1));
+    CHECK(!recomp_game_live_page_saves(15));
+    CHECK(recomp_game_live_page_saves(16));
+    CHECK(recomp_game_live_page_saves(17));
+    CHECK(!recomp_game_live_page_saves(18));
+    CHECK(!recomp_game_live_page_saves(99));
+}
+
 int main(void)
 {
     recomp_fast_ram = calloc(1u, RECOMP_XBOX_RAM_SIZE);
     if (recomp_fast_ram == NULL) return 1;
     test_screen();
+    test_overlay_saves();
     free(recomp_fast_ram);
     if (failures != 0) {
         fprintf(stderr, "game_state_test: %d failure(s)\n", failures);

@@ -142,6 +142,13 @@ enum {
     LIVE_PAGE_INDEX = 0x96u,
     LIVE_PAGE_SHOWN = 0x9cu,
     LIVE_PAGE_STACK = 0x20u,
+    /* Indices into LIVE_PAGE_NAMES: the two settings pages that edit the
+       profile (voice effect and speaker at +0xabf4, volumes at +0xabf0).
+       live_voice_settings_update calls profile_main_save on the frame it
+       starts leaving, 30 frames before the stack pops the page, so the write
+       lands while the page is still on top. */
+    LIVE_PAGE_VOICE_SETTINGS = 16,
+    LIVE_PAGE_VOLUME_SETTINGS = 17,
     MATCH_ROLE = 0x00f09a44u,
 };
 
@@ -179,6 +186,16 @@ const char *recomp_game_live_page_name(int32_t page)
 {
     if (page < 0 || page >= (int32_t)(sizeof LIVE_PAGE_NAMES / sizeof *LIVE_PAGE_NAMES)) return "none";
     return LIVE_PAGE_NAMES[page];
+}
+
+bool recomp_game_live_page_saves(int32_t page)
+{
+    return page == LIVE_PAGE_VOICE_SETTINGS || page == LIVE_PAGE_VOLUME_SETTINGS;
+}
+
+bool recomp_game_live_overlay_saves(void)
+{
+    return recomp_game_live_page_saves(live_top_page(LIVE_OVERLAY_PAGES));
 }
 
 bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent)

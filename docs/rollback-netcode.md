@@ -224,9 +224,12 @@ The player index comes from the two fighters' virtual addresses, which both
 sides read the same way.
 Either side's request to stop its lockstep rides a pad bit, so both sides end
 the session on the same frame; what follows (results, win poses, the lobby)
-runs on the game's own Live messages, unsynced. A desync, a timeout or a
-failed rewind hands the fight back to the game's Live code without stopping
-the runner. See [Xbox Live](xbox-live.md).
+runs on the game's own Live messages, unsynced. A desync, a timeout, a
+failed rewind or a profile save on a mispredicted frame hands the fight back
+to the game's Live code without stopping the runner. The window closes to
+lockstep while a Live page that writes the profile (voice or volume
+settings) is open over the fight, so that save runs on confirmed pads. See
+[Xbox Live](xbox-live.md).
 
 The game's own datagrams still arrive during the session, and
 `live_transport.c` logs each by the session frame that received it, so a

@@ -252,12 +252,19 @@ static void test_hash_kept_matches_ignored(void)
 
 static void test_window(void)
 {
-    CHECK(recomp_live_window(true, 0u) == 0u);
-    CHECK(recomp_live_window(true, 9u) == 0u);
-    CHECK(recomp_live_window(true, 10u) == RECOMP_ROLLBACK_WINDOW);
-    CHECK(recomp_live_window(true, 11u) == RECOMP_ROLLBACK_WINDOW);
-    CHECK(recomp_live_window(false, 10u) == 0u);
-    CHECK(recomp_live_window(false, 600u) == 0u);
+    CHECK(recomp_live_window(true, false, 0u) == 0u);
+    CHECK(recomp_live_window(true, false, 9u) == 0u);
+    CHECK(recomp_live_window(true, false, 10u) == RECOMP_ROLLBACK_WINDOW);
+    CHECK(recomp_live_window(true, false, 11u) == RECOMP_ROLLBACK_WINDOW);
+    CHECK(recomp_live_window(false, false, 10u) == 0u);
+    CHECK(recomp_live_window(false, false, 600u) == 0u);
+    /* A save-writing Live page over the fight closes the window at any frame,
+       so the profile write runs on confirmed pads; it opens again when the page
+       is gone. */
+    CHECK(recomp_live_window(true, true, 10u) == 0u);
+    CHECK(recomp_live_window(true, true, 600u) == 0u);
+    CHECK(recomp_live_window(false, true, 600u) == 0u);
+    CHECK(recomp_live_window(true, false, 601u) == RECOMP_ROLLBACK_WINDOW);
 }
 
 /* --- the session's ends ------------------------------------------------ */
@@ -303,6 +310,7 @@ static void test_session_ends(void)
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_TIMEOUT), "rollback:peer-timeout") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_PEER_LEFT), "rollback:peer-left") == 0);
+    CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
 
     /* A Live timeout ends quietly with no runner stop: the opponent hears this side
        once, and the fight goes back to the game. */
@@ -341,6 +349,18 @@ static void test_session_ends(void)
     CHECK(!recomp_live_end_session(false, RECOMP_LIVE_END_REWIND, &ops));
     CHECK(stopped == 1u && handed_back == 0u);
     CHECK(strcmp(ended_stop, "rollback:unrestorable") == 0);
+
+    /* A profile write on a mispredicted frame cannot be taken back: a Live fight
+       hands back to the game and keeps the runner alive; a Loopback session
+       (not Live) still stops it. */
+    reset_end();
+    CHECK(recomp_live_end_session(true, RECOMP_LIVE_END_SAVE, &ops));
+    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u);
+    CHECK(strcmp(ended_stop, "rollback:save-mispredicted") == 0);
+    reset_end();
+    CHECK(!recomp_live_end_session(false, RECOMP_LIVE_END_SAVE, &ops));
+    CHECK(stopped == 1u && handed_back == 0u && told_opponent == 0u);
+    CHECK(strcmp(ended_stop, "rollback:save-mispredicted") == 0);
 
     /* Missing ops end nothing and crash nothing. */
     CHECK(!recomp_live_end_session(false, RECOMP_LIVE_END_TIMEOUT, NULL));

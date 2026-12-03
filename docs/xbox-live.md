@@ -142,16 +142,23 @@ hashes fight state only, since the Live pages around the fight differ per
 side. It also leaves out what each player's own widescreen and 5.1 choices
 shape inside the fight block (the camera's framing, field of view and
 matrices, which the 16:9 camera sets differently, and the music track), so
-players with different settings can fight each other. A desync, a timeout or a failed rewind ends the session without
+players with different settings can fight each other. A desync, a timeout, a failed rewind or a save on a mispredicted frame ends the session without
 stopping the runner; the other player gets a goodbye and the game announces
 that a player left. A fight waits 15 s for a silent opponent before it ends.
 Start opens the game's own online pause menu on the side whose player pressed
 it. Its pause poll reads guest port 0, each console's own controller, and the
 opponent's pad is port 1; the fight keeps running behind the menu. Rumble drives
-only the local controller too. A save the game writes mid-fight waits for the
-other player's input; if
-that input proves a frame before the save mispredicted, the runner stops
-(`rollback:save-mispredicted`), since the save cannot be taken back. See [rollback netcode](rollback-netcode.md) for how the
+only the local controller too. A profile save cannot be taken back, so the fight
+runs in lockstep (window 0) while a Live page that writes the profile is open
+over it: ONLINE OPTIONS' voice settings and volume settings pages (the
+friends and recent players pages write nothing, and keep the rollback window).
+Backing out of voice settings saves on the frame the page starts leaving, while
+it is still open, so the write lands on a frame whose pads are confirmed. A
+save the game writes mid-fight still waits for the other player's input; if
+that input proves a frame before the save mispredicted, the session ends as
+`rollback:save-mispredicted` and, like a failed rewind, hands the fight back
+to the game's own Live code without stopping the runner (the other player gets
+a goodbye). Only a Loopback test run stops the runner on it. See [rollback netcode](rollback-netcode.md) for how the
 game's own lockstep works.
 
 ## Limits

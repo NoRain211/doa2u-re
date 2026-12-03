@@ -34,9 +34,11 @@ uint16_t recomp_live_pad_mask_stop(uint16_t buttons);
 bool recomp_live_pads_carry_stop(uint16_t local, uint16_t remote);
 
 /* Frames the session may run past the other side's pads: lockstep (0) until
-   the fight's lockstep batch has started (session frame 10) and while the
-   round is not live. */
-uint32_t recomp_live_window(bool round_live, uint32_t frame);
+   the fight's lockstep batch has started (session frame 10), while the round
+   is not live, and while a Live page that writes the profile is open over the
+   fight (save_overlay, game_state.h): its save cannot be rewound, so it must
+   run on a frame whose pads are confirmed. */
+uint32_t recomp_live_window(bool round_live, bool save_overlay, uint32_t frame);
 
 /* The ranges of guest RAM a Live fight's desync check ignores: everything
    outside the fight. Fills ignored with at most capacity ranges and returns
@@ -50,12 +52,14 @@ void recomp_live_hash_spans(const RecompRamRange **kept, size_t *kept_count,
 
 /* Why a fight's rollback session ends before its stop frame: a desync, the
    other player's pads going quiet past the grace, a rewind that could not be
-   loaded, or the other runner saying goodbye. */
+   loaded, the other runner saying goodbye, or a profile write that landed on
+   a frame the other player's pads proved wrong. */
 typedef enum RecompLiveEnd {
     RECOMP_LIVE_END_DESYNC,
     RECOMP_LIVE_END_TIMEOUT,
     RECOMP_LIVE_END_REWIND,
     RECOMP_LIVE_END_PEER_LEFT,
+    RECOMP_LIVE_END_SAVE,
 } RecompLiveEnd;
 
 /* The stop id a non-Live session reports for an end. */

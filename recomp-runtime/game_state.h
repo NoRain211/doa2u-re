@@ -61,6 +61,15 @@ void recomp_game_live_screen(RecompGameLiveScreen *screen);
    the update at +8), without its live_ prefix and _update suffix; "none"
    outside the 27 pages. */
 const char *recomp_game_live_page_name(int32_t page);
+/* True for a Live page that writes the player's profile: voice_settings and
+   volume_settings. The friend and recent player pages, any other page and -1
+   (none) write nothing. */
+bool recomp_game_live_page_saves(int32_t page);
+/* True while such a page is on top of the overlay stack. Its save runs on the
+   frame the page starts leaving, while it is still on top (the page pops 30
+   frames later), so a session that closes its rollback window for as long as
+   this holds writes the profile on a frame with every pad confirmed. */
+bool recomp_game_live_overlay_saves(void);
 
 #ifdef __cplusplus
 }
