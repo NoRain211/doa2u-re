@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* A Live fight runs on rollback instead of the game's delay-based lockstep
-   (docs/rollback-netcode.md, docs/xbox-live.md). Three guest functions carry it:
+   (docs/rollback-netcode.md, docs/xbox-live.md). Five guest functions carry it:
 
    - online_lockstep_frame 0x298930 (cdecl, 1 argument) hands the fight its
      pads from the lockstep ring. In a session the session's two pads are
@@ -40,6 +40,15 @@
      the batches differ, the seeds differ, and every fight desynced at its
      first check. The hook seeds with the shared lockstep token and session
      key, and zeroes only the batch.
+   - fighter_should_crouch_after_move 0x11810 (cdecl, 1 argument: side) checks
+     the human input ring while g_match_side_setup[side] is non-zero, and
+     otherwise falls through to a CPU branch that calls MSVC CRT _rand()
+     (0x3352a4), whose per-thread LCG is never synced across peers. When a
+     Live match is decided, battle_state_round_result clears both human flags
+     before the winner finishes their final move; if that move ends with
+     command 'I' (0x49), the winner hits the _rand() coin flip and crouches
+     before their victory pose on one peer only. In an active Live session,
+     return 0 instead of running the CPU _rand() fallback.
 
    The pads' guest state: g_pad_state 0xa94a70 holds
    0x30-byte pads, slot 5 the local and slot 6 the remote fighter. */
@@ -54,6 +63,8 @@ enum {
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
     FIGHTER_BONE_MATRICES = 0x00875c20u, /* g_fighter_bone_matrices: 4 fighters, 32 bones */
     FIGHTER_BONE_BYTES = 4u * 0x800u,
+    MATCH_SIDE_SETUP = 0x0087ae30u, /* g_match_side_setup: 1 while human-controlled */
+    FIGHTER_STRIDE = 0x94u,
 };
 
 /* The program's own bodies, which every hook falls back to. */
@@ -61,6 +72,7 @@ extern void sub_00298930(void); /* online_lockstep_frame */
 extern void sub_000D1000(void); /* battle_online_round_start */
 extern void sub_00293980(void); /* online_lockstep_request_stop */
 extern void sub_00127A00(void); /* online_seed_random_from_session */
+extern void sub_00011810(void); /* fighter_should_crouch_after_move */
 
 /* Both sides, at the start of the session frame whose pads carry the stop. */
 void recomp_live_stop_lockstep(void)
@@ -122,6 +134,18 @@ static void live_seed_random(void)
     *batch = saved;
 }
 
+static void live_should_crouch_after_move(void)
+{
+    if (recomp_live_rollback_active()) {
+        const uint32_t side = kernel_arg(1u);
+        if (side < 2u && *recomp_memory(MATCH_SIDE_SETUP + side * FIGHTER_STRIDE, 1u) == 0u) {
+            kernel_return_caller_cleanup(0u);
+            return;
+        }
+    }
+    sub_00011810();
+}
+
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
 {
     if (!recomp_netplay_session_live()) return NULL;
@@ -130,6 +154,7 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     case 0x000d1000u: return live_round_start;
     case 0x00293980u: return live_request_stop;
     case 0x00127a00u: return live_seed_random;
+    case 0x00011810u: return live_should_crouch_after_move;
     default: return NULL;
     }
 }
