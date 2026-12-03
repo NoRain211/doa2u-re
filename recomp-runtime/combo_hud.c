@@ -48,7 +48,7 @@ enum {
     LIFE = 0x0087ae54u,              /* + 0x94 d: side d's life (16-bit) */
     SIDE_STRIDE = 0x94u,
     SINGLE_FRAMES = 64u,             /* as long as the counter shows after a hit */
-    MOTION_CLASS = 0x0087ae67u,      /* + 0x94 d: side d's motion class, 0-2 free */
+    MOTION_CLASS = 0x0087ae67u,      /* + 0x94 d: side d's motion class */
     MAX_LIFE = 0x0087d498u,
     CRITICAL = 0x00df38c0u,
     CRITICAL_ALLOWS = 0x00df3c70u,
@@ -93,8 +93,10 @@ static unsigned latched_hits[2];
    attack routine (0x1159f0) added to the defender's pending damage, shown
    for SINGLE_FRAMES on the counter's row. Damage the game counts no hits
    for (a wall or a fall after the hit, a throw's later hits, each step of a
-   tumble down stairs) adds to it until the defender is free again
-   (single_open). */
+   tumble down stairs) adds to it while the defender stays in a reaction:
+   classes 8-13 (hit, guard, thrown, knockdown) or 15 (held against a wall
+   in a throw). Any other class (free, its own attack, a menu motion) or
+   the line running out ends the exchange (single_open). */
 static unsigned attack_damage[2], single_damage[2], single_frames[2];
 static bool single_open[2];
 
@@ -144,15 +146,15 @@ static void watch_attacks(void)
 {
     for (unsigned d = 0u; d < 2u; ++d) {
         const unsigned a = 1u - d;
-        // A defender back on its feet ends the exchange: its next hit starts over.
-        if (*recomp_memory(MOTION_CLASS + SIDE_STRIDE * d, 1u) <= 2u) single_open[a] = false;
+        const uint8_t motion = *recomp_memory(MOTION_CLASS + SIDE_STRIDE * d, 1u);
+        if ((motion < 8u || motion > 13u) && motion != 15u) single_open[a] = false;
         if (attack_damage[d] > 0u && !counter_shown(a)) {
             if (!single_open[a]) single_damage[a] = 0u;
             single_damage[a] += attack_damage[d];
             single_open[a] = true;
             single_frames[a] = SINGLE_FRAMES;
-        } else if (single_frames[a] > 0u) {
-            --single_frames[a];
+        } else if (single_frames[a] > 0u && --single_frames[a] == 0u) {
+            single_open[a] = false;
         }
         if (counter_shown(a)) {
             single_frames[a] = 0u;

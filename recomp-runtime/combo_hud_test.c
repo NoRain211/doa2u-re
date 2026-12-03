@@ -366,7 +366,7 @@ int main(void)
     hit(1u, 10u);
     frame();
     expect("a wall hit adds to the hit that sent the defender there",
-        digit_at(48u, ROW) == 4 && digit_draws() == 2u);
+        digit_at(48u, ROW) == 4 && digit_at(67u, ROW) == 0 && digit_draws() == 2u);
     for (unsigned i = 0u; i < 3u; ++i) {
         hit(1u, 1u);
         frame();
@@ -380,6 +380,30 @@ int main(void)
     hit(1u, 7u);
     frame();
     expect("a defender who recovered starts a new line", digit_at(48u, ROW) == 7 && digit_draws() == 1u);
+
+    /* A defender who attacks out of a knockdown (a wake-up kick, class 3-7)
+       was never free, but its exchange ended too. */
+    begin(false);
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 12u;
+    hit(1u, 30u);
+    frame();
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 5u;
+    frame();
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 8u;
+    hit(1u, 7u);
+    frame();
+    expect("a counter on a wake-up attack starts a new line", digit_at(48u, ROW) == 7 && digit_draws() == 1u);
+
+    /* A line that ran out does not come back with its total: a defender
+       still down when the next hit lands starts a new one. */
+    begin(false);
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 12u;
+    hit(1u, 30u);
+    for (unsigned i = 0u; i < 65u; ++i) frame(); /* its own frame and 64 more */
+    expect("the line ran out", digit_draws() == 0u);
+    hit(1u, 7u);
+    frame();
+    expect("a hit after the line ran out starts a new one", digit_at(48u, ROW) == 7 && digit_draws() == 1u);
 
     /* Sparring and online keep the game's own HUD. */
     begin(false);
