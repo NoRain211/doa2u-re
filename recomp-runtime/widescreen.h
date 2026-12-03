@@ -35,8 +35,9 @@ static inline bool recomp_widescreen(unsigned *aspect_w, unsigned *aspect_h)
     return true;
 }
 
-/* Edge slack for a screen-wide quad: the stage haze composites its 360x240
-   target over -0.5..718.5, so it stops 1.5 pixels short of the edge. */
+/* Edge slack for the screen-wide and full-height checks: the stage haze
+   composites its 360x240 target over -0.5..718.5 x -0.5..478.5 of the
+   720x480 target, 1.5 pixels short of the right and bottom edges. */
 #define RECOMP_WIDESCREEN_EDGE 2.0f
 
 /* A screen-space quad spanning the guest target's width: a fade or backdrop. */
