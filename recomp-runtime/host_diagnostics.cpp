@@ -25,32 +25,41 @@ void bufferStderr()
 #include <windows.h>
 
 namespace {
+/* ASLR makes a bare address useless in a user's log, so the crash line names
+   the module holding it. The wide calls copy the loader's own path without
+   the heap, which the crash may have broken. Not inlined, so the path buffer
+   is not on the filter's own frame. */
+__declspec(noinline) HMODULE findModule(const void *address, char *name, size_t size)
+{
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCWSTR>(address), &module)) {
+        return nullptr;
+    }
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+    if (length == 0u || length >= MAX_PATH) return module;
+    DWORD start = length;
+    while (start != 0u && path[start - 1u] != L'\\') {
+        --start;
+    }
+    size_t out = 0u;
+    for (DWORD i = start; i < length && out + 1u < size; ++i) {
+        name[out++] = path[i] < 0x80 ? static_cast<char>(path[i]) : '?';
+    }
+    name[out] = '\0';
+    return module;
+}
+
 LONG CALLBACK reportUnhandledException(EXCEPTION_POINTERS *info)
 {
     const EXCEPTION_RECORD *record = info->ExceptionRecord;
-    /* ASLR makes a bare address useless in a user's log; name the module and
-       offset. The wide calls copy the loader's own path without the heap,
-       which the crash may have broken; an overflowed stack gets no lookup. */
     HMODULE module = nullptr;
-    wchar_t path[MAX_PATH];
     char name[64] = "?";
-    if (record->ExceptionCode != EXCEPTION_STACK_OVERFLOW &&
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            static_cast<LPCWSTR>(record->ExceptionAddress), &module)) {
-        const DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
-        if (length != 0u && length < MAX_PATH) {
-            DWORD start = length;
-            while (start != 0u && path[start - 1u] != L'\\') {
-                --start;
-            }
-            size_t out = 0u;
-            for (DWORD i = start; i < length && out + 1u < sizeof name; ++i) {
-                name[out++] = path[i] < 0x80 ? static_cast<char>(path[i]) : '?';
-            }
-            name[out] = '\0';
-        }
-    }
+    // An overflowed stack has no room for the lookup's path buffer and calls.
+    if (record->ExceptionCode != EXCEPTION_STACK_OVERFLOW)
+        module = findModule(record->ExceptionAddress, name, sizeof name);
     const unsigned long long offset = module != nullptr
         ? static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(record->ExceptionAddress) -
               reinterpret_cast<ULONG_PTR>(module))
