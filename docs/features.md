@@ -87,12 +87,12 @@ has the short version.
   panel in Sparring and Training, lettered like its info bar, with each side's
   last move: its startup, active and recovery frames, taken from the game's
   own per-move frame record, and the frame advantage on hit or on guard (blue
-  for plus, red for minus), followed from the live fighter state rather than a
-  table. A hit that throws or knocks the defender down shows **KND** (a launch
-  does too: the game's state does not tell them apart), and one that starts a
-  critical stun shows **Cr**, with no number, as Free Step Dodge's frame data
-  does. A number on hit and a strike knockdown have so far been seen only in
-  tests. It is off online.
+  for plus, red for minus), followed from the live fighter state (including the
+  engine's stun-end actionable flag so visual recovery tails do not inflate
+  advantage) rather than a table. A hit that throws, holds, launches or knocks
+  the defender down shows **KND**, and one that starts a critical stun shows
+  **Cr**, with no number, as Free Step Dodge's frame data does. It hides on
+  menus and pauses, resets on match or Sparring reset, and is off online.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
