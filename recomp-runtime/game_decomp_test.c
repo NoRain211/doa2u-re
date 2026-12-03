@@ -58,6 +58,10 @@ static uint32_t mock_atan_angle;
 static float mock_ground_height;
 static uint16_t mock_seen_draw_ids[4];
 static uint32_t mock_draw_count;
+static uint32_t mock_curve_segments;
+static float mock_curve_last_prev[3];
+static float mock_curve_last_cur[3];
+static uint32_t mock_curve_last_user;
 
 static void write_f32(uint32_t addr, float v)
 {
@@ -164,6 +168,40 @@ void recomp_dispatch_indirect_site(
     }
     case 0x0004bfe0u:
     case 0x0004bde0u:
+        recomp_runtime.registers.esp = sp + 4u;
+        return;
+    case 0x00033bc0u: {
+        const uint32_t tag = read_u32(sp + 4u);
+        recomp_runtime.registers.eax = tag == 0x20u ? 1u : 0u;
+        recomp_runtime.registers.esp = sp + 4u;
+        return;
+    }
+    case 0x00144a90u: {
+        const uint32_t q = read_u32(sp + 16u);
+        recomp_runtime.registers.eax = read_u32(q + 0x10u);
+        recomp_runtime.registers.esp = sp + 4u;
+        return;
+    }
+    case 0x00770001u: {
+        const uint32_t prev_p = read_u32(sp + 4u);
+        const uint32_t cur_p = read_u32(sp + 8u);
+        const uint32_t user = read_u32(sp + 12u);
+        for (unsigned k = 0u; k < 3u; ++k) {
+            mock_curve_last_prev[k] = read_f32(prev_p + k * 4u);
+            mock_curve_last_cur[k] = read_f32(cur_p + k * 4u);
+        }
+        mock_curve_last_user = user;
+        ++mock_curve_segments;
+        recomp_runtime.registers.esp = sp + 4u;
+        return;
+    }
+    case 0x00056850u:
+    case 0x00056910u:
+        recomp_runtime.registers.eax = address;
+        recomp_runtime.registers.esp = sp + 4u;
+        return;
+    case 0x0004fd00u:
+        recomp_runtime.registers.eax = 0x1234u;
         recomp_runtime.registers.esp = sp + 4u;
         return;
     case 0x00050100u:
@@ -433,20 +471,22 @@ static int test_bone_segment_distance(void)
         return 0;
     }
 
-    /* Branch 3: interior -> q=(5, 4), angle=0x4000 (90 deg -> sin=1, cos=0),
-       dist = (0 * (-5) - 1 * 4)^2 = 16.0. */
+    /* Branch 3: interior -> q=(5, 4), ex=10, ez=0 -> atan2_u16 runs natively
+       giving ~0x4000 (90 deg -> sin=1, cos=0), dist = (0*(-5) - 1*4)^2 = 16.0. */
     write_f32(query + 0u, 5.0f);
     write_f32(query + 4u, 4.0f);
-    mock_atan_angle = 0x4000u;
-    write_f32(0x00e65f68u + 0x4000u * 4u, 1.0f); /* sin(0x4000) = 1 */
-    write_f32(0x00e65f68u + 0x8000u * 4u, 0.0f); /* cos(0x4000) = sin(0x8000) = 0 */
+    (void)mock_atan_angle;
+    for (uint32_t a = 0x3ff0u; a <= 0x4010u; ++a) {
+        write_f32(0x00e65f68u + a * 4u, 1.0f);
+        write_f32(0x00e65f68u + ((a + 0x4000u) & 0xffffu) * 4u, 0.0f);
+    }
     mock_call_count = 0u;
     recomp_runtime.registers.esp = 0x00100100u;
     recomp_runtime.fpu_top = 0u;
     write_u32(0x00100104u, 0u);
     write_u32(0x00100108u, query);
     fn();
-    if (mock_call_count != 1u || mock_calls[0] != 0x002836c0u ||
+    if (mock_call_count != 0u ||
         recomp_runtime.fpu_top != 7u ||
         recomp_runtime.fpu_stack[7] != 16.0) {
         fprintf(stderr, "FAIL bone_segment_distance branch 3: %g\n", recomp_runtime.fpu_stack[7]);
@@ -668,6 +708,456 @@ static int test_fighter_strand_update(void)
     return 1;
 }
 
+static int test_trig_rotate_and_pick(void)
+{
+    RecompFunction fn_sin = recomp_game_math_lookup_manual(0x002835b0u);
+    RecompFunction fn_cos = recomp_game_math_lookup_manual(0x002835c0u);
+    RecompFunction fn_sincos = recomp_game_math_lookup_manual(0x00283610u);
+    RecompFunction fn_atan = recomp_game_math_lookup_manual(0x00283370u);
+    RecompFunction fn_atan2 = recomp_game_math_lookup_manual(0x002836c0u);
+    RecompFunction fn_rx = recomp_game_math_lookup_manual(0x002852c0u);
+    RecompFunction fn_ry = recomp_game_math_lookup_manual(0x002853e0u);
+    RecompFunction fn_rz = recomp_game_math_lookup_manual(0x00285500u);
+    RecompFunction fn_pick = recomp_game_math_lookup_manual(0x00145750u);
+
+    if (!fn_sin || !fn_cos || !fn_sincos || !fn_atan || !fn_atan2 ||
+        !fn_rx || !fn_ry || !fn_rz || !fn_pick) {
+        fprintf(stderr, "FAIL trig/rotate/pick lookup\n");
+        return 0;
+    }
+
+    /* Populate sine table entries for 0, 0x4000, 0x8000, 0xc000. */
+    write_f32(0x00e65f68u + 0x0000u * 4u, 0.0f);
+    write_f32(0x00e65f68u + 0x4000u * 4u, 1.0f);
+    write_f32(0x00e65f68u + 0x8000u * 4u, 0.0f);
+    write_f32(0x00e65f68u + 0xc000u * 4u, -1.0f);
+
+    memset(&recomp_runtime, 0, sizeof recomp_runtime);
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_u32(0x00100104u, 0x1004000u);
+    fn_sin();
+    if (recomp_runtime.fpu_top != 7u || recomp_runtime.fpu_stack[7] != 1.0 ||
+        recomp_runtime.registers.eax != 0x4000u) {
+        fprintf(stderr, "FAIL sin_u16\n");
+        return 0;
+    }
+
+    recomp_runtime.registers.esp = 0x00100100u;
+    recomp_runtime.fpu_top = 0u;
+    write_u32(0x00100104u, 0x8000u);
+    fn_cos();
+    if (recomp_runtime.fpu_top != 7u || recomp_runtime.fpu_stack[7] != -1.0 ||
+        recomp_runtime.registers.ecx != 0xc000u) {
+        fprintf(stderr, "FAIL cos_u16\n");
+        return 0;
+    }
+
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_u32(0x00100104u, 0x4000u);
+    write_u32(0x00100108u, 0x00160000u);
+    fn_sincos();
+    if (read_f32(0x00160000u) != 1.0f || read_f32(0x00160004u) != 0.0f ||
+        recomp_runtime.registers.eax != 0x8000u) {
+        fprintf(stderr, "FAIL sincos_u16\n");
+        return 0;
+    }
+
+    /* atan_fast: |x| <= 1 and |x| > 1. */
+    recomp_runtime.registers.esp = 0x00100100u;
+    recomp_runtime.fpu_top = 0u;
+    write_f32(0x00100104u, 0.5f);
+    fn_atan();
+    if (fabs(recomp_runtime.fpu_stack[7] - atan(0.5)) > 2e-3 ||
+        fabsf(recomp_runtime.xmm[0].f[0] - (float)recomp_runtime.fpu_stack[7]) > 1e-6f) {
+        fprintf(stderr, "FAIL atan_fast small: %g\n", recomp_runtime.fpu_stack[7]);
+        return 0;
+    }
+    recomp_runtime.registers.esp = 0x00100100u;
+    recomp_runtime.fpu_top = 0u;
+    write_f32(0x00100104u, -2.0f);
+    fn_atan();
+    if (fabs(recomp_runtime.fpu_stack[7] - atan(-2.0)) > 2e-3) {
+        fprintf(stderr, "FAIL atan_fast large: %g\n", recomp_runtime.fpu_stack[7]);
+        return 0;
+    }
+
+    /* atan2_u16: Q1 (+1, +1 -> ~0x2000), Q2 (+1, -1 -> ~0x6000), Q3 (-1, -1 -> ~-0x6000). */
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_f32(0x00100104u, 1.0f);
+    write_f32(0x00100108u, 1.0f);
+    fn_atan2();
+    if (abs((int32_t)recomp_runtime.registers.eax - 0x2000) > 40) {
+        fprintf(stderr, "FAIL atan2_u16 Q1: %d\n", (int32_t)recomp_runtime.registers.eax);
+        return 0;
+    }
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_f32(0x00100104u, 1.0f);
+    write_f32(0x00100108u, -1.0f);
+    fn_atan2();
+    if (abs((int32_t)recomp_runtime.registers.eax - 0x6000) > 40) {
+        fprintf(stderr, "FAIL atan2_u16 Q2: %d\n", (int32_t)recomp_runtime.registers.eax);
+        return 0;
+    }
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_f32(0x00100104u, -1.0f);
+    write_f32(0x00100108u, -1.0f);
+    fn_atan2();
+    if (abs((int32_t)recomp_runtime.registers.eax + 0x6000) > 40) {
+        fprintf(stderr, "FAIL atan2_u16 Q3: %d\n", (int32_t)recomp_runtime.registers.eax);
+        return 0;
+    }
+
+    /* matrix_stack_rotate_{x,y,z} by 90 deg (0x4000) on identity matrix. */
+    memset(recomp_memory(0x00ea6080u, 64u), 0, 64u);
+    write_f32(0x00ea6080u + 0u, 1.0f);
+    write_f32(0x00ea6080u + 20u, 1.0f);
+    write_f32(0x00ea6080u + 40u, 1.0f);
+    write_f32(0x00ea6080u + 60u, 1.0f);
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_u32(0x00100104u, 0x4000u);
+    fn_rx();
+    /* row1 = (0,0,1,0), row2 = (0,-1,0,0) */
+    if (read_f32(0x00ea6080u + 24u) != 1.0f || read_f32(0x00ea6080u + 36u) != -1.0f) {
+        fprintf(stderr, "FAIL matrix_stack_rotate_x\n");
+        return 0;
+    }
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_u32(0x00100104u, 0x4000u);
+    fn_ry();
+    /* row2' = (1,0,0,0), row0' = (0,1,0,0) */
+    if (read_f32(0x00ea6080u + 32u) != 1.0f || read_f32(0x00ea6080u + 4u) != 1.0f) {
+        fprintf(stderr, "FAIL matrix_stack_rotate_y\n");
+        return 0;
+    }
+    recomp_runtime.registers.esp = 0x00100100u;
+    write_u32(0x00100104u, 0x4000u);
+    fn_rz();
+    /* row0'' = (0,0,1,0), row1'' = (0,-1,0,0) */
+    if (read_f32(0x00ea6080u + 8u) != 1.0f || read_f32(0x00ea6080u + 20u) != -1.0f) {
+        fprintf(stderr, "FAIL matrix_stack_rotate_z\n");
+        return 0;
+    }
+
+    /* stage_object_pick: 3 entries, entry 0 filtered (tag<0xf), entry 1 & 2 tied
+       at same distance -> entry 2 wins by higher tag, then calls 0x144a90. */
+    {
+        const uint32_t verts = 0x00161000u;
+        const uint32_t entries = 0x00161100u;
+        const uint32_t query = 0x00161200u;
+
+        write_u32(0x00e0d65cu + 0u, 3u);
+        write_u32(0x00e0d65cu + 4u, verts);
+        write_u32(0x00e0d65cu + 8u, entries);
+        write_f32(verts + 0u, 0.0f); write_f32(verts + 8u, 0.0f);
+        write_f32(verts + 12u, 10.0f); write_f32(verts + 20u, 0.0f);
+        write_u16(entries + 0u, 0u); write_u16(entries + 2u, 1u);
+        *recomp_memory(entries + 6u, 1u) = 0x05u; /* skipped for mode 0 */
+        write_u16(entries + 8u, 0u); write_u16(entries + 10u, 1u);
+        *recomp_memory(entries + 14u, 1u) = 0x10u;
+        write_u16(entries + 16u, 0u); write_u16(entries + 18u, 1u);
+        *recomp_memory(entries + 22u, 1u) = 0x20u; /* tie-breaker wins */
+        write_f32(query + 0u, -3.0f);
+        write_f32(query + 4u, 4.0f);
+        write_u32(query + 0x0cu, 0u);
+
+        mock_call_count = 0u;
+        recomp_runtime.registers.esp = 0x00100100u;
+        write_u32(0x00100104u, 0u);
+        write_u32(0x00100108u, 11u);
+        write_u32(0x0010010cu, 22u);
+        write_u32(0x00100110u, query);
+        fn_pick();
+        if (recomp_runtime.registers.eax != entries + 16u ||
+            mock_call_count != 1u || mock_calls[0] != 0x00144a90u) {
+            fprintf(stderr, "FAIL stage_object_pick\n");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int test_curve_and_tri_callbacks(void)
+{
+    RecompFunction fn_eval = recomp_fighter_pose_lookup_manual(0x0002dbe0u);
+    RecompFunction fn_sub = recomp_fighter_pose_lookup_manual(0x0002dc70u);
+    RecompFunction fn_seg_cb = recomp_fighter_pose_lookup_manual(0x0014a6c0u);
+    RecompFunction fn_pt_cb = recomp_fighter_pose_lookup_manual(0x0014a7b0u);
+    const uint32_t curve = 0x00162000u;
+
+    if (!fn_eval || !fn_sub || !fn_seg_cb || !fn_pt_cb) {
+        fprintf(stderr, "FAIL curve/tri callback lookup\n");
+        return 0;
+    }
+
+    /* Linear curve from (0,0,0) to (4,8,12) across 4 steps. */
+    memset(recomp_memory(curve, 0x70u), 0, 0x70u);
+    write_f32(curve + 0x10u, 1.0f); write_f32(curve + 0x14u, 2.0f); write_f32(curve + 0x18u, 3.0f);
+    write_f32(curve + 0x20u, 3.0f); write_f32(curve + 0x24u, 6.0f); write_f32(curve + 0x28u, 9.0f);
+    write_f32(curve + 0x30u, 4.0f); write_f32(curve + 0x34u, 8.0f); write_f32(curve + 0x38u, 12.0f);
+    write_f32(curve + 0x50u, 0.25f);
+    write_f32(curve + 0x54u, 0.75f);
+    write_f32(curve + 0x58u, 0.5f);
+    write_u32(curve + 0x5cu, 4u);
+    write_u32(curve + 0x60u, 0x00770001u);
+    write_u32(curve + 0x64u, 0xdeadbeefu);
+
+    recomp_runtime.registers.esp = 0x00100200u;
+    write_u32(0x00100204u, curve);
+    fn_eval();
+    if (fabsf(read_f32(curve + 0x40u) - 2.0f) > 1e-4f ||
+        fabsf(read_f32(curve + 0x44u) - 4.0f) > 1e-4f ||
+        fabsf(read_f32(curve + 0x48u) - 6.0f) > 1e-4f) {
+        fprintf(stderr, "FAIL stage_curve_eval\n");
+        return 0;
+    }
+
+    mock_curve_segments = 0u;
+    mock_curve_last_user = 0u;
+    recomp_runtime.registers.esp = 0x00100200u;
+    write_u32(0x00100204u, curve);
+    fn_sub();
+    if (mock_curve_segments != 4u || mock_curve_last_user != 0xdeadbeefu ||
+        fabsf(mock_curve_last_prev[0] - 3.0f) > 1e-4f ||
+        fabsf(mock_curve_last_cur[0] - 4.0f) > 1e-4f) {
+        fprintf(stderr, "FAIL stage_curve_subdivide\n");
+        return 0;
+    }
+
+    /* Tri callbacks with identity matrix + translation (0, 1, 0). */
+    {
+        const uint32_t v0 = 0x00163000u;
+        const uint32_t v1 = 0x00163010u;
+        const uint32_t v2 = 0x00163020u;
+        const uint32_t p0 = 0x00163030u;
+        const uint32_t p1 = 0x00163040u;
+        const uint32_t ctx = 0x00163100u;
+
+        memset(recomp_memory(0x00ea6080u, 64u), 0, 64u);
+        write_f32(0x00ea6080u + 0u, 1.0f);
+        write_f32(0x00ea6080u + 20u, 1.0f);
+        write_f32(0x00ea6080u + 40u, 1.0f);
+        write_f32(0x00ea6080u + 52u, 1.0f); /* translate Y +1 */
+        write_f32(0x00ea6080u + 60u, 1.0f);
+
+        write_f32(v0 + 0u, 0.0f); write_f32(v0 + 4u, 0.0f); write_f32(v0 + 8u, 0.0f);
+        write_f32(v1 + 0u, 4.0f); write_f32(v1 + 4u, 0.0f); write_f32(v1 + 8u, 0.0f);
+        write_f32(v2 + 0u, 0.0f); write_f32(v2 + 4u, 0.0f); write_f32(v2 + 8u, 4.0f);
+
+        write_f32(p0 + 0u, 1.0f); write_f32(p0 + 4u, 5.0f); write_f32(p0 + 8u, 1.0f);
+        write_f32(p1 + 0u, 1.0f); write_f32(p1 + 4u, -2.0f); write_f32(p1 + 8u, 1.0f);
+
+        /* Segment crosses interior of y=1 triangle -> score=0.0 <= limit 0.5 -> EAX=0. */
+        write_u32(ctx + 0u, p0);
+        write_u32(ctx + 4u, p1);
+        write_f32(ctx + 8u, 9.0f);
+        write_f32(ctx + 12u, 0.5f);
+        recomp_runtime.registers.esp = 0x00100200u;
+        write_u32(0x00100204u, ctx);
+        write_u32(0x00100208u, v0);
+        write_u32(0x0010020cu, v1);
+        write_u32(0x00100210u, v2);
+        fn_seg_cb();
+        if (read_f32(ctx + 8u) != 0.0f || recomp_runtime.registers.eax != 0u) {
+            fprintf(stderr, "FAIL stage_tri_segment_callback\n");
+            return 0;
+        }
+
+        /* Point (1, 5, 1) above y=1 triangle -> dist=4.0 > limit 2.0 -> EAX=1. */
+        write_u32(ctx + 0u, p0);
+        write_f32(ctx + 4u, 9.0f);
+        write_f32(ctx + 8u, 2.0f);
+        recomp_runtime.registers.esp = 0x00100200u;
+        write_u32(0x00100204u, ctx);
+        write_u32(0x00100208u, v0);
+        write_u32(0x0010020cu, v1);
+        write_u32(0x00100210u, v2);
+        fn_pt_cb();
+        if (fabsf(read_f32(ctx + 4u) - 4.0f) > 1e-3f || recomp_runtime.registers.eax != 1u) {
+            fprintf(stderr, "FAIL stage_tri_point_callback\n");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int test_wind_clamp_ribbon_and_morph(void)
+{
+    RecompFunction fn_wind_scale = recomp_fighter_mesh_lookup_manual(0x0026b640u);
+    RecompFunction fn_wind_add = recomp_fighter_mesh_lookup_manual(0x0026bb80u);
+    RecompFunction fn_clamp = recomp_fighter_mesh_lookup_manual(0x0004ba70u);
+    RecompFunction fn_ribbon = recomp_fighter_mesh_lookup_manual(0x00059970u);
+    RecompFunction fn_mcopy = recomp_fighter_mesh_lookup_manual(0x0005de00u);
+    RecompFunction fn_m2 = recomp_fighter_mesh_lookup_manual(0x0005df90u);
+    RecompFunction fn_m3 = recomp_fighter_mesh_lookup_manual(0x0005e210u);
+
+    if (!fn_wind_scale || !fn_wind_add || !fn_clamp || !fn_ribbon ||
+        !fn_mcopy || !fn_m2 || !fn_m3) {
+        fprintf(stderr, "FAIL wind/clamp/ribbon/morph lookup\n");
+        return 0;
+    }
+
+    /* Wind radial + delayed ring sample. */
+    {
+        const uint32_t pos = 0x00164000u;
+        const uint32_t out = 0x00164010u;
+
+        *recomp_memory(0x00e5ae51u, 1u) = 0u;
+        write_f32(0x00e5ae48u, 6.0f); /* radial scale */
+        write_f32(0x00879ce0u, 0.0f);
+        write_f32(0x00879ce4u, 0.0f);
+        write_f32(0x00879ce8u, 0.0f);
+        write_f32(pos + 0u, 3.0f); write_f32(pos + 4u, 4.0f); write_f32(pos + 8u, 0.0f);
+        write_u32(0x00e5ae44u, 5u); /* head=5, delay=2 -> idx=(5-2-1)&63 = 2 */
+        write_f32(0x00e5aa40u + 2u * 16u + 0u, 0.5f);
+        write_f32(0x00e5aa40u + 2u * 16u + 4u, 1.5f);
+        write_f32(0x00e5aa40u + 2u * 16u + 8u, 2.5f);
+
+        recomp_runtime.registers.esp = 0x00100300u;
+        write_u32(0x00100304u, out);
+        write_u32(0x00100308u, 2u);
+        write_u32(0x0010030cu, pos);
+        fn_wind_add();
+        /* Radial: 6/5 * (3,4,0) = (3.6, 4.8, 0) + (0.5, 1.5, 2.5) = (4.1, 6.3, 2.5) */
+        if (fabsf(read_f32(out + 0u) - 4.1f) > 1e-3f ||
+            fabsf(read_f32(out + 4u) - 6.3f) > 1e-3f ||
+            fabsf(read_f32(out + 8u) - 2.5f) > 1e-3f) {
+            fprintf(stderr, "FAIL wind_add_delayed_sample\n");
+            return 0;
+        }
+    }
+
+    /* vec3_clamp_distance: (10, 0, 0) clamped to radius 4 around (0, 0, 0) -> (4, 0, 0). */
+    {
+        const uint32_t p = 0x00164100u;
+        const uint32_t a = 0x00164110u;
+
+        write_f32(p + 0u, 10.0f); write_f32(p + 4u, 0.0f); write_f32(p + 8u, 0.0f);
+        write_f32(a + 0u, 0.0f); write_f32(a + 4u, 0.0f); write_f32(a + 8u, 0.0f);
+        recomp_runtime.registers.esp = 0x00100300u;
+        write_u32(0x00100304u, p);
+        write_u32(0x00100308u, a);
+        write_f32(0x0010030cu, 4.0f);
+        fn_clamp();
+        if (fabsf(read_f32(p + 0u) - 4.0f) > 1e-3f || read_f32(p + 4u) != 0.0f) {
+            fprintf(stderr, "FAIL vec3_clamp_distance\n");
+            return 0;
+        }
+    }
+
+    /* fighter_cloth_ribbon_update: 1 node with identity matrix, no wind, gravity=1,
+       clamped to radius 0.5 -> calls 0x56850 + 0x4fd00 and returns 0x1234. */
+    {
+        const uint32_t ribbon = 0x00165000u;
+        const uint32_t cfg = 0x00165040u;
+        const uint32_t rest = 0x00165080u;
+        const uint32_t node = 0x00165100u;
+        const uint32_t mats = 0x00165200u;
+        const uint32_t objs = 0x00165300u;
+
+        memset(recomp_memory(ribbon, 0x400u), 0, 0x400u);
+        *recomp_memory(0x008783c9u, 1u) = 0u;
+        *recomp_memory(0x00e5ae51u, 1u) = 1u; /* wind disabled */
+        write_u32(0x00850504u, mats);
+        write_u32(0x0080b7a4u, objs);
+        write_u32(objs, 0x00169000u);
+        write_f32(mats + 0u, 1.0f); write_f32(mats + 20u, 1.0f);
+        write_f32(mats + 40u, 1.0f); write_f32(mats + 60u, 1.0f);
+
+        write_u16(ribbon + 0u, 1u);
+        write_u32(ribbon + 4u, cfg);
+        write_u32(ribbon + 8u, node);
+        *recomp_memory(cfg + 0u, 1u) = 0u; /* bone 0 */
+        write_u16(cfg + 2u, 0u); /* mesh 0 */
+        write_f32(cfg + 0x04u, 1.0f); /* gravity */
+        write_f32(cfg + 0x0cu, 0.5f); /* damp */
+        write_f32(cfg + 0x18u, 0.5f); /* radius */
+        write_u32(cfg + 0x1cu, rest);
+        write_u32(cfg + 0x20u, 0u); /* calls 0x56850 */
+        write_u32(cfg + 0x28u, 0x777u);
+        write_f32(rest + 4u, 2.0f);
+        write_f32(node + 4u, 2.0f);
+
+        mock_call_count = 0u;
+        recomp_runtime.registers.esp = 0x00100400u;
+        write_u32(0x00100404u, ribbon);
+        fn_ribbon();
+        if (recomp_runtime.registers.eax != 0x1234u ||
+            mock_call_count != 2u ||
+            mock_calls[0] != 0x00056850u ||
+            mock_calls[1] != 0x0004fd00u ||
+            fabsf(read_f32(node + 4u) - 1.5f) > 1e-3f) {
+            fprintf(stderr, "FAIL fighter_cloth_ribbon_update: y=%g eax=0x%x\n",
+                read_f32(node + 4u), recomp_runtime.registers.eax);
+            return 0;
+        }
+    }
+
+    /* Morph kernels: 5 vertices (exercises 4-wide + 1-tail). */
+    {
+        const uint32_t ptrs = 0x00166000u;
+        const uint32_t dsts = 0x00166100u;
+        const uint32_t s0 = 0x00166200u;
+        const uint32_t s1 = 0x00166300u;
+        const uint32_t s2 = 0x00166400u;
+
+        for (unsigned i = 0u; i < 5u; ++i) {
+            write_u32(ptrs + i * 4u, dsts + i * 16u);
+            write_f32(s0 + i * 12u + 0u, (float)(i + 1u));
+            write_f32(s0 + i * 12u + 4u, 2.0f);
+            write_f32(s0 + i * 12u + 8u, 3.0f);
+            write_f32(s1 + i * 12u + 0u, 10.0f);
+            write_f32(s1 + i * 12u + 4u, 20.0f);
+            write_f32(s1 + i * 12u + 8u, 30.0f);
+            write_f32(s2 + i * 12u + 0u, 100.0f);
+            write_f32(s2 + i * 12u + 4u, 200.0f);
+            write_f32(s2 + i * 12u + 8u, 300.0f);
+        }
+
+        recomp_runtime.registers.esp = 0x00100300u;
+        write_u32(0x00100304u, 5u);
+        write_u32(0x00100308u, ptrs);
+        write_u32(0x0010030cu, s0);
+        fn_mcopy();
+        if (read_f32(dsts + 4u * 16u + 0u) != 5.0f || read_f32(dsts + 4u * 16u + 8u) != 3.0f) {
+            fprintf(stderr, "FAIL morph_copy_vec3\n");
+            return 0;
+        }
+
+        recomp_runtime.registers.eax = 0x55aa1234u;
+        recomp_runtime.registers.esp = 0x00100300u;
+        write_u32(0x00100304u, 5u);
+        write_u32(0x00100308u, ptrs);
+        write_u32(0x0010030cu, s0);
+        write_f32(0x00100310u, 0.5f);
+        write_u32(0x00100314u, s1);
+        write_f32(0x00100318u, 0.25f);
+        fn_m2();
+        if (recomp_runtime.registers.eax != 0x55aa1234u ||
+            fabsf(read_f32(dsts + 4u * 16u + 0u) - 5.0f) > 1e-5f ||
+            fabsf(read_f32(dsts + 0u + 4u) - 6.0f) > 1e-5f) {
+            fprintf(stderr, "FAIL morph_blend2_vec3\n");
+            return 0;
+        }
+
+        recomp_runtime.registers.esp = 0x00100300u;
+        write_u32(0x00100304u, 5u);
+        write_u32(0x00100308u, ptrs);
+        write_u32(0x0010030cu, s0);
+        write_f32(0x00100310u, 0.5f);
+        write_u32(0x00100314u, s1);
+        write_f32(0x00100318u, 0.25f);
+        write_u32(0x0010031cu, s2);
+        write_f32(0x00100320u, 0.1f);
+        fn_m3();
+        if (fabsf(read_f32(dsts + 4u * 16u + 0u) - 15.0f) > 1e-4f ||
+            fabsf(read_f32(dsts + 0u + 8u) - 39.0f) > 1e-4f) {
+            fprintf(stderr, "FAIL morph_blend3_vec3\n");
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(void)
 {
     int failed = 0;
@@ -687,7 +1177,10 @@ int main(void)
             !test_bone_segment_distance() ||
             !test_stage_lagrange_interp4() ||
             !test_triangle_crossing_and_distance() ||
-            !test_fighter_strand_update()) {
+            !test_fighter_strand_update() ||
+            !test_trig_rotate_and_pick() ||
+            !test_curve_and_tri_callbacks() ||
+            !test_wind_clamp_ribbon_and_morph()) {
             fprintf(stderr, "FAIL mode=%d\n", mode);
             failed = 1;
             break;

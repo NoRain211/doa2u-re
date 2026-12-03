@@ -388,34 +388,13 @@ static uint32_t fighter_pose_constraints_apply_body(void)
    arg1, evaluates the cubic Lagrange polynomial in exact SSE single-precision
    order, writes its stack frame (including overwriting arg1 with the result),
    and pushes the result onto x87 ST(0). cdecl, 1 pointer arg, ret 0. */
-static void stage_lagrange_interp4(void)
+static float stage_lagrange_interp4_eval(const float params[7], float *out_last_den)
 {
-    const uint32_t entry_esp = recomp_runtime.registers.esp;
-    const uint32_t arg_addr = *recomp_memory_u32(entry_esp + 4u);
-    float params[7];
-    float xs[4];
-    float ys[4];
-    float t;
+    const float ys[4] = { params[0], params[1], params[2], params[3] };
+    const float xs[4] = { 0.0f, params[4], params[5], 1.0f };
+    const float t = params[6];
     float sum = 0.0f;
     float last_den = 1.0f;
-    uint32_t new_top;
-    uint32_t eax_val;
-    uint8_t ah = 0u;
-
-    memcpy(params, fast_mem(arg_addr, sizeof params), sizeof params);
-    ys[0] = params[0];
-    ys[1] = params[1];
-    ys[2] = params[2];
-    ys[3] = params[3];
-    xs[0] = 0.0f;
-    xs[1] = params[4];
-    xs[2] = params[5];
-    xs[3] = 1.0f;
-    t = params[6];
-
-    *recomp_memory_u32(entry_esp - 0x24u) = recomp_runtime.registers.esi;
-    memcpy(fast_mem(entry_esp - 0x20u, sizeof xs), xs, sizeof xs);
-    memcpy(fast_mem(entry_esp - 0x10u, sizeof ys), ys, sizeof ys);
 
     for (unsigned i = 0u; i < 4u; ++i) {
         float num = 1.0f;
@@ -443,6 +422,38 @@ static void stage_lagrange_interp4(void)
             sum = ((ys[i] * num) / den) + sum;
         }
     }
+    if (out_last_den != NULL) *out_last_den = last_den;
+    return sum;
+}
+
+static void stage_lagrange_interp4(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t arg_addr = *recomp_memory_u32(entry_esp + 4u);
+    float params[7];
+    float xs[4];
+    float ys[4];
+    float sum;
+    float last_den = 1.0f;
+    uint32_t new_top;
+    uint32_t eax_val;
+    uint8_t ah = 0u;
+
+    memcpy(params, fast_mem(arg_addr, sizeof params), sizeof params);
+    ys[0] = params[0];
+    ys[1] = params[1];
+    ys[2] = params[2];
+    ys[3] = params[3];
+    xs[0] = 0.0f;
+    xs[1] = params[4];
+    xs[2] = params[5];
+    xs[3] = 1.0f;
+
+    *recomp_memory_u32(entry_esp - 0x24u) = recomp_runtime.registers.esi;
+    memcpy(fast_mem(entry_esp - 0x20u, sizeof xs), xs, sizeof xs);
+    memcpy(fast_mem(entry_esp - 0x10u, sizeof ys), ys, sizeof ys);
+
+    sum = stage_lagrange_interp4_eval(params, &last_den);
 
     memcpy(fast_mem(entry_esp + 4u, sizeof sum), &sum, sizeof sum);
     new_top = (recomp_runtime.fpu_top - 1u) & 7u;
@@ -459,6 +470,110 @@ static void stage_lagrange_interp4(void)
     recomp_runtime.registers.ecx = 4u;
     recomp_runtime.registers.edx = arg_addr;
     kernel_return_caller_cleanup(eax_val);
+}
+
+/* ── 0x2dbe0: evaluate a 3D stage curve at curve->t (offset 0x58) ─────────
+   Calls 0x2daa0 (stage_lagrange_interp4) once per xyz axis over the four
+   control points at +0x00, +0x10, +0x20, +0x30 with knots (+0x50, +0x54) and
+   parameter +0x58, storing the result into +0x40..+0x48. */
+static void stage_curve_eval_body(uint32_t curve_addr)
+{
+    float p0[3], p1[3], p2[3], p3[3];
+    float knots[3];
+    float out[3];
+
+    memcpy(p0, fast_mem(curve_addr + 0x00u, sizeof p0), sizeof p0);
+    memcpy(p1, fast_mem(curve_addr + 0x10u, sizeof p1), sizeof p1);
+    memcpy(p2, fast_mem(curve_addr + 0x20u, sizeof p2), sizeof p2);
+    memcpy(p3, fast_mem(curve_addr + 0x30u, sizeof p3), sizeof p3);
+    memcpy(knots, fast_mem(curve_addr + 0x50u, sizeof knots), sizeof knots);
+
+    for (unsigned axis = 0u; axis < 3u; ++axis) {
+        const float params[7] = {
+            p0[axis], p1[axis], p2[axis], p3[axis],
+            knots[0], knots[1], knots[2]
+        };
+
+        out[axis] = stage_lagrange_interp4_eval(params, NULL);
+    }
+    memcpy(fast_mem(curve_addr + 0x40u, sizeof out), out, sizeof out);
+}
+
+static void stage_curve_eval(void)
+{
+    const uint32_t curve_addr = kernel_arg(1u);
+
+    stage_curve_eval_body(curve_addr);
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
+/* ── 0x2dc70: subdivide a 3D stage curve and invoke its segment callback ─
+   Steps t = i / steps for i = 1..steps-1 via 0x2dbe0, calling
+   cb(&prev, &cur, user) at curve+0x60 for each segment and once more to p3. */
+static void stage_curve_subdivide(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t curve_addr = *recomp_memory_u32(entry_esp + 4u);
+    const uint32_t cb_addr = *recomp_memory_u32(curve_addr + 0x60u);
+    const uint32_t cur_addr = entry_esp - 0x20u;
+    const uint32_t prev_addr = entry_esp - 0x10u;
+    float p0[3];
+    float p3[3];
+    int32_t steps;
+
+    if (cb_addr == 0u) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+
+    memcpy(p0, fast_mem(curve_addr, sizeof p0), sizeof p0);
+    memcpy(fast_mem(cur_addr, sizeof p0), p0, sizeof p0);
+    memcpy(fast_mem(prev_addr, sizeof p0), p0, sizeof p0);
+
+    steps = (int32_t)*recomp_memory_u32(curve_addr + 0x5cu);
+    if (steps == 0) {
+        steps = 1;
+        *recomp_memory_u32(curve_addr + 0x5cu) = 1u;
+    }
+
+    for (int32_t i = 1; i < steps; ++i) {
+        const float t = (float)i / (float)steps;
+        float pt[3];
+        uint32_t cb_args[3];
+
+        memcpy(fast_mem(curve_addr + 0x58u, sizeof t), &t, sizeof t);
+        stage_curve_eval_body(curve_addr);
+        memcpy(pt, fast_mem(curve_addr + 0x40u, sizeof pt), sizeof pt);
+        memcpy(fast_mem(cur_addr, sizeof pt), pt, sizeof pt);
+
+        cb_args[0] = prev_addr;
+        cb_args[1] = cur_addr;
+        cb_args[2] = *recomp_memory_u32(curve_addr + 0x64u);
+        recomp_runtime.registers.esp = entry_esp - 0x2cu;
+        kernel_call_guest_at(0x0002dd1au, *recomp_memory_u32(curve_addr + 0x60u),
+            cb_args, 3u);
+        recomp_runtime.registers.esp = entry_esp;
+
+        memcpy(pt, fast_mem(cur_addr, sizeof pt), sizeof pt);
+        memcpy(fast_mem(prev_addr, sizeof pt), pt, sizeof pt);
+        steps = (int32_t)*recomp_memory_u32(curve_addr + 0x5cu);
+    }
+
+    memcpy(p3, fast_mem(curve_addr + 0x30u, sizeof p3), sizeof p3);
+    memcpy(fast_mem(cur_addr, sizeof p3), p3, sizeof p3);
+    {
+        const uint32_t cb_args[3] = {
+            prev_addr,
+            cur_addr,
+            *recomp_memory_u32(curve_addr + 0x64u)
+        };
+
+        recomp_runtime.registers.esp = entry_esp - 0x28u;
+        kernel_call_guest_at(0x0002dd7bu, *recomp_memory_u32(curve_addr + 0x60u),
+            cb_args, 3u);
+        recomp_runtime.registers.esp = entry_esp;
+    }
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
 }
 
 /* ── 0x2e040: ray/segment plane crossing ────────────────────────────────
@@ -530,17 +645,16 @@ static uint32_t segment_triangle_crossing_body(void)
    score is 0.0 when the crossing point is inside the triangle and 1.0 when it
    is not; it is left untouched when there is no crossing at all. The result is
    the crossing count. cdecl, six pointer arguments, ret 0. */
-static uint32_t fighter_segment_triangle_score_body(void)
+static uint32_t fighter_segment_triangle_score_eval(
+    float *out_score,
+    const float p2_val[3],
+    const float p3_val[3],
+    const float v4_val[3],
+    const float v5_val[3],
+    const float v6_val[3])
 {
-    uint8_t *const score = fast_mem(kernel_arg(1u), sizeof(float));
-    const uint8_t *const p2 = fast_mem(kernel_arg(2u), 3u * sizeof(float));
-    const uint8_t *const p3 = fast_mem(kernel_arg(3u), 3u * sizeof(float));
-    const uint8_t *const v4 = fast_mem(kernel_arg(4u), 3u * sizeof(float));
-    const uint8_t *const v5 = fast_mem(kernel_arg(5u), 3u * sizeof(float));
-    const uint8_t *const v6 = fast_mem(kernel_arg(6u), 3u * sizeof(float));
     const float zero = 0.0f;
     const float one = 1.0f;
-    float p2_val[3], p3_val[3], v4_val[3], v5_val[3], v6_val[3];
     float edge45[3]; /* v5 - v4 */
     float edge46[3]; /* v6 - v4 */
     float normal[3];
@@ -550,12 +664,6 @@ static uint32_t fighter_segment_triangle_score_body(void)
     float crossing[4];
     uint32_t crossings;
     unsigned inside = 0u;
-
-    memcpy(p2_val, p2, sizeof p2_val);
-    memcpy(p3_val, p3, sizeof p3_val);
-    memcpy(v4_val, v4, sizeof v4_val);
-    memcpy(v5_val, v5, sizeof v5_val);
-    memcpy(v6_val, v6, sizeof v6_val);
 
     for (unsigned i = 0u; i < 3u; ++i) {
         edge45[i] = v5_val[i] - v4_val[i];
@@ -629,7 +737,28 @@ static uint32_t fighter_segment_triangle_score_body(void)
         if (dot3(to_opposite, to_crossing) >= (double)zero) ++inside;
     }
 
-    guest_float_store(score, 0u, inside == 3u ? 0.0f : one);
+    *out_score = inside == 3u ? 0.0f : one;
+    return crossings;
+}
+
+static uint32_t fighter_segment_triangle_score_body(void)
+{
+    uint8_t *const score = fast_mem(kernel_arg(1u), sizeof(float));
+    float p2_val[3], p3_val[3], v4_val[3], v5_val[3], v6_val[3];
+    float score_val = 0.0f;
+    uint32_t crossings;
+
+    memcpy(p2_val, fast_mem(kernel_arg(2u), sizeof p2_val), sizeof p2_val);
+    memcpy(p3_val, fast_mem(kernel_arg(3u), sizeof p3_val), sizeof p3_val);
+    memcpy(v4_val, fast_mem(kernel_arg(4u), sizeof v4_val), sizeof v4_val);
+    memcpy(v5_val, fast_mem(kernel_arg(5u), sizeof v5_val), sizeof v5_val);
+    memcpy(v6_val, fast_mem(kernel_arg(6u), sizeof v6_val), sizeof v6_val);
+
+    crossings = fighter_segment_triangle_score_eval(
+        &score_val, p2_val, p3_val, v4_val, v5_val, v6_val);
+    if (crossings != 0u) {
+        guest_float_store(score, 0u, score_val);
+    }
     return crossings;
 }
 
@@ -639,20 +768,18 @@ static uint32_t fighter_segment_triangle_score_body(void)
    otherwise tests perpendicular projection onto each outside edge segment,
    falling back to the nearest vertex (capped at sqrt(1e6)). cdecl, five
    pointer arguments (float *out_dist, point, v0, v1, v2), ret 0. */
-static uint32_t point_triangle_distance_body(void)
+static uint32_t point_triangle_distance_eval(
+    float *out_dist_val,
+    const float point[3],
+    const float v0[3],
+    const float v1[3],
+    const float v2[3])
 {
-    uint8_t *const out_dist = fast_mem(kernel_arg(1u), sizeof(float));
-    float point[3], v0[3], v1[3], v2[3];
     float edge01[3], edge02[3], normal[3], proj[4];
     uint32_t crossings;
     int side_ok[3] = {0, 0, 0};
     unsigned inside = 0u;
     unsigned edge_idx;
-
-    memcpy(point, fast_mem(kernel_arg(2u), sizeof point), sizeof point);
-    memcpy(v0, fast_mem(kernel_arg(3u), sizeof v0), sizeof v0);
-    memcpy(v1, fast_mem(kernel_arg(4u), sizeof v1), sizeof v1);
-    memcpy(v2, fast_mem(kernel_arg(5u), sizeof v2), sizeof v2);
 
     for (unsigned k = 0u; k < 3u; ++k) {
         edge01[k] = v1[k] - v0[k];
@@ -707,7 +834,7 @@ static uint32_t point_triangle_distance_body(void)
     }
 
     if (inside == 3u) {
-        guest_float_store(out_dist, 0u, pose_vec3_distance(proj, point));
+        *out_dist_val = pose_vec3_distance(proj, point);
         return crossings;
     }
 
@@ -742,7 +869,7 @@ static uint32_t point_triangle_distance_body(void)
             closest[0] = t * edge[0] + base[0];
             closest[1] = t * edge[1] + base[1];
             closest[2] = t * edge[2] + base[2];
-            guest_float_store(out_dist, 0u, pose_vec3_distance(closest, point));
+            *out_dist_val = pose_vec3_distance(closest, point);
             return crossings;
         }
     }
@@ -761,9 +888,114 @@ static uint32_t point_triangle_distance_body(void)
 
             if (min_d2 > d2) min_d2 = d2;
         }
-        guest_float_store(out_dist, 0u, pose_sqrtf(min_d2));
+        *out_dist_val = pose_sqrtf(min_d2);
     }
     return crossings;
+}
+
+static uint32_t point_triangle_distance_body(void)
+{
+    uint8_t *const out_dist = fast_mem(kernel_arg(1u), sizeof(float));
+    float point[3], v0[3], v1[3], v2[3];
+    float dist_val = 0.0f;
+    uint32_t crossings;
+
+    memcpy(point, fast_mem(kernel_arg(2u), sizeof point), sizeof point);
+    memcpy(v0, fast_mem(kernel_arg(3u), sizeof v0), sizeof v0);
+    memcpy(v1, fast_mem(kernel_arg(4u), sizeof v1), sizeof v1);
+    memcpy(v2, fast_mem(kernel_arg(5u), sizeof v2), sizeof v2);
+
+    crossings = point_triangle_distance_eval(&dist_val, point, v0, v1, v2);
+    if (crossings != 0u) {
+        guest_float_store(out_dist, 0u, dist_val);
+    }
+    return crossings;
+}
+
+/* 0x00284260 exact grouping: ((row0*x + row1*y) + (row2*z + row3)). */
+static void pose_transform_point_current(const float mat[16], float v[3])
+{
+    const float x = v[0];
+    const float y = v[1];
+    const float z = v[2];
+
+    for (unsigned lane = 0u; lane < 3u; ++lane) {
+        v[lane] = (mat[lane] * x + mat[4u + lane] * y) +
+                  (mat[8u + lane] * z + mat[12u + lane]);
+    }
+}
+
+/* ── 0x14a6c0: transform triangle by g_matrix_current and score segment ── */
+static void stage_tri_segment_callback(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t ctx_addr = *recomp_memory_u32(entry_esp + 4u);
+    float mat[16];
+    float v0[3], v1[3], v2[3];
+    float p0[3], p1[3];
+    float score = 0.0f;
+    float best;
+    float limit;
+
+    memcpy(mat, fast_mem(0x00ea6080u, sizeof mat), sizeof mat);
+    memcpy(v0, fast_mem(*recomp_memory_u32(entry_esp + 8u), sizeof v0), sizeof v0);
+    memcpy(v1, fast_mem(*recomp_memory_u32(entry_esp + 12u), sizeof v1), sizeof v1);
+    memcpy(v2, fast_mem(*recomp_memory_u32(entry_esp + 16u), sizeof v2), sizeof v2);
+    pose_transform_point_current(mat, v0);
+    pose_transform_point_current(mat, v1);
+    pose_transform_point_current(mat, v2);
+
+    memcpy(p0, fast_mem(*recomp_memory_u32(ctx_addr), sizeof p0), sizeof p0);
+    memcpy(p1, fast_mem(*recomp_memory_u32(ctx_addr + 4u), sizeof p1), sizeof p1);
+
+    if (fighter_segment_triangle_score_eval(&score, p0, p1, v0, v1, v2) != 0u) {
+        memcpy(fast_mem(entry_esp + 8u, sizeof score), &score, sizeof score);
+        memcpy(&best, fast_mem(ctx_addr + 8u, sizeof best), sizeof best);
+        if (best > score) {
+            best = score;
+        }
+        memcpy(fast_mem(ctx_addr + 8u, sizeof best), &best, sizeof best);
+    }
+
+    memcpy(&best, fast_mem(ctx_addr + 8u, sizeof best), sizeof best);
+    memcpy(&limit, fast_mem(ctx_addr + 12u, sizeof limit), sizeof limit);
+    kernel_return_caller_cleanup(best > limit ? 1u : 0u);
+}
+
+/* ── 0x14a7b0: transform triangle by g_matrix_current and measure point ── */
+static void stage_tri_point_callback(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t ctx_addr = *recomp_memory_u32(entry_esp + 4u);
+    float mat[16];
+    float v0[3], v1[3], v2[3];
+    float point[3];
+    float dist = 0.0f;
+    float best;
+    float limit;
+
+    memcpy(mat, fast_mem(0x00ea6080u, sizeof mat), sizeof mat);
+    memcpy(v0, fast_mem(*recomp_memory_u32(entry_esp + 8u), sizeof v0), sizeof v0);
+    memcpy(v1, fast_mem(*recomp_memory_u32(entry_esp + 12u), sizeof v1), sizeof v1);
+    memcpy(v2, fast_mem(*recomp_memory_u32(entry_esp + 16u), sizeof v2), sizeof v2);
+    pose_transform_point_current(mat, v0);
+    pose_transform_point_current(mat, v1);
+    pose_transform_point_current(mat, v2);
+
+    memcpy(point, fast_mem(*recomp_memory_u32(ctx_addr), sizeof point), sizeof point);
+
+    if (point_triangle_distance_eval(&dist, point, v0, v1, v2) != 0u) {
+        memcpy(fast_mem(entry_esp + 8u, sizeof dist), &dist, sizeof dist);
+        memcpy(&best, fast_mem(ctx_addr + 4u, sizeof best), sizeof best);
+        if (best > dist) {
+            best = dist;
+        }
+        memcpy(fast_mem(ctx_addr + 4u, sizeof best), &best, sizeof best);
+    }
+
+    memcpy(&best, fast_mem(ctx_addr + 4u, sizeof best), sizeof best);
+    memcpy(&limit, fast_mem(ctx_addr + 8u, sizeof limit), sizeof limit);
+    kernel_return_caller_cleanup(best > limit ? 1u : 0u);
 }
 
 static void mt_next_u32(void)
@@ -801,11 +1033,15 @@ RecompFunction recomp_fighter_pose_lookup_manual(uint32_t address)
     switch (address) {
     case 0x0001fef0u: return mt_next_u32;
     case 0x0002daa0u: return stage_lagrange_interp4;
+    case 0x0002dbe0u: return stage_curve_eval;
+    case 0x0002dc70u: return stage_curve_subdivide;
     case 0x0002e040u: return segment_triangle_crossing;
     case 0x0002e1c0u: return fighter_segment_triangle_score;
     case 0x0002e640u: return point_triangle_distance;
     case 0x0004bfe0u: return fighter_pose_constraints_apply;
     case 0x0004c4d0u: return pose_circle_constraint;
+    case 0x0014a6c0u: return stage_tri_segment_callback;
+    case 0x0014a7b0u: return stage_tri_point_callback;
     default: return NULL;
     }
 }
