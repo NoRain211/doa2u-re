@@ -449,10 +449,12 @@ static void stage_lagrange_interp4(void)
     recomp_runtime.fpu_top = new_top;
     recomp_runtime.fpu_stack[new_top] = (double)sum;
 
-    /* Preserve LAHF's AH flags from the final UCOMISS 0.0f, last_den. */
-    if (last_den != last_den) ah = 0x45u;
-    else if (0.0f < last_den) ah = 0x01u;
-    else if (0.0f == last_den) ah = 0x40u;
+    /* Preserve LAHF's AH flags from the final UCOMISS 0.0f, last_den, including
+       the always-set EFLAGS bit 1 (0x02) that the lifter emits for LAHF. */
+    ah = 0x02u;
+    if (last_den != last_den) ah |= 0x45u;
+    else if (0.0f < last_den) ah |= 0x01u;
+    else if (0.0f == last_den) ah |= 0x40u;
     eax_val = (recomp_runtime.registers.eax & 0xffff00ffu) | ((uint32_t)ah << 8);
     recomp_runtime.registers.ecx = 4u;
     recomp_runtime.registers.edx = arg_addr;
@@ -575,6 +577,9 @@ static uint32_t fighter_segment_triangle_score_body(void)
     for (unsigned i = 0u; i < 3u; ++i) {
         dir[i] = p3_val[i] - p2_val[i];
     }
+    /* Direct host evaluation skips the dead 0x98-byte guest scratch frame and
+       0x2e040 call arguments below ESP; SyncTest masks the active fiber stack
+       below ESP and Live rollback hashes fight ranges only. */
     crossings = segment_triangle_crossing_eval(
         crossing, dir, p2_val, edge46, edge45, v4_val);
     if (crossings == 0u) return 0u;

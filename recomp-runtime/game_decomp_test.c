@@ -485,11 +485,13 @@ static int test_stage_lagrange_interp4(void)
         write_u32(0x00100204u, params);
         fn();
         if (recomp_runtime.registers.esp != 0x00100204u ||
+            ((recomp_runtime.registers.eax >> 8) & 0xffu) != 0x03u ||
             recomp_runtime.fpu_top != 7u ||
             fabs(recomp_runtime.fpu_stack[7] - (double)want) > 1e-5 ||
             read_f32(0x00100204u) != (float)recomp_runtime.fpu_stack[7]) {
-            fprintf(stderr, "FAIL lagrange t=%g got=%g want=%g\n",
-                t, recomp_runtime.fpu_stack[7], want);
+            fprintf(stderr, "FAIL lagrange t=%g got=%g want=%g ah=0x%02x\n",
+                t, recomp_runtime.fpu_stack[7], want,
+                (recomp_runtime.registers.eax >> 8) & 0xffu);
             return 0;
         }
     }
