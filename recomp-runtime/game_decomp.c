@@ -40,9 +40,8 @@ RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
         initialized = true;
     }
     for (size_t i = 0u; i < sizeof groups / sizeof groups[0]; ++i) {
-        if (!group_enabled[i]) continue;
         const RecompFunction function = groups[i].lookup(address);
-        if (function != NULL) return function;
+        if (function != NULL) return group_enabled[i] ? function : NULL;
     }
     return NULL;
 }

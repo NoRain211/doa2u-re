@@ -68,7 +68,7 @@ struct EngineCallback : IXAudio2EngineCallback {
 EngineCallback callback;
 IXAudio2 *engine;
 IXAudio2MasteringVoice *master;
-uint32_t master_speakers; /* the channel count resolved on init; 0 while shut down */
+uint32_t master_speakers; /* cached for the current init attempt; 0 before init and after shutdown */
 IXAudio2SubmixVoice *reverb_voice;
 OutputVoice voices[kVoiceCount];
 VoiceRouting routing[kVoiceCount];
