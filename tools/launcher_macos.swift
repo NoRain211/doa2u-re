@@ -88,14 +88,18 @@ final class Row {
     var names: [String]
     var index: Int
     let defaultIndex: Int
+    var section: String?
+    var isToggle: Bool
     var action: (() -> Void)?
-    init(_ label: String, _ info: String, _ names: [String], _ index: Int, defaultIndex: Int = 0) {
+    init(_ label: String, _ info: String, _ names: [String], _ index: Int, defaultIndex: Int = 0,
+         isToggle: Bool = false, section: String? = nil) {
         self.label = label; self.info = info; self.names = names
         self.index = max(0, index); self.defaultIndex = max(0, defaultIndex)
+        self.isToggle = isToggle; self.section = section
     }
 }
 
-struct Page { let name: String; let info: String; let rows: [Row] }
+struct Page { let name: String; let info: String; let rows: [Row]; let hasDefaults: Bool }
 
 // Runs tools/update.py (check or install) off the main thread; done gets whether it succeeded and its last output line.
 func runUpdate(_ command: String, done: @escaping (Bool, String) -> Void) {
@@ -122,89 +126,95 @@ func runUpdate(_ command: String, done: @escaping (Bool, String) -> Void) {
 }
 
 final class LauncherView: NSView {
-    static let topH: CGFloat = 44, side: CGFloat = 30, fadeY: CGFloat = 334
-    static let panelW: CGFloat = 480, inset: CGFloat = 20
-    static let tabY: CGFloat = 54, tabH: CGFloat = 26, listY: CGFloat = 92, rowH: CGFloat = 34
-    static let infoDividerY: CGFloat = 476, infoY: CGFloat = 484, taskBarY: CGFloat = 448, taskBarH: CGFloat = 24
-    // Fixed right-aligned value control zone so < and > targets never jump as values change.
-    static let valueRight: CGFloat = panelW - inset - 14, valueZoneW: CGFloat = 186, arrowHitW: CGFloat = 28
-    static let arrowLeftX: CGFloat = valueRight - valueZoneW, arrowRightX: CGFloat = valueRight - arrowHitW
-    static let gamePage = 0, updatePage = 4
+    static let w: CGFloat = 960, h: CGFloat = 540, topH: CGFloat = 38, railW: CGFloat = 208
+    static let contentX: CGFloat = railW + 28, contentRight: CGFloat = w - 28, contentW: CGFloat = contentRight - contentX
+    static let headerY: CGFloat = topH + 14, listTopY: CGFloat = topH + 62
+    static let gameHeroH: CGFloat = 196, gameListTopY: CGFloat = topH + 14 + gameHeroH + 16
+    static let footerY: CGFloat = h - 52, footerH: CGFloat = 52
+    static let taskBarH: CGFloat = 30, taskBarY: CGFloat = footerY - taskBarH - 8
+    static let rowH: CGFloat = 32, rowGap: CGFloat = 2, gameRowH: CGFloat = 42, sectionH: CGFloat = 22, sectionGap: CGFloat = 8
+    static let gamePage = 0, videoPage = 1, updatePage = 4
+    static let discordUrl = "https://discord.gg/56TGGxZnE3"
 
     static let defaultHeightIdx = heights.lastIndex(where: { $0 <= screenHeight }) ?? 0
 
-    let resolution = Row("Resolution", "Sets the render height; the width follows the screen shape",
+    let resolution = Row("Resolution", "Sets the render height; width follows the chosen aspect ratio",
                          heights.map { "\($0)p" }, heights.lastIndex(where: { $0 <= intSetting("height", screenHeight) }) ?? 0,
-                         defaultIndex: LauncherView.defaultHeightIdx)
+                         defaultIndex: LauncherView.defaultHeightIdx, section: "Display")
     let displayMode = Row("Display Mode", "Windowed, borderless fullscreen over the monitor, or exclusive fullscreen",
                           ["Windowed", "Borderless", "Fullscreen"],
                           displayModes.firstIndex(of: stringSetting("displayMode", "borderless")) ?? 1, defaultIndex: 1)
-    let msaa = Row("MSAA", "Smooths polygon edges; a count the GPU lacks falls back to its highest",
+    let screen = Row("Aspect Ratio", "Widescreen widens the game's camera; 16:9 menus keep their original proportions", screens,
+                     screens.firstIndex(of: screenSetting()) ?? 3, defaultIndex: 1)
+    let msaa = Row("MSAA", "Smooths polygon edges; falls back to the GPU's highest supported sample count",
                    samples.map { $0 == 1 ? "Off" : "\($0)x" }, samples.lastIndex(where: { $0 <= intSetting("msaa", 8) }) ?? 0,
-                   defaultIndex: samples.count - 1)
-    let smaa = Row("SMAA", "Smooths edges with SMAA Ultra after MSAA", ["Off", "On"], boolSetting("smaa", true) ? 1 : 0, defaultIndex: 1)
+                   defaultIndex: samples.count - 1, section: "Image Quality")
+    let smaa = Row("SMAA", "Applies SMAA Ultra post-process anti-aliasing after MSAA", ["Off", "On"],
+                   boolSetting("smaa", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let sharpen = Row("Sharpening", "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
                       ["Off", "Low", "Medium", "High"], sharpens.firstIndex(of: stringSetting("sharpen", "off")) ?? 0, defaultIndex: 0)
-    let ao = Row("Ambient Occlusion", "Darkens creases and contact areas; off leaves the picture as the game drew it",
-                 ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0, defaultIndex: 0)
-    let lighting = Row("Lighting", "Lights characters and stages per pixel; changes the original look",
+    let ao = Row("Ambient Occlusion", "Darkens creases and contact areas; Off leaves the picture as originally rendered",
+                 ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
+    let lighting = Row("Lighting", "Lights characters and stages per pixel; changes the original Xbox look",
                        ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0, defaultIndex: 0)
-    let screen = Row("Screen", "Widescreen widens the game's own camera; its 16:9 menus keep their shape", screens,
-                     screens.firstIndex(of: screenSetting()) ?? 3, defaultIndex: 1)
-    let surround = Row("Output", "5.1 plays the game's own surround mix", ["Stereo", "5.1"], boolSetting("surround", false) ? 1 : 0, defaultIndex: 0)
+    let surround = Row("Output", "5.1 plays the game's native surround mix", ["Stereo", "5.1"],
+                       boolSetting("surround", false) ? 1 : 0, defaultIndex: 0, section: "Sound")
     let hitVoices: Row = {
         let on = boolSetting("hitVoices", true)
         let vol = stringSetting("hitVoiceVolume", "normal")
         let idx = !on ? 0 : vol == "quiet" ? 1 : vol == "loud" ? 3 : 2
-        return Row("Hit Voices", "Imported DOA4 hit grunts and KO voices; offline only", ["Off", "Quiet", "Normal", "Loud"], idx, defaultIndex: 2)
+        return Row("Hit Voices", "Imported DOA4 hit grunts and KO voices; offline only",
+                   ["Off", "Quiet", "Normal", "Loud"], idx, defaultIndex: 2, section: "DOA4 Hit Voices")
     }()
-    let intro = Row("Intro Movies", "Skip goes straight to the title screen at boot", ["Play", "Skip"],
-                    boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0)
-    let playRow = Row("Start Game", "Saves these settings and starts the game (F5 or Cmd+Return from any page)", ["Start"], 0)
-    let chooseGame = Row("Disc 2 ISO", "", ["Choose"], 0)
-    let buildRow = Row("Build", "Builds the game from your Disc 2 ISO; takes about 10 minutes", ["Build"], 0)
-    let updateRow = Row("Update", updaterAvailable ? "Choose Check to look for a newer release"
-                        : "Updates are for the release ZIP; this is a source checkout", ["Check"], 0)
-    let checkAtStart = Row("Check At Start", "Looks for a newer release when the launcher opens", ["Off", "On"],
-                           boolSetting("checkUpdates", true) ? 1 : 0, defaultIndex: 1)
-    let unlock = Row("Unlocks", "Earn offers only what the profile has earned; Everything is never saved to it",
+    let intro = Row("Intro Movies", "Skip jumps straight to the title screen at boot", ["Play", "Skip"],
+                    boolSetting("skipIntro", false) ? 1 : 0, defaultIndex: 0, section: "Experience")
+    let playRow = Row("Start Game", "Saves your settings and launches the game (F5 or Cmd+Return from any page)", ["Launch"], 0)
+    let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
+    let buildRow = Row("Build Game", "Builds the game from your Disc 2 ISO (~10 minutes)", ["Build"], 0)
+    let updateRow = Row("Release Check", updaterAvailable ? "Choose Check to look for a newer release"
+                        : "Updates are for the release ZIP; this is a source checkout", ["Check"], 0, section: "Release Updates")
+    let checkAtStart = Row("Check at Startup", "Looks for a newer release automatically when the launcher opens", ["Off", "On"],
+                           boolSetting("checkUpdates", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
+    let unlock = Row("Unlocks", "Earn offers only profile-earned items; Everything never overwrites your save",
                      ["Everything", "Earn"], boolSetting("unlockAll", true) ? 0 : 1, defaultIndex: 0)
-    let freeCamera = Row("Free Camera", "In game, F1 or a right-stick click flies the camera", ["Off", "On"],
-                         boolSetting("freeCamera", false) ? 1 : 0, defaultIndex: 0)
+    let freeCamera = Row("Free Camera", "In game, press F1 or click the right stick to fly the camera", ["Off", "On"],
+                         boolSetting("freeCamera", false) ? 1 : 0, defaultIndex: 0, isToggle: true, section: "Tools")
     let cpuCostumes = Row("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", ["Default", "Random"],
                           boolSetting("randomCpuCostumes", false) ? 1 : 0, defaultIndex: 0)
-    let dedication = Row("Dedication", "Shows a memorial card before the staff roll", ["Show", "Hide"],
+    let dedication = Row("Dedication Card", "Shows a memorial card before the staff roll", ["Show", "Hide"],
                          boolSetting("dedicationCard", true) ? 0 : 1, defaultIndex: 0)
-    let textureDump = Row("Texture Dump", "Writes each texture once to textures/dumps for editing; can stutter while it writes",
+    let textureDump = Row("Texture Dump", "Writes each texture once to textures/dumps for editing; may stutter while writing",
                           ["Off", "PNG", "DDS"], dumps.firstIndex(of: stringSetting("textureDump", "off")) ?? 0, defaultIndex: 0)
 
-    func makeDefaultsRow() -> Row {
-        let r = Row("Defaults", "Restores the defaults on this page", ["Reset"], 0)
-        r.action = { [weak self] in self?.resetCurrentPage() }
-        return r
-    }
-
     lazy var pages: [Page] = [
-        Page(name: "GAME", info: "Starts the game, or builds it from your own Disc 2 ISO", rows: [playRow, chooseGame, buildRow]),
-        Page(name: "VIDEO", info: "Sets resolution, display mode, anti-aliasing, sharpening, occlusion, lighting and screen shape",
-             rows: [resolution, displayMode, msaa, smaa, sharpen, ao, lighting, screen, makeDefaultsRow()]),
-        Page(name: "AUDIO", info: "Chooses stereo or 5.1 surround output and imported DOA4 hit voices",
-             rows: [surround, hitVoices, makeDefaultsRow()]),
-        Page(name: "GAMEPLAY", info: "Chooses intro movies, unlocks, CPU costumes, free camera, dedication card and texture dumping",
-             rows: [intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, makeDefaultsRow()]),
-        Page(name: "UPDATE", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
-             : "Updates are for the release ZIP; this is a source checkout", rows: [updateRow, checkAtStart, makeDefaultsRow()]),
+        Page(name: "Game", info: "Starts the game, or builds it from your own Disc 2 ISO",
+             rows: [playRow, chooseGame, buildRow], hasDefaults: false),
+        Page(name: "Video", info: "Display, anti-aliasing, post-processing, and aspect ratio settings",
+             rows: [resolution, displayMode, screen, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
+        Page(name: "Audio", info: "Surround output and imported DOA4 hit voice volume",
+             rows: [surround, hitVoices], hasDefaults: true),
+        Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, and texture dumping",
+             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump], hasDefaults: true),
+        Page(name: "Updates", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
+             : "Updates are for the release ZIP; this is a source checkout",
+             rows: [updateRow, checkAtStart], hasDefaults: true),
     ]
 
-    var tab = LauncherView.gamePage, row = isBuilt() ? 0 : 1, scroll = 0, inPage = true
-    var hoverTab = -1, hoverArrowRow = -1, hoverArrowDir = 0
-    var hoverCancel = false
+    var tab = LauncherView.gamePage, row = isBuilt() ? 0 : 1, inPage = true
+    var scrollPx: CGFloat = 0, maxScrollPx: CGFloat = 0
+    var hoverTab = -1, hoverRow = -1, hoverSeg = -1
+    var hoverCancel = false, hoverPlay = false, hoverReset = false, hoverDiscord = false
     var usingHandCursor = false
     var resetArmedPage = -1
     var resetArmedUntil = Date.distantPast
     var notice: String?
     var taskProgress: String?
     var cancelRect: NSRect = .zero
+    var playRect: NSRect = .zero
+    var resetRect: NSRect = .zero
+    var discordRect: NSRect = .zero
+    var rowRects: [NSRect] = []
+    var segRects: [[NSRect]] = []
 
     var buildProcess: Process?
     var buildTimer: Timer?
@@ -227,10 +237,17 @@ final class LauncherView: NSView {
     let background = ["private/launcher-background.png", "private/launcher-background.jpg", "tools/launcher-background.jpg"]
         .lazy.compactMap { NSImage(contentsOf: root.appendingPathComponent($0)) }.first
 
-    let menuFont = font("HelveticaNeue-BoldItalic", 18)
-    let tabFont = font("HelveticaNeue-BoldItalic", 14), infoFont = font("HelveticaNeue-Italic", 14), smallFont = font("HelveticaNeue-Bold", 12)
-    let ultimateFont = font("HelveticaNeue-BoldItalic", 21)
-    let logoFont = font("Arial-Black", 30), bigFont = font("Arial-Black", 54)
+    let titleFont = NSFont.systemFont(ofSize: 20, weight: .bold)
+    let sectionFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+    let navFont = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+    let rowFont = NSFont.systemFont(ofSize: 13.5, weight: .regular)
+    let rowBoldFont = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+    let ctrlFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    let metaFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+    let ctaFont = NSFont.systemFont(ofSize: 14, weight: .bold)
+    let smallFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    let ultimateFont = font("HelveticaNeue-BoldItalic", 17)
+    let logoFont = font("Arial-Black", 24), bigFont = font("Arial-Black", 44)
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -250,15 +267,38 @@ final class LauncherView: NSView {
 
     var rows: [Row] { pages[tab].rows }
     var hasTaskBar: Bool { buildProcess != nil || installing }
-    var listBottom: CGFloat { hasTaskBar ? LauncherView.taskBarY - 6 : LauncherView.infoDividerY - 6 }
-    var visibleRows: Int { max(1, Int((listBottom - LauncherView.listY) / LauncherView.rowH)) }
+    var listStartY: CGFloat { tab == LauncherView.gamePage ? LauncherView.gameListTopY : LauncherView.listTopY }
+    var listBottom: CGFloat { hasTaskBar ? LauncherView.taskBarY - 6 : LauncherView.footerY - 8 }
+    var currentRowH: CGFloat { tab == LauncherView.gamePage ? LauncherView.gameRowH : LauncherView.rowH }
+
+    func computeRowLayout() -> ([CGFloat], CGFloat) {
+        var yTops: [CGFloat] = []
+        yTops.reserveCapacity(rows.count)
+        var y: CGFloat = 0
+        let rh = currentRowH
+        for (i, r) in rows.enumerated() {
+            if r.section != nil {
+                if i > 0 { y += LauncherView.sectionGap }
+                y += LauncherView.sectionH
+            }
+            yTops.append(y)
+            y += rh + LauncherView.rowGap
+        }
+        return (yTops, y)
+    }
 
     func clampScroll() {
-        let vis = visibleRows
-        let maxScroll = max(0, rows.count - vis)
-        if row < scroll { scroll = row }
-        else if row >= scroll + vis { scroll = row - vis + 1 }
-        scroll = min(max(scroll, 0), maxScroll)
+        guard !rows.isEmpty else { row = 0; scrollPx = 0; maxScrollPx = 0; return }
+        row = min(max(row, 0), rows.count - 1)
+        let (yTops, totalH) = computeRowLayout()
+        let viewH = max(40, listBottom - listStartY)
+        maxScrollPx = max(0, totalH - viewH)
+        var rowTop = yTops[row]
+        if rows[row].section != nil { rowTop = max(0, rowTop - LauncherView.sectionH) }
+        let rowBot = yTops[row] + currentRowH
+        if rowTop < scrollPx { scrollPx = rowTop }
+        else if rowBot > scrollPx + viewH { scrollPx = rowBot - viewH }
+        scrollPx = min(max(scrollPx, 0), maxScrollPx)
     }
 
     var chosen: [String: Any] {
@@ -329,7 +369,7 @@ final class LauncherView: NSView {
             tab = LauncherView.gamePage
             inPage = true
             row = 1
-            scroll = 0
+            scrollPx = 0
             return
         }
         gameSource = path
@@ -338,7 +378,7 @@ final class LauncherView: NSView {
         tab = LauncherView.gamePage
         inPage = true
         row = 2
-        scroll = 0
+        scrollPx = 0
         notice = "Disc: " + (path as NSString).lastPathComponent + ". Choose Build to start"
     }
 
@@ -430,13 +470,13 @@ final class LauncherView: NSView {
         built = isBuilt()
         showGame()
         if exited && status == 0 {
-            notice = "Build complete. Choose Start Game (or press F5) to play"
-            if tab == LauncherView.gamePage { inPage = true; row = 0; scroll = 0 }
+            notice = "Build complete. Choose Play (or press F5) to start"
+            if tab == LauncherView.gamePage { inPage = true; row = 0; scrollPx = 0 }
         } else {
             let tail = logTail()
             let base = tail.hasPrefix("Build failed") ? tail : "Build failed: " + tail
             notice = base + " (see private/build.log)"
-            if tab == LauncherView.gamePage { inPage = true; row = 2; scroll = 0 }
+            if tab == LauncherView.gamePage { inPage = true; row = 2; scrollPx = 0 }
         }
         needsDisplay = true
     }
@@ -500,6 +540,7 @@ final class LauncherView: NSView {
     }
 
     func resetCurrentPage() {
+        guard pages[tab].hasDefaults else { return }
         let now = Date()
         if resetArmedPage == tab && now < resetArmedUntil {
             for r in rows where r.action == nil { r.index = r.defaultIndex }
@@ -508,7 +549,7 @@ final class LauncherView: NSView {
         } else {
             resetArmedPage = tab
             resetArmedUntil = now.addingTimeInterval(4)
-            notice = "Press Reset again to restore defaults on \(pages[tab].name)"
+            notice = "Click Confirm Reset? again to restore defaults on \(pages[tab].name)"
         }
     }
 
@@ -523,7 +564,7 @@ final class LauncherView: NSView {
         tab = LauncherView.updatePage
         inPage = true
         row = 0
-        scroll = 0
+        scrollPx = 0
         notice = "Wait for the update to finish"
         needsDisplay = true
         return true
@@ -532,22 +573,33 @@ final class LauncherView: NSView {
     func startGame() {
         if waitForInstall() { return }
         if buildProcess != nil {
-            tab = LauncherView.gamePage; inPage = true; row = 2; scroll = 0
+            tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0
             notice = "Wait for the build to finish"
             return
         }
         if !built {
-            tab = LauncherView.gamePage; inPage = true; row = gameSource.isEmpty ? 1 : 2; scroll = 0
+            tab = LauncherView.gamePage; inPage = true; row = gameSource.isEmpty ? 1 : 2; scrollPx = 0
             notice = "Build the game first"
             return
         }
         onPlay()
     }
 
+    func pressPrimaryCta() {
+        if waitForInstall() { return }
+        if buildProcess != nil { notice = "Wait for the build to finish"; return }
+        if built { startGame(); return }
+        if !gameSource.isEmpty { tab = LauncherView.gamePage; inPage = true; row = 2; scrollPx = 0; startBuild(); return }
+        tab = LauncherView.gamePage; inPage = true; row = 1; scrollPx = 0
+        chooseGameDisc()
+    }
+
     func switchPage(_ delta: Int) {
         tab = wrapIndex(tab + delta, pages.count)
         row = 0
-        scroll = 0
+        scrollPx = 0
+        hoverRow = -1
+        hoverSeg = -1
         resetArmedPage = -1
     }
 
@@ -670,16 +722,14 @@ final class LauncherView: NSView {
 
     func hitTab(_ p: NSPoint) -> Int { tabs.firstIndex { $0.contains(p) } ?? -1 }
     func hitRow(_ p: NSPoint) -> Int {
-        guard p.x >= LauncherView.inset - 6, p.x < LauncherView.panelW - LauncherView.inset - 6,
-              p.y >= LauncherView.listY, p.y < listBottom else { return -1 }
-        let i = scroll + Int((p.y - LauncherView.listY) / LauncherView.rowH)
-        return i >= 0 && i < rows.count ? i : -1
+        guard p.y >= listStartY, p.y < listBottom else { return -1 }
+        for (i, rect) in rowRects.enumerated() where !rect.isEmpty && rect.contains(p) { return i }
+        return -1
     }
-    func hitArrowDir(_ rowIdx: Int, _ x: CGFloat) -> Int {
-        guard rowIdx >= 0, rowIdx < rows.count, rows[rowIdx].action == nil else { return 0 }
-        if x >= LauncherView.arrowLeftX && x < LauncherView.arrowLeftX + LauncherView.arrowHitW { return -1 }
-        if x >= LauncherView.arrowRightX && x < LauncherView.arrowRightX + LauncherView.arrowHitW { return 1 }
-        return 0
+    func hitSeg(_ rowIdx: Int, _ p: NSPoint) -> Int {
+        guard rowIdx >= 0, rowIdx < segRects.count else { return -1 }
+        for (s, rect) in segRects[rowIdx].enumerated() where rect.contains(p) { return s }
+        return -1
     }
 
     func setHandCursor(_ hand: Bool) {
@@ -690,34 +740,38 @@ final class LauncherView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        let m = hitTab(p), i = hitRow(p)
-        let dir = hitArrowDir(i, p.x)
+        let m = hitTab(p), i = hitRow(p), s = hitSeg(i, p)
         let overCancel = !cancelRect.isEmpty && cancelRect.contains(p)
-        setHandCursor(m >= 0 || i >= 0 || overCancel)
+        let overPlay = !playRect.isEmpty && playRect.contains(p)
+        let overReset = !resetRect.isEmpty && resetRect.contains(p)
+        let overDiscord = !discordRect.isEmpty && discordRect.contains(p)
+        setHandCursor(m >= 0 || i >= 0 || overCancel || overPlay || overReset || overDiscord)
         var dirty = false
-        // Hovering a tab highlights it without stealing the active page.
         if m != hoverTab { hoverTab = m; dirty = true }
         if overCancel != hoverCancel { hoverCancel = overCancel; dirty = true }
-        if i != hoverArrowRow || dir != hoverArrowDir { hoverArrowRow = i; hoverArrowDir = dir; dirty = true }
+        if overPlay != hoverPlay { hoverPlay = overPlay; dirty = true }
+        if overReset != hoverReset { hoverReset = overReset; dirty = true }
+        if overDiscord != hoverDiscord { hoverDiscord = overDiscord; dirty = true }
+        if i != hoverRow || s != hoverSeg { hoverRow = i; hoverSeg = s; dirty = true }
         if i >= 0 && (i != row || !inPage) { row = i; inPage = true; dirty = true }
         if dirty { needsDisplay = true }
     }
 
     override func mouseExited(with event: NSEvent) {
-        if hoverTab >= 0 || hoverArrowRow >= 0 || hoverCancel {
-            hoverTab = -1; hoverArrowRow = -1; hoverArrowDir = 0; hoverCancel = false
+        if hoverTab >= 0 || hoverRow >= 0 || hoverCancel || hoverPlay || hoverReset || hoverDiscord {
+            hoverTab = -1; hoverRow = -1; hoverSeg = -1
+            hoverCancel = false; hoverPlay = false; hoverReset = false; hoverDiscord = false
             needsDisplay = true
         }
         setHandCursor(false)
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard rows.count > visibleRows else { return }
-        let maxScroll = rows.count - visibleRows
-        let step = event.scrollingDeltaY > 0 ? -1 : event.scrollingDeltaY < 0 ? 1 : 0
-        if step != 0 {
-            let next = min(max(scroll + step, 0), maxScroll)
-            if next != scroll { scroll = next; needsDisplay = true }
+        guard maxScrollPx > 0.5 else { return }
+        let delta: CGFloat = event.hasPreciseScrollingDeltas ? -event.scrollingDeltaY : (event.scrollingDeltaY > 0 ? -48 : event.scrollingDeltaY < 0 ? 48 : 0)
+        if delta != 0 {
+            let next = min(max(scrollPx + delta, 0), maxScrollPx)
+            if abs(next - scrollPx) > 0.5 { scrollPx = next; needsDisplay = true }
         }
     }
 
@@ -726,22 +780,30 @@ final class LauncherView: NSView {
         clearTransient()
         let p = convert(event.locationInWindow, from: nil)
         defer { needsDisplay = true }
+        if !discordRect.isEmpty && discordRect.contains(p) {
+            if let url = URL(string: LauncherView.discordUrl) { NSWorkspace.shared.open(url) }
+            return
+        }
+        if !playRect.isEmpty && playRect.contains(p) { pressPrimaryCta(); return }
+        if !resetRect.isEmpty && resetRect.contains(p) { resetCurrentPage(); return }
         if !cancelRect.isEmpty && cancelRect.contains(p) { cancelBuild(); return }
         let m = hitTab(p)
         if m >= 0 {
-            if m != tab { tab = m; row = 0; scroll = 0; resetArmedPage = -1 }
+            if m != tab { tab = m; row = 0; scrollPx = 0; hoverRow = -1; hoverSeg = -1; resetArmedPage = -1 }
             inPage = true
             return
         }
         let i = hitRow(p)
-        guard i >= 0 else { return }
+        guard i >= 0, i < rows.count else { return }
         inPage = true
         row = i
         let r = rows[i]
         if let action = r.action { action() }
+        else if r.isToggle { change(1) }
         else {
-            let dir = hitArrowDir(i, p.x)
-            change(dir != 0 ? dir : 1)
+            let seg = hitSeg(i, p)
+            if seg >= 0 && seg < r.names.count { r.index = seg }
+            else { change(1) }
         }
     }
 
@@ -756,7 +818,7 @@ final class LauncherView: NSView {
         var attributes: [NSAttributedString.Key: Any] = [.font: f, .foregroundColor: color, .paragraphStyle: style, .obliqueness: oblique]
         if shadow {
             let drop = NSShadow()
-            drop.shadowColor = rgb(30, 22, 18, 220)
+            drop.shadowColor = rgb(20, 14, 10, 230)
             drop.shadowOffset = NSSize(width: 2, height: -2)
             attributes[.shadow] = drop
         }
@@ -765,174 +827,300 @@ final class LauncherView: NSView {
         string.draw(in: NSRect(x: rect.minX, y: rect.minY + (rect.height - height) / 2, width: rect.width, height: height))
     }
 
-    func arrow(_ x: CGFloat, _ y: CGFloat, _ dx: CGFloat, _ dy: CGFloat, _ color: NSColor) {
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: x + 7 * dx, y: y + 7 * dy))
-        path.line(to: NSPoint(x: x - 5 * dy, y: y - 5 * dx))
-        path.line(to: NSPoint(x: x + 5 * dy, y: y + 5 * dx))
-        path.close()
-        color.setFill()
-        path.fill()
-    }
-
     func width(_ s: String, _ f: NSFont) -> CGFloat { NSAttributedString(string: s, attributes: [.font: f]).size().width }
 
+    func rowDetail(_ r: Row) -> String? {
+        if r === chooseGame { return gameSource.isEmpty ? "No ISO selected" : (gameSource as NSString).lastPathComponent }
+        if r === buildRow { return built ? "Built and ready" : "Not built yet" }
+        if r === updateRow {
+            if let p = pending { return "v\(p) available" }
+            return updaterAvailable ? "Up to date" : "Source checkout"
+        }
+        return nil
+    }
+
+    func rowVerb(_ r: Row) -> String {
+        if r === buildRow { return buildProcess != nil ? "Cancel" : (built ? "Rebuild" : "Build") }
+        return r.names.first ?? "Open"
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        let w = bounds.width, h = bounds.height, side = LauncherView.side, topH = LauncherView.topH
-        let panelW = LauncherView.panelW, inset = LauncherView.inset, rowH = LauncherView.rowH
-        let tabY = LauncherView.tabY, tabH = LauncherView.tabH
-        let sand = rgb(241, 197, 143), dark = rgb(42, 29, 21), muted = rgb(191, 178, 165), chrome = rgb(226, 228, 228)
-        rgb(74, 60, 51).setFill()
+        let w = LauncherView.w, h = LauncherView.h, topH = LauncherView.topH, railW = LauncherView.railW
+        let contentX = LauncherView.contentX, contentRight = LauncherView.contentRight, contentW = LauncherView.contentW
+        let headerY = LauncherView.headerY, footerY = LauncherView.footerY, footerH = LauncherView.footerH
+        let gold = rgb(229, 181, 123), goldHover = rgb(240, 198, 145)
+        let ink = rgb(243, 236, 228), inkSoft = rgb(206, 196, 187), muted = rgb(158, 147, 137), darkInk = rgb(26, 19, 13)
+        let readyDot = rgb(107, 203, 139), danger = rgb(201, 77, 69), dangerHover = rgb(222, 95, 86), chrome = rgb(226, 228, 228)
+        let hairline = rgb(255, 255, 255, 18)
+
+        // Obsidian base + softened atmospheric backdrop across right workspace.
+        rgb(16, 13, 12).setFill()
         bounds.fill()
-        background?.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
+        background?.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGradient(starting: rgb(16, 13, 12, 236), ending: rgb(16, 13, 12, 212))?
+            .draw(in: NSRect(x: railW, y: topH, width: w - railW, height: h - topH), angle: 0)
 
-        rgb(13, 10, 9).setFill()
-        NSRect(x: 0, y: 0, width: w, height: topH).fill()
-        let fadeStops: [CGFloat] = [0, 0.26, 1]
-        NSGradient(colors: [rgb(13, 10, 9, 0), rgb(13, 10, 9, 230), rgb(13, 10, 9)], atLocations: fadeStops, colorSpace: .sRGB)?
-            .draw(in: NSRect(x: 0, y: LauncherView.fadeY, width: w, height: h - LauncherView.fadeY), angle: 90)
+        // Left navigation rail.
+        rgb(18, 15, 14, 248).setFill()
+        NSRect(x: 0, y: topH, width: railW, height: h - topH).fill(using: .sourceOver)
+        hairline.setFill()
+        NSRect(x: railW, y: topH, width: 1, height: h - topH).fill(using: .sourceOver)
 
-        // Adaptive right-side prompts (Keyboard vs Xbox/PlayStation pad).
-        let prompts: [(String, String)] = gamepadMode
-            ? (playstationPad ? [("O", "BACK"), ("X", "SELECT"), ("", "CHANGE"), ("L1/R1", "PAGE")]
-                              : [("B", "BACK"), ("A", "SELECT"), ("", "CHANGE"), ("LB/RB", "PAGE")])
-            : [("Esc", "BACK"), ("Return", "SELECT"), ("", "CHANGE"), ("Q/E", "PAGE")]
-        var x = w - side
-        for (key, label) in prompts {
-            x -= width(label, smallFont)
-            text(label, smallFont, muted, NSRect(x: x, y: 0, width: width(label, smallFont) + 4, height: topH))
-            let pillW: CGFloat = key.isEmpty ? 26 : width(key, smallFont) + 14
-            x -= pillW + 6
-            let pill = NSRect(x: x, y: topH / 2 - 10, width: pillW, height: 20)
-            rgb(242, 227, 207).setFill()
-            NSBezierPath(roundedRect: pill, xRadius: 10, yRadius: 10).fill()
-            if key.isEmpty { arrow(x + 11, topH / 2, -1, 0, dark); arrow(x + 15, topH / 2, 1, 0, dark) }
-            else { text(key, smallFont, dark, pill, .center) }
-            x -= 18
-        }
+        // Slim top status bar.
+        rgb(14, 12, 11, 248).setFill()
+        NSRect(x: 0, y: 0, width: w, height: topH).fill(using: .sourceOver)
+        hairline.setFill()
+        NSRect(x: 0, y: topH, width: w, height: 1).fill(using: .sourceOver)
 
-        // Left status text bounded strictly left of prompts so it never overlaps.
-        let fullLeft = (pending != nil ? "" : "DEAD OR ALIVE 2 ULTIMATE  \u{00B7}  ") + (built ? "READY TO PLAY" : "NOT BUILT YET")
-            + (pending != nil ? "  \u{00B7}  UPDATE AVAILABLE" : "")
-        let shortLeft = "DOA2U  \u{00B7}  " + (built ? "READY TO PLAY" : "NOT BUILT YET") + (pending != nil ? "  \u{00B7}  UPDATE" : "")
-        let leftAvail = max(80, x - side)
-        let leftText = width(fullLeft, smallFont) <= leftAvail ? fullLeft : shortLeft
-        text(leftText, smallFont, muted, NSRect(x: side, y: 0, width: leftAvail, height: topH))
+        let brand = "DEAD OR ALIVE 2 ULTIMATE"
+        let brandW = width(brand, smallFont)
+        text(brand, smallFont, inkSoft, NSRect(x: 18, y: 0, width: brandW + 4, height: topH))
+        let dotX = 18 + brandW + 14
+        (pending != nil ? gold : (built ? readyDot : gold)).setFill()
+        NSBezierPath(ovalIn: NSRect(x: dotX, y: topH / 2 - 3.5, width: 7, height: 7)).fill()
+        let statusLabel = pending != nil ? "Update available" : (built ? "Ready to play" : "Not built yet")
+        text(statusLabel, metaFont, muted, NSRect(x: dotX + 12, y: 0, width: 220, height: topH))
 
-        // Logo in the sky at the right, as in launcher.cs.
-        let logoRight = w - 44, two = width("2", bigFont)
-        text("2", bigFont, chrome, NSRect(x: 0, y: 60, width: logoRight, height: 74), .right, shadow: true, oblique: 0.2)
-        text("DEAD OR ALIVE", logoFont, chrome, NSRect(x: 0, y: 78, width: logoRight - two - 8, height: 46), .right, shadow: true, oblique: 0.2)
-        text("ULTIMATE", ultimateFont, chrome, NSRect(x: 0, y: 124, width: logoRight - 4, height: 30), .right, shadow: true)
-
-        // The settings panel: tabs, scrollable rows, optional task strip, then info.
-        rgb(13, 10, 9, 195).setFill()
-        NSRect(x: 0, y: topH, width: panelW, height: h - topH).fill(using: .sourceOver)
-        let tabW = (panelW - 2 * inset) / CGFloat(pages.count)
+        // Left navigation items.
+        var ny = topH + 16
         tabs = pages.enumerated().map { m, p in
-            let rect = NSRect(x: inset + CGFloat(m) * tabW, y: tabY, width: tabW, height: tabH)
-            if m == tab && !inPage {
-                rgb(232, 191, 138, 80).setFill()
-                rect.fill(using: .sourceOver)
-                sand.setStroke()
-                let border = NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5))
-                border.lineWidth = 1.5
-                border.stroke()
-            } else if m == hoverTab && m != tab {
-                rgb(232, 191, 138, 35).setFill()
-                rect.fill(using: .sourceOver)
+            let nr = NSRect(x: 12, y: ny, width: railW - 24, height: 38)
+            let active = m == tab, hovered = m == hoverTab
+            let path = NSBezierPath(roundedRect: nr, xRadius: 7, yRadius: 7)
+            if active {
+                (inPage ? rgb(229, 181, 123, 28) : rgb(229, 181, 123, 52)).setFill()
+                path.fill()
+                (inPage ? rgb(229, 181, 123, 75) : gold).setStroke()
+                path.lineWidth = 1.25
+                path.stroke()
+            } else if hovered {
+                rgb(255, 255, 255, 14).setFill()
+                path.fill()
             }
-            let tc: NSColor = m == tab ? (inPage ? rgb(255, 243, 228) : .white)
-                : (m == hoverTab ? rgb(232, 222, 212) : rgb(169, 156, 144))
-            text(p.name, tabFont, tc, rect, .center)
-            if m == tab {
-                let tw = width(p.name, tabFont)
-                NSGradient(starting: rgb(247, 220, 181), ending: rgb(201, 138, 85))?
-                    .draw(in: NSRect(x: rect.midX - tw / 2, y: tabY + tabH, width: tw, height: 3), angle: 0)
+            text(p.name, active ? navFont : rowFont, active || hovered ? ink : inkSoft,
+                 NSRect(x: nr.minX + 14, y: nr.minY, width: nr.width - 36, height: nr.height))
+            if active || (m == LauncherView.updatePage && pending != nil) {
+                gold.setFill()
+                NSBezierPath(ovalIn: NSRect(x: nr.maxX - 18, y: nr.midY - 3, width: 6, height: 6)).fill()
             }
-            return rect
+            ny += 42
+            return nr
         }
-        rgb(255, 255, 255, 36).setFill()
-        NSRect(x: inset, y: LauncherView.listY - 6, width: panelW - 2 * inset, height: 1).fill(using: .sourceOver)
 
-        // Scrollable rows with fixed stationary < and > hit zones.
+        // Bottom pinned primary Play CTA + quiet Discord link.
+        hairline.setFill()
+        NSRect(x: 16, y: h - 118, width: railW - 32, height: 1).fill(using: .sourceOver)
+        playRect = NSRect(x: 14, y: h - 104, width: railW - 28, height: 42)
+        let canPlay = built && buildProcess == nil && !installing
+        let primaryGold = canPlay || (!built && !gameSource.isEmpty && buildProcess == nil)
+        let playPath = NSBezierPath(roundedRect: playRect, xRadius: 8, yRadius: 8)
+        (primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? rgb(255, 255, 255, 28) : rgb(255, 255, 255, 16))).setFill()
+        playPath.fill()
+        if !primaryGold { rgb(255, 255, 255, 36).setStroke(); playPath.lineWidth = 1; playPath.stroke() }
+        let ctaLabel = buildProcess != nil ? "Working..." : (built ? "Play" : (gameSource.isEmpty ? "Choose ISO" : "Build Game"))
+        text(ctaLabel, ctaFont, primaryGold ? darkInk : ink, playRect, .center)
+        if canPlay {
+            text(gamepadMode ? "START" : "F5", smallFont, rgb(26, 19, 13, 150),
+                 NSRect(x: playRect.minX, y: playRect.minY, width: playRect.width - 12, height: playRect.height), .right)
+        }
+
+        discordRect = NSRect(x: 14, y: h - 50, width: railW - 28, height: 32)
+        if hoverDiscord {
+            rgb(88, 101, 242, 48).setFill()
+            NSBezierPath(roundedRect: discordRect, xRadius: 6, yRadius: 6).fill()
+        }
+        text("Join Discord", metaFont, hoverDiscord ? ink : muted,
+             NSRect(x: discordRect.minX + 14, y: discordRect.minY, width: discordRect.width - 20, height: discordRect.height))
+
+        // Right workspace header or Game hero banner.
         let page = pages[tab]
+        resetRect = .zero
+        if tab == LauncherView.gamePage {
+            let hero = NSRect(x: contentX, y: headerY, width: contentW, height: LauncherView.gameHeroH)
+            let heroPath = NSBezierPath(roundedRect: hero, xRadius: 10, yRadius: 10)
+            NSGraphicsContext.saveGraphicsState()
+            heroPath.addClip()
+            if let bg = background {
+                let sz = bg.size
+                let src = NSRect(x: sz.width * 0.25, y: sz.height * 0.45, width: sz.width * 0.75, height: sz.height * 0.50)
+                bg.draw(in: hero, from: src, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            }
+            NSGradient(colors: [rgb(14, 11, 10, 20), rgb(14, 11, 10, 90), rgb(14, 11, 10, 238)],
+                       atLocations: [0, 0.55, 1], colorSpace: .sRGB)?.draw(in: hero, angle: 90)
+            let logoRight = hero.maxX - 22, two = width("2", bigFont)
+            text("2", bigFont, chrome, NSRect(x: hero.minX, y: hero.minY + 14, width: logoRight - hero.minX, height: 58), .right, shadow: true, oblique: 0.2)
+            text("DEAD OR ALIVE", logoFont, chrome, NSRect(x: hero.minX, y: hero.minY + 28, width: logoRight - hero.minX - two - 6, height: 36), .right, shadow: true, oblique: 0.2)
+            text("ULTIMATE", ultimateFont, chrome, NSRect(x: hero.minX, y: hero.minY + 66, width: logoRight - hero.minX - 4, height: 24), .right, shadow: true)
+            let heroTitle = built ? "Ready to Fight" : "Build Required"
+            let summary = "\(resolution.names[resolution.index])  \u{00B7}  \(displayMode.names[displayMode.index])  \u{00B7}  \(screen.names[screen.index])  \u{00B7}  \(surround.names[surround.index])"
+            text(heroTitle, titleFont, ink, NSRect(x: hero.minX + 20, y: hero.maxY - 56, width: hero.width - 40, height: 26))
+            text(built ? summary : chooseGame.info, metaFont, inkSoft, NSRect(x: hero.minX + 20, y: hero.maxY - 28, width: hero.width - 40, height: 20))
+            NSGraphicsContext.restoreGraphicsState()
+            rgb(255, 255, 255, 28).setStroke()
+            heroPath.lineWidth = 1
+            heroPath.stroke()
+        } else {
+            let headTextW = page.hasDefaults ? contentW - 140 : contentW
+            text(page.name, titleFont, ink, NSRect(x: contentX, y: headerY - 2, width: headTextW, height: 26))
+            text(page.info, metaFont, muted, NSRect(x: contentX, y: headerY + 25, width: headTextW, height: 18))
+            if page.hasDefaults {
+                let armed = resetArmedPage == tab && Date() < resetArmedUntil
+                let resetLabel = armed ? "Confirm Reset?" : "Reset Defaults"
+                let rw = width(resetLabel, ctrlFont) + 24
+                resetRect = NSRect(x: contentRight - rw, y: headerY + 4, width: rw, height: 28)
+                let rp = NSBezierPath(roundedRect: resetRect, xRadius: 6, yRadius: 6)
+                (armed ? rgb(229, 181, 123, 56) : (hoverReset ? rgb(255, 255, 255, 24) : rgb(255, 255, 255, 12))).setFill()
+                rp.fill()
+                (armed ? gold : (hoverReset ? rgb(255, 255, 255, 50) : rgb(255, 255, 255, 24))).setStroke()
+                rp.lineWidth = 1
+                rp.stroke()
+                text(resetLabel, ctrlFont, armed ? gold : (hoverReset ? ink : inkSoft), resetRect, .center)
+            }
+            hairline.setFill()
+            NSRect(x: contentX, y: LauncherView.listTopY - 8, width: contentW, height: 1).fill(using: .sourceOver)
+        }
+
+        // Scrollable grouped rows list.
         clampScroll()
-        let vis = visibleRows
-        let endRow = min(page.rows.count, scroll + vis)
-        for i in scroll..<endRow {
-            let r = page.rows[i]
-            let y = LauncherView.listY + CGFloat(i - scroll) * rowH, mid = y + rowH / 2
-            let selected = inPage && i == row
-            if selected {
-                rgb(232, 191, 138, 48).setFill()
-                NSRect(x: inset - 6, y: y, width: panelW - 2 * inset + 6, height: rowH).fill(using: .sourceOver)
+        let (yTops, totalH) = computeRowLayout()
+        let listTop = listStartY, listBot = listBottom, rh = currentRowH
+        let hasScroll = maxScrollPx > 1
+        let listRight = hasScroll ? contentRight - 14 : contentRight
+        rowRects = Array(repeating: .zero, count: rows.count)
+        segRects = Array(repeating: [], count: rows.count)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: NSRect(x: contentX - 2, y: listTop, width: contentW + 4, height: max(1, listBot - listTop))).addClip()
+        for (i, r) in rows.enumerated() {
+            let ry = listTop + yTops[i] - scrollPx
+            if let sec = r.section {
+                let sy = ry - LauncherView.sectionH
+                if sy + LauncherView.sectionH >= listTop && sy <= listBot {
+                    let sw = width(sec, sectionFont)
+                    text(sec, sectionFont, muted, NSRect(x: contentX + 2, y: sy, width: sw + 6, height: LauncherView.sectionH))
+                    hairline.setFill()
+                    NSRect(x: contentX + sw + 14, y: sy + LauncherView.sectionH / 2 + 1, width: max(0, listRight - (contentX + sw + 14)), height: 1).fill(using: .sourceOver)
+                }
             }
-            text(r.label.uppercased(), tabFont, selected ? .white : rgb(198, 182, 166),
-                 NSRect(x: inset, y: y, width: LauncherView.arrowLeftX - inset - 8, height: rowH))
+            if ry + rh < listTop || ry > listBot { continue }
+
+            let rr = NSRect(x: contentX, y: ry, width: listRight - contentX, height: rh)
+            rowRects[i] = rr
+            let selected = inPage && i == row, hovered = i == hoverRow
+            if selected || hovered {
+                let rp = NSBezierPath(roundedRect: rr, xRadius: 6, yRadius: 6)
+                (selected ? rgb(229, 181, 123, 24) : rgb(255, 255, 255, 11)).setFill()
+                rp.fill()
+                if selected { rgb(229, 181, 123, 72).setStroke(); rp.lineWidth = 1; rp.stroke() }
+            }
+
+            text(r.label, selected ? rowBoldFont : rowFont, selected ? ink : inkSoft,
+                 NSRect(x: rr.minX + 12, y: rr.minY, width: 210, height: rr.height))
+
             if r.action != nil {
-                var verb = r.names[r.index].uppercased()
-                if r.label == "Defaults" && resetArmedPage == tab && Date() < resetArmedUntil { verb = "CONFIRM" }
+                let verb = rowVerb(r)
+                let bw = max(88, width(verb, ctrlFont) + 26)
+                let btn = NSRect(x: rr.maxX - bw - 8, y: rr.minY + (rr.height - 26) / 2, width: bw, height: 26)
+                segRects[i] = [btn]
                 let cancelStyle = r === buildRow && buildProcess != nil
-                let pillW = max(72, width(verb, smallFont) + 22)
-                let pill = NSRect(x: LauncherView.valueRight - pillW, y: mid - 11, width: pillW, height: 22)
-                let bg = cancelStyle ? rgb(210, 82, 72, selected ? 255 : 190) : (selected ? sand : rgb(241, 197, 143, 40))
-                bg.setFill()
-                NSBezierPath(roundedRect: pill, xRadius: 11, yRadius: 11).fill()
-                text(verb, smallFont, cancelStyle ? .white : (selected ? dark : sand), pill, .center)
+                let fill = cancelStyle ? (hovered ? dangerHover : danger)
+                    : (hovered ? rgb(229, 181, 123, 44) : (selected ? rgb(255, 255, 255, 26) : rgb(255, 255, 255, 16)))
+                let borderCol = cancelStyle ? danger : (hovered ? rgb(229, 181, 123, 150) : rgb(255, 255, 255, 34))
+                let bp = NSBezierPath(roundedRect: btn, xRadius: 6, yRadius: 6)
+                fill.setFill(); bp.fill()
+                borderCol.setStroke(); bp.lineWidth = 1; bp.stroke()
+                text(verb, ctrlFont, cancelStyle ? .white : ink, btn, .center)
+                if let detail = rowDetail(r) {
+                    text(detail, metaFont, muted, NSRect(x: rr.minX + 190, y: rr.minY, width: max(20, btn.minX - (rr.minX + 204)), height: rr.height), .right)
+                }
+            } else if r.isToggle {
+                let on = r.index == 1
+                let track = NSRect(x: rr.maxX - 52, y: rr.minY + (rr.height - 22) / 2, width: 42, height: 22)
+                segRects[i] = [track]
+                text(on ? "On" : "Off", metaFont, on ? gold : muted, NSRect(x: track.minX - 46, y: rr.minY, width: 38, height: rr.height), .right)
+                let tp = NSBezierPath(roundedRect: track, xRadius: 11, yRadius: 11)
+                (on ? gold : rgb(255, 255, 255, 20)).setFill(); tp.fill()
+                (on ? gold : rgb(255, 255, 255, 42)).setStroke(); tp.lineWidth = 1; tp.stroke()
+                let kx = on ? track.maxX - 19 : track.minX + 3
+                (on ? darkInk : ink).setFill()
+                NSBezierPath(ovalIn: NSRect(x: kx, y: track.minY + 3, width: 16, height: 16)).fill()
             } else {
-                let value = r.names[r.index].uppercased()
-                let leftHot = hoverArrowRow == i && hoverArrowDir < 0
-                let rightHot = hoverArrowRow == i && hoverArrowDir > 0
-                if leftHot { rgb(241, 197, 143, 45).setFill(); NSRect(x: LauncherView.arrowLeftX, y: y + 4, width: LauncherView.arrowHitW, height: rowH - 8).fill(using: .sourceOver) }
-                if rightHot { rgb(241, 197, 143, 45).setFill(); NSRect(x: LauncherView.arrowRightX, y: y + 4, width: LauncherView.arrowHitW, height: rowH - 8).fill(using: .sourceOver) }
-                let baseArrow = selected ? sand : rgb(241, 197, 143, 130)
-                arrow(LauncherView.arrowLeftX + LauncherView.arrowHitW / 2 + 2, mid, -1, 0, leftHot ? .white : baseArrow)
-                arrow(LauncherView.arrowRightX + LauncherView.arrowHitW / 2 - 2, mid, 1, 0, rightHot ? .white : baseArrow)
-                let valRect = NSRect(x: LauncherView.arrowLeftX + LauncherView.arrowHitW, y: y,
-                                     width: LauncherView.arrowRightX - (LauncherView.arrowLeftX + LauncherView.arrowHitW), height: rowH)
-                text(value, menuFont, selected ? .white : rgb(232, 222, 212), valRect, .center)
+                let sws = r.names.map { max(46, width($0, ctrlFont) + 20) }
+                let totalSegW = sws.reduce(0, +)
+                let trayH: CGFloat = 26, trayX = rr.maxX - totalSegW - 8, trayY = rr.minY + (rr.height - trayH) / 2
+                let tray = NSRect(x: trayX, y: trayY, width: totalSegW, height: trayH)
+                let trayPath = NSBezierPath(roundedRect: tray, xRadius: 6, yRadius: 6)
+                rgb(255, 255, 255, 11).setFill(); trayPath.fill()
+                var segs: [NSRect] = []
+                var sx = trayX
+                for (s, name) in r.names.enumerated() {
+                    let sr = NSRect(x: sx, y: trayY, width: sws[s], height: trayH)
+                    segs.append(sr)
+                    let active = s == r.index, segHot = hovered && hoverSeg == s
+                    if active {
+                        (selected || segHot ? goldHover : gold).setFill()
+                        NSBezierPath(roundedRect: sr.insetBy(dx: 1.5, dy: 1.5), xRadius: 4.5, yRadius: 4.5).fill()
+                    } else if segHot {
+                        rgb(255, 255, 255, 22).setFill()
+                        NSBezierPath(roundedRect: sr.insetBy(dx: 1.5, dy: 1.5), xRadius: 4.5, yRadius: 4.5).fill()
+                    }
+                    text(name, ctrlFont, active ? darkInk : (segHot ? ink : inkSoft), sr, .center)
+                    sx += sws[s]
+                }
+                rgb(255, 255, 255, 24).setStroke(); trayPath.lineWidth = 1; trayPath.stroke()
+                segRects[i] = segs
             }
         }
+        NSGraphicsContext.restoreGraphicsState()
 
-        // Scrollbar whenever the current page has more rows than fit.
-        if page.rows.count > vis {
-            let trackX = panelW - inset - 2
-            let trackH = CGFloat(vis) * rowH
-            let thumbH = max(20, trackH * CGFloat(vis) / CGFloat(page.rows.count))
-            let thumbY = LauncherView.listY + (trackH - thumbH) * CGFloat(scroll) / CGFloat(max(1, page.rows.count - vis))
-            rgb(255, 255, 255, 28).setFill()
-            NSRect(x: trackX, y: LauncherView.listY, width: 3, height: trackH).fill(using: .sourceOver)
-            rgb(241, 197, 143, 180).setFill()
-            NSRect(x: trackX, y: thumbY, width: 3, height: thumbH).fill(using: .sourceOver)
+        if hasScroll {
+            let trackX = contentRight - 5, viewH = max(40, listBot - listTop)
+            let thumbH = max(28, viewH * viewH / max(viewH, totalH))
+            let thumbY = listTop + (viewH - thumbH) * (scrollPx / maxScrollPx)
+            rgb(255, 255, 255, 20).setFill()
+            NSBezierPath(roundedRect: NSRect(x: trackX, y: listTop, width: 4, height: viewH), xRadius: 2, yRadius: 2).fill()
+            rgb(229, 181, 123, 150).setFill()
+            NSBezierPath(roundedRect: NSRect(x: trackX, y: thumbY, width: 4, height: thumbH), xRadius: 2, yRadius: 2).fill()
         }
 
-        // Dedicated task strip so row help descriptions remain visible during builds.
+        // Dedicated task progress strip above the footer during builds/updates.
         cancelRect = .zero
         if hasTaskBar {
-            rgb(232, 191, 138, 32).setFill()
-            NSRect(x: inset, y: LauncherView.taskBarY, width: panelW - 2 * inset, height: LauncherView.taskBarH).fill(using: .sourceOver)
-            var textRight = panelW - inset - 8
+            let strip = NSRect(x: contentX, y: LauncherView.taskBarY, width: contentW, height: LauncherView.taskBarH)
+            let sp = NSBezierPath(roundedRect: strip, xRadius: 6, yRadius: 6)
+            rgb(229, 181, 123, 28).setFill(); sp.fill()
+            rgb(229, 181, 123, 85).setStroke(); sp.lineWidth = 1; sp.stroke()
+            var textRight = strip.maxX - 10
             if buildProcess != nil {
-                cancelRect = NSRect(x: panelW - inset - 66, y: LauncherView.taskBarY + 2, width: 62, height: LauncherView.taskBarH - 4)
-                (hoverCancel ? rgb(224, 96, 86) : rgb(186, 68, 60)).setFill()
-                NSBezierPath(roundedRect: cancelRect, xRadius: 10, yRadius: 10).fill()
-                text("CANCEL", smallFont, .white, cancelRect, .center)
-                textRight = cancelRect.minX - 6
+                let cw = max(68, width("Cancel", ctrlFont) + 22)
+                cancelRect = NSRect(x: strip.maxX - cw - 4, y: strip.minY + 3, width: cw, height: strip.height - 6)
+                (hoverCancel ? dangerHover : danger).setFill()
+                NSBezierPath(roundedRect: cancelRect, xRadius: 5, yRadius: 5).fill()
+                text("Cancel", ctrlFont, .white, cancelRect, .center)
+                textRight = cancelRect.minX - 8
             }
-            text(taskProgress ?? "Working...", smallFont, sand,
-                 NSRect(x: inset + 8, y: LauncherView.taskBarY, width: max(40, textRight - (inset + 8)), height: LauncherView.taskBarH))
+            text(taskProgress ?? "Working...", ctrlFont, gold,
+                 NSRect(x: strip.minX + 12, y: strip.minY, width: max(40, textRight - (strip.minX + 12)), height: strip.height))
         }
 
-        // Separator line + focused row's/page's information, or transient notice (up to two lines).
-        rgb(255, 255, 255, 36).setFill()
-        NSRect(x: inset, y: LauncherView.infoDividerY, width: panelW - 2 * inset, height: 1).fill(using: .sourceOver)
+        // Calm footer: description of hovered/selected row on the left, subtle hints on the right.
+        rgb(14, 12, 11, 238).setFill()
+        NSRect(x: railW + 1, y: footerY, width: w - railW - 1, height: footerH).fill(using: .sourceOver)
+        hairline.setFill()
+        NSRect(x: railW + 1, y: footerY, width: w - railW - 1, height: 1).fill(using: .sourceOver)
+
+        let infoRow = hoverRow >= 0 && hoverRow < rows.count ? hoverRow : row
+        let info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.count ? rows[infoRow].info : page.info)
+        let hint = gamepadMode
+            ? (playstationPad ? "L1/R1 Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Start Play" : "LB/RB Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Start Play")
+            : "Q/E Tab  \u{00B7}  Arrows Adjust  \u{00B7}  F5 Play"
+        let hintW = width(hint, smallFont) + 8
+        text(hint, smallFont, muted, NSRect(x: contentRight - hintW, y: footerY, width: hintW, height: footerH), .right)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byWordWrapping
-        NSAttributedString(string: notice ?? (inPage ? rows[row].info : page.info),
-                           attributes: [.font: infoFont, .foregroundColor: rgb(216, 202, 188), .paragraphStyle: style])
-            .draw(with: NSRect(x: inset, y: LauncherView.infoY, width: panelW - 2 * inset, height: 36),
-                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        let infoRect = NSRect(x: contentX, y: footerY + 10, width: max(120, contentRight - hintW - contentX - 18), height: footerH - 14)
+        NSAttributedString(string: info, attributes: [.font: metaFont, .foregroundColor: notice != nil ? gold : inkSoft, .paragraphStyle: style])
+            .draw(with: infoRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
 
