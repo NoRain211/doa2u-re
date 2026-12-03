@@ -731,8 +731,11 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if ((payload_size != RECOMP_NETPLAY_TOKEN_BYTES && !answer) ||
             memcmp(payload, peer->token, RECOMP_NETPLAY_TOKEN_BYTES) != 0)
             return; /* another pairing's punch proves nothing */
-        /* A relayed peer only upgrades to a matchmaker-introduced endpoint. */
-        if (peer->relay && !is_introduced_endpoint(peer, from)) return;
+        /* A relayed peer only upgrades to a matchmaker-introduced endpoint or
+           its already-authenticated direct path (e.g. after a NAT rebind). */
+        const bool known_direct = from != NULL && peer->connected &&
+            peer->address_now == from->sin_addr.s_addr && peer->port_now == from->sin_port;
+        if (peer->relay && !is_introduced_endpoint(peer, from) && !known_direct) return;
         /* It is this pairing's: only now is the peer seen to be alive. */
         peer_heard(peer);
         peer->last_direct_ms = peer->last_ms;

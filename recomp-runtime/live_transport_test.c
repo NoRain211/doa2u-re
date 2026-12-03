@@ -1069,8 +1069,14 @@ int main(void)
         &from_port) == 4 && memcmp(data, "late", 4u) == 0 && from_ina == ina_h);
     check("and does not turn the relay back on", !recomp_live_transport_relay(ina_h));
 
-    /* Once the direct path has gone quiet past the grace window, a relayed
-       packet switches this side back to the relay instead of blackholing. */
+    /* Once the direct path (even after a NAT rebind away from the introduced
+       endpoint) goes quiet past the grace window, a relayed packet switches
+       this side back to the relay, and the previously authenticated direct
+       endpoint can still recover P2P. */
+    size = (int)punch_wire(packet, ina_h, port_1000, UPGRADE_TOKEN);
+    packet[size++] = 1u;
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
     nap_ms(550u);
     size = (int)guest_wire(packet, ina_h, port_1000, (const uint8_t *)"back", 4u);
     size = (int)match_relay(packet + 512, nonce, packet, (size_t)size);
@@ -1080,19 +1086,20 @@ int main(void)
         recomp_live_transport_relay(ina_h));
     (void)read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u); /* relayed punch */
 
-    /* Entering --relay-only closes an active direct receive path, and leaving
-       --relay-only reopens the direct-upgrade punch window. */
+    /* The previously authenticated NAT-rebound endpoint can still recover P2P
+       from relay; entering --relay-only closes that direct receive path, and
+       leaving --relay-only reopens the direct-upgrade punch window. */
     size = (int)punch_wire(packet, ina_h, port_1000, UPGRADE_TOKEN);
     packet[size++] = 1u;
-    send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
-    check("ina_h returns to direct before forced-relay transition", !recomp_live_transport_relay(ina_h));
+    check("a previously authenticated NAT endpoint recovers P2P from relay", !recomp_live_transport_relay(ina_h));
     intro.relay = true;
     recomp_live_transport_peer(&intro);
     check("entering --relay-only turns relay on", recomp_live_transport_relay(ina_h));
     (void)read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u); /* relayed punch */
     size = (int)guest_wire(packet, ina_h, port_1000, (const uint8_t *)"drop", 4u);
-    send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
     check("entering --relay-only drops old direct packets", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     while (read_socket(upgrade_socket, packet, sizeof packet, &source, 50u) > 0) {
