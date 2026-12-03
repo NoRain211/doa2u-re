@@ -357,6 +357,30 @@ int main(void)
     frame();
     expect("a newer lone hit replaces the last", digit_at(48u, ROW) == 7 && digit_draws() == 1u);
 
+    /* Damage the game counts no hits for while the defender is still down (a
+       wall after the hit, a throw's later hits, a tumble) adds to the line. */
+    begin(false);
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 8u;
+    hit(1u, 30u);
+    frame();
+    hit(1u, 10u);
+    frame();
+    expect("a wall hit adds to the hit that sent the defender there",
+        digit_at(48u, ROW) == 4 && digit_draws() == 2u);
+    for (unsigned i = 0u; i < 3u; ++i) {
+        hit(1u, 1u);
+        frame();
+    }
+    expect("each step of a tumble adds one", digit_at(48u, ROW) == 4 && digit_draws() == 2u &&
+        digit_at(67u, ROW) == 3);
+    /* Back on its feet, the defender's next hit starts a new line. */
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 0u;
+    frame();
+    *recomp_memory(FRAME_CLASS + FRAME_FIGHTER_STRIDE, 1u) = 8u;
+    hit(1u, 7u);
+    frame();
+    expect("a defender who recovered starts a new line", digit_at(48u, ROW) == 7 && digit_draws() == 1u);
+
     /* Sparring and online keep the game's own HUD. */
     begin(false);
     *recomp_memory(BATTLE_MODE, 1u) = 9u;

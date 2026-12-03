@@ -48,6 +48,7 @@ enum {
     LIFE = 0x0087ae54u,              /* + 0x94 d: side d's life (16-bit) */
     SIDE_STRIDE = 0x94u,
     SINGLE_FRAMES = 64u,             /* as long as the counter shows after a hit */
+    MOTION_CLASS = 0x0087ae67u,      /* + 0x94 d: side d's motion class, 0-2 free */
     MAX_LIFE = 0x0087d498u,
     CRITICAL = 0x00df38c0u,
     CRITICAL_ALLOWS = 0x00df3c70u,
@@ -90,9 +91,12 @@ static unsigned latched_damage[2];
 static unsigned latched_hits[2];
 /* A lone hit: the game counts no combo for it, so its damage is what the
    attack routine (0x1159f0) added to the defender's pending damage, shown
-   for SINGLE_FRAMES on the counter's row. Stage hazards, walls and floors
-   take life through 0x107170 instead, and do not show. */
+   for SINGLE_FRAMES on the counter's row. Damage the game counts no hits
+   for (a wall or a fall after the hit, a throw's later hits, each step of a
+   tumble down stairs) adds to it until the defender is free again
+   (single_open). */
 static unsigned attack_damage[2], single_damage[2], single_frames[2];
+static bool single_open[2];
 
 static bool fight_hud(void)
 {
@@ -140,13 +144,20 @@ static void watch_attacks(void)
 {
     for (unsigned d = 0u; d < 2u; ++d) {
         const unsigned a = 1u - d;
+        // A defender back on its feet ends the exchange: its next hit starts over.
+        if (*recomp_memory(MOTION_CLASS + SIDE_STRIDE * d, 1u) <= 2u) single_open[a] = false;
         if (attack_damage[d] > 0u && !counter_shown(a)) {
-            single_damage[a] = attack_damage[d];
+            if (!single_open[a]) single_damage[a] = 0u;
+            single_damage[a] += attack_damage[d];
+            single_open[a] = true;
             single_frames[a] = SINGLE_FRAMES;
         } else if (single_frames[a] > 0u) {
             --single_frames[a];
         }
-        if (counter_shown(a)) single_frames[a] = 0u;
+        if (counter_shown(a)) {
+            single_frames[a] = 0u;
+            single_open[a] = false;
+        }
         attack_damage[d] = 0u;
     }
 }
@@ -314,6 +325,7 @@ static void popups_last(void)
     if (!damage_on()) {
         memset(attack_damage, 0, sizeof attack_damage);
         memset(single_frames, 0, sizeof single_frames);
+        memset(single_open, 0, sizeof single_open);
         return;
     }
     const uint32_t saved_esp = recomp_runtime.registers.esp, saved_eax = recomp_runtime.registers.eax;
@@ -967,6 +979,7 @@ void recomp_combo_hud_install(void)
     memset(latched_damage, 0, sizeof latched_damage);
     memset(latched_hits, 0, sizeof latched_hits);
     memset(single_frames, 0, sizeof single_frames);
+    memset(single_open, 0, sizeof single_open);
     memset(attack_damage, 0, sizeof attack_damage);
     life_entry = game_palette = own_palette = own_colours = 0u;
     own_rgb = 0xffffffffu;
