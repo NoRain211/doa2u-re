@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 
 namespace {
@@ -27,11 +28,29 @@ void bufferStderr()
 namespace {
 LONG CALLBACK reportUnhandledException(EXCEPTION_POINTERS *info)
 {
+    const EXCEPTION_RECORD *record = info->ExceptionRecord;
+    // ASLR makes a bare address useless in a user's log; name the module and offset.
+    HMODULE module = nullptr;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            static_cast<LPCSTR>(record->ExceptionAddress), &module))
+        GetModuleFileNameA(module, path, MAX_PATH);
+    const char *name = std::strrchr(path, '\\');
+    name = name ? name + 1 : path;
+    const auto offset = static_cast<unsigned long long>(
+        static_cast<const char *>(record->ExceptionAddress) - reinterpret_cast<const char *>(module));
     std::fprintf(stderr,
         "recomp host: event=host-crash kind=unhandled-exception"
-        " exception_code=0x%08lx address=%p expectation_applied=false\n",
-        static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
-        info->ExceptionRecord->ExceptionAddress);
+        " exception_code=0x%08lx address=%p module=%s offset=0x%llx thread=%lu",
+        static_cast<unsigned long>(record->ExceptionCode), record->ExceptionAddress,
+        name, module ? offset : 0ull, GetCurrentThreadId());
+    if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2u)
+        std::fprintf(stderr, " access=%s target=0x%llx",
+            record->ExceptionInformation[0] == 0u ? "read"
+                : record->ExceptionInformation[0] == 8u ? "execute" : "write",
+            static_cast<unsigned long long>(record->ExceptionInformation[1]));
+    std::fprintf(stderr, " expectation_applied=false\n");
     std::fflush(stderr);
     return EXCEPTION_EXECUTE_HANDLER;
 }
