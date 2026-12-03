@@ -68,7 +68,7 @@ struct EngineCallback : IXAudio2EngineCallback {
 EngineCallback callback;
 IXAudio2 *engine;
 IXAudio2MasteringVoice *master;
-uint32_t master_speakers; /* the open master's channel count; 0 while closed */
+uint32_t master_speakers; /* the channel count resolved on init; 0 while shut down */
 IXAudio2SubmixVoice *reverb_voice;
 OutputVoice voices[kVoiceCount];
 VoiceRouting routing[kVoiceCount];
@@ -100,7 +100,6 @@ void releaseOutput()
     if (master) master->DestroyVoice();
     recomp_audio_capture_save();
     master = nullptr;
-    master_speakers = 0u;
     if (engine) {
         XAUDIO2_PERFORMANCE_DATA performance{};
         engine->GetPerformanceData(&performance);
@@ -267,6 +266,10 @@ extern "C" void recomp_audio_output_initialize(void)
     attempted = true;
     muted = false;
     owner_thread = GetCurrentThreadId();
+    /* Resolve and cache the speaker count once even if init returns early on
+       mute, invalid gain, or device failure, so voice routing never rescans
+       the environment every frame. */
+    master_speakers = recomp_audio_output_speakers();
     double gain = 1.0;
     const char *setting = std::getenv("RECOMP_AUDIO_GAIN");
     if (setting) {
@@ -304,13 +307,11 @@ extern "C" void recomp_audio_output_initialize(void)
     callback_registered = true;
     /* XAudio2 2.9 derives the mastering channel mask from this count:
        6 selects KSAUDIO_SPEAKER_5POINT1 (FL, FR, C, LFE, BL, BR). */
-    error = engine->CreateMasteringVoice(
-        &master, recomp_audio_output_speakers(), 48000);
+    error = engine->CreateMasteringVoice(&master, master_speakers, 48000);
     if (FAILED(error)) {
         disableOutput("CreateMasteringVoice", error);
         return;
     }
-    master_speakers = recomp_audio_output_speakers();
     error = master->SetVolume(static_cast<float>(gain));
     if (FAILED(error)) {
         disableOutput("MasterSetVolume", error);
@@ -330,6 +331,7 @@ extern "C" void recomp_audio_output_shutdown(void)
     if (summary_printed) return;
     checkCriticalError();
     releaseOutput();
+    master_speakers = 0u;
     muted = false;
     attempted = true;
     summary_printed = true;
