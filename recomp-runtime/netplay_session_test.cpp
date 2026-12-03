@@ -959,6 +959,76 @@ static void testLoopbackPortsUnchanged()
     CHECK(vibrations.size() == 1u && vibrations[0].port == 0u && vibrations[0].left == 5u && vibrations[0].right == 6u);
 }
 
+static void testSkipHiddenDrawLive()
+{
+    resetWorld();
+    CHECK(!recomp_live_skip_hidden_draw());
+    remoteChanges[12u] = 0x2u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    // Visible Live frames never skip pure-draw passes.
+    CHECK(!recomp_live_rollback_hidden() && !recomp_live_skip_hidden_draw());
+    while (recomp_live_rollback_frame() < 16u) {
+        const Frame f = runFrame();
+        CHECK(f.ran && !f.hidden && !recomp_live_skip_hidden_draw());
+    }
+    // Misprediction rewinds to frame 12: hidden rerun frames skip pure draws in Live.
+    peer.know(60u);
+    peer.send();
+    for (unsigned i = 0u; i < 4u; ++i) {
+        const Frame f = runFrame();
+        CHECK(f.ran && f.hidden && recomp_live_rollback_hidden() && recomp_live_skip_hidden_draw());
+    }
+    // Back at the frontier: visible again.
+    const Frame visible = runFrame();
+    CHECK(visible.ran && !visible.hidden && !recomp_live_skip_hidden_draw());
+    peer.goodbye();
+    runFrame();
+    CHECK(!recomp_live_rollback_active() && !recomp_live_skip_hidden_draw());
+    ends();
+}
+
+/* Runs after testLoopbackPortsUnchanged(), while in Loopback mode. */
+static void testSkipHiddenDrawLoopback()
+{
+    // Default Loopback leaves hidden-draw skipping off so whole-RAM dumps stay bit-exact.
+    setEnv("RECOMP_ROLLBACK_LAG", "4");
+    setEnv("RECOMP_ROLLBACK_FRAMES", "200");
+    setEnv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW", "");
+    CHECK(recomp_netplay_session_read_env());
+    bool sawHiddenDefault = false;
+    for (unsigned i = 0u; i < 40u; ++i) {
+        const Frame f = runFrame();
+        CHECK(f.ran);
+        if (f.hidden) {
+            CHECK(recomp_live_rollback_hidden());
+            CHECK(!recomp_live_skip_hidden_draw());
+            sawHiddenDefault = true;
+            break;
+        }
+        CHECK(!recomp_live_skip_hidden_draw());
+    }
+    CHECK(sawHiddenDefault);
+
+    // RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1 enables skipping on Loopback hidden reruns only.
+    setEnv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW", "1");
+    CHECK(recomp_netplay_session_read_env());
+    CHECK(recomp_live_rollback_hidden() && recomp_live_skip_hidden_draw());
+    bool sawVisible = false;
+    for (unsigned i = 0u; i < 16u; ++i) {
+        const Frame f = runFrame();
+        CHECK(f.ran);
+        CHECK(recomp_live_skip_hidden_draw() == f.hidden);
+        if (!f.hidden) {
+            sawVisible = true;
+            break;
+        }
+    }
+    CHECK(sawVisible);
+    setEnv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW", "");
+}
+
 static void testStopBitHandshake()
 {
     resetWorld();
@@ -1301,7 +1371,9 @@ int main()
     run("the frontier wait wakes on a packet", testSocketWakeup);
     run("input delay choice and env precedence", testInputDelayChoice);
     run("netplay stats report jitter and relay", testNetplayStats);
+    run("skip hidden draw in Live mode", testSkipHiddenDrawLive);
     run("loopback ports stay unchanged", testLoopbackPortsUnchanged);
+    run("skip hidden draw in Loopback mode", testSkipHiddenDrawLoopback);
 
     recomp_guest_ram_free(ram);
     if (failures != 0) {

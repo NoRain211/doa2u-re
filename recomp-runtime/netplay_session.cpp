@@ -65,6 +65,8 @@ struct RollbackConfig {
     // For the stats readout: the sessions this boot has started.
     std::uint32_t sessions = 0u;
     const char *dump = nullptr;
+    // RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1 enables audited pure-draw skips in Loopback too.
+    bool skipHiddenDrawEnv = false;
     // PC SETTINGS' Input Delay choice: 0 is Auto; 1..9 fix 0..8 frames.
     unsigned delayChoice = 0u;
     // Measured hidden-frame cost across matches in this boot for the adaptive delay budget.
@@ -1151,6 +1153,12 @@ bool recomp_live_rollback_hidden(void)
     return rollback.cur.hidden;
 }
 
+bool recomp_live_skip_hidden_draw(void)
+{
+    return rollback.cur.active && rollback.cur.hidden &&
+        (rollback.mode == RollbackMode::Live || rollback.skipHiddenDrawEnv);
+}
+
 std::uint32_t recomp_live_rollback_frame(void)
 {
     return rollback.cur.session.frame;
@@ -1224,6 +1232,8 @@ bool recomp_netplay_session_read_env()
 {
     // Live writes it on a desync, Loopback at its last frame.
     rollback.dump = std::getenv("RECOMP_ROLLBACK_DUMP");
+    const char *skip = std::getenv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW");
+    rollback.skipHiddenDrawEnv = skip != nullptr && std::strcmp(skip, "1") == 0;
     // Live starts its sessions from the game's own pages, not from an env switch.
     if (rollback.mode == RollbackMode::Live) return true;
     return readRollbackConfig();

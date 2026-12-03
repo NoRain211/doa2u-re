@@ -112,6 +112,8 @@ void recomp_fpu_context_restore(const RecompFpuContext *context)
 
 static uint32_t swaps;
 uint32_t recomp_d3d8_swap_counter(void) { return swaps; }
+static bool skip_hidden_draw;
+bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 
 /* ---- Recorded guest calls ---------------------------------------------- */
 
@@ -719,6 +721,33 @@ static void demo_checks(void)
     expect("demo removed by a reinstall", draw_count == 0u);
 }
 
+static void hidden_draw_skip_checks(void)
+{
+    begin(NULL);
+    expect("hidden skip add draw", recomp_hud_text_add_draw(host_draw));
+    host_text = "A";
+    const uint32_t esp_before = recomp_runtime.registers.esp;
+    const unsigned draws_before = draw_count;
+    const unsigned flushes_before = flushes;
+    *recomp_memory_u32(FLUSH_WRITE) = 0u;
+
+    /* Hidden frame: returns before frame_mark update, callbacks and sub_000B0600,
+       with exact cdecl RET (+4) stack cleanup. */
+    skip_hidden_draw = true;
+    present();
+    expect("hidden skip advances esp by 4", recomp_runtime.registers.esp == esp_before + 4u);
+    expect("hidden skip runs no callbacks or flush", draw_count == draws_before && flushes == flushes_before);
+    expect("hidden skip leaves flush write untouched", *recomp_memory_u32(FLUSH_WRITE) == 0u);
+
+    /* Visible frame on the same swap counter still runs because frame_mark was not bumped. */
+    skip_hidden_draw = false;
+    recomp_runtime.registers.esp = esp_before;
+    hook()();
+    expect("visible after hidden draws and flushes", draw_count > draws_before && flushes == flushes_before + 1u);
+    expect("visible after hidden writes flush", *recomp_memory_u32(FLUSH_WRITE) == 0x1001u);
+    recomp_hud_text_remove_draw(host_draw);
+}
+
 int main(void)
 {
     RecompHudTextStyle defaults;
@@ -737,6 +766,7 @@ int main(void)
     hook_checks();
     ready_checks();
     demo_checks();
+    hidden_draw_skip_checks();
 
     if (failures == 0) puts("game hud text tests passed");
     return failures != 0;

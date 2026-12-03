@@ -4,6 +4,7 @@
    and float rounding, so rollback peers and SyncTest see the same state. */
 #include "game_decomp.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 
 #include <string.h>
 
@@ -411,6 +412,10 @@ static void render_draw_flush_lists(void)
    matrix and the model's material. fastcall, so ECX is the model. */
 static void render_draw_model(void)
 {
+    if (recomp_live_skip_hidden_draw()) {
+        kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+        return;
+    }
     const uint32_t model = recomp_runtime.registers.ecx;
     const uint32_t saved_ebx = recomp_runtime.registers.ebx;
     const uint32_t saved_esi = recomp_runtime.registers.esi;
@@ -475,6 +480,10 @@ static void render_draw_model(void)
    of them. */
 static void render_draw_model_faded(void)
 {
+    if (recomp_live_skip_hidden_draw()) {
+        kernel_return(1u, recomp_runtime.registers.eax);
+        return;
+    }
     const uint32_t model = recomp_runtime.registers.ecx;
     const uint32_t flags = recomp_runtime.registers.edx;
     const float fade = guest_float(recomp_runtime.registers.esp + 4u);

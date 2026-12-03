@@ -39,6 +39,8 @@ enum { FIGHT_BASE = 0x00875c00u };
 static uint8_t fight_ram[0x8400];
 /* 0xdf57bc: g_frontend_active_pad (0..3). */
 static uint8_t frontend_active_pad;
+/* 0x854de0: pending fighter stencil-shadow draw flag. */
+static uint8_t stencil_shadow_flag;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -50,6 +52,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
     if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
+    if (address == 0x00854de0u && width == 1u) return &stencil_shadow_flag;
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -62,7 +65,8 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 /* --- netplay_session.cpp and the guest's own bodies --------------------- */
 
 static bool live_on;
-static bool session_active, session_hidden;
+static bool session_enabled;
+static bool session_active, session_hidden, skip_hidden_draw;
 static unsigned session_player;
 static uint32_t session_frame;
 static unsigned round_starts, stop_requests;
@@ -82,8 +86,10 @@ static unsigned original_seed_calls;
 static uint32_t seed_batch_seen;
 
 bool recomp_netplay_session_live(void) { return live_on; }
+bool recomp_netplay_session_enabled(void) { return session_enabled; }
 bool recomp_live_rollback_active(void) { return session_active; }
 bool recomp_live_rollback_hidden(void) { return session_hidden; }
+bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 uint32_t recomp_live_rollback_frame(void) { return session_frame; }
 unsigned recomp_live_rollback_player(void) { return session_player; }
 void recomp_live_round_started(uint32_t opponent_ina)
@@ -105,6 +111,64 @@ void sub_00127A00(void)
 {
     ++original_seed_calls;
     seed_batch_seen = *recomp_memory_u32(0x00f0a560u);
+}
+
+/* Stubs for the 30 hidden-draw hooks in live_fight.c. */
+static unsigned hidden_draw_body_calls;
+static uint32_t hidden_draw_last_body;
+static uint32_t fighter_render_param3_seen;
+static unsigned fighter_render_calls;
+static unsigned stencil_shadow_body_calls;
+
+#define DEFINE_HIDDEN_DRAW_STUB(hex, addr, ret_bytes) \
+    void sub_##hex(void) \
+    { \
+        ++hidden_draw_body_calls; \
+        hidden_draw_last_body = (addr); \
+        recomp_runtime.registers.esp += 4u + (ret_bytes); \
+    }
+
+DEFINE_HIDDEN_DRAW_STUB(00288C00, 0x00288c00u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(002890F0, 0x002890f0u, 4u)
+DEFINE_HIDDEN_DRAW_STUB(00288540, 0x00288540u, 8u)
+DEFINE_HIDDEN_DRAW_STUB(00288690, 0x00288690u, 8u)
+DEFINE_HIDDEN_DRAW_STUB(002883D0, 0x002883d0u, 8u)
+DEFINE_HIDDEN_DRAW_STUB(002880F0, 0x002880f0u, 8u)
+DEFINE_HIDDEN_DRAW_STUB(002887D0, 0x002887d0u, 8u)
+DEFINE_HIDDEN_DRAW_STUB(00288200, 0x00288200u, 12u)
+DEFINE_HIDDEN_DRAW_STUB(0005B9C0, 0x0005b9c0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00278720, 0x00278720u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(0026D3E0, 0x0026d3e0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(002811E0, 0x002811e0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(001FAAF0, 0x001faaf0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00193A10, 0x00193a10u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(001EE9C0, 0x001ee9c0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(001AF520, 0x001af520u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00276830, 0x00276830u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(002768A0, 0x002768a0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(0027BE10, 0x0027be10u, 8u)
+DEFINE_HIDDEN_DRAW_STUB(0027C400, 0x0027c400u, 4u)
+DEFINE_HIDDEN_DRAW_STUB(0005AEF0, 0x0005aef0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00063940, 0x00063940u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00063840, 0x00063840u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00276D40, 0x00276d40u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(001A54A0, 0x001a54a0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(001ED3A0, 0x001ed3a0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(002660A0, 0x002660a0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(0025AEE0, 0x0025aee0u, 0u)
+#undef DEFINE_HIDDEN_DRAW_STUB
+
+void sub_0005A740(void)
+{
+    ++fighter_render_calls;
+    fighter_render_param3_seen = *recomp_memory_u32(recomp_runtime.registers.esp + 12u);
+    recomp_runtime.registers.esp += 4u;
+}
+
+void sub_000632E0(void)
+{
+    ++stencil_shadow_body_calls;
+    recomp_runtime.registers.esp += 4u;
 }
 
 void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const char *member, int line)
@@ -387,17 +451,166 @@ static void reset_guest(void)
 
 static void test_lookup(void)
 {
+    /* Offline: neither Live lockstep nor hidden-draw skip hooks bind. */
     live_on = false;
+    session_enabled = false;
     CHECK(recomp_live_fight_lookup(0x00298930u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000d1000u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00288c00u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x0005a740u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x000632e0u) == NULL);
+
+    /* Loopback (session enabled, Live off): Live lockstep stays NULL while
+       hidden-draw hooks bind so RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1 works. */
+    session_enabled = true;
+    CHECK(recomp_live_fight_lookup(0x00298930u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x000d1000u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00288c00u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x0005a740u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x000632e0u) != NULL);
+
+    /* Live: both Live lockstep and hidden-draw hooks bind; do-not-skip
+       boundaries stay unbound. */
     live_on = true;
     CHECK(recomp_live_fight_lookup(0x00298930u) != NULL);
     CHECK(recomp_live_fight_lookup(0x000d1000u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00298931u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00288a00u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00288aa0u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00288e40u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x0005b490u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x000ae300u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00281e00u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x000b0600u) == NULL);
+}
+
+static void test_hidden_draw_skips(void)
+{
+    static const struct {
+        uint32_t address;
+        uint32_t ret_bytes;
+    } pure_skips[] = {
+        {0x00288c00u, 0u},
+        {0x002890f0u, 4u},
+        {0x00288540u, 8u},
+        {0x00288690u, 8u},
+        {0x002883d0u, 8u},
+        {0x002880f0u, 8u},
+        {0x002887d0u, 8u},
+        {0x00288200u, 12u},
+        {0x0005b9c0u, 0u},
+        {0x00278720u, 0u},
+        {0x0026d3e0u, 0u},
+        {0x002811e0u, 0u},
+        {0x001faaf0u, 0u},
+        {0x00193a10u, 0u},
+        {0x001ee9c0u, 0u},
+        {0x001af520u, 0u},
+        {0x00276830u, 0u},
+        {0x002768a0u, 0u},
+        {0x0027be10u, 8u},
+        {0x0027c400u, 4u},
+        {0x0005aef0u, 0u},
+        {0x00063940u, 0u},
+        {0x00063840u, 0u},
+        {0x00276d40u, 0u},
+        {0x001a54a0u, 0u},
+        {0x001ed3a0u, 0u},
+        {0x002660a0u, 0u},
+        {0x0025aee0u, 0u},
+    };
+
+    reset_guest();
+    live_on = false;
+    session_enabled = true;
+
+    for (size_t i = 0u; i < sizeof pure_skips / sizeof pure_skips[0]; ++i) {
+        const RecompFunction hook = recomp_live_fight_lookup(pure_skips[i].address);
+        CHECK(hook != NULL);
+        if (hook == NULL) continue;
+
+        /* Passthrough when not skipping calls the lifted body. */
+        skip_hidden_draw = false;
+        hidden_draw_body_calls = 0u;
+        hidden_draw_last_body = 0u;
+        recomp_runtime.registers.esp = 0x1040u;
+        hook();
+        CHECK(hidden_draw_body_calls == 1u);
+        CHECK(hidden_draw_last_body == pure_skips[i].address);
+        CHECK(recomp_runtime.registers.esp == 0x1040u + 4u + pure_skips[i].ret_bytes);
+
+        /* Skip when hidden bypasses the body and cleans exact RET N bytes. */
+        skip_hidden_draw = true;
+        recomp_runtime.registers = (RecompRegisters){1u, 2u, 3u, 4u, 5u, 6u, 7u, 0x1040u};
+        hook();
+        CHECK(hidden_draw_body_calls == 1u);
+        CHECK(recomp_runtime.registers.esp == 0x1040u + 4u + pure_skips[i].ret_bytes);
+        CHECK(recomp_runtime.registers.eax == 1u && recomp_runtime.registers.ecx == 2u &&
+            recomp_runtime.registers.edx == 3u && recomp_runtime.registers.ebx == 4u &&
+            recomp_runtime.registers.esi == 5u && recomp_runtime.registers.edi == 6u &&
+            recomp_runtime.registers.ebp == 7u);
+    }
+
+    /* fighter_render_task (0x0005a740): Option A ORs 0x8000 into param_3 (esp + 12)
+       during the call and restores the caller's stack slot afterward. */
+    {
+        const RecompFunction render_task = recomp_live_fight_lookup(0x0005a740u);
+        CHECK(render_task != NULL);
+        if (render_task != NULL) {
+            const uint32_t orig_options = 0x00000123u;
+            skip_hidden_draw = false;
+            fighter_render_calls = 0u;
+            fighter_render_param3_seen = 0u;
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = orig_options;
+            render_task();
+            CHECK(fighter_render_calls == 1u);
+            CHECK(fighter_render_param3_seen == orig_options);
+            CHECK(*recomp_memory_u32(0x1040u + 12u) == orig_options);
+            CHECK(recomp_runtime.registers.esp == 0x1044u);
+
+            skip_hidden_draw = true;
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u + 12u) = orig_options;
+            render_task();
+            CHECK(fighter_render_calls == 2u);
+            CHECK(fighter_render_param3_seen == (orig_options | 0x8000u));
+            CHECK(*recomp_memory_u32(0x1040u + 12u) == orig_options);
+            CHECK(recomp_runtime.registers.esp == 0x1044u);
+        }
+    }
+
+    /* fighter_stencil_shadow_draw_hook (0x000632e0): clears u8[0x00854de0] = 0 on skip. */
+    {
+        const RecompFunction stencil = recomp_live_fight_lookup(0x000632e0u);
+        CHECK(stencil != NULL);
+        if (stencil != NULL) {
+            skip_hidden_draw = false;
+            stencil_shadow_body_calls = 0u;
+            stencil_shadow_flag = 1u;
+            recomp_runtime.registers.esp = 0x1040u;
+            stencil();
+            CHECK(stencil_shadow_body_calls == 1u);
+            CHECK(stencil_shadow_flag == 1u);
+            CHECK(recomp_runtime.registers.esp == 0x1044u);
+
+            skip_hidden_draw = true;
+            stencil_shadow_flag = 1u;
+            recomp_runtime.registers.esp = 0x1040u;
+            stencil();
+            CHECK(stencil_shadow_body_calls == 1u);
+            CHECK(stencil_shadow_flag == 0u);
+            CHECK(recomp_runtime.registers.esp == 0x1044u);
+        }
+    }
+
+    skip_hidden_draw = false;
 }
 
 /* The fight seed must not depend on how many lockstep batches this side had
@@ -777,6 +990,7 @@ int main(void)
     test_window();
     test_session_ends();
     test_lookup();
+    test_hidden_draw_skips();
     test_seed_random();
     test_lockstep_frame();
     test_request_stop();

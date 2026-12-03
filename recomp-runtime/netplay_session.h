@@ -34,12 +34,12 @@ void recomp_netplay_session_set_live(bool on);
    Loopback test session runs; call once, after init. */
 void recomp_netplay_session_start_live();
 bool recomp_netplay_session_live();
+bool recomp_netplay_session_enabled();
 }
 
 /* Per boot. read_env takes RECOMP_ROLLBACK when no session is set (false
    when it is malformed); enabled says a session runs this boot. */
 bool recomp_netplay_session_read_env();
-bool recomp_netplay_session_enabled();
 /* Installs this boot's frame and save hooks for a session. The runner clears
    them first. */
 void recomp_netplay_session_install();

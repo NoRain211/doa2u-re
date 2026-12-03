@@ -83,6 +83,94 @@ extern void sub_000D1000(void); /* battle_online_round_start */
 extern void sub_00293980(void); /* online_lockstep_request_stop */
 extern void sub_00127A00(void); /* online_seed_random_from_session */
 
+/* Audited pure-draw passes skipped on hidden rollback rerun frames
+   (recomp_live_skip_hidden_draw): zero RNG, zero kept[] writes, exact RET N
+   stack cleanup verified against /DOA2.xbe. 0x288aa0 and 0x288e40 skip in
+   game_render_draw.c; 0x000b0600 skips in game_hud_text.c. */
+#define RECOMP_HIDDEN_DRAW_SKIP(hex, ret_bytes) \
+    extern void sub_##hex(void); \
+    static void skip_##hex(void) \
+    { \
+        if (!recomp_live_skip_hidden_draw()) { \
+            sub_##hex(); \
+            return; \
+        } \
+        recomp_runtime.registers.esp += 4u + (ret_bytes); \
+    }
+
+/* Core 3D model draw family (remaining 8 of 10). */
+RECOMP_HIDDEN_DRAW_SKIP(00288C00, 0u)  /* model_draw_flags (RET) */
+RECOMP_HIDDEN_DRAW_SKIP(002890F0, 4u)  /* model_draw_faded_nocull (RET 4) */
+RECOMP_HIDDEN_DRAW_SKIP(00288540, 8u)  /* model_draw_instances_random_alpha (RET 8) */
+RECOMP_HIDDEN_DRAW_SKIP(00288690, 8u)  /* model_draw_instances_alpha (RET 8) */
+RECOMP_HIDDEN_DRAW_SKIP(002883D0, 8u)  /* RET 8 */
+RECOMP_HIDDEN_DRAW_SKIP(002880F0, 8u)  /* RET 8 */
+RECOMP_HIDDEN_DRAW_SKIP(002887D0, 8u)  /* RET 8 */
+RECOMP_HIDDEN_DRAW_SKIP(00288200, 12u) /* RET 0xc */
+
+/* Secondary fighter draw (tail-jumps to fighter_draw, cdecl RET). */
+RECOMP_HIDDEN_DRAW_SKIP(0005B9C0, 0u)  /* fighter_draw_secondary */
+
+/* Offscreen mirror, shadow-map, bloom and distortion passes (11 functions). */
+RECOMP_HIDDEN_DRAW_SKIP(00278720, 0u)  /* stage_shadow_map_render (RET) */
+RECOMP_HIDDEN_DRAW_SKIP(0026D3E0, 0u)  /* water_mirror_render (RET) */
+RECOMP_HIDDEN_DRAW_SKIP(002811E0, 0u)  /* plane_mirror_render (RET) */
+RECOMP_HIDDEN_DRAW_SKIP(001FAAF0, 0u)  /* RET */
+RECOMP_HIDDEN_DRAW_SKIP(00193A10, 0u)  /* RET */
+RECOMP_HIDDEN_DRAW_SKIP(001EE9C0, 0u)  /* RET */
+RECOMP_HIDDEN_DRAW_SKIP(001AF520, 0u)  /* RET */
+RECOMP_HIDDEN_DRAW_SKIP(00276830, 0u)  /* bloom_apply_back_buffer (RET) */
+RECOMP_HIDDEN_DRAW_SKIP(002768A0, 0u)  /* bloom_apply_glow_source (RET) */
+RECOMP_HIDDEN_DRAW_SKIP(0027BE10, 8u)  /* RET 8 */
+RECOMP_HIDDEN_DRAW_SKIP(0027C400, 4u)  /* RET 4 */
+
+/* Fighter mesh list and attachment skinning/draw (cdecl RET). */
+RECOMP_HIDDEN_DRAW_SKIP(0005AEF0, 0u)  /* fighter_mesh_draw_list */
+RECOMP_HIDDEN_DRAW_SKIP(00063940, 0u)  /* bone_skin_matrix_build */
+RECOMP_HIDDEN_DRAW_SKIP(00063840, 0u)  /* fighter_attachments_draw */
+
+/* Lens flare visibility test (cdecl RET). */
+RECOMP_HIDDEN_DRAW_SKIP(00276D40, 0u)  /* flare_poll_and_start_visibility_test */
+
+/* Stage snowfall and point-sprite draws (cdecl RET). */
+RECOMP_HIDDEN_DRAW_SKIP(001A54A0, 0u)  /* white_storm_snowfall_draw */
+RECOMP_HIDDEN_DRAW_SKIP(001ED3A0, 0u)  /* koku_an_snowfall_draw */
+RECOMP_HIDDEN_DRAW_SKIP(002660A0, 0u)  /* stage_points_draw */
+RECOMP_HIDDEN_DRAW_SKIP(0025AEE0, 0u)  /* draw_stage_twinkle_points */
+
+#undef RECOMP_HIDDEN_DRAW_SKIP
+
+/* fighter_render_task (0x5a740, cdecl RET): still simulates cloth/hair/strands
+   and updates state, while setting bit 15 (0x8000) in param_3 (esp + 12) so
+   mesh draw submission skips on hidden frames. Caller stack is restored. */
+extern void sub_0005A740(void);
+static void live_fighter_render_task(void)
+{
+    if (!recomp_live_skip_hidden_draw()) {
+        sub_0005A740();
+        return;
+    }
+    const uint32_t options_arg = recomp_runtime.registers.esp + 12u;
+    uint32_t *const slot = recomp_memory_u32(options_arg);
+    const uint32_t saved = *slot;
+    *slot = saved | 0x8000u;
+    sub_0005A740();
+    *recomp_memory_u32(options_arg) = saved;
+}
+
+/* fighter_stencil_shadow_draw_hook (0x632e0, cdecl RET): consumes the pending
+   flag at 0x854de0 and skips the stencil shadow passes. */
+extern void sub_000632E0(void);
+static void live_fighter_stencil_shadow_draw(void)
+{
+    if (!recomp_live_skip_hidden_draw()) {
+        sub_000632E0();
+        return;
+    }
+    *recomp_memory(0x00854de0u, 1u) = 0u;
+    recomp_runtime.registers.esp += 4u;
+}
+
 /* Both sides, at the start of the session frame whose pads carry the stop. */
 void recomp_live_stop_lockstep(void)
 {
@@ -151,12 +239,54 @@ static void live_seed_random(void)
 
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
 {
-    if (!recomp_netplay_session_live()) return NULL;
+    if (recomp_netplay_session_live()) {
+        switch (guest_address) {
+        case 0x00298930u: return live_lockstep_frame;
+        case 0x000d1000u: return live_round_start;
+        case 0x00293980u: return live_request_stop;
+        case 0x00127a00u: return live_seed_random;
+        default: break;
+        }
+    }
+    if (!recomp_netplay_session_enabled()) return NULL;
     switch (guest_address) {
-    case 0x00298930u: return live_lockstep_frame;
-    case 0x000d1000u: return live_round_start;
-    case 0x00293980u: return live_request_stop;
-    case 0x00127a00u: return live_seed_random;
+    /* Core 3D model draw family (0x288aa0 and 0x288e40 skip in game_render_draw.c). */
+    case 0x00288c00u: return skip_00288C00;
+    case 0x002890f0u: return skip_002890F0;
+    case 0x00288540u: return skip_00288540;
+    case 0x00288690u: return skip_00288690;
+    case 0x002883d0u: return skip_002883D0;
+    case 0x002880f0u: return skip_002880F0;
+    case 0x002887d0u: return skip_002887D0;
+    case 0x00288200u: return skip_00288200;
+    /* Secondary fighter draw. */
+    case 0x0005b9c0u: return skip_0005B9C0;
+    /* Offscreen mirror, shadow-map, bloom and distortion passes. */
+    case 0x00278720u: return skip_00278720;
+    case 0x0026d3e0u: return skip_0026D3E0;
+    case 0x002811e0u: return skip_002811E0;
+    case 0x001faaf0u: return skip_001FAAF0;
+    case 0x00193a10u: return skip_00193A10;
+    case 0x001ee9c0u: return skip_001EE9C0;
+    case 0x001af520u: return skip_001AF520;
+    case 0x00276830u: return skip_00276830;
+    case 0x002768a0u: return skip_002768A0;
+    case 0x0027be10u: return skip_0027BE10;
+    case 0x0027c400u: return skip_0027C400;
+    /* Fighter render task (Option A: keep simulation, set bit 15 skip-draw). */
+    case 0x0005a740u: return live_fighter_render_task;
+    /* Fighter mesh list, attachment skinning and stencil shadows. */
+    case 0x0005aef0u: return skip_0005AEF0;
+    case 0x00063940u: return skip_00063940;
+    case 0x00063840u: return skip_00063840;
+    case 0x000632e0u: return live_fighter_stencil_shadow_draw;
+    /* Lens flare visibility test. */
+    case 0x00276d40u: return skip_00276D40;
+    /* Stage snowfall and point-sprite draws. */
+    case 0x001a54a0u: return skip_001A54A0;
+    case 0x001ed3a0u: return skip_001ED3A0;
+    case 0x002660a0u: return skip_002660A0;
+    case 0x0025aee0u: return skip_0025AEE0;
     default: return NULL;
     }
 }
