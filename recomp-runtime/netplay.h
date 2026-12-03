@@ -26,6 +26,9 @@ enum {
     RECOMP_NETPLAY_SYNC_FRAMES = 32u,
     /* Frame sync spreads each frame it waits over this many frames. */
     RECOMP_NETPLAY_SLEW_FRAMES = 4u,
+    /* Sub-frame sync: shorter rolling window and finer per-frame micro-slew. */
+    RECOMP_NETPLAY_MICRO_SYNC_FRAMES = 16u,
+    RECOMP_NETPLAY_MICRO_SLEW_DIV = 16u,
     /* Desync checks a side keeps to compare with the other's newest. */
     RECOMP_NETPLAY_CHECKS = 8u,
     RECOMP_NETPLAY_TOKEN_BYTES = 8u, /* a socket's nonce and the matchmaker's cookie */
@@ -107,6 +110,12 @@ uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage);
    and never zero, so every wait drains. *slew keeps what is left. interval
    must not be zero. */
 uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interval);
+/* Sub-frame lead to wait in `interval` ticks using the latest MICRO_SYNC_FRAMES
+   advantages: triggers past a quarter frame and spreads over 1/16-frame steps. */
+uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_t interval);
+/* One frame of micro-slew in `interval` ticks: banks add_ticks and drains at most
+   1/MICRO_SLEW_DIV of a frame per call (at least 1 tick while non-zero). */
+uint64_t recomp_netplay_micro_slew_step(uint64_t *slew, uint64_t add_ticks, uint64_t interval);
 /* The input delay for a round trip: enough that the other side predicts at
    most the frames a rerun can hide within a 60 Hz frame. */
 uint32_t recomp_netplay_input_delay(uint32_t rtt_ms);

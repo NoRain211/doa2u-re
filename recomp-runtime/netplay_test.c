@@ -317,6 +317,73 @@ int main(void)
     check("slew step never zero", recomp_netplay_slew_step(&slew, 1u, 1u) == 1u && slew == 0u &&
         recomp_netplay_slew_step(&slew, 1u, interval_ns) > 0u);
 
+    // Sub-frame sync: nothing before 16 samples on both sides, then a lead past a quarter frame.
+    {
+        enum { M = RECOMP_NETPLAY_MICRO_SYNC_FRAMES };
+        static RecompNetplay sub;
+        const uint64_t half = interval_ns / 2u;
+        uint64_t early = 0u;
+        memset(&sub, 0, sizeof sub);
+        sub.peer_count = M;
+        for (unsigned i = 0u; i < M - 1u; ++i) early += recomp_netplay_sync_slew(&sub, 1, interval_ns);
+        check("no sync before 16 local samples", early == 0u);
+        memset(&sub, 0, sizeof sub);
+        for (unsigned i = 0u; i < M; ++i) early += recomp_netplay_sync_slew(&sub, 1, interval_ns);
+        sub.peer_count = M - 1u;
+        early += recomp_netplay_sync_slew(&sub, 1, interval_ns);
+        check("no sync before 16 peer samples", early == 0u);
+        // One advantage over 16 frames is half a frame of lead: 8 steps to drain, then 16 + 8 frames of cooldown.
+        memset(&sub, 0, sizeof sub);
+        sub.peer_count = M;
+        uint64_t lead = 0u, during = 0u;
+        for (unsigned i = 0u; i < M; ++i) lead += recomp_netplay_sync_slew(&sub, 1, interval_ns);
+        check("sub-frame lead is half a frame", lead == half && sub.cooldown == M + 8u);
+        for (unsigned i = 0u; i < M + 8u; ++i) during += recomp_netplay_sync_slew(&sub, 1, interval_ns);
+        check("cooldown holds the lead", during == 0u && sub.cooldown == 0u);
+        // A lead under a quarter frame is ignored: 7 of 16 samples is 7/32 of a frame.
+        memset(&sub, 0, sizeof sub);
+        sub.peer_count = M;
+        uint64_t dead = 0u;
+        for (unsigned i = 0u; i < M; ++i) dead += recomp_netplay_sync_slew(&sub, i < 7u ? 1 : 0, interval_ns);
+        check("quarter-frame deadband", dead == 0u && sub.cooldown == 0u);
+        // Behind the peer never syncs.
+        memset(&sub, 0, sizeof sub);
+        sub.peer_count = M;
+        for (unsigned i = 0u; i < M; ++i) sub.peer_samples[i] = 1;
+        uint64_t behind = 0u;
+        for (unsigned i = 0u; i < M; ++i) behind += recomp_netplay_sync_slew(&sub, 0, interval_ns);
+        check("behind peer never syncs", behind == 0u && sub.cooldown == 0u);
+        // An extreme advantage caps at the rollback window, even at a very long interval.
+        const uint64_t caps[] = {interval_ns, UINT64_MAX / 8u};
+        bool capped = true;
+        for (size_t c = 0u; c < sizeof caps / sizeof *caps; ++c) {
+            memset(&sub, 0, sizeof sub);
+            sub.peer_count = M;
+            uint64_t cap_lead = 0u;
+            for (unsigned i = 0u; i < M; ++i) cap_lead += recomp_netplay_sync_slew(&sub, 100000, caps[c]);
+            capped = capped && cap_lead == (uint64_t)RECOMP_ROLLBACK_WINDOW * caps[c];
+        }
+        check("extreme advantage caps at the window", capped);
+        memset(&sub, 0, sizeof sub);
+        sub.peer_count = M;
+        check("zero interval never syncs", recomp_netplay_sync_slew(&sub, 1, 0u) == 0u);
+    }
+    // Micro slew: half a frame banks, then drains in 1/16-frame steps and no more.
+    {
+        uint64_t micro = 0u, micro_total = 0u, first = 0u;
+        const uint64_t half = interval_ns / 2u;
+        for (unsigned i = 0u; i < 8u; ++i) {
+            const uint64_t step = recomp_netplay_micro_slew_step(&micro, i == 0u ? half : 0u, interval_ns);
+            if (i == 0u) first = step;
+            micro_total += step;
+        }
+        check("half a frame drains in 1/16-frame steps", first == (interval_ns + 15u) / 16u &&
+            micro_total == half && micro == 0u);
+        check("micro slew: no interval, nothing banked", recomp_netplay_micro_slew_step(&micro, 5u, 0u) == 0u &&
+            micro == 0u);
+        check("micro slew step never zero", recomp_netplay_micro_slew_step(&micro, 1u, 1u) == 1u && micro == 0u);
+    }
+
     // Input delay: the other side predicts at most two frames.
     check("near peer no delay", recomp_netplay_input_delay(0u) == 0u && recomp_netplay_input_delay(33u) == 0u);
     check("delay by round trip", recomp_netplay_input_delay(34u) == 1u && recomp_netplay_input_delay(100u) == 2u &&
