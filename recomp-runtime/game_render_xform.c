@@ -51,7 +51,7 @@ static float render_abs(float value)
 /* Loads the 4x4 at guest `address` into a host copy. */
 static void load_matrix(uint32_t address, float matrix[16])
 {
-    memcpy(matrix, recomp_memory(address, 16u * sizeof(float)),
+    memcpy(matrix, recomp_memory_fast(address, 16u * sizeof(float)),
         16u * sizeof(float));
 }
 
@@ -61,7 +61,7 @@ static void matrix_stack_load(void)
     float matrix[16];
 
     load_matrix(recomp_runtime.registers.ecx, matrix);
-    memcpy(recomp_memory(MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
+    memcpy(recomp_memory_fast(MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
     kernel_return_caller_cleanup(MATRIX_TRANSLATION_ROW);
 }
 
@@ -77,7 +77,7 @@ static void matrix_stack_translate_local(void)
     float moved[4];
     float matrix[16];
 
-    memcpy(offset, recomp_memory(stack_pointer + 4u, sizeof offset),
+    memcpy(offset, recomp_memory_fast(stack_pointer + 4u, sizeof offset),
         sizeof offset);
     load_matrix(MATRIX_CURRENT, matrix);
     for (int lane = 0; lane < 4; ++lane) {
@@ -87,14 +87,14 @@ static void matrix_stack_translate_local(void)
         moved[lane] = value + matrix[8 + lane] * offset[2];
         matrix[12 + lane] = matrix[12 + lane] + moved[lane];
     }
-    memcpy(recomp_memory(MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
+    memcpy(recomp_memory_fast(MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
 
     /* Frame layout: the saved frame pointer sits just above the block, the
        broadcast offset at +0x0c and the row sum at +0x10. */
     {
         const uint32_t frame =
             ((stack_pointer - 4u) & 0xfffffff0u) - 0x20u;
-        uint8_t *const slots = recomp_memory(frame, 0x20u);
+        uint8_t *const slots = recomp_memory_fast(frame, 0x20u);
 
         *recomp_memory_u32(stack_pointer - 4u) = recomp_runtime.registers.ebp;
         guest_float_store(slots, 3, offset[2]);
@@ -119,7 +119,7 @@ static void transform_point(
     float result[4];
 
     load_matrix(matrix_address, matrix);
-    memcpy(point, recomp_memory(point_in, sizeof point), sizeof point);
+    memcpy(point, recomp_memory_fast(point_in, sizeof point), sizeof point);
     for (int lane = 0; lane < 4; ++lane) {
         float translated = matrix[8 + lane] * point[2];
         float result_lane = matrix[lane] * point[0];
@@ -130,7 +130,7 @@ static void transform_point(
         result_lane = result_lane + matrix[4 + lane] * point[1];
         result[lane] = result_lane + translated;
     }
-    memcpy(recomp_memory(point_out, sizeof result), result, sizeof result);
+    memcpy(recomp_memory_fast(point_out, sizeof result), result, sizeof result);
 }
 
 /* Guest 0x002842c0(ECX = point in, EDX = point out): transforms a point by the
@@ -175,8 +175,8 @@ static void matrix_transform_direction(void)
     float result[4];
     uint32_t direction_out;
 
-    matrix = recomp_memory(recomp_runtime.registers.ecx, 12u * sizeof(float));
-    memcpy(direction, recomp_memory(direction_in, sizeof direction),
+    matrix = recomp_memory_fast(recomp_runtime.registers.ecx, 12u * sizeof(float));
+    memcpy(direction, recomp_memory_fast(direction_in, sizeof direction),
         sizeof direction);
     for (int lane = 0; lane < 4; ++lane) {
         float value = guest_float_load(matrix, lane) * direction[0];
@@ -185,9 +185,9 @@ static void matrix_transform_direction(void)
         result[lane] = value + guest_float_load(matrix, 8 + lane) * direction[2];
     }
     memcpy(&direction_out,
-        recomp_memory(recomp_runtime.registers.esp + 4u, sizeof direction_out),
+        recomp_memory_fast(recomp_runtime.registers.esp + 4u, sizeof direction_out),
         sizeof direction_out);
-    memcpy(recomp_memory(direction_out, sizeof result), result, sizeof result);
+    memcpy(recomp_memory_fast(direction_out, sizeof result), result, sizeof result);
     kernel_return(1u, direction_out);
 }
 
@@ -238,7 +238,7 @@ static void write_invert_frame(
 {
     const uint32_t base = ((stack_pointer - 4u) & 0xfffffff0u) -
         kInvertFrameWords * 4u;
-    uint8_t *const block = recomp_memory(base, kInvertFrameWords * 4u);
+    uint8_t *const block = recomp_memory_fast(base, kInvertFrameWords * 4u);
     uint32_t *const words = (uint32_t *)block;
 
     words[kInvertFrameEdi] = recomp_runtime.registers.edi;
@@ -304,7 +304,7 @@ static void matrix_stack_invert(void)
     bool inverted = true;
 
     load_matrix(recomp_runtime.registers.ecx, work);
-    memcpy(recomp_memory(MATRIX_SCRATCH, sizeof work), work, sizeof work);
+    memcpy(recomp_memory_fast(MATRIX_SCRATCH, sizeof work), work, sizeof work);
 
     for (int column = 0; column < 4; ++column) {
         float largest = 0.0f;
@@ -327,7 +327,7 @@ static void matrix_stack_invert(void)
 
     /* The cells of the output's identity the inverse pass never revisits: the
        original stores exactly these before it starts eliminating. */
-    current = recomp_memory(MATRIX_CURRENT, 16u * sizeof(float));
+    current = recomp_memory_fast(MATRIX_CURRENT, 16u * sizeof(float));
     guest_float_store(current, 3, 0.0f);
     guest_float_store(current, 7, 0.0f);
     guest_float_store(current, 11, 0.0f);
@@ -412,7 +412,7 @@ static void matrix_stack_invert(void)
     }
 
     /* The eliminated matrix stays in memory; only the host copy is new. */
-    memcpy(recomp_memory(MATRIX_SCRATCH, sizeof work), work, sizeof work);
+    memcpy(recomp_memory_fast(MATRIX_SCRATCH, sizeof work), work, sizeof work);
     write_invert_frame(stack_pointer,
         inverted ? INVERT_PATH_DONE : INVERT_PATH_PIVOT, perm, scale, columns,
         step, pivot_column);

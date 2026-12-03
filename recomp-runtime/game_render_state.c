@@ -192,13 +192,13 @@ static float load_f32(uint32_t address)
 {
     float value;
 
-    memcpy(&value, recomp_memory(address, sizeof value), sizeof value);
+    memcpy(&value, recomp_memory_fast(address, sizeof value), sizeof value);
     return value;
 }
 
 static void store_f32(uint32_t address, float value)
 {
-    memcpy(recomp_memory(address, sizeof value), &value, sizeof value);
+    memcpy(recomp_memory_fast(address, sizeof value), &value, sizeof value);
 }
 
 /* x87 arithmetic rounds every result to the control word's precision; the
@@ -218,7 +218,7 @@ static double fp_precision(double value)
 static uint32_t enter_saved_registers(void)
 {
     const uint32_t entry = recomp_runtime.registers.esp;
-    uint32_t *const saves = (uint32_t *)(void *)recomp_memory(entry - 16u, 16u);
+    uint32_t *const saves = (uint32_t *)(void *)recomp_memory_fast(entry - 16u, 16u);
 
     saves[3] = recomp_runtime.registers.ebx;
     saves[2] = recomp_runtime.registers.ebp;
@@ -290,17 +290,17 @@ static uint32_t sphere_visible(void)
     float sin_x;
     float sin_y;
 
-    memcpy(sphere, recomp_memory(recomp_runtime.registers.ecx, sizeof sphere),
+    memcpy(sphere, recomp_memory_fast(recomp_runtime.registers.ecx, sizeof sphere),
         sizeof sphere);
     radius = load_f32(recomp_runtime.registers.ecx + 3u * sizeof(float));
 
-    memcpy(matrix, recomp_memory(MATRIX_CURRENT, sizeof matrix), sizeof matrix);
+    memcpy(matrix, recomp_memory_fast(MATRIX_CURRENT, sizeof matrix), sizeof matrix);
     for (int lane = 0; lane < 3; ++lane) {
         const float moved = matrix[8 + lane] * sphere[2] + matrix[12 + lane];
 
         view[lane] = (matrix[lane] * sphere[0] + matrix[4 + lane] * sphere[1]) + moved;
     }
-    memcpy(matrix, recomp_memory(MATRIX_VIEW, sizeof matrix), sizeof matrix);
+    memcpy(matrix, recomp_memory_fast(MATRIX_VIEW, sizeof matrix), sizeof matrix);
     for (int lane = 0; lane < 3; ++lane) {
         const float moved = matrix[8 + lane] * view[2] + matrix[12 + lane];
 
@@ -374,7 +374,7 @@ static void bind_material_stages(void)
         const uint32_t index = (uint32_t)stage;
         const uint32_t stage_descriptor = descriptor + index * STAGE_STRIDE;
         const uint32_t state = DEFERRED_TEXTURE_STATE + index * STAGE_STATE_STRIDE;
-        StageCache *const cache = (StageCache *)(void *)recomp_memory(
+        StageCache *const cache = (StageCache *)(void *)recomp_memory_fast(
             STAGE_CACHE + index * sizeof(StageCache), sizeof(StageCache));
         const uint32_t texture = *recomp_memory_u32(stage_descriptor + STAGE_TEXTURE);
 
@@ -425,7 +425,7 @@ static void bind_material_stages(void)
             }
         }
 
-        const uint8_t mip_factor = *recomp_memory(
+        const uint8_t mip_factor = *recomp_memory_fast(
             stage_descriptor + STAGE_MIP_FACTOR, 1u);
 
         if (cache->mip_factor != mip_factor) {
@@ -437,7 +437,7 @@ static void bind_material_stages(void)
             store_f32(entry + 4u, value); /* the original spills it over its argument */
         }
 
-        const uint8_t texcoord = *recomp_memory(stage_descriptor + STAGE_TEXCOORD, 1u);
+        const uint8_t texcoord = *recomp_memory_fast(stage_descriptor + STAGE_TEXCOORD, 1u);
 
         if ((uint32_t)cache->texcoord != texcoord) {
             const uint32_t record = TEXCOORD_MODES + (uint32_t)texcoord * TEXCOORD_MODE_STRIDE;
@@ -456,7 +456,7 @@ static void bind_material_stages(void)
     for (int32_t stage = count; stage < (int32_t)STAGE_COUNT; ++stage) {
         const uint32_t index = (uint32_t)stage;
         const uint32_t state = DEFERRED_TEXTURE_STATE + index * STAGE_STATE_STRIDE;
-        StageCache *const cache = (StageCache *)(void *)recomp_memory(
+        StageCache *const cache = (StageCache *)(void *)recomp_memory_fast(
             STAGE_CACHE + index * sizeof(StageCache), sizeof(StageCache));
 
         if (cache->texture != 0u) {
@@ -582,7 +582,7 @@ static void bind_material(void)
 static void draw_mesh_chunk(void)
 {
     const uint32_t entry = recomp_runtime.registers.esp;
-    uint32_t *const saves = (uint32_t *)(void *)recomp_memory(entry - 16u, 16u);
+    uint32_t *const saves = (uint32_t *)(void *)recomp_memory_fast(entry - 16u, 16u);
     const uint32_t chunk = kernel_arg(1u);
     const uint32_t binding = *recomp_memory_u16(chunk + CHUNK_BINDING);
 

@@ -61,17 +61,17 @@ typedef struct RenderVec4 {
 
 static RenderVec3 *guest_vec3(uint32_t address)
 {
-    return (RenderVec3 *)(void *)recomp_memory(address, sizeof(RenderVec3));
+    return (RenderVec3 *)(void *)recomp_memory_fast(address, sizeof(RenderVec3));
 }
 
 static RenderVec4 *guest_vec4(uint32_t address)
 {
-    return (RenderVec4 *)(void *)recomp_memory(address, sizeof(RenderVec4));
+    return (RenderVec4 *)(void *)recomp_memory_fast(address, sizeof(RenderVec4));
 }
 
 static float guest_f32(uint32_t address)
 {
-    return *(const float *)(void *)recomp_memory(address, sizeof(float));
+    return *(const float *)(void *)recomp_memory_fast(address, sizeof(float));
 }
 
 static uint32_t guest_u32(uint32_t address)
@@ -83,7 +83,7 @@ static uint32_t guest_u32(uint32_t address)
    caller's stack pointer. */
 static void spill_f32(uint32_t address, float value)
 {
-    *(float *)(void *)recomp_memory(address, sizeof value) = value;
+    *(float *)(void *)recomp_memory_fast(address, sizeof value) = value;
 }
 
 /* Pushes a value as the x87 ST(0) the original's `fld float` leaves; the
@@ -272,7 +272,7 @@ static void render_vec4_remove_axis(void)
         /* MOV EBP,ESP; AND ESP,-16; SUB ESP,16: the slot the original
            subtracts from point. */
         const uint32_t slot_address = ((stack - 4u) & 0xfffffff0u) - 16u;
-        float *slot = (float *)(void *)recomp_memory(slot_address, 16u);
+        float *slot = (float *)(void *)recomp_memory_fast(slot_address, 16u);
         RenderVec4 *out = guest_vec4(out_address);
         const float stale = slot[3];
 
