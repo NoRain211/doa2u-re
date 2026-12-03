@@ -76,39 +76,40 @@ int main(void)
     s.loopback = true;
     s.session = 1u;
     s.window = 6u;
+    s.delay = 2u;
     expect("a live session draws four lines", recomp_netplay_stats_frame(&meter, &s, 200.0) == 4u);
-    const char *const test_lines[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 0/0", "NET TEST"};
+    const char *const test_lines[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 0/0", "NET TEST"};
     lines_are(&meter, test_lines);
 
     /* A rewind: its frames are the "last", the deepest this second the "most". */
     s.rewinds = 1u;
     s.rewound = 3u;
     recomp_netplay_stats_frame(&meter, &s, 250.0);
-    const char *const first_roll[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 3/3", "NET TEST"};
+    const char *const first_roll[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 3/3", "NET TEST"};
     lines_are(&meter, first_roll);
 
     s.rewinds = 2u;
     s.rewound = 5u;
     recomp_netplay_stats_frame(&meter, &s, 300.0);
-    const char *const deeper[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 5/5", "NET TEST"};
+    const char *const deeper[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 5/5", "NET TEST"};
     lines_are(&meter, deeper);
 
     /* A shallower rewind moves "last" but keeps the second's deepest. */
     s.rewinds = 3u;
     s.rewound = 2u;
     recomp_netplay_stats_frame(&meter, &s, 350.0);
-    const char *const shallower[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 2/5", "NET TEST"};
+    const char *const shallower[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 2/5", "NET TEST"};
     lines_are(&meter, shallower);
 
     /* A second with no rewind: "most" is 0, the last rollback still stands. */
     recomp_netplay_stats_frame(&meter, &s, 1400.0);
-    const char *const quiet[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 2/0", "NET TEST"};
+    const char *const quiet[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 2/0", "NET TEST"};
     lines_are(&meter, quiet);
 
     /* The same depth again is a new rewind, not a stale sample: only the counter says so. */
     s.rewinds = 4u;
     recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    const char *const repeated[4] = {"PING -- MS", "WINDOW  6 F", "ROLLBACK 2/2", "NET TEST"};
+    const char *const repeated[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 2/2", "NET TEST"};
     lines_are(&meter, repeated);
     {
         /* A rewind on the frame that starts the next second counts in that second. */
@@ -128,27 +129,41 @@ int main(void)
     s.rewinds = 5u;
     s.rewound = 4u;
     recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    const char *const live[4] = {"PING  37 MS", "WINDOW  4 F", "ROLLBACK 4/4", "NET OK"};
+    const char *const live[4] = {"PING  37 MS", "DELAY 2 F WIN 4 F", "ROLLBACK 4/4", "NET OK P2P"};
     lines_are(&meter, live);
+
+    /* The jitter shows beside the ping, the window beside the delay, and the route names the net line. */
+    s.jitter_ms = 4u;
+    recomp_netplay_stats_frame(&meter, &s, 1450.0);
+    expect("jitter beside the ping", strcmp(meter.line[0], "PING  37+-4 MS") == 0);
+    s.jitter_ms = 0u;
+    s.window = 8u;
+    recomp_netplay_stats_frame(&meter, &s, 1450.0);
+    expect("delay beside the window", strcmp(meter.line[1], "DELAY 2 F WIN 8 F") == 0);
+    s.window = 4u;
+    s.relay = true;
+    recomp_netplay_stats_frame(&meter, &s, 1450.0);
+    expect("relay names the route", strcmp(meter.line[3], "NET OK RELAY") == 0);
+    s.relay = false;
 
     /* Jitter under a frame is not a stall; a wait of a frame or more keeps STALL up for a second. */
     s.blocked_ms = 1.0;
     recomp_netplay_stats_frame(&meter, &s, 1500.0);
-    expect("a 1 ms wait is not a stall", strcmp(meter.line[3], "NET OK") == 0);
+    expect("a 1 ms wait is not a stall", strcmp(meter.line[3], "NET OK P2P") == 0);
     s.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
     recomp_netplay_stats_frame(&meter, &s, 1550.0);
-    expect("a frame's wait is a stall", strcmp(meter.line[3], "NET STALL") == 0);
+    expect("a frame's wait is a stall", strcmp(meter.line[3], "NET STALL P2P") == 0);
     s.blocked_ms = 0.0;
     recomp_netplay_stats_frame(&meter, &s, 1600.0);
-    expect("a stall stays readable", strcmp(meter.line[3], "NET STALL") == 0);
+    expect("a stall stays readable", strcmp(meter.line[3], "NET STALL P2P") == 0);
     recomp_netplay_stats_frame(&meter, &s, 2600.0);
-    expect("and clears after a second", strcmp(meter.line[3], "NET OK") == 0);
+    expect("and clears after a second", strcmp(meter.line[3], "NET OK P2P") == 0);
 
     /* Lockstep waits for the other's pad every frame by design: shown, never a stall. */
     s.window = 0u;
     s.blocked_ms = 60.0;
     recomp_netplay_stats_frame(&meter, &s, 2700.0);
-    const char *const lockstep[4] = {"PING  37 MS", "LOCKSTEP", "ROLLBACK 4/0", "NET OK"};
+    const char *const lockstep[4] = {"PING  37 MS", "LOCKSTEP", "ROLLBACK 4/0", "NET OK P2P"};
     lines_are(&meter, lockstep);
     s.window = 4u;
     s.blocked_ms = 0.0;
@@ -159,6 +174,18 @@ int main(void)
     s.rewound = 0u;
     recomp_netplay_stats_frame(&meter, &s, 2800.0);
     expect("a new session clears the meter", meter.last == 0u && meter.most == 0u && meter.seen == 5u);
+
+    /* Through the relay a stall says so; loopback is a test whatever the route. */
+    s.relay = true;
+    s.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
+    recomp_netplay_stats_frame(&meter, &s, 2900.0);
+    expect("relay stall", strcmp(meter.line[3], "NET STALL RELAY") == 0);
+    s.loopback = true;
+    recomp_netplay_stats_frame(&meter, &s, 2950.0);
+    expect("loopback is a test on the relay", strcmp(meter.line[3], "NET TEST") == 0);
+    s.loopback = false;
+    s.relay = false;
+    s.blocked_ms = 0.0;
 
     /* The PC SETTINGS row: off draws nothing even in a session. */
     recomp_netplay_stats_set_enabled(false);
@@ -222,7 +249,7 @@ int main(void)
     expect("off formats and draws nothing", rects == 0u && texts == 0u && submits == 0u);
     recomp_netplay_stats_set_enabled(true);
     recomp_netplay_stats_overlay(NULL);
-    expect("on shows a stall seen while off", strcmp(drawn[3], "NET STALL") == 0 &&
+    expect("on shows a stall seen while off", strcmp(drawn[3], "NET STALL P2P") == 0 &&
         strcmp(drawn[0], "PING  61 MS") == 0);
 
     /* The end of a session clears the readout for the next one. */

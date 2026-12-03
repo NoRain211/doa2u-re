@@ -54,18 +54,24 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
 
 static void format_lines(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
 {
-    if (sample->ping_known && !sample->loopback)
-        snprintf(meter->line[0], sizeof meter->line[0], "PING %3u MS", sample->ping_ms);
-    else
+    if (!sample->ping_known || sample->loopback)
         snprintf(meter->line[0], sizeof meter->line[0], "PING -- MS");
+    else if (sample->jitter_ms > 0u)
+        snprintf(meter->line[0], sizeof meter->line[0], "PING %3u+-%u MS", sample->ping_ms, sample->jitter_ms);
+    else
+        snprintf(meter->line[0], sizeof meter->line[0], "PING %3u MS", sample->ping_ms);
     if (sample->window != 0u)
-        snprintf(meter->line[1], sizeof meter->line[1], "WINDOW %2u F", sample->window);
+        snprintf(meter->line[1], sizeof meter->line[1], "DELAY %u F WIN %u F", sample->delay, sample->window);
     else
         snprintf(meter->line[1], sizeof meter->line[1], "LOCKSTEP");
     snprintf(meter->line[2], sizeof meter->line[2], "ROLLBACK %u/%u", meter->last, meter->most);
     const bool stalled = meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
-    snprintf(meter->line[3], sizeof meter->line[3], "%s",
-        stalled ? "NET STALL" : sample->loopback ? "NET TEST" : "NET OK");
+    if (sample->loopback)
+        snprintf(meter->line[3], sizeof meter->line[3], "NET TEST");
+    else if (stalled)
+        snprintf(meter->line[3], sizeof meter->line[3], "%s", sample->relay ? "NET STALL RELAY" : "NET STALL P2P");
+    else
+        snprintf(meter->line[3], sizeof meter->line[3], "%s", sample->relay ? "NET OK RELAY" : "NET OK P2P");
     meter->count = RECOMP_NETPLAY_STATS_LINES;
 }
 

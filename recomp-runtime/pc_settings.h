@@ -43,6 +43,7 @@ enum RecompPcSetting {
     RECOMP_PC_FRAME_DATA,    /* Off, On (combo_hud.h): Sparring's frame data panel */
     RECOMP_PC_HOLD_FEEDBACK, /* Off, On (hold_feedback.h), Sparring only */
     RECOMP_PC_JUKEBOX_TOAST, /* Off, On: name a Jukebox track as it starts (jukebox_toast.h) */
+    RECOMP_PC_NETPLAY_DELAY, /* Auto, 0-8 F: rollback input delay override */
     RECOMP_PC_SETTING_COUNT
 };
 

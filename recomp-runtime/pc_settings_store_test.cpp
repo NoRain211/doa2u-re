@@ -58,7 +58,7 @@ int main()
         c[RECOMP_PC_EFFECTS_VOLUME] == 0u && c[RECOMP_PC_VOICE_VOLUME] == 0u &&
         c[RECOMP_PC_NETPLAY_STATS] == 0u &&
         c[RECOMP_PC_FRAME_DATA] == 0u &&
-        c[RECOMP_PC_JUKEBOX_TOAST] == 1u);
+        c[RECOMP_PC_JUKEBOX_TOAST] == 1u && c[RECOMP_PC_NETPLAY_DELAY] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -167,6 +167,28 @@ int main()
     recomp_pc_settings_write(path, store, again);
     expect("toast saved", read(path).find("\"jukeboxToast\":true") != std::string::npos);
     expect("toast read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_JUKEBOX_TOAST] == 1u);
+
+    // Input delay is Auto unless the file asks for 0 to 8 frames, which is saved as that count.
+    write(path, "{\"netplayDelay\":\"auto\"}");
+    expect("delay auto read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_DELAY] == 0u);
+    write(path, "{\"netplayDelay\":0}");
+    expect("delay 0 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_DELAY] == 1u);
+    write(path, "{\"netplayDelay\":4}");
+    expect("delay 4 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_DELAY] == 5u);
+    write(path, "{\"netplayDelay\":8}");
+    expect("delay 8 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_DELAY] == 9u);
+    write(path, "{\"netplayDelay\":-1}");
+    expect("delay -1 is auto", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_DELAY] == 0u);
+    write(path, "{\"netplayDelay\":9}");
+    expect("delay 9 is auto", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_DELAY] == 0u);
+    write(path, "{\"netplayDelay\":\"bogus\"}");
+    expect("delay bogus is auto", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_DELAY] == 0u);
+    again[RECOMP_PC_NETPLAY_DELAY] = 5u;
+    recomp_pc_settings_write(path, store, again);
+    expect("delay 4 written", read(path).find("\"netplayDelay\":4") != std::string::npos);
+    again[RECOMP_PC_NETPLAY_DELAY] = 0u;
+    recomp_pc_settings_write(path, store, again);
+    expect("delay auto written", read(path).find("\"netplayDelay\":\"auto\"") != std::string::npos);
 
     // 32:9, then 21:9 again: the monitor's own shape.
     c[RECOMP_PC_SCREEN] = 4u;
