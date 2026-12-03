@@ -13,7 +13,7 @@
    netplay.c. Punching repeats
    to both endpoints the matchmaker gave, carries the pair token the LPEER
    handed both players so only a peer in this pairing sets the path, the first
-   checked answer becomes it, and after 5 s the packets go through the
+   checked answer becomes it, and after 1.5 s the packets go through the
    server's relay (kind 34, naming one addressee).
    A bound rollback session reaches its opponent through the same route (see
    netplay_wire.h), so a fight and its guest datagrams share one path.
@@ -67,7 +67,11 @@ enum {
     LIVE_GUEST_PORT = 1000,
     /* Punching: repeat to both endpoints this often, and relay after this long. */
     LIVE_PUNCH_MS = 100u,
-    LIVE_PUNCH_GIVE_UP_MS = 5000u,
+    LIVE_PUNCH_GIVE_UP_MS = 1500u,
+    /* A relayed peer punches this often for this long after its introduction,
+       and moves back to the direct path when a checked answer comes. */
+    LIVE_UPGRADE_PUNCH_MS = 2000u,
+    LIVE_UPGRADE_WINDOW_MS = 30000u,
     /* The game sent but nothing checked has come back for this long: ask the
        matchmaker for the other player again, at most this often. */
     LIVE_SILENT_MS = 10000u,
@@ -194,6 +198,7 @@ typedef struct LivePeer {
        membership of this pairing. */
     uint8_t token[8];
     bool relay;       /* our packets to it go through the matchmaker */
+    bool relay_forced; /* matchmaker paired us with intro->relay (--relay-only): never probe direct */
     bool connected;   /* a token-checked punch set the direct path */
     uint32_t address_now;
     uint16_t port_now;
@@ -676,7 +681,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (payload_size != LIVE_QOS_BODY_BYTES) return;
         if (relayed) {
             peer_heard(peer);
-            peer_relay_on(peer, "the other player relays");
+            if (!peer->connected) peer_relay_on(peer, "the other player relays");
         } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
             peer->port_now != from->sin_port) {
             return;
@@ -692,7 +697,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
                vouches for the sender, so its token need not match: it may be
                a re-pairing whose LPEER this side has not got yet. */
             peer_heard(peer);
-            peer_relay_on(peer, "the other player relays");
+            if (!peer->connected) peer_relay_on(peer, "the other player relays");
             return;
         }
         const bool answer = payload_size == RECOMP_NETPLAY_TOKEN_BYTES + 1u &&
@@ -708,7 +713,12 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (from != NULL &&
             (!peer->connected || peer->address_now != from->sin_addr.s_addr ||
                 peer->port_now != from->sin_port)) {
-            if (!peer->connected) fprintf(stderr, "recomp live: reached the other player directly\n");
+            if (peer->relay && !peer->relay_forced) {
+                peer->relay = false;
+                fprintf(stderr, "recomp live: upgraded to direct path\n");
+            } else if (!peer->connected) {
+                fprintf(stderr, "recomp live: reached the other player directly\n");
+            }
             peer->connected = true;
             peer->address_now = from->sin_addr.s_addr;
             peer->port_now = from->sin_port;
@@ -718,7 +728,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
     if (payload_size == 0u) return; /* an empty game datagram carries nothing */
     if (relayed) {
         peer_heard(peer);
-        peer_relay_on(peer, "the other player relays");
+        if (!peer->connected) peer_relay_on(peer, "the other player relays");
     } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
         peer->port_now != from->sin_port) {
         return; /* not the path a checked punch made */
@@ -799,7 +809,8 @@ static void receive_all(void)
     }
 }
 
-/* Punching, the relay fallback after 5 s, and the datagrams that waited for a
+/* Punching, the relay fallback after 1.5 s, the slow background punches a relayed
+   peer sends to move back to a direct path, and the datagrams that waited for a
    path. */
 static void peer_tick(LivePeer *peer, uint64_t now)
 {
@@ -813,8 +824,19 @@ static void peer_tick(LivePeer *peer, uint64_t now)
         now > peer->asked_ms + LIVE_SILENT_MS)
         peer_ask(peer, now);
     if (peer->state != PEER_INTRODUCED) return;
-    if (peer->relay || peer->connected) {
+    if (peer->connected && !peer->relay) {
         peer_flush(peer);
+        return;
+    }
+    if (peer->relay) {
+        peer_flush(peer);
+        /* A relay-only peer never probes direct; a relayed one keeps trying for a while. */
+        if (!peer->relay_forced && (peer->port[0] != 0u || peer->port[1] != 0u) &&
+            now <= peer->punch_start + LIVE_UPGRADE_WINDOW_MS && now >= peer->next_punch) {
+            peer->next_punch = now + LIVE_UPGRADE_PUNCH_MS;
+            for (unsigned i = 0u; i < 2u; ++i)
+                if (peer->port[i] != 0u) send_punch(peer->address[i], peer->port[i], peer->token, false);
+        }
         return;
     }
     if (peer->port[0] == 0u && peer->port[1] == 0u) {
@@ -822,7 +844,7 @@ static void peer_tick(LivePeer *peer, uint64_t now)
         return;
     }
     if (now > peer->punch_start + LIVE_PUNCH_GIVE_UP_MS) {
-        peer_relay_on(peer, "no direct path after 5 s");
+        peer_relay_on(peer, "no direct path after 1.5 s");
         return;
     }
     if (now < peer->next_punch) return;
@@ -1230,7 +1252,9 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
     const bool moved = known && !intro_same_route(peer, intro);
     /* The same introduction again says nothing new, and it must not restart a
        punch that is already under way. */
-    if (known && !moved && peer->relay == intro->relay) return;
+    /* A relay the peer fell back to stays until a direct path replaces it; a
+       switch into or out of --relay-only is a change. */
+    if (known && !moved && peer->relay_forced == intro->relay && (!intro->relay || peer->relay)) return;
     const uint64_t now = netplay_now_ms();
     peer->state = PEER_INTRODUCED;
     peer->address[0] = intro->public_address;
@@ -1255,6 +1279,7 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         ina_text(intro->virtual_ina, ina);
         fprintf(stderr, "recomp live: the matchmaker %s %s\n", moved ? "moved" : "introduced", ina);
     }
+    peer->relay_forced = intro->relay;
     if (intro->relay) peer_relay_on(peer, "the matchmaker paired us on the relay");
     /* The datagrams that waited for a route go out once the peer answers the
        punch; an unchanged introduction keeps what the old path flushed. */

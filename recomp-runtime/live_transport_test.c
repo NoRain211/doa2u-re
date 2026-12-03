@@ -148,6 +148,8 @@ static SOCKET server_socket = INVALID_SOCKET;
 static SOCKET peer_socket = INVALID_SOCKET;
 /* A source that was never introduced and is not anyone's path. */
 static SOCKET intruder_socket = INVALID_SOCKET;
+/* The endpoint of a player whose direct path opens only after the relay. */
+static SOCKET upgrade_socket = INVALID_SOCKET;
 
 static bool bind_loopback(SOCKET *out, struct sockaddr_in *address)
 {
@@ -402,6 +404,8 @@ static const uint8_t SOCKET_NONCE[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
 static const uint8_t PAIR_TOKEN[8] = {8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u};
 /* The pair token of the player whose endpoint nobody answers. */
 static const uint8_t RELAY_TOKEN[8] = {33u, 34u, 35u, 36u, 37u, 38u, 39u, 40u};
+/* The pair token of the player whose direct path opens late. */
+static const uint8_t UPGRADE_TOKEN[8] = {41u, 42u, 43u, 44u, 45u, 46u, 47u, 48u};
 /* The server's proof of this socket's address; the transport must store it and
    carry it on every later request. */
 static const uint8_t COOKIE[8] = {9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u};
@@ -608,11 +612,12 @@ int main(void)
     const uint32_t ina_e = net_ina(0x0a000005u); /* no endpoint at all */
     const uint32_t ina_f = net_ina(0x0a000006u); /* an address nobody introduced */
     const uint32_t ina_g = net_ina(0x0a000007u); /* re-paired while this side missed the LPEER */
+    const uint32_t ina_h = net_ina(0x0a000008u); /* a relayed player whose direct path opens late */
 
-    struct sockaddr_in server_address, peer_address, client_endpoint, intruder_address;
+    struct sockaddr_in server_address, peer_address, client_endpoint, intruder_address, upgrade_address;
     memset(&client_endpoint, 0, sizeof client_endpoint);
     if (!bind_loopback(&server_socket, &server_address) || !bind_loopback(&peer_socket, &peer_address) ||
-        !bind_loopback(&intruder_socket, &intruder_address)) {
+        !bind_loopback(&intruder_socket, &intruder_address) || !bind_loopback(&upgrade_socket, &upgrade_address)) {
         fprintf(stderr, "FAIL loopback sockets\n");
         return 1;
     }
@@ -741,7 +746,7 @@ int main(void)
     /* A punch carrying another pairing's token proves nothing. */
     size = (int)punch_wire(packet, ina_b, port_1000, SOCKET_NONCE);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
-    recomp_live_transport_pump(netplay_now_ms() + 1500u);
+    recomp_live_transport_pump(netplay_now_ms() + 1000u);
     check("a punch with another pairing's token does not connect", !recomp_live_transport_reachable(ina_b));
     /* 50 ms: on macOS the transport's punches land a moment after it sends them. */
     while (read_socket(peer_socket, packet, sizeof packet, &source, 50u) > 0) {
@@ -996,15 +1001,17 @@ int main(void)
         -2);
     check("and nothing reaches the relay", read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
 
-    /* No answer for 5 s: the packets go through the matchmaker, as a room's do. */
+    /* No answer for 1.5 s: the packets go through the matchmaker, as a room's do. */
     memset(&intro, 0, sizeof intro);
     intro.virtual_ina = ina_d;
     intro.public_address = htonl(INADDR_LOOPBACK);
     intro.public_port = htons(9u); /* nothing listens there */
     memcpy(intro.token, RELAY_TOKEN, sizeof intro.token);
     recomp_live_transport_peer(&intro);
-    recomp_live_transport_pump(netplay_now_ms() + 6000u);
-    check("the fallback relays after 5 s", recomp_live_transport_reachable(ina_d));
+    recomp_live_transport_pump(netplay_now_ms() + 1000u);
+    check("still punching at 1 s", !recomp_live_transport_relay(ina_d));
+    recomp_live_transport_pump(netplay_now_ms() + 2000u);
+    check("the fallback relays after 1.5 s", recomp_live_transport_reachable(ina_d));
     check("and says so", recomp_live_transport_relay(ina_d));
     size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
     check("and tells the other side with a relayed punch", size > (int)MATCH_ASKED &&
@@ -1015,6 +1022,53 @@ int main(void)
     check("the fallback's packet is relayed", size > (int)MATCH_ASKED && parse_live_relay(packet, (size_t)size,
         &destination, &from_ina, &from_port, &payload, &payload_size) && destination == ina_d &&
         memcmp(payload, "late", 4u) == 0);
+
+    /* A direct path that opens late: the first punches go unanswered, so the
+       peer falls back to the relay, then the relayed peer's slow background
+       punch reaches the endpoint, and a checked answer moves the path back. */
+    memset(&intro, 0, sizeof intro);
+    intro.virtual_ina = ina_h;
+    intro.public_address = upgrade_address.sin_addr.s_addr;
+    intro.public_port = upgrade_address.sin_port;
+    memcpy(intro.token, UPGRADE_TOKEN, sizeof intro.token);
+    recomp_live_transport_peer(&intro);
+    recomp_live_transport_pump(netplay_now_ms() + 2000u);
+    check("a silent endpoint falls back to the relay", recomp_live_transport_relay(ina_h));
+    (void)read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u); /* the relayed punch */
+    recomp_live_transport_pump(netplay_now_ms() + 4500u);
+    size = read_socket(upgrade_socket, packet, sizeof packet, &source, 1000u);
+    check("a background punch reaches the endpoint", size > 0 && parse_guest(packet, (size_t)size, &from_ina,
+        &from_port, &payload, &payload_size) && from_ina == ina_a && parsed_kind == 2u && payload_size == 8u &&
+        memcmp(payload, UPGRADE_TOKEN, 8u) == 0);
+    size = (int)punch_wire(packet, ina_h, port_1000, UPGRADE_TOKEN);
+    packet[size++] = 1u; /* an answer carries a ninth byte of 1 */
+    send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("a checked answer moves the peer back to direct", recomp_live_transport_reachable(ina_h) &&
+        !recomp_live_transport_relay(ina_h));
+    while (read_socket(server_socket, packet, sizeof packet, &client_endpoint, 50u) > 0) {
+    }
+    check("the game's datagram goes straight to the endpoint", recomp_live_transport_guest_send(ina_h, port_1000,
+        (const uint8_t *)"direct", 6u) == 6);
+    size = read_socket(upgrade_socket, packet, sizeof packet, &source, 1000u);
+    check("and arrives there", size > 0 && parse_guest(packet, (size_t)size, &from_ina, &from_port, &payload,
+        &payload_size) && from_ina == ina_a && parsed_kind == 1u && payload_size == 6u &&
+        memcmp(payload, "direct", 6u) == 0);
+    check("not through the server", read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
+    size = (int)guest_wire(packet, ina_h, port_1000, (const uint8_t *)"late", 4u);
+    size = (int)match_relay(packet + 512, nonce, packet, (size_t)size);
+    send_socket(server_socket, &client_endpoint, packet + 512, (size_t)size);
+    check("a relayed datagram in flight still reaches the game", guest_read(data, sizeof data, &from_ina,
+        &from_port) == 4 && memcmp(data, "late", 4u) == 0 && from_ina == ina_h);
+    check("and does not turn the relay back on", !recomp_live_transport_relay(ina_h));
+
+    /* A relay-only peer stays on the relay even when a direct punch with its token arrives. */
+    const uint8_t no_token[8] = {0};
+    size = (int)punch_wire(packet, ina_c, port_1000, no_token);
+    packet[size++] = 1u;
+    send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("a relay-only peer stays on the relay", recomp_live_transport_relay(ina_c));
 
     /* The other side switched to the relay with a token this side never got:
        its relayed punch turns the relay on but never reaches the game. */
@@ -1485,6 +1539,7 @@ int main(void)
     if (server_socket != INVALID_SOCKET) closesocket(server_socket);
     if (peer_socket != INVALID_SOCKET) closesocket(peer_socket);
     if (intruder_socket != INVALID_SOCKET) closesocket(intruder_socket);
+    if (upgrade_socket != INVALID_SOCKET) closesocket(upgrade_socket);
     if (failures != 0) return 1;
     puts("PASS live transport carries the game's datagrams, the session's rewind log and a bound rollback");
     return 0;
