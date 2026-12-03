@@ -1093,9 +1093,17 @@ int main(void)
     net.peer_left = false;
     recomp_netplay_receive(&net, &session);
     check("a new session drops the last one's goodbye still in the socket", !net.peer_left);
+    /* A failed session's goodbye takes the same route, and never reaches the game. */
+    const uint8_t ended[4] = {'D', '2', 'E', 'N'};
+    size = (int)guest_wire(packet, ina_b, port_1000, ended, sizeof ended);
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    recomp_netplay_receive(&net, &session);
+    check("a failed session's goodbye crosses the route", net.peer_ended && !net.peer_left);
+    check("a failed session's goodbye is not the game's", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    net.peer_ended = false;
     /* This side's leave crosses more than once, so one lost datagram does not
        leave the other player waiting for the 15 s timeout. */
-    recomp_netplay_send_goodbye(&net);
+    recomp_netplay_send_goodbye(&net, true);
     unsigned goodbyes = 0u;
     for (;;) {
         size = read_socket(peer_socket, packet, sizeof packet, &source, 50u);

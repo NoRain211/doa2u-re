@@ -68,6 +68,10 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         net->peer_left = true;
         return true;
     }
+    if (size == 4u && get32(packet) == ENDED_MAGIC) {
+        net->peer_ended = true;
+        return true;
+    }
     if (size < RECOMP_NETPLAY_HEADER_BYTES || get32(packet) != MAGIC) return false;
     const uint32_t count = packet[20];
     if (count > RECOMP_NETPLAY_MAX_PADS ||
@@ -261,10 +265,10 @@ void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *s, int
     send_session(net, packet, recomp_netplay_encode(net, s, advantage, packet));
 }
 
-void recomp_netplay_send_goodbye(const RecompNetplay *net)
+void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving)
 {
     uint8_t packet[4];
-    put32(packet, GOODBYE_MAGIC);
+    put32(packet, leaving ? GOODBYE_MAGIC : ENDED_MAGIC);
     for (int i = 0; i < 3; ++i) send_session(net, packet, sizeof packet);
 }
 

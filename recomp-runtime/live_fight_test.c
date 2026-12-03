@@ -217,13 +217,14 @@ static void test_window(void)
 /* A desync, the other player's timeout, a failed rewind or their goodbye: a Live
    fight hands the fight back to the game and keeps the runner alive, while every
    other session stops it, as before. */
-static unsigned told_opponent, stopped, handed_back;
+static unsigned told_opponent, told_leaving, stopped, handed_back;
 static char ended_stop[48];
 
-static void end_tell(void *context)
+static void end_tell(void *context, bool leaving)
 {
     (void)context;
     ++told_opponent;
+    if (leaving) ++told_leaving;
 }
 
 static void end_stop(void *context, const char *stop_id)
@@ -242,7 +243,7 @@ static void end_hand_back(void *context, const char *stop_id)
 
 static void reset_end(void)
 {
-    told_opponent = stopped = handed_back = 0u;
+    told_opponent = told_leaving = stopped = handed_back = 0u;
     ended_stop[0] = '\0';
 }
 
@@ -260,18 +261,33 @@ static void test_session_ends(void)
        once, and the fight goes back to the game. */
     reset_end();
     CHECK(recomp_live_end_session(true, RECOMP_LIVE_END_TIMEOUT, &ops));
-    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u);
+    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u && told_leaving == 1u);
     CHECK(strcmp(ended_stop, "rollback:peer-timeout") == 0);
 
-    /* A desync and a failed rewind end the same way. */
+    /* A desync and a failed rewind end the same way, but tell the other runner that
+       only the session failed: both games stay in the match on their own lockstep. */
     reset_end();
     CHECK(recomp_live_end_session(true, RECOMP_LIVE_END_DESYNC, &ops));
-    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u);
+    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u && told_leaving == 0u);
     CHECK(strcmp(ended_stop, "rollback:desync") == 0);
     reset_end();
     CHECK(recomp_live_end_session(true, RECOMP_LIVE_END_REWIND, &ops));
-    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u);
+    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u && told_leaving == 0u);
     CHECK(strcmp(ended_stop, "rollback:unrestorable") == 0);
+
+    /* The runner that hears that failure ends the same way, with no answer. */
+    reset_end();
+    CHECK(recomp_live_end_session(true, RECOMP_LIVE_END_PEER_ENDED, &ops));
+    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 0u);
+    CHECK(strcmp(ended_stop, "rollback:peer-ended") == 0);
+
+    /* Only a lost player ends the game's own session, on both sides alike: a desync
+       found by one runner alone must not drop the match from the other's game. */
+    CHECK(recomp_live_end_leaves(RECOMP_LIVE_END_TIMEOUT));
+    CHECK(recomp_live_end_leaves(RECOMP_LIVE_END_PEER_LEFT));
+    CHECK(!recomp_live_end_leaves(RECOMP_LIVE_END_DESYNC));
+    CHECK(!recomp_live_end_leaves(RECOMP_LIVE_END_REWIND));
+    CHECK(!recomp_live_end_leaves(RECOMP_LIVE_END_PEER_ENDED));
 
     /* The other runner's goodbye (netplay.c sets peer_left; live_transport_test pins it
        crossing the route) ends a Live session at once, with no answer: they are gone. */
