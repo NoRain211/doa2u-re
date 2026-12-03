@@ -175,13 +175,25 @@ static RecompInputGamepad generatedPad(std::uint32_t frame)
     return pad;
 }
 
+static std::uint32_t liveLocalPort()
+{
+    return recomp_game_active_pad();
+}
+
+static std::uint32_t liveRemotePort(std::uint32_t local)
+{
+    return local == 0u ? 1u : 0u;
+}
+
 static RecompInputGamepad localPad(std::uint32_t frame)
 {
     RecompInputGamepad pad{};
     if (rollback.mode == RollbackMode::Loopback) return pad;
     // Scripted runs play a generated stream per player so two runners differ.
     if (host.scriptedInput) return generatedPad(frame * 2u + rollback.player);
-    (void)recomp_input_pulse_source_sample(host.pulses, &pad);
+    const std::uint32_t port = liveLocalPort();
+    if (port != 0u) (void)recomp_input_host_sample(port, &pad);
+    else (void)recomp_input_pulse_source_sample(host.pulses, &pad);
     return pad;
 }
 
@@ -447,7 +459,8 @@ static void flushRumble()
 {
     if (!rollback.cur.rumblePending) return;
     rollback.cur.rumblePending = false;
-    recomp_input_host_set_vibration(0u, rollback.cur.rumbleLeft, rollback.cur.rumbleRight);
+    const std::uint32_t hostPort = rollback.mode == RollbackMode::Live ? liveLocalPort() : 0u;
+    recomp_input_host_set_vibration(hostPort, rollback.cur.rumbleLeft, rollback.cur.rumbleRight);
 }
 
 /* Live: the fight is over and the game's own Live messages carry what follows
@@ -484,11 +497,21 @@ static void finishLiveSession()
     recomp_live_transport_session_end();
     /* Live: the other player is gone, but nothing in the game has told it: its
        own lockstep and Live pages would wait on a player that is not coming.
-       Queue the leave datagram a departing console sends, from the opponent's
-       virtual address. A desync or a failed rewind leaves both players
-       connected, and the game's lockstep carries the match on, so those do not
-       send it. */
-    if (peerGone) recomp_live_transport_session_leave(rollback.net.peer_address);
+       A departing non-host client (or any peer leaving a host) sends type 6
+       with its XUID, which removes that player from the session table and lets
+       the fight end cleanly; a departing host sends type 17, which closes the
+       session on clients. A desync, failed rewind or mispredicted save leaves
+       both players connected, so those do not send either. */
+    if (peerGone) {
+        std::uint64_t opponentXuid = 0u;
+        bool opponentIsHost = false;
+        const bool havePeer =
+            recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, &opponentIsHost);
+        if (havePeer && (recomp_game_live_is_host() || !opponentIsHost))
+            recomp_live_transport_session_player_left(rollback.net.peer_address, opponentXuid);
+        else
+            recomp_live_transport_session_leave(rollback.net.peer_address);
+    }
     /* RECOMP_ROLLBACK_FLIP belongs to the session it was set for; a rematch must
        not desync at the same test frame. */
     rollback.cur.flip = 0u;
@@ -580,7 +603,7 @@ static bool liveSessionEnded()
    sides start clear. */
 static void clearSessionPads()
 {
-    for (const std::uint32_t slot : {0u, 1u, 5u, 6u})
+    for (const std::uint32_t slot : {0u, 1u, 2u, 3u, 5u, 6u})
         std::memset(recomp_memory(0x00a94a70u + slot * 0x30u, 0x30u), 0, 0x30u);
     for (std::uint32_t player = 0u; player < 4u; ++player)
         std::memset(recomp_memory(0x0087d260u + player * 0x30u, 0x30u), 0, 0x30u);
@@ -1221,44 +1244,54 @@ void recomp_netplay_session_install()
 
 /* pads[] holds the frame's pads by session player: this side's at rollback.player, the
    other's at 1 - player, so both sides order them alike. A Live fight's guest ports are
-   not player-ordered: as on the Xbox, port 0 is this console's own controller (the game's
-   pause menu and rumble read it alone) and port 1 the opponent's, on both sides.
+   not player-ordered: as on the Xbox, the active port (g_frontend_active_pad, usually 0)
+   is this console's own controller (the game's pause menu and rumble read it alone) and
+   the spare port (1 when active is 0, else 0) is the opponent's, on both sides.
    live_fight.c copies them to the virtual slots 5 (local) and 6 (remote) the fight reads.
    Loopback keeps the player order. */
-static const RecompInputGamepad &guestPortPad(std::uint32_t port)
-{
-    if (rollback.mode != RollbackMode::Live) return rollback.cur.pads[port];
-    return rollback.cur.pads[port == 0u ? rollback.player : 1u - rollback.player];
-}
-
 bool recomp_netplay_session_pad(std::uint32_t port, RecompInputGamepad *pad, bool *present)
 {
     // Both runners must see the same controllers: the session's two ports, once it runs.
     // A host pad unplugged or plugged in mid-session never reaches the guest.
     if (rollback.cur.active) {
+        if (rollback.mode == RollbackMode::Live) {
+            const std::uint32_t localPort = liveLocalPort();
+            const std::uint32_t remotePort = liveRemotePort(localPort);
+            if (port == localPort) {
+                *present = true;
+                *pad = rollback.cur.pads[rollback.player];
+            } else if (port == remotePort) {
+                *present = true;
+                *pad = rollback.cur.pads[1u - rollback.player];
+            } else {
+                *present = false;
+            }
+            return true;
+        }
         if (port >= 2u) {
             *present = false;
             return true;
         }
         // Loopback has no local player, so its port stays empty.
-        *present = !(rollback.mode == RollbackMode::Loopback && port == rollback.player);
-        if (*present) *pad = guestPortPad(port);
+        *present = port != rollback.player;
+        if (*present) *pad = rollback.cur.pads[port];
         return true;
     }
     return false;
 }
 
 // The local player's port drives the local pad; the peer's port stays silent. That port is
-// guest port 0 in Live (the game rumbles its own controller there on both sides) and the
-// session's player port in Loopback. A hidden frame's motor state waits for the next visible
-// frame, so the pad shows what the player last saw.
+// the active guest port (usually 0) in Live (the game rumbles its own controller there on
+// both sides) and the session's player port in Loopback. A hidden frame's motor state waits
+// for the next visible frame, so the pad shows what the player last saw.
 void recomp_netplay_session_set_vibration(std::uint32_t port, std::uint16_t left, std::uint16_t right)
 {
     if (!rollback.cur.active) {
         recomp_input_host_set_vibration(port, left, right);
         return;
     }
-    if (port != (rollback.mode == RollbackMode::Live ? 0u : rollback.player)) return;
+    const std::uint32_t localPort = rollback.mode == RollbackMode::Live ? liveLocalPort() : rollback.player;
+    if (port != localPort) return;
     if (rollback.cur.hidden) {
         rollback.cur.rumblePending = true;
         rollback.cur.rumbleLeft = left;
@@ -1266,7 +1299,8 @@ void recomp_netplay_session_set_vibration(std::uint32_t port, std::uint16_t left
         return;
     }
     rollback.cur.rumblePending = false;
-    recomp_input_host_set_vibration(0u, left, right);
+    const std::uint32_t hostPort = rollback.mode == RollbackMode::Live ? localPort : 0u;
+    recomp_input_host_set_vibration(hostPort, left, right);
 }
 
 void recomp_netplay_session_set_delay_choice(unsigned choice)

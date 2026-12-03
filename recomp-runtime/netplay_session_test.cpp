@@ -159,12 +159,40 @@ void recomp_input_host_set_vibration(std::uint32_t port, std::uint16_t left, std
 {
     vibrations.push_back({port, left, right});
 }
+static unsigned hostSampleCalls;
+static std::uint32_t hostSamplePort;
+static std::uint16_t hostSampleButtons;
+bool recomp_input_host_sample(std::uint32_t port, RecompInputGamepad *gamepad)
+{
+    ++hostSampleCalls;
+    hostSamplePort = port;
+    if (gamepad != nullptr) {
+        *gamepad = RecompInputGamepad{};
+        gamepad->buttons = hostSampleButtons;
+    }
+    return true;
+}
 bool recomp_input_pulse_source_sample(RecompInputPulseSource *, RecompInputGamepad *) { return false; }
 
 static bool roundLive = true;
 bool recomp_game_round_live(void) { return roundLive; }
 static bool saveOverlay;
 bool recomp_game_live_overlay_saves(void) { return saveOverlay; }
+static std::uint32_t activePad;
+std::uint32_t recomp_game_active_pad(void) { return activePad; }
+static bool liveIsHost;
+bool recomp_game_live_is_host(void) { return liveIsHost; }
+static bool peerInfoKnown;
+static std::uint64_t peerInfoXuid;
+static bool peerInfoIsHost;
+bool recomp_game_live_player_info(std::uint32_t virtual_ina, std::uint64_t *xuid, bool *is_host_slot)
+{
+    (void)virtual_ina;
+    if (!peerInfoKnown) return false;
+    if (xuid != nullptr) *xuid = peerInfoXuid;
+    if (is_host_slot != nullptr) *is_host_slot = peerInfoIsHost;
+    return true;
+}
 
 static bool pairOk = true;
 static std::uint32_t pairLocal = 0x0100000au; // network order: 10.0.0.1
@@ -200,7 +228,12 @@ static std::vector<Packet> outbox; // what this side sent
 static RecompNetplay *boundNet;
 static bool bindOk = true;
 static unsigned binds, unbinds, sessionBegins, sessionEnds;
+struct PlayerLeave {
+    std::uint32_t virtualIna;
+    std::uint64_t xuid;
+};
 static std::vector<std::uint32_t> leaves;
+static std::vector<PlayerLeave> playerLeaves;
 
 /* The socket is readable when a packet waits in the inbox. A wait runs `arrival` once
    first when set, so a test can have the other player's packet arrive mid-wait. */
@@ -256,6 +289,10 @@ void recomp_live_transport_session_begin(void) { ++sessionBegins; }
 void recomp_live_transport_session_end(void) { ++sessionEnds; }
 void recomp_live_transport_frame_begin(void) {}
 void recomp_live_transport_session_leave(std::uint32_t virtual_ina) { leaves.push_back(virtual_ina); }
+void recomp_live_transport_session_player_left(std::uint32_t virtual_ina, std::uint64_t xuid)
+{
+    playerLeaves.push_back({virtual_ina, xuid});
+}
 
 /* --- the other player ---------------------------------------------------- */
 
@@ -398,11 +435,13 @@ static Frame runFrame()
         frame.hash = fightHash();
         RecompInputGamepad local{}, remote{};
         bool present = false;
-        // Guest port 0 is this side's pad and port 1 the other player's, whichever player this is.
+        // The active guest port is this side's pad and the spare port the other player's, whichever player this is.
         // Loopback's local port is empty, and its tests read the ports themselves.
         if (recomp_netplay_session_live()) {
-            CHECK(recomp_netplay_session_pad(0u, &local, &present) && present);
-            CHECK(recomp_netplay_session_pad(1u, &remote, &present) && present);
+            const std::uint32_t localPort = activePad;
+            const std::uint32_t remotePort = localPort == 0u ? 1u : 0u;
+            CHECK(recomp_netplay_session_pad(localPort, &local, &present) && present);
+            CHECK(recomp_netplay_session_pad(remotePort, &remote, &present) && present);
             acc() = acc() * 31u + remote.buttons + frame.number;
         }
     }
@@ -421,6 +460,14 @@ static void resetWorld()
     ram[modeAddress] = 5u; // a fight
     roundLive = true;
     saveOverlay = false;
+    activePad = 0u;
+    liveIsHost = false;
+    peerInfoKnown = false;
+    peerInfoXuid = 0u;
+    peerInfoIsHost = false;
+    hostSampleCalls = 0u;
+    hostSamplePort = UINT32_MAX;
+    hostSampleButtons = 0u;
     pairOk = true;
     pairLocal = 0x0100000au;
     bindOk = true;
@@ -429,6 +476,7 @@ static void resetWorld()
     outbox.clear();
     vibrations.clear();
     leaves.clear();
+    playerLeaves.clear();
     frames.clear();
     remoteChanges.clear();
     peer.reset();
@@ -763,6 +811,76 @@ static void testPadAndRumbleRouting()
     checkLivePortRouting(0x0300000au, 1u); // 10.0.0.3 against 10.0.0.2: player 1
 }
 
+/* A player who entered Live on controller port 2 keeps port 2 as their local pad and
+   rumble target, gets the opponent on port 0, and hides ports 1 and 3. */
+static void testActivePadNonZero()
+{
+    for (const std::uint32_t localIna : {0x0100000au, 0x0300000au}) {
+        resetWorld();
+        activePad = 2u;
+        pairLocal = localIna;
+        for (std::uint32_t frame = 0u; frame < 60u; ++frame) remoteChanges[frame] = remoteMarker;
+        peer.know(60u);
+        peer.send();
+        CHECK(startSession());
+
+        RecompInputGamepad pad{};
+        bool present = false;
+        std::uint16_t sent = 0u;
+        CHECK(sentPad(0u, &sent));
+        CHECK(recomp_netplay_session_pad(2u, &pad, &present) && present && pad.buttons == sent);
+        CHECK(recomp_netplay_session_pad(0u, &pad, &present) && present && pad.buttons == remoteMarker);
+        for (const std::uint32_t hiddenPort : {1u, 3u}) {
+            present = true;
+            CHECK(recomp_netplay_session_pad(hiddenPort, &pad, &present) && !present);
+        }
+
+        vibrations.clear();
+        for (const std::uint32_t silentPort : {0u, 1u, 3u})
+            recomp_netplay_session_set_vibration(silentPort, 10u, 20u);
+        CHECK(vibrations.empty());
+        recomp_netplay_session_set_vibration(2u, 7u, 8u);
+        CHECK(vibrations.size() == 1u && vibrations[0].port == 2u && vibrations[0].left == 7u &&
+            vibrations[0].right == 8u);
+
+        peer.goodbye();
+        runFrame();
+        ends();
+    }
+
+    // Without scripted input, a non-zero active pad samples that host controller port directly.
+    resetWorld();
+    activePad = 2u;
+    hostSampleButtons = 0x0010u;
+    RecompNetplaySessionHost nonScripted{};
+    nonScripted.scriptedInput = false;
+    nonScripted.guestRam = ram;
+    recomp_netplay_session_init(nonScripted);
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    CHECK(hostSampleCalls >= 1u && hostSamplePort == 2u);
+    std::uint16_t sent = 0u;
+    CHECK(sentPad(0u, &sent) && sent == 0x0010u);
+    // Hidden rumble on port 2 flushes to host port 2 at session end.
+    remoteChanges[12u] = 0x2u;
+    while (recomp_live_rollback_frame() < 16u) runFrame();
+    peer.know(60u);
+    peer.send();
+    runFrames(4u);
+    CHECK(recomp_live_rollback_hidden());
+    vibrations.clear();
+    recomp_netplay_session_set_vibration(2u, 11u, 12u);
+    CHECK(vibrations.empty());
+    peer.goodbye();
+    runFrame();
+    CHECK(vibrations.size() == 1u && vibrations[0].port == 2u && vibrations[0].left == 11u &&
+        vibrations[0].right == 12u);
+    ends();
+    nonScripted.scriptedInput = true;
+    recomp_netplay_session_init(nonScripted);
+}
+
 // A joiner's hidden rerun frames hold the rumble for the port-0 pad too, and its peer's port never rumbles.
 static void testPlayerOneHiddenRumble()
 {
@@ -932,9 +1050,53 @@ static void testPeerLeft()
     CHECK(overlays == overlaysBefore + 1u);
     // The other player left, so the game is told as a departing console would, and nothing is said back.
     CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
+    CHECK(playerLeaves.empty());
     CHECK(goodbyesSent() == 0u);
     CHECK(boundNet != nullptr && boundNet->peer_left);
     ends();
+}
+
+/* Host vs client synthetic leave datagrams: a host (or a client whose opponent is not the
+   host) queues DOA2U's type-6 player-left datagram with the opponent's XUID so the session
+   table drops them and ends the fight; a client whose host left queues type 17. */
+static void testPeerLeftHostAndClientDatagrams()
+{
+    constexpr std::uint64_t opponentXuid = 0x0009000000123456ull;
+    struct Case {
+        bool isHost;
+        bool infoKnown;
+        bool opponentIsHost;
+        bool expectType6;
+    };
+    const Case cases[] = {
+        {true, true, false, true},   // host sees client leave -> type 6
+        {false, true, false, true},  // client sees non-host opponent leave -> type 6
+        {false, true, true, false},  // client sees host leave -> type 17
+        {true, false, false, false}, // opponent missing from table -> type 17 fallback
+    };
+    for (const Case &c : cases) {
+        resetWorld();
+        liveIsHost = c.isHost;
+        peerInfoKnown = c.infoKnown;
+        peerInfoXuid = opponentXuid;
+        peerInfoIsHost = c.opponentIsHost;
+        peer.know(30u);
+        peer.send();
+        CHECK(startSession());
+        runFrames(3u);
+        peer.goodbye();
+        const Frame ended = runFrame();
+        CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
+        if (c.expectType6) {
+            CHECK(leaves.empty());
+            CHECK(playerLeaves.size() == 1u && playerLeaves[0].virtualIna == opponentIna &&
+                playerLeaves[0].xuid == opponentXuid);
+        } else {
+            CHECK(playerLeaves.empty());
+            CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
+        }
+        ends();
+    }
 }
 
 static void testRematchResetsSession()
@@ -1125,10 +1287,12 @@ int main()
     run("a save on a mispredicted frame hands back", testSaveOnMispredictedFrameHandsBack);
     run("a save on a confirmed frame goes ahead", testSaveOnConfirmedFrameGoesAhead);
     run("pad and rumble routing", testPadAndRumbleRouting);
+    run("non-zero active pad routing and rumble", testActivePadNonZero);
     run("player 1's hidden rumble reaches port 0", testPlayerOneHiddenRumble);
     run("stop bit handshake", testStopBitHandshake);
     run("desync hands the fight back", testDesyncHandsBack);
     run("peer left", testPeerLeft);
+    run("peer left host vs client datagrams", testPeerLeftHostAndClientDatagrams);
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);

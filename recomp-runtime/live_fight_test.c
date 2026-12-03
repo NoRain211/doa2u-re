@@ -37,6 +37,8 @@ static uint8_t stack_ram[0x1000];
 /* 0x875c00..0x87e000: the fight block the round start clears parts of. */
 enum { FIGHT_BASE = 0x00875c00u };
 static uint8_t fight_ram[0x8400];
+/* 0xdf57bc: g_frontend_active_pad (0..3). */
+static uint8_t frontend_active_pad;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -47,6 +49,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
+    if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -378,6 +381,7 @@ static void reset_guest(void)
 {
     memset(pad_ram, 0, sizeof pad_ram);
     memset(session_ram, 0, sizeof session_ram);
+    frontend_active_pad = 0u;
     recomp_runtime.registers.esp = 0x1004u;
 }
 
@@ -462,6 +466,21 @@ static void test_lockstep_frame(void)
         CHECK(pad(0u)[i] == (uint8_t)(0x10u + i));
         CHECK(pad(1u)[i] == (uint8_t)(0x80u + i));
     }
+
+    /* A player who entered Live on another port (g_frontend_active_pad = 2) keeps their own
+       controller on port 2 and gets the opponent on port 0. */
+    frontend_active_pad = 2u;
+    for (unsigned i = 0u; i < 0x30u; ++i) {
+        pad(2u)[i] = (uint8_t)(0x40u + i);
+        pad(0u)[i] = (uint8_t)(0xc0u + i);
+    }
+    memset(pad(5u), 0, 0x30u);
+    memset(pad(6u), 0, 0x30u);
+    recomp_runtime.registers.esp = 0x1004u;
+    frame();
+    CHECK(memcmp(pad(5u), pad(2u), 0x30u) == 0);
+    CHECK(memcmp(pad(6u), pad(0u), 0x30u) == 0);
+    frontend_active_pad = 0u;
 }
 
 static void test_request_stop(void)

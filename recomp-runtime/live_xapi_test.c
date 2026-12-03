@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_xapi.h"
 #include "live_backend.h"
+#include "live_session.h"
 #include "live_transport.h"
 
 #include <stdio.h>
@@ -202,6 +203,63 @@ void recomp_live_transport_forget(uint32_t virtual_ina)
 {
     ++forget_calls;
     forget_ina = virtual_ina;
+}
+
+/* Rollback session state for testing hidden-rerun suppression of detached mutations. */
+static bool stub_rollback_active;
+static bool stub_rollback_hidden;
+
+bool recomp_live_rollback_active(void) { return stub_rollback_active; }
+bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
+
+static unsigned detached_mutations;
+static RecompLiveRequest counting_friend_request(void *self, uint64_t xuid)
+{
+    (void)self;
+    (void)xuid;
+    ++detached_mutations;
+    return 0u;
+}
+static RecompLiveRequest counting_friend_answer(void *self, uint64_t xuid, RecompLiveAnswer answer)
+{
+    (void)self;
+    (void)xuid;
+    (void)answer;
+    ++detached_mutations;
+    return 0u;
+}
+static RecompLiveRequest counting_friend_remove(void *self, uint64_t xuid)
+{
+    (void)self;
+    (void)xuid;
+    ++detached_mutations;
+    return 0u;
+}
+static RecompLiveRequest counting_game_invite(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count)
+{
+    (void)self;
+    (void)kid;
+    (void)xuids;
+    (void)count;
+    ++detached_mutations;
+    return 0u;
+}
+static RecompLiveRequest counting_revoke_invite(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count)
+{
+    (void)self;
+    (void)kid;
+    (void)xuids;
+    (void)count;
+    ++detached_mutations;
+    return 0u;
+}
+static RecompLiveRequest counting_answer_invite(void *self, uint64_t xuid, RecompLiveAnswer answer)
+{
+    (void)self;
+    (void)xuid;
+    (void)answer;
+    ++detached_mutations;
+    return 0u;
 }
 
 /* A hostile matchmaker: the backend's own answers, with one field changed. */
@@ -930,6 +988,36 @@ int main(void)
         (const uint32_t[]){0u, FRIEND_RECORD, 1u}, 3u) == 0u);
     recomp_live_pump(1000u);
     check("join game", call2(thunk_friends_join, 0u, FRIEND_RECORD) == 0u);
+
+    /* Hidden rollback rerun frames must not resend detached friend/invite mutations. */
+    RecompLiveBackend counting_backend = *presence_inner;
+    counting_backend.friend_request = counting_friend_request;
+    counting_backend.friend_answer = counting_friend_answer;
+    counting_backend.friend_remove = counting_friend_remove;
+    counting_backend.game_invite = counting_game_invite;
+    counting_backend.revoke_invite = counting_revoke_invite;
+    counting_backend.answer_invite = counting_answer_invite;
+    recomp_live_backend_set(&counting_backend);
+    detached_mutations = 0u;
+    stub_rollback_active = true;
+    stub_rollback_hidden = true;
+    check("hidden friend request returns S_OK", call(thunk_friends_request,
+        (const uint32_t[]){0u, peek32(ann), peek32(ann + 4u), 0u}, 4u) == 0u);
+    check("hidden friend answer returns S_OK", call(thunk_friends_answer_request,
+        (const uint32_t[]){0u, FRIEND_RECORD, 1u}, 3u) == 0u);
+    check("hidden friend remove returns S_OK", call2(thunk_friends_remove, 0u, FRIEND_RECORD) == 0u);
+    check("hidden game invite returns S_OK", call(thunk_friends_invite,
+        (const uint32_t[]){0u, 0x11223344u, 0x55667788u, 1u, FRIEND_RECORD}, 5u) == 0u);
+    check("hidden revoke invite returns S_OK", call(thunk_friends_revoke,
+        (const uint32_t[]){0u, 0x11223344u, 0x55667788u, 1u, FRIEND_RECORD}, 5u) == 0u);
+    check("hidden answer invite returns S_OK", call(thunk_friends_answer_invite,
+        (const uint32_t[]){0u, FRIEND_RECORD, 1u}, 3u) == 0u);
+    check("hidden rerun suppresses all 6 detached mutations", detached_mutations == 0u);
+    stub_rollback_hidden = false;
+    check("visible rollback frame sends friend request", call(thunk_friends_request,
+        (const uint32_t[]){0u, peek32(ann), peek32(ann + 4u), 0u}, 4u) == 0u && detached_mutations == 1u);
+    stub_rollback_active = false;
+    recomp_live_backend_set(&presence_backend);
 
     /* The accepted invite the matchmaker pushed for the local player. */
     poke32(FRIEND_RECORD, peek32(cara));

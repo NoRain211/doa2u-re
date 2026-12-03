@@ -134,12 +134,46 @@ static void test_overlay_saves(void)
     CHECK(!recomp_game_live_page_saves(99));
 }
 
+static void test_active_pad_and_session_members(void)
+{
+    *recomp_memory(0x00df57bcu, 1u) = 0u;
+    CHECK(recomp_game_active_pad() == 0u);
+    *recomp_memory(0x00df57bcu, 1u) = 2u;
+    CHECK(recomp_game_active_pad() == 2u);
+    *recomp_memory(0x00df57bcu, 1u) = 4u; /* out of range falls back to 0 */
+    CHECK(recomp_game_active_pad() == 0u);
+
+    put32(0x00f1c93cu, 0u);
+    CHECK(!recomp_game_live_is_host());
+    put32(0x00f1c93cu, 0x1234u);
+    CHECK(recomp_game_live_is_host());
+
+    /* Two session records at 0x00f0a5a0 (stride 0x30): slot 0 host, slot 1 client. */
+    put32(0x00f099ecu, 2u);
+    put32(0x00f192a8u, 0x00f0a5a0u);
+    put32(0x00f192acu, 0x00f0a5d0u);
+    const uint64_t host_xuid = 0x0009111122223333ull;
+    const uint64_t peer_xuid = 0x0009444455556666ull;
+    memcpy(recomp_memory(0x00f0a5a0u, 8u), &host_xuid, 8u);
+    put32(0x00f0a5a0u + 0x18u, 0x0100000au);
+    memcpy(recomp_memory(0x00f0a5d0u, 8u), &peer_xuid, 8u);
+    put32(0x00f0a5d0u + 0x18u, 0x0200000au);
+
+    uint64_t xuid = 0u;
+    bool is_host = false;
+    CHECK(recomp_game_live_player_info(0x0100000au, &xuid, &is_host) && xuid == host_xuid && is_host);
+    CHECK(recomp_game_live_player_info(0x0200000au, &xuid, &is_host) && xuid == peer_xuid && !is_host);
+    CHECK(!recomp_game_live_player_info(0x0300000au, &xuid, &is_host));
+    CHECK(!recomp_game_live_player_info(0u, &xuid, &is_host));
+}
+
 int main(void)
 {
     recomp_fast_ram = calloc(1u, RECOMP_XBOX_RAM_SIZE);
     if (recomp_fast_ram == NULL) return 1;
     test_screen();
     test_overlay_saves();
+    test_active_pad_and_session_members();
     free(recomp_fast_ram);
     if (failures != 0) {
         fprintf(stderr, "game_state_test: %d failure(s)\n", failures);

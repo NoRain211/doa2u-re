@@ -144,11 +144,19 @@ shape inside the fight block (the camera's framing, field of view and
 matrices, which the 16:9 camera sets differently, and the music track), so
 players with different settings can fight each other. A desync, a timeout, a failed rewind or a save on a mispredicted frame ends the session without
 stopping the runner; the other player gets a goodbye and the game announces
-that a player left. A fight waits 15 s for a silent opponent before it ends.
+that a player left. When a peer times out or sends a goodbye, the runner queues
+the synthetic game datagram matching who left: type 6 (player left with the
+opponent's XUID) on a host or when a non-host opponent leaves, and type 17
+(host closed session) on a client whose host left. A fight waits 15 s for a
+silent opponent before it ends.
 Start opens the game's own online pause menu on the side whose player pressed
-it. Its pause poll reads guest port 0, each console's own controller, and the
-opponent's pad is port 1; the fight keeps running behind the menu. Rumble drives
-only the local controller too. A profile save cannot be taken back, so the fight
+it. Its pause poll reads the active guest port (`g_frontend_active_pad`,
+usually port 0), each console's own controller, and the opponent's pad sits on
+the spare port (`1` when active is `0`, else `0`); the fight keeps running
+behind the menu. Rumble drives only the local controller too, and detached
+friend or invite mutations are suppressed during hidden rollback reruns so an
+open Friends or Players overlay never duplicates backend requests. A profile
+save cannot be taken back, so the fight
 runs in lockstep (window 0) while a Live page that writes the profile is open
 over it: ONLINE OPTIONS' voice settings and volume settings pages (the
 friends and recent players pages write nothing, and keep the rollback window).

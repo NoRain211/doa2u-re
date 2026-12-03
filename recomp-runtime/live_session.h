@@ -11,12 +11,13 @@
 extern "C" {
 #endif
 
-/* Read by live_transport.c. */
+/* Read by live_transport.c and live_xapi.c. */
 bool recomp_live_rollback_active(void);
 bool recomp_live_rollback_hidden(void); /* a frame run again after a rewind */
 uint32_t recomp_live_rollback_frame(void);
 /* The session's player index (0 or 1), the same order on both sides. It orders the pads
-   inside the session; guest port 0 is the local pad whatever it is. */
+   inside the session; the active guest port (recomp_game_active_pad(), usually 0) is the
+   local pad whatever it is. */
 unsigned recomp_live_rollback_player(void);
 
 /* live_fight.c -> netplay_session.cpp */

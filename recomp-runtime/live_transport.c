@@ -1592,6 +1592,21 @@ void recomp_live_transport_session_leave(uint32_t virtual_ina)
     queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
 }
 
+/* Type 6 (online_receive_datagrams 0x2a50a1 -> FUN_0029ce40): removes the
+   departing client's XUID from g_session_players, which drops the session count
+   and sets g_online_lockstep_flags bit 0 so online_emergency_rival_lost ends
+   the fight cleanly on the host. */
+void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xuid)
+{
+    if (virtual_ina == 0u || xuid == 0u) return;
+    uint8_t leave[11];
+    leave[0] = 9u;
+    leave[1] = 0u;
+    leave[2] = 6u;
+    memcpy(leave + 3u, &xuid, sizeof xuid);
+    queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
+}
+
 /* --- the guest's winsock and XNet transport thunks --- */
 
 /* socket(af, type, protocol): the game's one UDP socket, carried on the

@@ -70,6 +70,16 @@ bool recomp_game_live_page_saves(int32_t page);
    frames later), so a session that closes its rollback window for as long as
    this holds writes the profile on a frame with every pad confirmed. */
 bool recomp_game_live_overlay_saves(void);
+/* The controller port the local player entered the menus with
+   (g_frontend_active_pad, 0xdf57bc; 0..3, defaulting to 0 if out of range). */
+uint32_t recomp_game_active_pad(void);
+/* True while this console owns the Live session's host task handle
+   (0xf1c93c, FUN_002a0bf0). */
+bool recomp_game_live_is_host(void);
+/* Looks up a session member by virtual address (network order) in
+   g_session_player_record_ptrs. Writes its non-zero XUID and whether it holds
+   host slot 0 when not NULL; returns false if not found or its XUID is 0. */
+bool recomp_game_live_player_info(uint32_t virtual_ina, uint64_t *xuid, bool *is_host_slot);
 
 #ifdef __cplusplus
 }

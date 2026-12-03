@@ -150,6 +150,8 @@ enum {
     LIVE_PAGE_VOICE_SETTINGS = 16,
     LIVE_PAGE_VOLUME_SETTINGS = 17,
     MATCH_ROLE = 0x00f09a44u,
+    FRONTEND_ACTIVE_PAD = 0x00df57bcu, /* g_frontend_active_pad (get_frontend_active_pad 0x137910) */
+    ONLINE_HOST_TASK = 0x00f1c93cu,    /* non-zero while this console hosts the session (FUN_002a0bf0) */
 };
 
 static const char *const LIVE_PAGE_NAMES[] = {
@@ -196,6 +198,35 @@ bool recomp_game_live_page_saves(int32_t page)
 bool recomp_game_live_overlay_saves(void)
 {
     return recomp_game_live_page_saves(live_top_page(LIVE_OVERLAY_PAGES));
+}
+
+uint32_t recomp_game_active_pad(void)
+{
+    const uint8_t pad = *recomp_memory(FRONTEND_ACTIVE_PAD, 1u);
+    return pad < 4u ? (uint32_t)pad : 0u;
+}
+
+bool recomp_game_live_is_host(void)
+{
+    return *recomp_memory_u32(ONLINE_HOST_TASK) != 0u;
+}
+
+bool recomp_game_live_player_info(uint32_t virtual_ina, uint64_t *xuid, bool *is_host_slot)
+{
+    if (virtual_ina == 0u) return false;
+    uint32_t count = *recomp_memory_u32(SESSION_PLAYER_COUNT);
+    if (count > SESSION_SLOTS) count = SESSION_SLOTS;
+    for (uint32_t slot = 0u; slot < count; ++slot) {
+        const uint32_t member = *recomp_memory_u32(SESSION_PLAYERS + 4u * slot);
+        if (member == 0u) continue;
+        if (*recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA) != virtual_ina) continue;
+        const uint64_t id = read_xuid(member + SESSION_PLAYER_XUID);
+        if (id == 0u) return false;
+        if (xuid != NULL) *xuid = id;
+        if (is_host_slot != NULL) *is_host_slot = slot == 0u;
+        return true;
+    }
+    return false;
 }
 
 bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent)

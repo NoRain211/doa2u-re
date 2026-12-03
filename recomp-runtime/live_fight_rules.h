@@ -59,6 +59,7 @@ typedef enum RecompLiveEnd {
     RECOMP_LIVE_END_TIMEOUT,
     RECOMP_LIVE_END_REWIND,
     RECOMP_LIVE_END_PEER_LEFT,
+    /* Non-leaving session end (both players stay connected, like DESYNC/REWIND). */
     RECOMP_LIVE_END_SAVE,
 } RecompLiveEnd;
 

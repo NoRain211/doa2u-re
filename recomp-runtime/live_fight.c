@@ -95,13 +95,16 @@ static void live_lockstep_frame(void)
         sub_00298930();
         return;
     }
-    /* Guest port 0 is this console's own controller and port 1 the opponent's, on both
-       sides (recomp_netplay_session_pad), so the pause menu, which reads port 0 alone, stays
-       local. The fight reads the virtual slots, local first, on every player index. */
+    /* The active guest port (g_frontend_active_pad, usually 0) is this console's own
+       controller and the other port (1 when active is 0, else 0) is the opponent's, on both
+       sides (recomp_netplay_session_pad), so the pause menu stays local. The fight reads the
+       virtual slots, local first, on every player index. */
+    const uint32_t local_port = recomp_game_active_pad();
+    const uint32_t remote_port = local_port == 0u ? 1u : 0u;
     memcpy(recomp_memory(PAD_STATE + LOCAL_PAD_SLOT * PAD_BYTES, PAD_BYTES),
-        recomp_memory(PAD_STATE, PAD_BYTES), PAD_BYTES);
+        recomp_memory(PAD_STATE + local_port * PAD_BYTES, PAD_BYTES), PAD_BYTES);
     memcpy(recomp_memory(PAD_STATE + REMOTE_PAD_SLOT * PAD_BYTES, PAD_BYTES),
-        recomp_memory(PAD_STATE + PAD_BYTES, PAD_BYTES), PAD_BYTES);
+        recomp_memory(PAD_STATE + remote_port * PAD_BYTES, PAD_BYTES), PAD_BYTES);
     *recomp_memory_u32(LOCKSTEP_STALLED) = 0u;
     ++*recomp_memory_u32(LOCKSTEP_BATCH);
     kernel_return_caller_cleanup(0u);
