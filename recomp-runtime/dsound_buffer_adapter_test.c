@@ -717,8 +717,9 @@ static void test_rollback_voice_reconcile(void)
     uint32_t before = resets;
     recomp_dsound_buffer_set_output_suppressed(true);
     recomp_dsound_buffer_state_restore(saved);
+    route_channels = 0u;
     recomp_dsound_buffer_set_output_suppressed(false);
-    CHECK(resets == before + 1u);
+    CHECK(resets == before + 1u && route_channels == 1u);
     uint32_t calls = output_calls;
     now = 30; wall = 40; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
     CHECK(CALL(0x363641, handle) == 0);
@@ -736,8 +737,9 @@ static void test_rollback_voice_reconcile(void)
     before = resets;
     recomp_dsound_buffer_set_output_suppressed(true);
     recomp_dsound_buffer_state_restore(saved);
+    route_channels = 0u;
     recomp_dsound_buffer_set_output_suppressed(false);
-    CHECK(resets == before);
+    CHECK(resets == before && route_channels == 1u);
     now = 20; wall = 30; recomp_dsound_buffers_pump();
     CHECK(output.bytes == 20 && first_sample() == 20);
     CHECK(CALL(0x363641, handle) == 0);
@@ -758,12 +760,40 @@ static void test_rollback_voice_reconcile(void)
     recomp_dsound_buffer_set_output_suppressed(true);
     recomp_dsound_buffer_state_restore(saved);
     CHECK(CALL(0x364802, handle, 0, 0, 2) == 0 && resets == before);
+    route_channels = 0u;
     recomp_dsound_buffer_set_output_suppressed(false);
-    CHECK(resets == before + 1u);
+    CHECK(resets == before + 1u && route_channels == 1u);
     calls = output_calls;
     now = 10; wall = 30; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
     now = 20; wall = 40; recomp_dsound_buffers_pump();
     CHECK(output_calls == calls + 1u && output.bytes == 20 && first_sample() == 0);
+    CHECK(CALL(0x363641, handle) == 0);
+
+    /* A predicted Play rolled back and replaced by a new Play during hidden
+       frames reaches the same generation number, yet hidden_reset still flushes
+       the stale predicted host PCM on resume. */
+    fixture(1, 1, 0);
+    recomp_dsound_buffer_set_frame_clock(true);
+    handle = create();
+    for (uint16_t i = 0; i < 200; ++i) write16(DATA + i * 2u, i);
+    CHECK(CALL(0x365793, handle, DATA, 400) == 0);
+    recomp_dsound_buffer_state_save(saved);
+    CHECK(CALL(0x364802, handle, 0, 0, 0) == 0);
+    now = 0; wall = 0; recomp_dsound_buffers_pump();
+    now = 10; wall = 20; recomp_dsound_buffers_pump();
+    CHECK(output.bytes == 40 && first_sample() == 0);
+    before = resets;
+    recomp_dsound_buffer_set_output_suppressed(true);
+    recomp_dsound_buffer_state_restore(saved);
+    for (uint16_t i = 0; i < 200; ++i) write16(DATA + i * 2u, (uint16_t)(1000u + i));
+    CHECK(CALL(0x364802, handle, 0, 0, 0) == 0 && resets == before);
+    route_channels = 0u;
+    recomp_dsound_buffer_set_output_suppressed(false);
+    CHECK(resets == before + 1u && route_channels == 1u);
+    calls = output_calls;
+    now = 10; wall = 30; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
+    now = 20; wall = 40; recomp_dsound_buffers_pump();
+    CHECK(output_calls == calls + 1u && output.bytes == 20 && first_sample() == 1000);
     CHECK(CALL(0x363641, handle) == 0);
     recomp_dsound_buffer_set_frame_clock(false);
     free(saved);

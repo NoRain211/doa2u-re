@@ -364,6 +364,12 @@ int main(void)
             capped = capped && cap_lead == (uint64_t)RECOMP_ROLLBACK_WINDOW * caps[c];
         }
         check("extreme advantage caps at the window", capped);
+        // UINT64_MAX interval saturates without wrap or divide-by-zero.
+        memset(&sub, 0, sizeof sub);
+        sub.peer_count = M;
+        uint64_t max_lead = 0u;
+        for (unsigned i = 0u; i < M; ++i) max_lead += recomp_netplay_sync_slew(&sub, 100000, UINT64_MAX);
+        check("UINT64_MAX interval saturates cleanly", max_lead == UINT64_MAX && sub.cooldown == M + 16u);
         memset(&sub, 0, sizeof sub);
         sub.peer_count = M;
         check("zero interval never syncs", recomp_netplay_sync_slew(&sub, 1, 0u) == 0u);
@@ -382,6 +388,12 @@ int main(void)
         check("micro slew: no interval, nothing banked", recomp_netplay_micro_slew_step(&micro, 5u, 0u) == 0u &&
             micro == 0u);
         check("micro slew step never zero", recomp_netplay_micro_slew_step(&micro, 1u, 1u) == 1u && micro == 0u);
+        micro = UINT64_MAX - 2u;
+        const uint64_t max_chunk = UINT64_MAX / RECOMP_NETPLAY_MICRO_SLEW_DIV +
+            (UINT64_MAX % RECOMP_NETPLAY_MICRO_SLEW_DIV != 0u);
+        check("micro slew saturates at UINT64_MAX",
+            recomp_netplay_micro_slew_step(&micro, 10u, UINT64_MAX) == max_chunk &&
+            micro == UINT64_MAX - max_chunk);
     }
 
     // Input delay: the other side predicts at most two frames.

@@ -60,6 +60,9 @@ static Heard heard[BUFFER_COUNT];
 /* Names each buffer created in a slot for heard[]. Outside the rollback state,
    so a create run again gets a new name and SyncTest sees the same buffers. */
 static uint32_t identity[BUFFER_COUNT], identities;
+/* Host-only flag set when reset_output or dispose runs during suppressed hidden
+   frames, so a same-generation rollback restart still flushes stale host PCM. */
+static bool hidden_reset[BUFFER_COUNT];
 static void update_3d(Buffer *buffer);
 static void apply_routing(Buffer *buffer);
 
@@ -116,21 +119,24 @@ void recomp_dsound_buffer_set_output_suppressed(bool suppressed)
     const bool resuming = output_suppressed && !suppressed;
     output_suppressed = suppressed;
     /* Reconcile voices after a rollback's hidden rerun frames: any slot whose
-       generation or identity diverged from what host output last heard (a
-       phantom predicted sound rolled back, or a voice started/replaced during
-       hidden frames) drops its stale host PCM queue and re-applies routing on
-       this owner thread. Voices unchanged across the rewind keep playing smoothly. */
+       generation, identity, or hidden-frame reset diverged from what host output
+       last heard drops its stale host PCM queue, and every live slot re-applies
+       its restored routing on this owner thread. Unchanged voices keep playing. */
     if (resuming && frame_clock) {
         for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot) {
-            if (heard[slot].identity == 0u) continue;
+            const bool had_hidden_reset = hidden_reset[slot];
+            hidden_reset[slot] = false;
             const bool alive = buffers[slot].root != 0u;
-            if (!alive || heard[slot].identity != identity[slot] ||
-                heard[slot].generation != buffers[slot].generation) {
+            if (heard[slot].identity != 0u &&
+                (!alive || had_hidden_reset || heard[slot].identity != identity[slot] ||
+                    heard[slot].generation != buffers[slot].generation)) {
                 recomp_audio_output_reset_voice(slot);
                 heard[slot].identity = 0u;
-                if (alive) apply_routing(&buffers[slot]);
             }
+            if (alive) apply_routing(&buffers[slot]);
         }
+    } else if (!suppressed) {
+        memset(hidden_reset, 0, sizeof hidden_reset);
     }
     recomp_dsound_output_unlock();
 }
@@ -359,7 +365,9 @@ static void reset_output(Buffer *buffer)
 {
     /* Host voices belong to the frames the game keeps; a speculative run-ahead
        frame resetting one would discard audio those frames queued. */
-    if (!output_suppressed) recomp_audio_output_reset_voice((uint32_t)(buffer - buffers));
+    const uint32_t slot = (uint32_t)(buffer - buffers);
+    if (!output_suppressed) recomp_audio_output_reset_voice(slot);
+    else hidden_reset[slot] = true;
     const RecompHrtfFilter filter = buffer->hrtf.filter;
     buffer->hrtf = (RecompHrtfVoice){.filter = filter, .rendered = filter};
     buffer->filled_until_ms = buffer->locked_until_ms = 0u;
@@ -715,7 +723,9 @@ static void start_pump(void)
 
 static void dispose(Buffer *buffer)
 {
-    if (!output_suppressed) recomp_audio_output_reset_voice((uint32_t)(buffer - buffers));
+    const uint32_t slot = (uint32_t)(buffer - buffers);
+    if (!output_suppressed) recomp_audio_output_reset_voice(slot);
+    else hidden_reset[slot] = true;
     if (buffer->owned) recomp_kernel_free_pool(buffer->owned);
     if (buffer->settings) recomp_kernel_free_pool(buffer->settings);
     if (buffer->root) recomp_kernel_free_pool(buffer->root);
@@ -728,6 +738,7 @@ void recomp_dsound_buffers_reset(void)
     if (output_lock_held()) { pump_stopping = true; return; }
     recomp_dsound_output_lock();
     pump_stopping = true;
+    memset(hidden_reset, 0, sizeof hidden_reset);
     for (uint32_t i = 0; i < BUFFER_COUNT; ++i) if (buffers[i].root) {
         dispose(&buffers[i]);
         recomp_dsound_device_release_owner();

@@ -1040,6 +1040,13 @@ int main(void)
     check("a background punch reaches the endpoint", size > 0 && parse_guest(packet, (size_t)size, &from_ina,
         &from_port, &payload, &payload_size) && from_ina == ina_a && parsed_kind == 2u && payload_size == 8u &&
         memcmp(payload, UPGRADE_TOKEN, 8u) == 0);
+    /* A relayed peer ignores a direct punch with its token from an unintroduced
+       endpoint, and only upgrades when an introduced endpoint answers. */
+    size = (int)punch_wire(packet, ina_h, port_1000, UPGRADE_TOKEN);
+    packet[size++] = 1u;
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("an unintroduced endpoint cannot upgrade a relayed peer", recomp_live_transport_relay(ina_h));
     size = (int)punch_wire(packet, ina_h, port_1000, UPGRADE_TOKEN);
     packet[size++] = 1u; /* an answer carries a ninth byte of 1 */
     send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
@@ -1061,6 +1068,42 @@ int main(void)
     check("a relayed datagram in flight still reaches the game", guest_read(data, sizeof data, &from_ina,
         &from_port) == 4 && memcmp(data, "late", 4u) == 0 && from_ina == ina_h);
     check("and does not turn the relay back on", !recomp_live_transport_relay(ina_h));
+
+    /* Once the direct path has gone quiet past the grace window, a relayed
+       packet switches this side back to the relay instead of blackholing. */
+    nap_ms(550u);
+    size = (int)guest_wire(packet, ina_h, port_1000, (const uint8_t *)"back", 4u);
+    size = (int)match_relay(packet + 512, nonce, packet, (size_t)size);
+    send_socket(server_socket, &client_endpoint, packet + 512, (size_t)size);
+    check("a stale direct path falls back when the peer relays", guest_read(data, sizeof data, &from_ina,
+        &from_port) == 4 && memcmp(data, "back", 4u) == 0 && from_ina == ina_h &&
+        recomp_live_transport_relay(ina_h));
+    (void)read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u); /* relayed punch */
+
+    /* Entering --relay-only closes an active direct receive path, and leaving
+       --relay-only reopens the direct-upgrade punch window. */
+    size = (int)punch_wire(packet, ina_h, port_1000, UPGRADE_TOKEN);
+    packet[size++] = 1u;
+    send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("ina_h returns to direct before forced-relay transition", !recomp_live_transport_relay(ina_h));
+    intro.relay = true;
+    recomp_live_transport_peer(&intro);
+    check("entering --relay-only turns relay on", recomp_live_transport_relay(ina_h));
+    (void)read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u); /* relayed punch */
+    size = (int)guest_wire(packet, ina_h, port_1000, (const uint8_t *)"drop", 4u);
+    send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+    recomp_live_transport_pump(netplay_now_ms());
+    check("entering --relay-only drops old direct packets", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    while (read_socket(upgrade_socket, packet, sizeof packet, &source, 50u) > 0) {
+    }
+    intro.relay = false;
+    recomp_live_transport_peer(&intro);
+    recomp_live_transport_pump(netplay_now_ms() + 100u);
+    size = read_socket(upgrade_socket, packet, sizeof packet, &source, 1000u);
+    check("leaving --relay-only reopens direct-upgrade punching", size > 0 && parse_guest(packet, (size_t)size,
+        &from_ina, &from_port, &payload, &payload_size) && from_ina == ina_a && parsed_kind == 2u &&
+        payload_size == 8u && memcmp(payload, UPGRADE_TOKEN, 8u) == 0);
 
     /* A relay-only peer stays on the relay even when a direct punch with its token arrives. */
     const uint8_t no_token[8] = {0};

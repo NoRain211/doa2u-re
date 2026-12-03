@@ -72,6 +72,10 @@ enum {
        and moves back to the direct path when a checked answer comes. */
     LIVE_UPGRADE_PUNCH_MS = 2000u,
     LIVE_UPGRADE_WINDOW_MS = 30000u,
+    /* A connected peer ignores in-flight relayed packets for this long after
+       its last verified direct packet, then falls back to the relay if direct
+       traffic has gone quiet. */
+    LIVE_DIRECT_GRACE_MS = 500u,
     /* The game sent but nothing checked has come back for this long: ask the
        matchmaker for the other player again, at most this often. */
     LIVE_SILENT_MS = 10000u,
@@ -204,6 +208,7 @@ typedef struct LivePeer {
     uint16_t port_now;
     uint64_t punch_start;
     uint64_t next_punch;
+    uint64_t last_direct_ms; /* last verified direct packet, for relay-fallback grace */
     uint64_t last_ms; /* its last activity, for evicting the stalest peer */
     bool heard;       /* a checked packet came from it since its introduction */
     bool waiting;     /* the game sent to it since the last checked packet */
@@ -650,6 +655,25 @@ static void queue_rollback(uint32_t virtual_ina, uint16_t port, const uint8_t *d
     ++live.rollback_count;
 }
 
+/* Whether a direct packet came from one of the matchmaker's introduced
+   endpoints for this peer. Used to guard relay-to-direct upgrades so a third
+   party that knows the pair token cannot hijack a relayed peer off the relay. */
+static bool is_introduced_endpoint(const LivePeer *peer, const struct sockaddr_in *from)
+{
+    if (from == NULL) return false;
+    for (unsigned i = 0u; i < 2u; ++i)
+        if (peer->port[i] != 0u && peer->address[i] == from->sin_addr.s_addr && peer->port[i] == from->sin_port)
+            return true;
+    return false;
+}
+
+/* Whether a peer has no active direct path (never proved one, or no verified
+   direct packet within LIVE_DIRECT_GRACE_MS before peer->last_ms). */
+static bool direct_stale(const LivePeer *peer)
+{
+    return !peer->connected || peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
+}
+
 /* One guest datagram, from a direct source when from is set, or unwrapped from
    the server's relay when relayed. The header names the sender, but only a
    LPEER introduction grants it a slot: a datagram for an unknown address is
@@ -681,12 +705,13 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (payload_size != LIVE_QOS_BODY_BYTES) return;
         if (relayed) {
             peer_heard(peer);
-            if (!peer->connected) peer_relay_on(peer, "the other player relays");
+            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
         } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
             peer->port_now != from->sin_port) {
             return;
         } else {
             peer_heard(peer);
+            peer->last_direct_ms = peer->last_ms;
         }
         qos_packet(peer, payload);
         return;
@@ -697,7 +722,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
                vouches for the sender, so its token need not match: it may be
                a re-pairing whose LPEER this side has not got yet. */
             peer_heard(peer);
-            if (!peer->connected) peer_relay_on(peer, "the other player relays");
+            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
             return;
         }
         if (peer->relay_forced) return;
@@ -706,8 +731,11 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if ((payload_size != RECOMP_NETPLAY_TOKEN_BYTES && !answer) ||
             memcmp(payload, peer->token, RECOMP_NETPLAY_TOKEN_BYTES) != 0)
             return; /* another pairing's punch proves nothing */
+        /* A relayed peer only upgrades to a matchmaker-introduced endpoint. */
+        if (peer->relay && !is_introduced_endpoint(peer, from)) return;
         /* It is this pairing's: only now is the peer seen to be alive. */
         peer_heard(peer);
+        peer->last_direct_ms = peer->last_ms;
         /* Answer a punch, not an answer: the other side may have been
            introduced after its own punches arrived here and were dropped. */
         if (!answer && from != NULL) send_punch(from->sin_addr.s_addr, from->sin_port, peer->token, true);
@@ -729,12 +757,13 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
     if (payload_size == 0u) return; /* an empty game datagram carries nothing */
     if (relayed) {
         peer_heard(peer);
-        if (!peer->connected) peer_relay_on(peer, "the other player relays");
+        if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
     } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
         peer->port_now != from->sin_port) {
         return; /* not the path a checked punch made */
     } else {
         peer_heard(peer); /* activity on the peer's own path */
+        peer->last_direct_ms = peer->last_ms;
     }
     /* A session's packets belong to the bound session, and to no one else: a goodbye
        can arrive just after one side ended and unbound, and the game must not read it
@@ -1272,6 +1301,7 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         peer->relay = false;
         peer->address_now = 0u;
         peer->port_now = 0u;
+        peer->last_direct_ms = 0u;
     }
     if (moved || !known) {
         peer->punch_start = now;
@@ -1279,9 +1309,20 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         char ina[16];
         ina_text(intro->virtual_ina, ina);
         fprintf(stderr, "recomp live: the matchmaker %s %s\n", moved ? "moved" : "introduced", ina);
+    } else if (peer->relay_forced && !intro->relay) {
+        /* Leaving --relay-only reopens the direct-upgrade punch window. */
+        peer->punch_start = now;
+        peer->next_punch = 0u;
     }
     peer->relay_forced = intro->relay;
-    if (intro->relay) peer_relay_on(peer, "the matchmaker paired us on the relay");
+    if (intro->relay) {
+        /* Entering --relay-only closes any old direct path too. */
+        peer->connected = false;
+        peer->address_now = 0u;
+        peer->port_now = 0u;
+        peer->last_direct_ms = 0u;
+        peer_relay_on(peer, "the matchmaker paired us on the relay");
+    }
     /* The datagrams that waited for a route go out once the peer answers the
        punch; an unchanged introduction keeps what the old path flushed. */
 }

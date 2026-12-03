@@ -405,12 +405,17 @@ uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_
     /* Cap before multiplying by interval so extreme advantages cannot overflow uint64_t. */
     const int64_t max_diff = (int64_t)(2u * M * RECOMP_ROLLBACK_WINDOW);
     if (difference > max_diff) difference = max_diff;
-    /* difference * interval / (2 * M), split so the product cannot wrap before the division. */
-    const uint64_t lead = (uint64_t)difference * (interval / (2u * M)) +
-        ((uint64_t)difference * (interval % (2u * M))) / (2u * M);
+    /* difference * interval / (2 * M), saturating on overflow for any uint64_t interval. */
+    const uint64_t divisor = 2u * M;
+    const uint64_t whole = (uint64_t)difference / divisor;
+    const uint64_t remainder = (uint64_t)difference % divisor;
+    const uint64_t tail = remainder * (interval / divisor) + (remainder * (interval % divisor)) / divisor;
+    const uint64_t base = whole != 0u && interval > UINT64_MAX / whole ? UINT64_MAX : whole * interval;
+    const uint64_t lead = base == UINT64_MAX || tail > UINT64_MAX - base ? UINT64_MAX : base + tail;
     /* Ignore sub-quarter-frame jitter so quiet links never oscillate. */
     if (lead < interval / 4u) return 0u;
-    const uint64_t chunk = (interval + RECOMP_NETPLAY_MICRO_SLEW_DIV - 1u) / RECOMP_NETPLAY_MICRO_SLEW_DIV;
+    const uint64_t chunk = interval / RECOMP_NETPLAY_MICRO_SLEW_DIV +
+        (interval % RECOMP_NETPLAY_MICRO_SLEW_DIV != 0u);
     const uint32_t drain = (uint32_t)(lead / chunk + (lead % chunk != 0u));
     net->cooldown = M + drain;
     return lead;
@@ -419,8 +424,9 @@ uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_
 uint64_t recomp_netplay_micro_slew_step(uint64_t *slew, uint64_t add_ticks, uint64_t interval)
 {
     if (interval == 0u) return 0u;
-    const uint64_t chunk = (interval + RECOMP_NETPLAY_MICRO_SLEW_DIV - 1u) / RECOMP_NETPLAY_MICRO_SLEW_DIV;
-    *slew += add_ticks;
+    const uint64_t chunk = interval / RECOMP_NETPLAY_MICRO_SLEW_DIV +
+        (interval % RECOMP_NETPLAY_MICRO_SLEW_DIV != 0u);
+    *slew = add_ticks > UINT64_MAX - *slew ? UINT64_MAX : *slew + add_ticks;
     const uint64_t step = *slew < chunk ? *slew : chunk;
     *slew -= step;
     return step;
