@@ -1268,6 +1268,15 @@ int main(void)
         data[2] == 17u && from_ina == ina_b && from_port == port_1000);
     recomp_live_transport_session_leave(0u);
     check("no leave names no player", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    const uint64_t peer_xuid = 0x0009123456789abcull;
+    recomp_live_transport_session_player_left(ina_b, peer_xuid);
+    check("client leave is the game's type 6 with opponent XUID",
+        guest_read(data, sizeof data, &from_ina, &from_port) == 11 &&
+        recomp_live_game_datagram_ok(data, 11u) && data[0] == 9u && data[1] == 0u && data[2] == 6u &&
+        memcmp(data + 3u, &peer_xuid, sizeof peer_xuid) == 0 && from_ina == ina_b && from_port == port_1000);
+    recomp_live_transport_session_player_left(ina_b, 0u);
+    recomp_live_transport_session_player_left(0u, peer_xuid);
+    check("invalid type-6 leave queues nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     /* A fight's packets have the link to themselves: a QoS lookup started
        while the rollback session is bound settles at the shipped figure
        without sending a probe. */

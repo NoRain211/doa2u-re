@@ -37,6 +37,8 @@ static uint8_t stack_ram[0x1000];
 /* 0x875c00..0x87e000: the fight block the round start clears parts of. */
 enum { FIGHT_BASE = 0x00875c00u };
 static uint8_t fight_ram[0x8400];
+/* 0xdf57bc: g_frontend_active_pad (0..3). */
+static uint8_t frontend_active_pad;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -47,6 +49,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
+    if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
     fprintf(stderr, "live_fight_test: guest address %08x+%zu is not in the test's pages\n", address, width);
     abort();
 }
@@ -252,12 +255,19 @@ static void test_hash_kept_matches_ignored(void)
 
 static void test_window(void)
 {
-    CHECK(recomp_live_window(true, 0u) == 0u);
-    CHECK(recomp_live_window(true, 9u) == 0u);
-    CHECK(recomp_live_window(true, 10u) == RECOMP_ROLLBACK_WINDOW);
-    CHECK(recomp_live_window(true, 11u) == RECOMP_ROLLBACK_WINDOW);
-    CHECK(recomp_live_window(false, 10u) == 0u);
-    CHECK(recomp_live_window(false, 600u) == 0u);
+    CHECK(recomp_live_window(true, false, 0u) == 0u);
+    CHECK(recomp_live_window(true, false, 9u) == 0u);
+    CHECK(recomp_live_window(true, false, 10u) == RECOMP_ROLLBACK_WINDOW);
+    CHECK(recomp_live_window(true, false, 11u) == RECOMP_ROLLBACK_WINDOW);
+    CHECK(recomp_live_window(false, false, 10u) == 0u);
+    CHECK(recomp_live_window(false, false, 600u) == 0u);
+    /* A save-writing Live page over the fight closes the window at any frame,
+       so the profile write runs on confirmed pads; it opens again when the page
+       is gone. */
+    CHECK(recomp_live_window(true, true, 10u) == 0u);
+    CHECK(recomp_live_window(true, true, 600u) == 0u);
+    CHECK(recomp_live_window(false, true, 600u) == 0u);
+    CHECK(recomp_live_window(true, false, 601u) == RECOMP_ROLLBACK_WINDOW);
 }
 
 /* --- the session's ends ------------------------------------------------ */
@@ -303,6 +313,7 @@ static void test_session_ends(void)
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_TIMEOUT), "rollback:peer-timeout") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_PEER_LEFT), "rollback:peer-left") == 0);
+    CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
 
     /* A Live timeout ends quietly with no runner stop: the opponent hears this side
        once, and the fight goes back to the game. */
@@ -342,6 +353,18 @@ static void test_session_ends(void)
     CHECK(stopped == 1u && handed_back == 0u);
     CHECK(strcmp(ended_stop, "rollback:unrestorable") == 0);
 
+    /* A profile write on a mispredicted frame cannot be taken back: a Live fight
+       hands back to the game and keeps the runner alive; a Loopback session
+       (not Live) still stops it. */
+    reset_end();
+    CHECK(recomp_live_end_session(true, RECOMP_LIVE_END_SAVE, &ops));
+    CHECK(stopped == 0u && handed_back == 1u && told_opponent == 1u);
+    CHECK(strcmp(ended_stop, "rollback:save-mispredicted") == 0);
+    reset_end();
+    CHECK(!recomp_live_end_session(false, RECOMP_LIVE_END_SAVE, &ops));
+    CHECK(stopped == 1u && handed_back == 0u && told_opponent == 0u);
+    CHECK(strcmp(ended_stop, "rollback:save-mispredicted") == 0);
+
     /* Missing ops end nothing and crash nothing. */
     CHECK(!recomp_live_end_session(false, RECOMP_LIVE_END_TIMEOUT, NULL));
     CHECK(recomp_live_end_session(true, RECOMP_LIVE_END_TIMEOUT, NULL));
@@ -358,6 +381,7 @@ static void reset_guest(void)
 {
     memset(pad_ram, 0, sizeof pad_ram);
     memset(session_ram, 0, sizeof session_ram);
+    frontend_active_pad = 0u;
     recomp_runtime.registers.esp = 0x1004u;
 }
 
@@ -426,12 +450,37 @@ static void test_lockstep_frame(void)
     CHECK(*(uint32_t *)recomp_memory(0x00f0a560u, 4u) == 42u);
     CHECK(recomp_runtime.registers.esp == 0x1008u); /* cdecl: the caller's arguments stay */
 
-    /* The higher-addressed fighter is player 1, so its pads swap sides. */
+    /* Guest port 0 is this console's own controller and port 1 the opponent's on both
+       sides (netplay_session.cpp), so the higher-addressed fighter, player 1, copies the
+       same ports: nothing swaps. */
     session_player = 1u;
+    memset(pad(5u), 0, 0x30u);
+    memset(pad(6u), 0, 0x30u);
     recomp_runtime.registers.esp = 0x1004u;
     frame();
-    CHECK(memcmp(pad(5u), pad(1u), 0x30u) == 0);
+    CHECK(memcmp(pad(5u), pad(0u), 0x30u) == 0);
+    CHECK(memcmp(pad(6u), pad(1u), 0x30u) == 0);
+    CHECK(memcmp(pad(5u), pad(6u), 0x30u) != 0);
+    /* The pause menu's port stays this console's own: the copy never writes ports 0 and 1. */
+    for (unsigned i = 0u; i < 0x30u; ++i) {
+        CHECK(pad(0u)[i] == (uint8_t)(0x10u + i));
+        CHECK(pad(1u)[i] == (uint8_t)(0x80u + i));
+    }
+
+    /* A player who entered Live on another port (g_frontend_active_pad = 2) keeps their own
+       controller on port 2 and gets the opponent on port 0. */
+    frontend_active_pad = 2u;
+    for (unsigned i = 0u; i < 0x30u; ++i) {
+        pad(2u)[i] = (uint8_t)(0x40u + i);
+        pad(0u)[i] = (uint8_t)(0xc0u + i);
+    }
+    memset(pad(5u), 0, 0x30u);
+    memset(pad(6u), 0, 0x30u);
+    recomp_runtime.registers.esp = 0x1004u;
+    frame();
+    CHECK(memcmp(pad(5u), pad(2u), 0x30u) == 0);
     CHECK(memcmp(pad(6u), pad(0u), 0x30u) == 0);
+    frontend_active_pad = 0u;
 }
 
 static void test_request_stop(void)

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_xapi.h"
 #include "live_backend.h"
+#include "live_session.h"
 #include "live_xapi_internal.h"
 #include "live_transport.h"
 #include "kernel_abi.h"
@@ -1010,6 +1011,11 @@ static void live_friends_enumerate_finish(void)
     kernel_return(1u, 0u);
 }
 
+static bool live_hidden_rerun(void)
+{
+    return recomp_live_rollback_active() && recomp_live_rollback_hidden();
+}
+
 static RecompLiveAnswer live_answer(uint32_t value)
 {
     if (value == 1u) return RECOMP_LIVE_YES;
@@ -1025,7 +1031,8 @@ static void live_friends_request(void)
         kernel_return(4u, LIVE_E_FAIL);
         return;
     }
-    live_detach(backend->friend_request(backend->self, xuid), "friend request");
+    if (!live_hidden_rerun())
+        live_detach(backend->friend_request(backend->self, xuid), "friend request");
     kernel_return(4u, 0u);
 }
 
@@ -1037,7 +1044,8 @@ static void live_friends_answer_request(void)
         kernel_return(3u, LIVE_E_FAIL);
         return;
     }
-    live_detach(backend->friend_answer(backend->self, xuid, live_answer(kernel_arg(3))), "friend answer");
+    if (!live_hidden_rerun())
+        live_detach(backend->friend_answer(backend->self, xuid, live_answer(kernel_arg(3))), "friend answer");
     kernel_return(3u, 0u);
 }
 
@@ -1049,7 +1057,8 @@ static void live_friends_remove(void)
         kernel_return(2u, LIVE_E_FAIL);
         return;
     }
-    live_detach(backend->friend_remove(backend->self, xuid), "friend remove");
+    if (!live_hidden_rerun())
+        live_detach(backend->friend_remove(backend->self, xuid), "friend remove");
     kernel_return(2u, 0u);
 }
 
@@ -1074,7 +1083,8 @@ static void live_friends_game_invite(void)
         kernel_return(5u, LIVE_E_FAIL);
         return;
     }
-    live_detach(backend->game_invite(backend->self, kid, xuids, count), "game invite");
+    if (!live_hidden_rerun())
+        live_detach(backend->game_invite(backend->self, kid, xuids, count), "game invite");
     kernel_return(5u, 0u);
 }
 
@@ -1091,7 +1101,8 @@ static void live_friends_revoke_game_invite(void)
         kernel_return(5u, LIVE_E_FAIL);
         return;
     }
-    live_detach(backend->revoke_invite(backend->self, kid, xuids, count), "invite revoke");
+    if (!live_hidden_rerun())
+        live_detach(backend->revoke_invite(backend->self, kid, xuids, count), "invite revoke");
     kernel_return(5u, 0u);
 }
 
@@ -1103,7 +1114,8 @@ static void live_friends_answer_game_invite(void)
         kernel_return(3u, LIVE_E_FAIL);
         return;
     }
-    live_detach(backend->answer_invite(backend->self, xuid, live_answer(kernel_arg(3))), "invite answer");
+    if (!live_hidden_rerun())
+        live_detach(backend->answer_invite(backend->self, xuid, live_answer(kernel_arg(3))), "invite answer");
     kernel_return(3u, 0u);
 }
 
@@ -1848,6 +1860,23 @@ __attribute__((weak)) uint32_t recomp_live_transport_qos_results(unsigned slot, 
     return 0u;
 }
 __attribute__((weak)) void recomp_live_transport_qos_stop(unsigned slot) { (void)slot; }
+#endif
+
+/* Rollback session state lives in netplay_session.cpp. Targets that link this
+   guest API without a rollback session never run hidden rerun frames. */
+#if defined(_MSC_VER)
+#if defined(_M_IX86)
+#pragma comment(linker, "/alternatename:_recomp_live_rollback_active=_recomp_live_rollback_active_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_rollback_hidden=_recomp_live_rollback_hidden_unbound")
+#else
+#pragma comment(linker, "/alternatename:recomp_live_rollback_active=recomp_live_rollback_active_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_rollback_hidden=recomp_live_rollback_hidden_unbound")
+#endif
+bool recomp_live_rollback_active_unbound(void) { return false; }
+bool recomp_live_rollback_hidden_unbound(void) { return false; }
+#else
+__attribute__((weak)) bool recomp_live_rollback_active(void) { return false; }
+__attribute__((weak)) bool recomp_live_rollback_hidden(void) { return false; }
 #endif
 
 RecompFunction recomp_live_lookup(uint32_t guest_address)
