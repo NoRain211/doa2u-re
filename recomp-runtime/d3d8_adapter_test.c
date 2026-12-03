@@ -434,6 +434,14 @@ static int fit_tests(void)
     recomp_d3d8_fit_2d_layer(&effect);
     passed &= expect("half-pixel edges still cover the whole height",
         effect.layer_scale[0] == 0.0f && effect.layer_scale[1] == 0.0f && effect.scissor[2] == 720);
+    /* The stage haze composites its 360x240 target over -0.5..718.5. */
+    effect = layer_band(-0.5f, 478.5f, true, true, effect_vertices);
+    effect_vertices[0][0] = effect_vertices[2][0] = -0.5f;
+    effect_vertices[1][0] = effect_vertices[3][0] = 718.5f;
+    recomp_d3d8_fit_2d_layer(&effect);
+    passed &= expect("a haze composite 1.5 pixels short of the edges fills the screen",
+        effect.layer_scale[0] == 0.0f && effect.layer_scale[1] == 0.0f && effect.scissor[0] == 0 &&
+        effect.scissor[2] == 720);
     effect = layer_band(100.0f, 480.0f, true, true, effect_vertices);
     recomp_d3d8_fit_2d_layer(&effect);
     passed &= expect("a render-target picture short at the top fits",

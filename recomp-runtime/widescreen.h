@@ -35,10 +35,14 @@ static inline bool recomp_widescreen(unsigned *aspect_w, unsigned *aspect_h)
     return true;
 }
 
+/* Edge slack for a screen-wide quad: the stage haze composites its 360x240
+   target over -0.5..718.5, so it stops 1.5 pixels short of the edge. */
+#define RECOMP_WIDESCREEN_EDGE 2.0f
+
 /* A screen-space quad spanning the guest target's width: a fade or backdrop. */
 static inline bool recomp_widescreen_2d_spans(float width, float left, float right)
 {
-    return left <= 1.0f && right >= width - 1.0f;
+    return left <= RECOMP_WIDESCREEN_EDGE && right >= width - RECOMP_WIDESCREEN_EDGE;
 }
 
 /* DOA2U lays its widescreen HUD and menus out for 16:9. On another shape
@@ -88,7 +92,8 @@ static inline bool recomp_widescreen_2d_layer(const void *vertex_bytes, uint32_t
         bounds[2] = fmaxf(bounds[2], xy[0]);
         bounds[3] = fmaxf(bounds[3], xy[1]);
     }
-    if (render_target && bounds[1] <= 1.0f && bounds[3] >= height - 1.0f) return false;
+    if (render_target && bounds[1] <= RECOMP_WIDESCREEN_EDGE && bounds[3] >= height - RECOMP_WIDESCREEN_EDGE)
+        return false;
     return !recomp_widescreen_2d_spans(width, bounds[0], bounds[2]);
 }
 
