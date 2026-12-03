@@ -26,7 +26,8 @@ typedef socklen_t SocketLength;
 
 enum {
     MAGIC = 0x42523244u,       /* "D2RB" */
-    GOODBYE_MAGIC = 0x59423244u, /* "D2BY", the whole packet */
+    GOODBYE_MAGIC = 0x59423244u, /* "D2BY", the whole packet: the sender quit or timed out */
+    ENDED_MAGIC = 0x4e453244u,   /* "D2EN", the whole packet: the sender's session failed */
 };
 
 static inline void put32(uint8_t *out, uint32_t value)

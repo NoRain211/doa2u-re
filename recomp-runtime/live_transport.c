@@ -2,7 +2,7 @@
 /* Xbox Live's transport (live_transport.h). The game's one UDP socket on port
    1000 is carried as "D2GD" datagrams over the host's single Live socket,
    beside the matchmaker's "D2MM" packets (tools/matchmaker.py, docs/
-   matchmaking.md) and the rollback session's "D2RB"/"D2BY" packets on the
+   matchmaking.md) and the rollback session's "D2RB"/"D2BY"/"D2EN" packets on the
    same socket. The matchmaker must see the endpoint the peers punch to, so
    nothing here opens a second one.
 
@@ -617,7 +617,7 @@ static bool rollback_packet(const uint8_t *data, size_t size)
 {
     if (size < 4u) return false;
     const uint32_t magic = get32(data);
-    return magic == MAGIC || magic == GOODBYE_MAGIC;
+    return magic == MAGIC || magic == GOODBYE_MAGIC || magic == ENDED_MAGIC;
 }
 
 static void queue_rollback(uint32_t virtual_ina, uint16_t port, const uint8_t *data, size_t size)

@@ -45,30 +45,39 @@ size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity);
 
 /* Why a fight's rollback session ends before its stop frame: a desync, the
    other player's pads going quiet past the grace, a rewind that could not be
-   loaded, or the other runner saying goodbye. */
+   loaded, the other runner quitting or timing out, or the other runner's own session
+   failing on its desync or rewind. */
 typedef enum RecompLiveEnd {
     RECOMP_LIVE_END_DESYNC,
     RECOMP_LIVE_END_TIMEOUT,
     RECOMP_LIVE_END_REWIND,
     RECOMP_LIVE_END_PEER_LEFT,
+    RECOMP_LIVE_END_PEER_ENDED,
 } RecompLiveEnd;
 
 /* The stop id a non-Live session reports for an end. */
 const char *recomp_live_end_stop_id(RecompLiveEnd end);
+
+/* True when an end loses the other player, so the game's own session must
+   end too. After a desync or a failed rewind, on either side, both players
+   stay connected and both games' lockstep carries the match on; one game
+   ending its session alone would leave the other's lockstep waiting. */
+bool recomp_live_end_leaves(RecompLiveEnd end);
 
 /* What an end does, supplied by netplay_session.cpp: tell the other player
    over the session's route, stop this runner as every other session does, or
    hand the fight back to the game's own Live code. */
 typedef struct RecompLiveEndOps {
     void *context;
-    void (*tell_opponent)(void *context);
+    /* leaving: recomp_live_end_leaves(end), so both sides end the game's session alike. */
+    void (*tell_opponent)(void *context, bool leaving);
     void (*stop_runner)(void *context, const char *stop_id);
     void (*hand_back)(void *context, const char *stop_id);
 } RecompLiveEndOps;
 
 /* Ends a fight's rollback session where it failed or the other player left
-   (docs/xbox-live.md). A Live fight tells the other player when this side is the one
-   leaving and hands the fight back to the game's own Live code and lockstep;
+   (docs/xbox-live.md). A Live fight tells the other player unless the end came from
+   them, and hands the fight back to the game's own Live code and lockstep;
    every other session calls stop_runner, unchanged. True when the fight went
    back to the game, so the caller must return at once. */
 bool recomp_live_end_session(bool live, RecompLiveEnd end, const RecompLiveEndOps *ops);
