@@ -113,8 +113,11 @@ SyncTest.
 - Re-simulated frames must not present, play sound or rumble. The D3D8
   adapter can skip the flip and GPU work, and the buffer adapter can drop
   audio output, while their models keep advancing. Host output keeps its
-  own real-time place in each buffer outside the saved state, so a rewind
-  neither replays nor loses what was heard. A skipped flip still
+  own real-time place in each buffer outside the saved state, so an unchanged
+  voice keeps playing smoothly across a rewind; when hidden frames finish, any
+  voice whose generation or identity diverged (a phantom predicted one-shot
+  rolled back, or a voice restarted during rerun) resets its host queue and
+  re-applies routing cleanly. A skipped flip still
   runs Present's vblank wait, which moves guest time even though the frame
   clock never sleeps there; without it hidden frames diverged.
 - Frames that write saves or present from the display mode change cannot be
@@ -383,10 +386,11 @@ unpaced.
 Each side also reports its advantage: its frame minus the peer's last
 reported frame, measured once per new frame and repeated unchanged while it
 stalls. The receiver keeps one sample per new peer frame. Both advantages
-include the same round trip, so half the difference of the two 32-frame
-averages is how far ahead one side really is. The side a frame or more
-ahead moves its grid back that many frames, a quarter frame per frame so
-the wait never shows as one held frame, then waits 32 frames more before it
+include the same round trip, so half the difference of the two 16-frame
+averages (`recomp_netplay_sync_slew`) is how far ahead one side really is. The
+side at least a quarter frame ahead moves its grid back by that fractional lead,
+in 1/16-frame (~1 ms) micro-steps (`recomp_netplay_micro_slew_step`) so the
+adjustment is imperceptible, then waits 16 frames after the drain before it
 checks again. On an asymmetric link the advantages settle equal, so both
 sides predict the same number of frames.
 

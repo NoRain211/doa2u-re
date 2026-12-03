@@ -84,7 +84,8 @@ struct RollbackSession {
     std::uint32_t rollbacks = 0u, replayed = 0u, waited = 0u, saves = 0u;
     // For the stats readout: the frames the newest rewind ran again.
     std::uint32_t lastRewind = 0u;
-    std::uint32_t wait = 0u, paced = UINT32_MAX; // frame sync's next wait; last frame paced
+    std::uint32_t paced = UINT32_MAX; // last frame paced
+    std::uint64_t waitNs = 0u; // frame sync's next micro-slew lead, in ns
     std::chrono::steady_clock::time_point next_frame{};
     std::uint64_t slew = 0u; // frame sync's wait not yet added to the grid, in ns
     // Live: frames this side's pads run after they are read (chooseDelay), once chosen.
@@ -625,20 +626,21 @@ static void startLiveSession(std::uint32_t swap)
     std::fprintf(stderr, "recomp live: session starts at swap %u as player %u\n", swap, rollback.player);
 }
 
+constexpr std::uint64_t frameIntervalNs = 1000000000u / 60u;
+
 /* Schedules each new frame on a 60 Hz grid. Display backpressure alone let the
    guest regain a frame sync wait from the presenter queue; a wait moves the grid. */
 static void scheduleFrame()
 {
     using namespace std::chrono;
     // The grid's interval, and the nanosecond ticks the spread wait counts in.
-    constexpr std::uint64_t interval_ns = 1000000000u / 60u;
-    constexpr steady_clock::duration interval = nanoseconds(interval_ns);
+    constexpr steady_clock::duration interval = nanoseconds(frameIntervalNs);
     const steady_clock::time_point now = steady_clock::now();
     // Late frames may catch up by the two the presenter queues.
     rollback.cur.next_frame = std::max(rollback.cur.next_frame + interval, now - 2 * interval);
-    // A wait is spread over the next frames, so it never shows as a held frame.
-    const std::uint64_t step = recomp_netplay_slew_step(&rollback.cur.slew, rollback.cur.wait, interval_ns);
-    rollback.cur.wait = 0u;
+    // A wait is spread over the next frames in 1/16-frame micro-steps so it stays imperceptible.
+    const std::uint64_t step = recomp_netplay_micro_slew_step(&rollback.cur.slew, rollback.cur.waitNs, frameIntervalNs);
+    rollback.cur.waitNs = 0u;
     if (step != 0u) rollback.cur.next_frame = std::max(rollback.cur.next_frame, now) + nanoseconds(step);
 }
 
@@ -999,10 +1001,13 @@ static void onRollbackFrame(std::uint32_t swap)
             if (networked()) {
                 rollback.cur.advantage = static_cast<std::int32_t>(s.frame - rollback.net.peer_frame);
                 recomp_netplay_send(&rollback.net, &s, rollback.cur.advantage);
-                const std::uint32_t wait = recomp_netplay_wait_frames(&rollback.net, rollback.cur.advantage);
-                rollback.cur.waited += wait;
-                if (s.window != 0u) rollback.cur.heldBack += wait;
-                rollback.cur.wait = wait;
+                const std::uint64_t waitNs =
+                    recomp_netplay_sync_slew(&rollback.net, rollback.cur.advantage, frameIntervalNs);
+                const std::uint32_t waitFrames =
+                    static_cast<std::uint32_t>((waitNs + frameIntervalNs / 2u) / frameIntervalNs);
+                rollback.cur.waited += waitFrames;
+                if (s.window != 0u) rollback.cur.heldBack += waitFrames;
+                rollback.cur.waitNs = waitNs;
             }
         }
     } else {

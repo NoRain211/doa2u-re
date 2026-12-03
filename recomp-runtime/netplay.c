@@ -386,6 +386,52 @@ uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interv
     return step;
 }
 
+uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_t interval)
+{
+    enum { N = RECOMP_NETPLAY_SYNC_FRAMES, M = RECOMP_NETPLAY_MICRO_SYNC_FRAMES };
+    net->local_samples[net->local_count++ % N] = advantage;
+    if (net->cooldown != 0u) {
+        --net->cooldown;
+        return 0u;
+    }
+    if (interval == 0u || net->local_count < M || net->peer_count < M) return 0u;
+    int64_t difference = 0;
+    for (uint32_t k = 0u; k < M; ++k) {
+        const uint32_t li = (net->local_count - 1u - k) % N;
+        const uint32_t pi = (net->peer_count - 1u - k) % N;
+        difference += (int64_t)net->local_samples[li] - (int64_t)net->peer_samples[pi];
+    }
+    if (difference <= 0) return 0u;
+    /* Cap before multiplying by interval so extreme advantages cannot overflow uint64_t. */
+    const int64_t max_diff = (int64_t)(2u * M * RECOMP_ROLLBACK_WINDOW);
+    if (difference > max_diff) difference = max_diff;
+    /* difference * interval / (2 * M), saturating on overflow for any uint64_t interval. */
+    const uint64_t divisor = 2u * M;
+    const uint64_t whole = (uint64_t)difference / divisor;
+    const uint64_t remainder = (uint64_t)difference % divisor;
+    const uint64_t tail = remainder * (interval / divisor) + (remainder * (interval % divisor)) / divisor;
+    const uint64_t base = whole != 0u && interval > UINT64_MAX / whole ? UINT64_MAX : whole * interval;
+    const uint64_t lead = base == UINT64_MAX || tail > UINT64_MAX - base ? UINT64_MAX : base + tail;
+    /* Ignore sub-quarter-frame jitter so quiet links never oscillate. */
+    if (lead < interval / 4u) return 0u;
+    const uint64_t chunk = interval / RECOMP_NETPLAY_MICRO_SLEW_DIV +
+        (interval % RECOMP_NETPLAY_MICRO_SLEW_DIV != 0u);
+    const uint32_t drain = (uint32_t)(lead / chunk + (lead % chunk != 0u));
+    net->cooldown = M + drain;
+    return lead;
+}
+
+uint64_t recomp_netplay_micro_slew_step(uint64_t *slew, uint64_t add_ticks, uint64_t interval)
+{
+    if (interval == 0u) return 0u;
+    const uint64_t chunk = interval / RECOMP_NETPLAY_MICRO_SLEW_DIV +
+        (interval % RECOMP_NETPLAY_MICRO_SLEW_DIV != 0u);
+    *slew = add_ticks > UINT64_MAX - *slew ? UINT64_MAX : *slew + add_ticks;
+    const uint64_t step = *slew < chunk ? *slew : chunk;
+    *slew -= step;
+    return step;
+}
+
 uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uint32_t hidden_frames)
 {
     /* The other side should predict at most hidden_frames: half the effective
