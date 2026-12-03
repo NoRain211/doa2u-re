@@ -674,7 +674,7 @@ int main(void)
     /* A rollback packet waiting for the route belongs to the session that sent
        it; a new session drops it and keeps the game's datagram. */
     check("a rollback packet is queued too", recomp_live_transport_guest_send(ina_b, port_1000,
-        (const uint8_t *)"D2RBold", 7u) == 7);
+        (const uint8_t *)"D2R2old", 7u) == 7);
     recomp_live_transport_session_begin();
     check("the backend is asked to pair once", connects == 1u && connected_ina == ina_b);
     check("not reachable while queued", !recomp_live_transport_reachable(ina_b));
@@ -1064,7 +1064,7 @@ int main(void)
     size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
     check("the session's packet crosses as a guest datagram", size > 0 && parse_guest(packet, (size_t)size,
         &from_ina, &from_port, &payload, &payload_size) && from_ina == ina_a && payload_size >= 4u &&
-        memcmp(payload, "D2RB", 4u) == 0 &&
+        memcmp(payload, "D2R2", 4u) == 0 &&
         recomp_netplay_decode(&peer_net, &peer_session, payload, payload_size) && peer_session.remote_count == 1u &&
         peer_session.remote[0].buttons == 7u && peer_session.remote[0].analog_buttons[3] == 0xffu);
     memset(&pad, 0, sizeof pad);

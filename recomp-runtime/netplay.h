@@ -16,11 +16,13 @@ extern "C" {
    and there is no resend. */
 enum {
     RECOMP_NETPLAY_PAD_BYTES = 18u,
-    RECOMP_NETPLAY_HEADER_BYTES = 33u,
+    RECOMP_NETPLAY_HEADER_BYTES = 34u,
+    /* A run of identical pads: its length, then the pad. */
+    RECOMP_NETPLAY_RUN_BYTES = 1u + RECOMP_NETPLAY_PAD_BYTES,
     RECOMP_NETPLAY_MAX_PADS = RECOMP_ROLLBACK_HISTORY,
-    /* At most the 1,200 bytes the matchmaker relays (tools/matchmaker.py). */
-    RECOMP_NETPLAY_MAX_PACKET =
-        RECOMP_NETPLAY_HEADER_BYTES + RECOMP_NETPLAY_MAX_PADS * RECOMP_NETPLAY_PAD_BYTES,
+    /* Under the 1,200 bytes the matchmaker relays (tools/matchmaker.py). Pads
+       that are all different fit 60 runs; identical ones, all 64. */
+    RECOMP_NETPLAY_MAX_PACKET = 1185u,
     RECOMP_NETPLAY_SYNC_FRAMES = 32u,
     /* Frame sync spreads each frame it waits over this many frames. */
     RECOMP_NETPLAY_SLEW_FRAMES = 4u,
@@ -48,7 +50,6 @@ typedef struct RecompNetplay {
     bool peer_seen;
     uint32_t peer_ack;     /* local pads the peer holds */
     uint32_t peer_frame;   /* the peer's next frame when it last sent */
-    int32_t peer_advantage;
     /* One advantage per frame on each side. Sampling the peer once per local
        frame would count its stalls, when it sends nothing new, too often. */
     int32_t local_samples[RECOMP_NETPLAY_SYNC_FRAMES];
@@ -83,6 +84,10 @@ bool recomp_netplay_listen(RecompNetplay *net, uint16_t port);
    calls it on a thread of its own. */
 bool recomp_netplay_resolve(const char *host, uint32_t *address);
 void recomp_netplay_close(RecompNetplay *net);
+/* Starts a session's counters over (peer state, round trip, sync samples and
+   desync checks) and keeps the socket, the peer's address and the matchmaker's
+   tokens. */
+void recomp_netplay_reset_session(RecompNetplay *net);
 /* True for a profile name that is not allowed online, or one too long to
    check. Takes UTF-8. */
 bool recomp_netplay_name_banned(const char *name);

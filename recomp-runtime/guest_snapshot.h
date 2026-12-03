@@ -32,8 +32,8 @@ typedef struct RecompGuestSnapshots {
     uint8_t *ram;
     size_t size;
     bool write_watch;
+    int pagemap_fd;       /* Linux write watch: /proc/self/pagemap, open while write_watch */
     uint8_t *shadow;      /* RAM as of the newest save */
-    uint32_t *dirty_pages;
     void **watch_addresses;
     uint8_t *restored;    /* load: one bit per page already written */
     /* Each record holds the pages that step one save back to the one before. */
@@ -50,8 +50,10 @@ typedef struct RecompGuestSnapshots {
     size_t hash_ignored_count;
 } RecompGuestSnapshots;
 
-/* Zeroed guest RAM. On Windows the block tracks writes, which must be chosen
-   at allocation; *write_watch reports whether it does. */
+/* Zeroed guest RAM. On Windows, and on Linux 6.7+ (userfaultfd async
+   write-protect), the block tracks writes, which must be chosen at
+   allocation; *write_watch reports whether it does. Elsewhere, or when the
+   kernel refuses, it is false and saves compare every page. */
 uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch);
 void recomp_guest_ram_free(uint8_t *ram);
 
@@ -71,6 +73,17 @@ bool recomp_snapshots_load(RecompGuestSnapshots *snapshots, size_t back);
    when those differ. False when out of memory. */
 bool recomp_snapshots_hash(RecompGuestSnapshots *snapshots, const RecompRamRange *ignored,
     size_t count, uint64_t *hash);
+/* The same hash as recomp_snapshots_hash over `ram` with everything outside
+   the sorted, non-overlapping `kept` spans and inside `ignored` read as zero,
+   but computed from the kept pages alone. Needs no snapshot and no cache, so
+   a caller that hashes a few pages need not save first. False when a kept span
+   lies past `size`. */
+bool recomp_snapshots_hash_ranges(const uint8_t *ram, size_t size, const RecompRamRange *kept,
+    size_t kept_count, const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash);
+/* Forgets every save point and takes the current RAM as the first, as init
+   does, keeping the shadow and snapshot-ring buffers (any full-RAM hash cache
+   is dropped). */
+void recomp_snapshots_reset(RecompGuestSnapshots *snapshots);
 void recomp_snapshots_free(RecompGuestSnapshots *snapshots);
 
 #ifdef __cplusplus

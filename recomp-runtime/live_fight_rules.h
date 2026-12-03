@@ -42,6 +42,11 @@ uint32_t recomp_live_window(bool round_live, uint32_t frame);
    outside the fight. Fills ignored with at most capacity ranges and returns
    how many, or 0 when they do not fit. */
 size_t recomp_live_hash_ignored(RecompRamRange *ignored, size_t capacity);
+/* The same ranges the other way round: the sorted spans the check keeps, and
+   the sorted spans inside them it still ignores. recomp_snapshots_hash_ranges
+   hashes them without the 64 ranges recomp_live_hash_ignored expands to. */
+void recomp_live_hash_spans(const RecompRamRange **kept, size_t *kept_count,
+    const RecompRamRange **own, size_t *own_count);
 
 /* Why a fight's rollback session ends before its stop frame: a desync, the
    other player's pads going quiet past the grace, a rewind that could not be

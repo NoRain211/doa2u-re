@@ -183,6 +183,42 @@ static int run(uint8_t *ram, bool write_watch, const char *mode)
     return 0;
 }
 
+/* A save grows its record as pages are found, and a load takes pages an undone
+   record holds from it, not from the shadow, whatever the live RAM holds. */
+static int fused(uint8_t *ram, bool write_watch, const char *mode)
+{
+    RecompGuestSnapshots s;
+    memset(ram, 0, RAM_SIZE);
+    if (!recomp_snapshots_init(&s, ram, RAM_SIZE, write_watch, 3u)) return fail(mode, "fused init");
+    for (size_t page = 0u; page < 200u; ++page) fill(ram, page, (uint8_t)(page + 1u));
+    if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 200u || s.records[s.newest].capacity < 200u) {
+        return fail(mode, "a save of 200 pages did not grow its record");
+    }
+    memcpy(first, ram, RAM_SIZE);
+    for (size_t page = 50u; page < 120u; ++page) fill(ram, page, 0xa1);
+    if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 70u) return fail(mode, "narrow fused save");
+    memcpy(second, ram, RAM_SIZE);
+    for (size_t page = 100u; page < 130u; ++page) fill(ram, page, 0xa2);
+    if (!recomp_snapshots_save(&s)) return fail(mode, "third fused save");
+    /* Pages 100..129 are in an undone record and written since; 220 is only written since. */
+    fill(ram, 110, 0xff);
+    fill(ram, 220, 0xff);
+    if (!recomp_snapshots_load(&s, 1u) || memcmp(ram, second, RAM_SIZE) != 0) {
+        return fail(mode, "load over pages an undone record holds");
+    }
+    fill(ram, 60, 0xee);
+    fill(ram, 220, 0xee);
+    if (!recomp_snapshots_load(&s, 1u) || memcmp(ram, first, RAM_SIZE) != 0) {
+        return fail(mode, "load one back after a load");
+    }
+    ram[130 * PAGE] ^= 1u;
+    if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 1u) {
+        return fail(mode, "a save after a load kept the load's own writes");
+    }
+    recomp_snapshots_free(&s);
+    return 0;
+}
+
 #ifdef _WIN32
 /* A failed save marks every page for hashing; with fewer pages than its
    bitmap has bits, only real pages are hashed. GetWriteWatch fails on RAM
@@ -204,8 +240,107 @@ static int failed_save_hash(void)
 }
 #endif
 
+/* The hash of the kept spans alone is the whole-RAM hash with the rest read as zero, bit for bit. */
+static int hash_ranges(void)
+{
+    static uint8_t ram[PAGES * PAGE];
+    for (size_t i = 0u; i < sizeof ram; ++i) ram[i] = (uint8_t)(i * 2654435761u >> 13);
+    /* Sorted: two spans in one page, a whole page, one wholly inside an ignored span,
+       and one whose bytes all go. */
+    const RecompRamRange kept[] = {{3 * PAGE + 100, 5 * PAGE + 50}, {5 * PAGE + 60, 5 * PAGE + 200},
+        {9 * PAGE, 10 * PAGE}, {20 * PAGE + 8, 20 * PAGE + 16}, {30 * PAGE, 31 * PAGE}};
+    const RecompRamRange own[] = {{3 * PAGE + 300, 3 * PAGE + 400}, {4 * PAGE, 5 * PAGE},
+        {9 * PAGE + 4, 9 * PAGE + 8}, {20 * PAGE + 8, 20 * PAGE + 16}, {30 * PAGE, 31 * PAGE}};
+    RecompRamRange ignored[16];
+    size_t count = 0u, from = 0u, next_own = 0u;
+    for (size_t i = 0u; i < sizeof kept / sizeof *kept; ++i) {
+        if (kept[i].start > from) ignored[count++] = (RecompRamRange){from, kept[i].start};
+        while (next_own < sizeof own / sizeof *own && own[next_own].start < kept[i].stop)
+            ignored[count++] = own[next_own++];
+        from = kept[i].stop;
+    }
+    ignored[count++] = (RecompRamRange){from, RAM_SIZE};
+    uint64_t direct = 0u;
+    if (!recomp_snapshots_hash_ranges(ram, RAM_SIZE, kept, sizeof kept / sizeof *kept, own,
+            sizeof own / sizeof *own, &direct)) {
+        return fail("hash ranges", "kept spans");
+    }
+    if (direct != fresh_hash(ram, ignored, count)) return fail("hash ranges", "differs from the whole-RAM hash");
+    ram[3 * PAGE + 350] ^= 1u; /* ignored */
+    ram[100 * PAGE] ^= 1u;     /* outside */
+    uint64_t again = 0u;
+    if (!recomp_snapshots_hash_ranges(ram, RAM_SIZE, kept, sizeof kept / sizeof *kept, own,
+            sizeof own / sizeof *own, &again) || again != direct) {
+        return fail("hash ranges", "a byte that is not kept changed the hash");
+    }
+    ram[3 * PAGE + 101] ^= 1u;
+    if (!recomp_snapshots_hash_ranges(ram, RAM_SIZE, kept, sizeof kept / sizeof *kept, own,
+            sizeof own / sizeof *own, &again) || again == direct) {
+        return fail("hash ranges", "a kept byte did not change the hash");
+    }
+    const RecompRamRange past = {RAM_SIZE - 8u, RAM_SIZE + 8u};
+    return recomp_snapshots_hash_ranges(ram, RAM_SIZE, &past, 1u, NULL, 0u, &again)
+        ? fail("hash ranges", "a span past the end was hashed") : 0;
+}
+
+/* A reset keeps the buffers and starts the history from the current RAM. */
+static int reset(void)
+{
+    static uint8_t ram[PAGES * PAGE];
+    RecompGuestSnapshots s;
+    uint64_t hash = 0u;
+    if (!recomp_snapshots_init(&s, ram, sizeof ram, false, 2u)) return fail("reset", "init");
+    ram[PAGE] = 1u;
+    if (!recomp_snapshots_save(&s) || !recomp_snapshots_hash(&s, NULL, 0u, &hash)) return fail("reset", "save");
+    uint8_t *shadow = s.shadow;
+    ram[2 * PAGE] = 2u;
+    recomp_snapshots_reset(&s);
+    if (s.shadow != shadow || s.depth != 0u || recomp_snapshots_load(&s, 1u)) return fail("reset", "history kept");
+    ram[3 * PAGE] = 3u;
+    if (!recomp_snapshots_load(&s, 0u) || ram[3 * PAGE] != 0u || ram[2 * PAGE] != 2u) {
+        return fail("reset", "load did not return to the reset RAM");
+    }
+    ram[4 * PAGE] = 4u;
+    uint64_t later = 0u;
+    if (!recomp_snapshots_save(&s) || !recomp_snapshots_load(&s, 1u) || ram[4 * PAGE] != 0u ||
+        !recomp_snapshots_hash(&s, NULL, 0u, &later) || later != fresh_hash(ram, NULL, 0u)) {
+        return fail("reset", "save and load after a reset");
+    }
+    recomp_snapshots_free(&s);
+    return 0;
+}
+
+/* Allocate, snapshot, undo and free twice over: a freed block's tracking must
+   not leak into the next, and a failed or absent tracker only costs speed. */
+static int allocated(void)
+{
+    for (int round = 0; round < 2; ++round) {
+        bool write_watch = false;
+        uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);
+        RecompGuestSnapshots s;
+        if (ram == NULL || !recomp_snapshots_init(&s, ram, RAM_SIZE, write_watch, 2u)) {
+            return fail("allocated", "allocate and init");
+        }
+#ifdef _WIN32
+        if (!s.write_watch) return fail("allocated", "Windows RAM is not watched");
+#endif
+        if (s.write_watch != write_watch) return fail("allocated", "init dropped write watch");
+        fill(ram, 40, 0x41);
+        fill(ram, 41, 0x42);
+        if (!recomp_snapshots_save(&s) || s.records[s.newest].count != 2u) return fail("allocated", "save");
+        fill(ram, 42, 0x43);
+        if (!recomp_snapshots_load(&s, 1u) || ram[40 * PAGE] != 0u || ram[42 * PAGE] != 0u) {
+            return fail("allocated", "load");
+        }
+        recomp_snapshots_free(&s);
+        recomp_guest_ram_free(ram);
+    }
+    return 0;
+}
+
 int main(void)
 {
+    if (hash_ranges() != 0 || reset() != 0 || allocated() != 0) return 1;
 #ifdef _WIN32
     if (failed_save_hash() != 0) return 1;
 #endif
@@ -213,12 +348,14 @@ int main(void)
     uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);
     if (ram == NULL) return fail("allocate", "guest RAM");
     int result = run(ram, write_watch, write_watch ? "write watch" : "page compare");
+    if (result == 0) result = fused(ram, write_watch, write_watch ? "write watch" : "page compare");
     recomp_guest_ram_free(ram);
     if (result != 0) return result;
     /* The page-compare path runs on every host. */
     uint8_t *plain = calloc(RAM_SIZE, 1u);
     if (plain == NULL) return fail("allocate", "plain RAM");
     result = run(plain, false, "page compare");
+    if (result == 0) result = fused(plain, false, "page compare");
 #ifndef _WIN32
     /* Hosts without write watch compare every page even when it is asked for. */
     if (result == 0) result = run(plain, true, "write watch asked, page compare");

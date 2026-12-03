@@ -23,12 +23,12 @@ static bool enabled;
 
 void recomp_netplay_stats_set_enabled(bool on) { enabled = on; }
 
-unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
-    const RecompNetplayStatsSample *sample, double now_ms)
+/* Follows the session in the meter's numbers; false when none runs, which clears it. */
+static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
 {
     if (!sample->active) {
         *meter = (RecompNetplayStatsMeter){0};
-        return 0u;
+        return false;
     }
     if (sample->session != meter->session) {
         *meter = (RecompNetplayStatsMeter){0};
@@ -49,6 +49,11 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
         meter->stall_ms = now_ms;
         meter->stall_seen = true;
     }
+    return true;
+}
+
+static void format_lines(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
+{
     if (sample->ping_known && !sample->loopback)
         snprintf(meter->line[0], sizeof meter->line[0], "PING %3u MS", sample->ping_ms);
     else
@@ -62,6 +67,13 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
     snprintf(meter->line[3], sizeof meter->line[3], "%s",
         stalled ? "NET STALL" : sample->loopback ? "NET TEST" : "NET OK");
     meter->count = RECOMP_NETPLAY_STATS_LINES;
+}
+
+unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
+    const RecompNetplayStatsSample *sample, double now_ms)
+{
+    if (!track(meter, sample, now_ms)) return 0u;
+    format_lines(meter, sample, now_ms);
     return meter->count;
 }
 
@@ -79,8 +91,11 @@ void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
        turning the row on mid-fight shows this session's numbers, not the last one's. */
     RecompNetplayStatsSample sample;
     (void)recomp_netplay_session_stats(&sample);
-    const unsigned count = recomp_netplay_stats_frame(&meter, &sample, (double)SDL_GetTicksNS() / 1e6);
-    if (!enabled || count == 0u) return;
+    const double now_ms = (double)SDL_GetTicksNS() / 1e6;
+    /* The four lines are only worth formatting when they are drawn. */
+    if (!track(&meter, &sample, now_ms) || !enabled) return;
+    format_lines(&meter, &sample, now_ms);
+    const unsigned count = meter.count;
     const float scale = (float)STATS_SCALE_X100 / 100.0f;
     float width = 0.0f;
     for (unsigned i = 0u; i < count; ++i) {

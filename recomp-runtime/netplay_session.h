@@ -42,7 +42,7 @@ bool recomp_netplay_session_read_env();
 bool recomp_netplay_session_enabled();
 /* Installs this boot's frame and save hooks for a session. The runner clears
    them first. */
-void recomp_netplay_session_install(bool synctest);
+void recomp_netplay_session_install();
 
 /* Input: true when the session decides the guest port's pad, with present set. */
 bool recomp_netplay_session_pad(std::uint32_t port, RecompInputGamepad *pad, bool *present);

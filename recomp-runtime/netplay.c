@@ -1,6 +1,3 @@
-#ifdef _WIN32
-#define _CRT_RAND_S /* rand_s, from the system's secure random source */
-#endif
 #include "netplay.h"
 
 #include <errno.h>
@@ -10,6 +7,7 @@
 #include <time.h>
 
 #include "netplay_wire.h"
+#include "platform_random.h"
 
 static void put_pad(uint8_t *out, const RecompInputGamepad *pad)
 {
@@ -32,9 +30,13 @@ static void get_pad(const uint8_t *in, RecompInputGamepad *pad)
     pad->thumb_ry = (int16_t)get16(in + 16);
 }
 
+/* Bumped when the packet layout changes, so builds that disagree drop each
+   other's packets. 2: pads travel as runs of identical ones. */
+enum { NETPLAY_VERSION = 2u };
+
 /* Layout: magic, sender's next frame, pads it holds from us, its advantage,
    first pad's frame, pad count, its newest desync check's frame and hash,
-   pads. */
+   version, then runs of (length, pad) that add up to the pad count. */
 size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSession *s,
     int32_t advantage, uint8_t *packet)
 {
@@ -49,16 +51,31 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     put32(packet + 8, s->remote_count);
     put32(packet + 12, (uint32_t)advantage);
     put32(packet + 16, first);
-    packet[20] = (uint8_t)count;
     const uint32_t newest = (net->check_count + RECOMP_NETPLAY_CHECKS - 1u) % RECOMP_NETPLAY_CHECKS;
     const bool checked = net->check_count != 0u;
     put32(packet + 21, checked ? net->check_frames[newest] : 0u);
     put32(packet + 25, checked ? (uint32_t)net->check_hashes[newest] : 0u);
     put32(packet + 29, checked ? (uint32_t)(net->check_hashes[newest] >> 32) : 0u);
-    for (uint32_t i = 0u; i < count; ++i)
-        put_pad(packet + RECOMP_NETPLAY_HEADER_BYTES + i * RECOMP_NETPLAY_PAD_BYTES,
-            &s->local[(first + i) % RECOMP_ROLLBACK_HISTORY]);
-    return RECOMP_NETPLAY_HEADER_BYTES + count * RECOMP_NETPLAY_PAD_BYTES;
+    packet[33] = NETPLAY_VERSION;
+    size_t size = RECOMP_NETPLAY_HEADER_BYTES;
+    uint32_t written = 0u;
+    while (written < count && size + RECOMP_NETPLAY_RUN_BYTES <= RECOMP_NETPLAY_MAX_PACKET) {
+        uint8_t *run = packet + size;
+        put_pad(run + 1, &s->local[(first + written) % RECOMP_ROLLBACK_HISTORY]);
+        uint32_t length = 1u;
+        while (written + length < count) {
+            uint8_t next[RECOMP_NETPLAY_PAD_BYTES];
+            put_pad(next, &s->local[(first + written + length) % RECOMP_ROLLBACK_HISTORY]);
+            if (memcmp(next, run + 1, sizeof next) != 0) break;
+            ++length;
+        }
+        run[0] = (uint8_t)length;
+        written += length;
+        size += RECOMP_NETPLAY_RUN_BYTES;
+    }
+    /* A packet that is full ends the pads here; the next one repeats the rest. */
+    packet[20] = (uint8_t)written;
+    return size;
 }
 
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
@@ -68,11 +85,18 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         net->peer_left = true;
         return true;
     }
-    if (size < RECOMP_NETPLAY_HEADER_BYTES || get32(packet) != MAGIC) return false;
-    const uint32_t count = packet[20];
-    if (count > RECOMP_NETPLAY_MAX_PADS ||
-        size != RECOMP_NETPLAY_HEADER_BYTES + count * RECOMP_NETPLAY_PAD_BYTES)
+    if (size < RECOMP_NETPLAY_HEADER_BYTES || size > RECOMP_NETPLAY_MAX_PACKET || get32(packet) != MAGIC)
         return false;
+    const uint32_t count = packet[20];
+    if (packet[33] != NETPLAY_VERSION || count > RECOMP_NETPLAY_MAX_PADS) return false;
+    /* The runs must add up to the count and fill the packet exactly. */
+    size_t at = RECOMP_NETPLAY_HEADER_BYTES;
+    for (uint32_t decoded = 0u; decoded < count; at += RECOMP_NETPLAY_RUN_BYTES) {
+        if (size - at < RECOMP_NETPLAY_RUN_BYTES || packet[at] == 0u || packet[at] > count - decoded)
+            return false;
+        decoded += packet[at];
+    }
+    if (at != size) return false;
     const uint32_t ack = get32(packet + 8);
     if (ack > s->local_count) return false;
     const uint32_t first = get32(packet + 16);
@@ -82,10 +106,7 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     if (!net->peer_seen || frame > net->peer_frame)
         net->peer_samples[net->peer_count++ % RECOMP_NETPLAY_SYNC_FRAMES] = advantage;
     /* Packets can arrive out of order; only newer state moves forward. */
-    if (!net->peer_seen || frame >= net->peer_frame) {
-        net->peer_frame = frame;
-        net->peer_advantage = advantage;
-    }
+    if (!net->peer_seen || frame >= net->peer_frame) net->peer_frame = frame;
     if (ack > net->peer_ack) {
         /* The newest pad the peer holds was sent once, when it was stamped. */
         const uint64_t sent = net->pad_sent_ms[(ack - 1u) % RECOMP_NETPLAY_MAX_PADS];
@@ -103,39 +124,24 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         net->peer_check_frame = check_frame;
         net->peer_check_hash = get32(packet + 25) | (uint64_t)get32(packet + 29) << 32;
     }
-    for (uint32_t i = 0u; i < count; ++i) {
-        const uint32_t frame = first + i;
-        if (frame < s->remote_count) continue;
-        if (frame > s->remote_count) break;
+    uint32_t i = 0u;
+    for (at = RECOMP_NETPLAY_HEADER_BYTES; i < count; at += RECOMP_NETPLAY_RUN_BYTES) {
         RecompInputGamepad pad;
-        get_pad(packet + RECOMP_NETPLAY_HEADER_BYTES + i * RECOMP_NETPLAY_PAD_BYTES, &pad);
-        if (!recomp_rollback_add_remote(s, &pad)) break;
+        get_pad(packet + at + 1, &pad);
+        for (const uint32_t end = i + packet[at]; i < end; ++i) {
+            const uint32_t pad_frame = first + i;
+            if (pad_frame < s->remote_count) continue;
+            if (pad_frame > s->remote_count || !recomp_rollback_add_remote(s, &pad)) return true;
+        }
     }
     return true;
-}
-
-static bool random_bytes(uint8_t *out, size_t size)
-{
-#ifdef _WIN32
-    for (size_t i = 0u; i < size; ++i) {
-        unsigned int value;
-        if (rand_s(&value) != 0) return false;
-        out[i] = (uint8_t)value;
-    }
-    return true;
-#else
-    FILE *source = fopen("/dev/urandom", "rb");
-    const bool read = source != NULL && fread(out, 1u, size, source) == size;
-    if (source != NULL) fclose(source);
-    return read;
-#endif
 }
 
 static bool open_socket(RecompNetplay *net, uint16_t local_port)
 {
     memset(net, 0, sizeof *net);
     net->socket = (uintptr_t)INVALID_SOCKET;
-    if (!random_bytes(net->match.nonce, sizeof net->match.nonce)) return false;
+    if (!recomp_platform_random_bytes(net->match.nonce, sizeof net->match.nonce)) return false;
 #ifdef _WIN32
     WSADATA data;
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
@@ -191,6 +197,16 @@ void recomp_netplay_close(RecompNetplay *net)
 {
     if ((SOCKET)net->socket != INVALID_SOCKET) closesocket((SOCKET)net->socket);
     net->socket = (uintptr_t)INVALID_SOCKET;
+}
+
+void recomp_netplay_reset_session(RecompNetplay *net)
+{
+    const RecompNetplay kept = *net;
+    memset(net, 0, sizeof *net);
+    net->socket = kept.socket;
+    net->peer_address = kept.peer_address;
+    net->peer_port = kept.peer_port;
+    net->match = kept.match;
 }
 
 void netplay_send_raw(const RecompNetplay *net, uint32_t address, uint16_t port,
@@ -255,10 +271,12 @@ static void send_session(const RecompNetplay *net, const uint8_t *packet, size_t
 void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *s, int32_t advantage)
 {
     uint8_t packet[RECOMP_NETPLAY_MAX_PACKET];
+    const size_t size = recomp_netplay_encode(net, s, advantage, packet);
+    const uint32_t sent_end = get32(packet + 16) + packet[20];
     const uint64_t now = netplay_now_ms();
-    for (; net->pads_stamped < s->local_count; ++net->pads_stamped)
+    for (; net->pads_stamped < sent_end; ++net->pads_stamped)
         net->pad_sent_ms[net->pads_stamped % RECOMP_NETPLAY_MAX_PADS] = now;
-    send_session(net, packet, recomp_netplay_encode(net, s, advantage, packet));
+    send_session(net, packet, size);
 }
 
 void recomp_netplay_send_goodbye(const RecompNetplay *net)
@@ -305,8 +323,10 @@ uint64_t netplay_now_ms(void)
 {
     /* Monotonic, so a system clock change cannot end a session or stall its retries. */
 #ifdef _WIN32
-    LARGE_INTEGER frequency, counter;
-    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return 0u;
+    static LARGE_INTEGER frequency;
+    LARGE_INTEGER counter;
+    if (frequency.QuadPart == 0 && !QueryPerformanceFrequency(&frequency)) return 0u;
+    if (frequency.QuadPart <= 0) return 0u;
     QueryPerformanceCounter(&counter);
     return (uint64_t)(counter.QuadPart / frequency.QuadPart * 1000 +
         counter.QuadPart % frequency.QuadPart * 1000 / frequency.QuadPart);

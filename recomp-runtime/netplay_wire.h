@@ -25,7 +25,7 @@ typedef socklen_t SocketLength;
 #endif
 
 enum {
-    MAGIC = 0x42523244u,       /* "D2RB" */
+    MAGIC = 0x32523244u,       /* "D2R2" (v2 run-length pad layout; v1 used "D2RB") */
     GOODBYE_MAGIC = 0x59423244u, /* "D2BY", the whole packet */
 };
 
