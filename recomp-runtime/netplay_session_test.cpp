@@ -969,10 +969,11 @@ static void testSkipHiddenDrawLive()
     CHECK(startSession());
     // Visible Live frames never skip pure-draw passes.
     CHECK(!recomp_live_rollback_hidden() && !recomp_live_skip_hidden_draw());
-    while (recomp_live_rollback_frame() < 16u) {
+    for (unsigned i = 0u; i < 64u && recomp_live_rollback_frame() < 16u; ++i) {
         const Frame f = runFrame();
         CHECK(f.ran && !f.hidden && !recomp_live_skip_hidden_draw());
     }
+    CHECK(recomp_live_rollback_frame() == 16u);
     // Misprediction rewinds to frame 12: hidden rerun frames skip pure draws in Live.
     peer.know(60u);
     peer.send();
@@ -1026,7 +1027,11 @@ static void testSkipHiddenDrawLoopback()
         }
     }
     CHECK(sawVisible);
+    // Malformed RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW fails loudly instead of silently turning off.
+    setEnv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW", "true");
+    CHECK(!recomp_netplay_session_read_env());
     setEnv("RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW", "");
+    CHECK(recomp_netplay_session_read_env());
 }
 
 static void testStopBitHandshake()
