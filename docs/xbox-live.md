@@ -143,7 +143,9 @@ told that a player left; when a runner quits, the game left behind is told.
 After a desync or a failed rewind on either side, both players stay
 connected and both games' own lockstep carries the match on. A 0.6.0 or
 older runner does not understand that message, so it waits out the timeout
-and leaves. A fight waits 15 s for a silent opponent before it ends.
+and leaves; when such a runner finds the desync itself, it still sends the
+old goodbye, and the game is told that a player left. A fight waits 15 s for
+a silent opponent before it ends.
 Start opens the game's own online pause menu on both sides, since its pause
 poll reads the lockstepped pads; the fight keeps running behind the menus and
 each side closes its own. A save the game writes mid-fight waits for the
