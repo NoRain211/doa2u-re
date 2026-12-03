@@ -411,7 +411,7 @@ uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_
     /* Ignore sub-quarter-frame jitter so quiet links never oscillate. */
     if (lead < interval / 4u) return 0u;
     const uint64_t chunk = (interval + RECOMP_NETPLAY_MICRO_SLEW_DIV - 1u) / RECOMP_NETPLAY_MICRO_SLEW_DIV;
-    const uint32_t drain = (uint32_t)((lead + chunk - 1u) / chunk);
+    const uint32_t drain = (uint32_t)(lead / chunk + (lead % chunk != 0u));
     net->cooldown = M + drain;
     return lead;
 }

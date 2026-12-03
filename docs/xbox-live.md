@@ -98,7 +98,10 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   carries a random pair token, which both players' punches repeat, so a past
   partner cannot move a path or end a session. A punch is its own datagram
   kind and never reaches the game, whatever its token. Two players punch through to
-  each other and fall back to the matchmaker's relay after 5 s, which carries
+  each other and fall back to the matchmaker's relay after 1.5 s (while
+  continuing slow direct punches every 2 s for up to 30 s unless `--relay-only`
+  was forced, upgrading seamlessly to direct P2P if a checked punch arrives
+  later). The relay carries
   the largest rollback packet (1,185 bytes); a larger game datagram on the
   relay fails with `WSAEMSGSIZE`. When the game has sent to a player and
   heard nothing checked back for 10 s, the transport asks the matchmaker for

@@ -700,6 +700,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
             if (!peer->connected) peer_relay_on(peer, "the other player relays");
             return;
         }
+        if (peer->relay_forced) return;
         const bool answer = payload_size == RECOMP_NETPLAY_TOKEN_BYTES + 1u &&
             payload[RECOMP_NETPLAY_TOKEN_BYTES] == 1u;
         if ((payload_size != RECOMP_NETPLAY_TOKEN_BYTES && !answer) ||
@@ -712,7 +713,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (!answer && from != NULL) send_punch(from->sin_addr.s_addr, from->sin_port, peer->token, true);
         if (from != NULL &&
             (!peer->connected || peer->address_now != from->sin_addr.s_addr ||
-                peer->port_now != from->sin_port)) {
+                peer->port_now != from->sin_port || (peer->relay && !peer->relay_forced))) {
             if (peer->relay && !peer->relay_forced) {
                 peer->relay = false;
                 fprintf(stderr, "recomp live: upgraded to direct path\n");
