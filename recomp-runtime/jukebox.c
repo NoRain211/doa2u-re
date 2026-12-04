@@ -397,8 +397,9 @@ static void apply_names(Album *album, const char *folder)
 
 /* DOA2.xbe's music table (label, unused, file, unused: 16 bytes an entry, 0
    ending it) names the music bgm.afs holds and gives each its label. A file
-   it names twice is one entry of the archive, labelled for both; its unused
-   slots point at a one-sample placeholder. */
+   it names twice is one track, labelled for both (bgm.afs holds a copy for
+   each, which the track's target assigns together); its unused slots point
+   at a one-sample placeholder. */
 enum { MAX_MUSIC_ENTRIES = 256 };
 static const uint32_t DOA2U_MUSIC = 0x6a0b2cu;
 
@@ -946,6 +947,10 @@ static void feed(void)
 typedef struct Target {
     char file[64], name[NAME_SIZE]; /* the album's, copied: its tracks reload */
     int entry;                  /* in bgm.afs; -1 without the mod loader's slots */
+    /* A later bgm.afs entry holding the same file, or -1: the music table
+       plays End_Leifang (27) and End_Helena (34) from two copies of one
+       file, which the album lists once, so the one target gives both. */
+    int twin;
     int album, track;           /* assigned, or -1 */
 } Target;
 
@@ -976,6 +981,14 @@ static int find_target(const char *file)
     return -1;
 }
 
+/* The target's slot and its twin's take source (NULL: their own tracks). */
+static bool assign_target(const Target *target, const RecompModSource *source)
+{
+    bool fits = recomp_mod_assign(BGM, (unsigned)target->entry, source);
+    if (target->twin >= 0) fits = recomp_mod_assign(BGM, (unsigned)target->twin, source) && fits;
+    return fits;
+}
+
 /* Gives the target's assignment to its slot; false, the slot back on its own
    track, when it does not fit. The target itself is the caller's to change. */
 static bool apply(Target *target)
@@ -987,13 +1000,13 @@ static bool apply(Target *target)
         source = recomp_mod_source(track->path, track->offset, track->size);
         if (source == NULL) {
             fprintf(stderr, "recomp jukebox: cannot read %s for %s\n", track->name, target->name);
-            recomp_mod_assign(BGM, (unsigned)target->entry, NULL);
+            assign_target(target, NULL);
             return false;
         }
     }
-    if (!recomp_mod_assign(BGM, (unsigned)target->entry, source)) {
+    if (!assign_target(target, source)) {
         fprintf(stderr, "recomp jukebox: that track does not fit %s's slot\n", target->name);
-        recomp_mod_assign(BGM, (unsigned)target->entry, NULL);
+        assign_target(target, NULL);
         return false;
     }
     return true;
@@ -1020,7 +1033,9 @@ static const RecompModSource *entry_start(const char *key, unsigned index, const
     for (unsigned i = 0u; i < target_count && named == NULL; ++i) {
         const Target *target = &targets[i];
         const int a = target->album, t = target->track;
-        if (target->entry >= 0 && (unsigned)target->entry == index && a >= 0 && (unsigned)a < album_count &&
+        const bool playing = target->entry >= 0 && ((unsigned)target->entry == index ||
+            (target->twin >= 0 && (unsigned)target->twin == index));
+        if (playing && a >= 0 && (unsigned)a < album_count &&
             t >= 0 && (unsigned)t < albums[a].count) {
             named = target;
             album = a;
@@ -1180,6 +1195,12 @@ void recomp_jukebox_install(bool online)
         snprintf(target->file, sizeof target->file, "%s", music->tracks[t].file);
         snprintf(target->name, sizeof target->name, "%s", music->tracks[t].name);
         target->entry = recomp_mod_entry_index(BGM, target->file);
+        target->twin = -1;
+        for (unsigned e = (unsigned)target->entry + 1u; target->entry >= 0 && target->twin < 0; ++e) {
+            const char *name = recomp_mod_entry_name(BGM, e);
+            if (name == NULL) break;
+            if (same_name(name, target->file)) target->twin = (int)e;
+        }
         target->album = target->track = -1;
     }
     if (music->count > MAX_MUSIC_ENTRIES)
@@ -1195,7 +1216,7 @@ void recomp_jukebox_install(bool online)
     }
     /* Online both games must sound alike: the game's own music there. */
     if (!online) load_assignments();
-    else for (unsigned i = 0u; i < target_count; ++i) recomp_mod_assign(BGM, (unsigned)targets[i].entry, NULL);
+    else for (unsigned i = 0u; i < target_count; ++i) assign_target(&targets[i], NULL);
     if (online) assigning = false;
 }
 
@@ -1232,7 +1253,7 @@ static void restore_slots(const bool *was_assigned)
 {
     for (unsigned i = 0u; i < target_count; ++i)
         if (was_assigned[i] && targets[i].album < 0 && targets[i].entry >= 0)
-            recomp_mod_assign(BGM, (unsigned)targets[i].entry, NULL);
+            assign_target(&targets[i], NULL);
 }
 
 void recomp_jukebox_page_opened(void)

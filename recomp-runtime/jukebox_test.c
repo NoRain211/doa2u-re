@@ -481,15 +481,17 @@ static void test_assignments(const char *base)
     make_folder(path);
     snprintf(path, sizeof path, "%s/DOA2/bgm.afs", disc);
     {
-        static const char *const names[] = {"one.adx", "two.adx"};
-        static const uint32_t samples[] = {SECONDS, SECONDS};
-        make_archive(path, names, samples, 2u);
+        /* The third entry is a second copy of the first, as bgm.afs holds
+           End_Leifang's and End_Helena's music. */
+        static const char *const names[] = {"one.adx", "two.adx", "one.adx"};
+        static const uint32_t samples[] = {SECONDS, SECONDS, SECONDS};
+        make_archive(path, names, samples, 3u);
     }
     snprintf(path, sizeof path, "%s/DOA2.xbe", disc);
     {
-        static const char *const labels[] = {"First Theme", "Second Theme"};
-        static const char *const files[] = {"one.adx", "two.adx"};
-        make_executable(path, DOA2U_MUSIC, true, labels, files, 2u);
+        static const char *const labels[] = {"First Theme", "Second Theme", "First Again"};
+        static const char *const files[] = {"one.adx", "two.adx", "one.adx"};
+        make_executable(path, DOA2U_MUSIC, true, labels, files, 3u);
     }
     snprintf(mods, sizeof mods, "%s/mods", base);
     make_folder(mods);
@@ -497,6 +499,8 @@ static void test_assignments(const char *base)
     make_folder(jukebox_root);
     snprintf(path, sizeof path, "%s/assignments.txt", jukebox_root);
     remove(path);
+    snprintf(path, sizeof path, "%s/doa2u/names.txt", jukebox_root);
+    remove(path); /* an earlier run's names would rename the shared track */
     snprintf(path, sizeof path, "%s/doa3", jukebox_root);
     make_folder(path);
     snprintf(path, sizeof path, "%s/doa3/track.adx", jukebox_root);
@@ -515,15 +519,17 @@ static void test_assignments(const char *base)
     CHECK(target_count == 2u);
     if (target_count == 2u) {
         CHECK(strcmp(targets[0].file, "one.adx") == 0);
-        CHECK(strcmp(targets[0].name, "First Theme") == 0);
+        CHECK(strcmp(targets[0].name, "First Theme / First Again") == 0);
         CHECK(strcmp(targets[1].file, "two.adx") == 0);
         CHECK(strcmp(targets[1].name, "Second Theme") == 0);
+        CHECK(targets[0].twin == 2 && targets[1].twin == -1);
     }
 
     const RecompModOverlay *overlay = recomp_mod_overlay(BGM, ARCHIVE_SIZE);
-    uint64_t at = 0u, second_at = 0u;
+    uint64_t at = 0u, second_at = 0u, twin_at = 0u;
     CHECK(overlay != NULL && recomp_mod_entry_offset(BGM, ARCHIVE_SIZE, 0u, &at) &&
-        recomp_mod_entry_offset(BGM, ARCHIVE_SIZE, 1u, &second_at));
+        recomp_mod_entry_offset(BGM, ARCHIVE_SIZE, 1u, &second_at) &&
+        recomp_mod_entry_offset(BGM, ARCHIVE_SIZE, 2u, &twin_at));
     snprintf(path, sizeof path, "%s/DOA2/bgm.afs", disc);
     base_file = fopen(path, "rb");
     CHECK(base_file != NULL);
@@ -544,6 +550,13 @@ static void test_assignments(const char *base)
         CHECK(entry_byte(overlay, at) == 'Q');
         /* The assigned track's first read is a track start: the toast names it. */
         CHECK(toasts == 1u && strcmp(toast_album, "DOA3") == 0 && strcmp(toast_track, "Track") == 0);
+        /* The second copy of the same music plays the assignment too, and is
+           a track start of its own. */
+        CHECK(entry_byte(overlay, twin_at) == 'Q');
+        CHECK(toasts == 2u);
+        CHECK(entry_byte(overlay, at) == 'Q');
+        CHECK(toasts == 3u);
+        toasts = 1u; /* the checks below count from the first toast */
         /* The same music reopened (a loop, a probe) is no new track. */
         CHECK(entry_byte(overlay, at) == 'Q');
         CHECK(toasts == 1u);
@@ -564,10 +577,12 @@ static void test_assignments(const char *base)
            and going offline again brings the assignment back. */
         recomp_jukebox_set_online(true);
         CHECK(!assigning && entry_byte(overlay, at) == 0x80u);
+        CHECK(entry_byte(overlay, twin_at) == 0x80u);
         CHECK(toasts == 2u); /* slots off: the game's own track, no toast */
         recomp_jukebox_set_online(false);
         CHECK(assigning && entry_byte(overlay, at) == 'Q');
         CHECK(toasts == 3u);
+        CHECK(entry_byte(overlay, twin_at) == 'Q');
         /* Online, the page plays nothing over the game. */
         recomp_jukebox_set_online(true);
         recomp_jukebox_confirm(ROW_TRACK);
@@ -664,6 +679,7 @@ static void test_assignments(const char *base)
         CHECK(targets[1].album == -1 && targets[1].track == -1);
         CHECK(entry_byte(overlay, at) == 0x80u);
         CHECK(entry_byte(overlay, second_at) == 0x80u);
+        CHECK(entry_byte(overlay, twin_at) == 0x80u);
 
         /* IMPORT DISC starts the importer, or says where to import without one. */
         fake_available = false;
@@ -825,7 +841,7 @@ int main(void)
     snprintf(missing.name, sizeof missing.name, "Missing");
     albums[0].tracks = &missing;
     albums[0].count = 1u;
-    Target target = {"original.adx", "Original", 0, 0, 0};
+    Target target = {"original.adx", "Original", 0, -1, 0, 0};
     /* A failed change leaves the target's assignment to its caller. */
     CHECK(!apply(&target) && target.album == 0 && target.track == 0);
     albums[0].tracks = NULL;
