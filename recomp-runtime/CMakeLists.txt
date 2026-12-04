@@ -23,8 +23,15 @@ if(WIN32)
         cmake_policy(SET CMP0135 NEW)
     endif()
     include(FetchContent)
+    set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-devel-3.4.16-VC.zip")
+    if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
+        file(DOWNLOAD
+            https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip
+            "${_sdl3_archive}"
+            EXPECTED_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
+    endif()
     FetchContent_Declare(SDL3
-        URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip
+        URL "${_sdl3_archive}"
         URL_HASH SHA256=1a784cb2a5c64d56fe7a62090fe9d242d9865f235e4ea9678f1a6ba4e693e7de)
     FetchContent_MakeAvailable(SDL3)
     find_package(SDL3 3.4 CONFIG REQUIRED PATHS "${sdl3_SOURCE_DIR}/cmake" NO_DEFAULT_PATH)
@@ -88,6 +95,11 @@ if(WIN32)
     set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_SHARED OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_STATIC ON CACHE BOOL "" FORCE)
+    # Windows only translates SPIR-V -> HLSL for DXC; skip the other backends.
+    set(SPIRV_CROSS_ENABLE_MSL OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(spirv_cross SOURCE_DIR "${_spirv_cross_root}")
     FetchContent_MakeAvailable(spirv_cross)
     # shadercross looks for the installed package's target name; the fetched
@@ -123,6 +135,7 @@ else()
     # or builds it when RECOMP_FETCH_SDL3 is on, as build_game.py asks (Ubuntu
     # 24.04 has no package). Hosts with neither only configure.
     option(RECOMP_FETCH_SDL3 "Build SDL3 when the system has none" OFF)
+    option(RECOMP_COPY_SDL3 "Copy found SDL3 shared library beside built executables" OFF)
     find_package(SDL3 QUIET)
     if(APPLE AND NOT SDL3_FOUND)
         message(FATAL_ERROR "SDL3 is required: brew install sdl3")
@@ -133,18 +146,61 @@ else()
         endif()
         include(FetchContent)
         # The release DOA3's Steam Deck build was tested with, pinned like the Windows zip.
+        set(_sdl3_linux_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.12.tar.gz")
+        if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
+            file(DOWNLOAD
+                https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz
+                "${_sdl3_linux_archive}"
+                EXPECTED_HASH SHA256=f07b958a9ac5020fb7a44cadb957f658b2149c3c8abb4f63145fac9303249db7)
+        endif()
         FetchContent_Declare(SDL3
-            URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz
+            URL "${_sdl3_linux_archive}"
             URL_HASH SHA256=f07b958a9ac5020fb7a44cadb957f658b2149c3c8abb4f63145fac9303249db7)
         set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
         set(SDL_SHARED ON CACHE BOOL "" FORCE)
         set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+        # Skip SDL3 subsystems the runner and launcher never use.
+        set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+        set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+        set(SDL_TRAY OFF CACHE BOOL "" FORCE)
+        set(SDL_JACK OFF CACHE BOOL "" FORCE)
+        set(SDL_SNDIO OFF CACHE BOOL "" FORCE)
+        set(SDL_OSS OFF CACHE BOOL "" FORCE)
+        set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+        set(SDL_KMSDRM OFF CACHE BOOL "" FORCE)
+        set(SDL_OPENVR OFF CACHE BOOL "" FORCE)
+        set(SDL_VIVANTE OFF CACHE BOOL "" FORCE)
+        set(SDL_ROCKCHIP OFF CACHE BOOL "" FORCE)
+        set(SDL_RPI OFF CACHE BOOL "" FORCE)
         FetchContent_MakeAvailable(SDL3)
         set(SDL3_FOUND TRUE)
     endif()
     function(recomp_use_sdl3 target)
         if(SDL3_FOUND)
             target_link_libraries(${target} PRIVATE SDL3::SDL3)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RECOMP_COPY_SDL3)
+                get_target_property(_target_type ${target} TYPE)
+                if(_target_type STREQUAL "EXECUTABLE")
+                    set(_sdl3_shared_target "")
+                    if(TARGET SDL3::SDL3-shared)
+                        set(_sdl3_shared_target SDL3::SDL3-shared)
+                    else()
+                        get_target_property(_sdl3_type SDL3::SDL3 TYPE)
+                        if(_sdl3_type STREQUAL "SHARED_LIBRARY")
+                            set(_sdl3_shared_target SDL3::SDL3)
+                        endif()
+                    endif()
+                    if(_sdl3_shared_target)
+                        set_target_properties(${target} PROPERTIES BUILD_RPATH "$ORIGIN")
+                        add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E
+                            copy_if_different "$<TARGET_FILE:${_sdl3_shared_target}>"
+                            "$<TARGET_FILE_DIR:${target}>/$<TARGET_SONAME_FILE_NAME:${_sdl3_shared_target}>")
+                    endif()
+                endif()
+            endif()
         endif()
     endfunction()
     # The SDL_GPU presenter compiles its HLSL with shaderc. Linux loads
@@ -196,8 +252,15 @@ if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()
 include(FetchContent)
+set(_smaa_archive "${CMAKE_CURRENT_BINARY_DIR}/smaa.tar.gz")
+if(NOT FETCHCONTENT_SOURCE_DIR_SMAA AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
+    file(DOWNLOAD
+        https://codeload.github.com/iryoku/smaa/tar.gz/71c806a838bdd7d517df19192a20f0c61b3ca29d
+        "${_smaa_archive}"
+        EXPECTED_HASH SHA256=046a435f5713f8bfe8148fe6305c2abf1409fc2122bee6070061c675e1e55f57)
+endif()
 FetchContent_Declare(smaa
-    URL https://codeload.github.com/iryoku/smaa/tar.gz/71c806a838bdd7d517df19192a20f0c61b3ca29d
+    URL "${_smaa_archive}"
     URL_HASH SHA256=046a435f5713f8bfe8148fe6305c2abf1409fc2122bee6070061c675e1e55f57)
 FetchContent_MakeAvailable(smaa)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${smaa_SOURCE_DIR}/SMAA.hlsl")
@@ -212,8 +275,15 @@ set_source_files_properties(d3d_presenter_d3d11.cpp d3d_presenter_sdl_gpu.cpp
 # the game through the presenter (Direct3D 11 on Windows, SDL_GPU elsewhere);
 # see overlay_*.cpp. Set FETCHCONTENT_SOURCE_DIR_IMGUI to configure offline.
 if(WIN32 OR SDL3_FOUND)
+    set(_imgui_archive "${CMAKE_CURRENT_BINARY_DIR}/imgui-1.91.9.tar.gz")
+    if(NOT FETCHCONTENT_SOURCE_DIR_IMGUI AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
+        file(DOWNLOAD
+            https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9.tar.gz
+            "${_imgui_archive}"
+            EXPECTED_HASH SHA256=3872a5f90df78fced023c1945f4466b654fd74573370b77b17742149763a7a7c)
+    endif()
     FetchContent_Declare(imgui
-        URL https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9.tar.gz
+        URL "${_imgui_archive}"
         URL_HASH SHA256=3872a5f90df78fced023c1945f4466b654fd74573370b77b17742149763a7a7c)
     FetchContent_MakeAvailable(imgui)
     add_library(recomp_imgui STATIC
@@ -596,23 +666,28 @@ set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_
 # Both presenters draw the runtime's overlay text and save screenshots.
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp overlay_text.c screenshot.c)
 if(WIN32)
+    # Compile the presenter files shared by Direct3D 11 and SDL_GPU once.
+    add_library(recomp_d3d_presenter_common OBJECT
+        d3d_presenter_thread.cpp d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
+    target_include_directories(recomp_d3d_presenter_common PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${imgui_SOURCE_DIR}")
     add_library(recomp_d3d_presenter STATIC
-        d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp d3d_presenter_capture.cpp overlay_d3d11.cpp
-        ${RECOMP_PRESENTER_SHARED})
+        d3d_presenter_d3d11.cpp overlay_d3d11.cpp
+        $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     # screenshot.c asks the shell for the Pictures folder.
     target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid
         recomp_keyboard recomp_imgui)
     set(_sdl_gpu_presenter recomp_d3d_presenter_vulkan)
     # Vulkan runs on the Direct3D 11 presenter's worker thread; macOS keeps its window on the main thread.
-    set(_sdl_gpu_wrapper d3d_presenter_thread.cpp d3d_presenter_capture.cpp)
+    set(_sdl_gpu_shared $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
 else()
     set(_sdl_gpu_presenter recomp_d3d_presenter)
-    set(_sdl_gpu_wrapper d3d_presenter_inline.cpp)
+    set(_sdl_gpu_shared d3d_presenter_inline.cpp ${RECOMP_PRESENTER_SHARED})
 endif()
 add_library(${_sdl_gpu_presenter} STATIC
-    d3d_presenter_sdl_gpu.cpp ${_sdl_gpu_wrapper} d3d_shader_compiler.cpp overlay_sdl_gpu.cpp
-    ${RECOMP_PRESENTER_SHARED})
+    d3d_presenter_sdl_gpu.cpp d3d_shader_compiler.cpp overlay_sdl_gpu.cpp
+    ${_sdl_gpu_shared})
 target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard)
 if(TARGET recomp_imgui)
@@ -853,7 +928,6 @@ if(RECOMP_PROGRAM_DIR)
         endif()
     endif()
     set(_program_sources)
-    set(_definitions)
     set(_references)
     foreach(_name IN LISTS _program_names)
         set(_path "${_program_dir}/${_name}")
@@ -893,20 +967,19 @@ if(RECOMP_PROGRAM_DIR)
             string(REGEX MATCHALL "void[ \t\r\n]+sub_[0-9A-Fa-f]+[ \t\r\n]*\\([ \t\r\n]*void[ \t\r\n]*\\)[ \t\r\n]*\\{" _matches "${_source_text}")
             foreach(_match IN LISTS _matches)
                 string(REGEX MATCH "sub_[0-9A-Fa-f]+" _symbol "${_match}")
-                list(APPEND _definitions "${_symbol}")
+                set(_def_${_symbol} 1)
             endforeach()
             string(REGEX MATCHALL "sub_[0-9A-Fa-f]+" _matches "${_source_text}")
+            list(REMOVE_DUPLICATES _matches)
             list(APPEND _references ${_matches})
         endif()
     endforeach()
     if(_scan)
-        list(REMOVE_DUPLICATES _definitions)
         list(REMOVE_DUPLICATES _references)
         file(WRITE "${_missing_source}" "#include <stdint.h>\nvoid recomp_program_missing(uint32_t);\n")
         set(_missing_count 0)
         foreach(_symbol IN LISTS _references)
-            list(FIND _definitions "${_symbol}" _defined_index)
-            if(_defined_index EQUAL -1)
+            if(NOT DEFINED _def_${_symbol})
                 string(SUBSTRING "${_symbol}" 4 -1 _address)
                 file(APPEND "${_missing_source}" "void ${_symbol}(void) { recomp_program_missing(0x${_address}u); }\n")
                 math(EXPR _missing_count "${_missing_count} + 1")
@@ -918,11 +991,44 @@ if(RECOMP_PROGRAM_DIR)
     else()
         message(STATUS "Reused the fail-loud stubs for this authenticated program")
     endif()
+    # Schedule the largest generated chunks first so Ninja doesn't leave a single heavy
+    # chunk as a tail straggler on 8-core (Steam Deck) or 16-core builds.
+    set(_sized_program_sources)
+    foreach(_src IN LISTS _program_sources)
+        file(SIZE "${_src}" _sz)
+        string(LENGTH "${_sz}" _sz_len)
+        set(_pad "0000000000")
+        math(EXPR _pad_len "10 - ${_sz_len}")
+        if(_pad_len GREATER 0)
+            string(SUBSTRING "${_pad}" 0 ${_pad_len} _prefix)
+            set(_sz "${_prefix}${_sz}")
+        endif()
+        list(APPEND _sized_program_sources "${_sz}|${_src}")
+    endforeach()
+    list(SORT _sized_program_sources COMPARE STRING ORDER DESCENDING)
+    set(_program_sources_lpt)
+    foreach(_entry IN LISTS _sized_program_sources)
+        string(SUBSTRING "${_entry}" 11 -1 _src)
+        list(APPEND _program_sources_lpt "${_src}")
+    endforeach()
     # The generated chunks are most of the build. As an object library with no
     # target dependencies they compile while the runtime libraries do; inside the
     # runner, the Makefile generator would start them only after every library.
-    add_library(recomp_program_objects OBJECT "${_missing_source}" ${_program_sources})
+    add_library(recomp_program_objects OBJECT "${_missing_source}" ${_program_sources_lpt})
     target_include_directories(recomp_program_objects PRIVATE "${_derived_dir}" "${CMAKE_CURRENT_SOURCE_DIR}")
+    # Every generated chunk includes recomp_funcs.h (15k+ declarations) with RECOMP_GENERATED_CODE.
+    set(_program_pch "${_derived_dir}/recomp_pch.h")
+    set(_program_pch_text "#define RECOMP_GENERATED_CODE\n#include \"recomp_funcs.h\"\n#include <math.h>\n")
+    set(_old_pch_text "")
+    if(EXISTS "${_program_pch}")
+        file(READ "${_program_pch}" _old_pch_text)
+    endif()
+    if(NOT _old_pch_text STREQUAL "${_program_pch_text}")
+        file(WRITE "${_program_pch}" "${_program_pch_text}")
+    endif()
+    target_precompile_headers(recomp_program_objects PRIVATE "${_program_pch}")
+    set_source_files_properties("${_missing_source}" "${_derived_dir}/recomp_dispatch.c"
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     # Both Windows renderers link these once-compiled runner objects.
     add_library(recomp_runner_objects OBJECT runner.cpp program_adapters.c program_manual.c
         game_decomp.c game_render_xform.c game_render_mesh.c game_render_state.c game_fighter_mesh.c game_fighter_pose.c game_math.c
@@ -991,7 +1097,13 @@ if(RECOMP_PROGRAM_DIR)
     set_source_files_properties(runner.cpp PROPERTIES COMPILE_DEFINITIONS RECOMP_NETPLAY_BUILD="${_netplay_build}")
     if(NOT MSVC)
         # The lifter writes conditions as if ((a == b)); clang would warn on every one.
-        set_source_files_properties(${_program_sources} PROPERTIES COMPILE_OPTIONS -Wno-parentheses-equality)
+        # Generated chunks use global/TLS registers and huge CFGs: -O2 -fno-inline-functions
+        # compiles much faster than Release's -O3 with smaller objects and lower peak RAM,
+        # while the runtime and hand-decompiled hot paths stay at -O3.
+        target_compile_options(recomp_program_objects PRIVATE
+            -Wno-parentheses-equality
+            $<$<CONFIG:Release>:-O2>
+            $<$<CONFIG:Release>:-fno-inline-functions>)
     endif()
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math)
     if(WIN32)
@@ -1007,6 +1119,13 @@ if(RECOMP_PROGRAM_DIR)
         $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
     target_link_libraries(recomp_program_runner PRIVATE ${_runner_libraries} recomp_d3d_presenter)
     recomp_use_sdl3(recomp_program_runner)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Linking 62 generated chunks with GNU ld is single-threaded and slow; prefer lld when installed.
+        find_program(_recomp_lld ld.lld)
+        if(_recomp_lld)
+            target_link_options(recomp_program_runner PRIVATE -fuse-ld=lld)
+        endif()
+    endif()
     if(WIN32)
         # The Vulkan renderer: the same runner with the SDL_GPU presenter.
         add_executable(recomp_program_runner_vulkan

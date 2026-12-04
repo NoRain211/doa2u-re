@@ -3883,7 +3883,34 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
     if (!recomp_shader_compiler_available()) return 0u;
     // The Renderer setting's D3D 12 choice runs this runner on DXIL.
     if (recomp_shader_dxil_available()) targets.push_back(RecompShaderTarget::Dxil);
-    unsigned compiled = precompileHdr(targets);
+    struct BootShaderJob {
+        std::string hlsl;
+        std::vector<std::string> defines;
+        RecompShaderTarget target;
+        bool vertex;
+    };
+    std::vector<BootShaderJob> jobs;
+    std::unordered_map<uint64_t, std::vector<size_t>> seen;
+    auto enqueue = [&](std::string &&hlsl, std::vector<std::string> &&defines,
+            RecompShaderTarget target, bool vertex) {
+        uint64_t hash = 0xcbf29ce484222325ull;
+        const auto mix = [&hash](const std::string &text) {
+            for (const unsigned char c : text) hash = (hash ^ c) * 0x100000001b3ull;
+            hash = (hash ^ 0xffu) * 0x100000001b3ull;
+        };
+        hash = (hash ^ static_cast<uint64_t>(target)) * 0x100000001b3ull;
+        hash = (hash ^ (vertex ? 1u : 0u)) * 0x100000001b3ull;
+        mix(hlsl);
+        for (const std::string &d : defines) mix(d);
+        auto &bucket = seen[hash];
+        for (const size_t idx : bucket) {
+            const BootShaderJob &other = jobs[idx];
+            if (other.target == target && other.vertex == vertex &&
+                other.defines == defines && other.hlsl == hlsl) return;
+        }
+        bucket.push_back(jobs.size());
+        jobs.push_back(BootShaderJob{std::move(hlsl), std::move(defines), target, vertex});
+    };
     for (const RecompShaderTarget target : targets)
     for (const bool scaled : {false, true}) {
         for (const uint32_t samples : {1u, 2u, 4u, 8u}) {
@@ -3891,16 +3918,13 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
                 [&](const RecompD3dDrawShaderKey &key, uint8_t output) {
                     const auto build = [&](uint8_t built) {
                         RecompD3dVertexLayout layout;
-                        std::string hlsl, error;
+                        std::string hlsl;
                         std::vector<std::string> defines;
                         if (!drawShaderSource(key, built, samples, target, layout, hlsl, defines)) return;
-                        for (const bool vertex : {true, false}) {
-                            RecompCompiledShader shader;
-                            if (recomp_shader_compile(hlsl, vertex ? "vs_main" : "ps_main", vertex,
-                                    target, defines, shader, error)) ++compiled;
-                            else std::fprintf(stderr, "recomp d3d presenter: boot shader %s failed: %s\n",
-                                vertex ? "vs_main" : "ps_main", error.c_str());
-                        }
+                        std::string hlsl_copy = hlsl;
+                        std::vector<std::string> defines_copy = defines;
+                        enqueue(std::move(hlsl_copy), std::move(defines_copy), target, true);
+                        enqueue(std::move(hlsl), std::move(defines), target, false);
                     };
                     build(output);
                     // Ambient occlusion's MSAA depth copy (R16F reversed depth) draws each shaded key again.
@@ -3909,9 +3933,49 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
                 });
         }
     }
+    std::atomic<size_t> next{0u};
+    std::atomic<unsigned> compiled{precompileHdr(targets)};
+    const unsigned hw = std::thread::hardware_concurrency();
+    const size_t workers = jobs.size() < (hw ? hw : 1u) ? jobs.size() : (hw ? hw : 1u);
+    const auto run = [&]() {
+        for (;;) {
+            const size_t i = next.fetch_add(1u, std::memory_order_relaxed);
+            if (i >= jobs.size()) break;
+            const BootShaderJob &job = jobs[i];
+            RecompCompiledShader shader;
+            std::string error;
+            const char *entry = job.vertex ? "vs_main" : "ps_main";
+            if (recomp_shader_compile(job.hlsl, entry, job.vertex, job.target, job.defines, shader, error))
+                compiled.fetch_add(1u, std::memory_order_relaxed);
+            else std::fprintf(stderr, "recomp d3d presenter: boot shader %s failed: %s\n",
+                entry, error.c_str());
+        }
+    };
+    if (workers <= 1u) {
+        run();
+    } else {
+        struct JoinGuard {
+            std::vector<std::thread> &threads;
+            ~JoinGuard() {
+                for (std::thread &worker : threads) {
+                    if (worker.joinable()) worker.join();
+                }
+            }
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(workers);
+        JoinGuard guard{pool};
+        try {
+            for (size_t i = 0u; i < workers; ++i) pool.emplace_back(run);
+        } catch (...) {
+            // Finish remaining jobs on the calling thread; guard joins all started workers.
+            run();
+        }
+    }
+    const unsigned total = compiled.load(std::memory_order_relaxed);
     std::fprintf(stderr, "recomp d3d presenter: precompiled %u boot shaders into the shader cache\n",
-        compiled);
-    return compiled;
+        total);
+    return total;
 }
 
 RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *config, RecompD3dPresenter **presenter)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Lift the privately selected game executable and build its native runner."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
@@ -15,7 +16,7 @@ import time
 import uuid
 
 from extract_iso import extract, run_logged, sha256
-from build_prerequisites import extract_xiso, ffmpeg, llvm_mingw
+from build_prerequisites import ensure_linux_sdl3_cache, extract_xiso, ffmpeg, llvm_mingw, ninja, prefetch_cmake_downloads
 
 ROOT = Path(__file__).resolve().parents[1]
 LIFTER = ROOT / "tools/xboxrecomp"
@@ -24,14 +25,15 @@ CAPSTONE = "5.0.7"
 PILLOW = "12.2.0"  # minimum; run_game.py builds the optional dedication card with it
 # The generated program the runtime was validated against. Changing the lifter
 # pin or the function list in tools/doa2u/functions changes it; regenerate and update both.
-PROGRAM_SHA256 = "1953d38499583eb611d1856dda2e844ae85b49db7f1dfc6cfceb7b5244097f5e"
+PROGRAM_SHA256 = "9fd4bb1cb6de1cfb02679170aec38dcdaf5d7a1cefbb6af0a42e5bbe354cfd5b"
 PROGRAM_EBP = 0
+PROGRAM_SPLIT = 250
 # The disassembler's function list, minus call edges the lift does not need, so players skip disassembly.
 FUNCTIONS = ROOT / "tools/doa2u/functions"
 # Seconds and output lines each step took in the validated build; they pace the progress bar.
 # The build starts every generated file at once, so the compile advances by time alone.
-STEPS = {"xbe-parser": (5, 253), "disasm": (1440, 33), "lift": (160, 55),
-         "configure": (30, 20), "build": (225, 0)}
+STEPS = {"xbe-parser": (5, 253), "disasm": (1440, 33), "lift": (60, 0),
+         "configure": (20, 20), "build": (65, 0)}
 LABELS = {"xbe-parser": "Reading the executable", "disasm": "Disassembling",
           "lift": "Translating to C", "configure": "Configuring", "build": "Compiling"}
 
@@ -136,7 +138,7 @@ def use_windows_newlines(generated):
 
 def linux_compilers():
     """Clang for the generated program, as on Windows and macOS: on the largest chunk
-    it took half GCC 13's memory (0.8 GB, not 1.6 GB) and a sixth less time.
+    it takes half GCC 13's memory (0.3 GB, not 0.6 GB) and less than half the time.
     CC or CXX in the environment, or no clang on PATH, keeps CMake's own choice."""
     if os.environ.get("CC") or os.environ.get("CXX"):
         return None
@@ -178,23 +180,29 @@ def available_memory():
     return memory
 
 
-def drop_stale_cache(build_dir, compiler):
-    """CMake keeps a cache's first compiler and ignores CC afterwards, so drop a
-    cache that names another one."""
+def drop_stale_cache(build_dir, compiler, generator=None):
+    """CMake keeps a cache's first compiler and generator, so drop a cache that
+    names another one (and stale Makefile metadata when changing generators)."""
     cache = build_dir / "CMakeCache.txt"
-    if compiler and cache.is_file() and not re.search(
-            rf"^CMAKE_C_COMPILER:\w+={re.escape(compiler)}$",
-            cache.read_text(encoding="utf-8", errors="replace"), re.M):
+    if not cache.is_file():
+        return
+    text = cache.read_text(encoding="utf-8", errors="replace")
+    if compiler and not re.search(rf"^CMAKE_C_COMPILER:\w+={re.escape(compiler)}$", text, re.M):
         cache.unlink()
+        return
+    if generator and not re.search(rf"^CMAKE_GENERATOR:\w+={re.escape(generator)}$", text, re.M):
+        cache.unlink()
+        shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
 
 
 def build_jobs(clang, cpus=None, memory=None):
     """Compile jobs outside Windows: as many as the CPUs, while every generated chunk
-    compiling at once (1 GiB each with clang, 2 GiB with GCC) still fits in memory."""
+    compiling at once (512 MiB each with clang, 1 GiB with GCC — ~1.8x observed peak
+    RSS on --split 250 at -O2 -fno-inline-functions) still fits in memory."""
     cpus = cpus or os.cpu_count() or 1
     if memory is None:
         return min(4, cpus)
-    return max(1, min(cpus, memory // ((1 if clang else 2) << 30)))
+    return max(1, min(cpus, memory // ((512 if clang else 1024) << 20)))
 
 
 def runner_path(root=ROOT, vulkan=False):
@@ -219,7 +227,8 @@ def precompile_shaders(logs):
     env = os.environ.copy()
     env["RECOMP_SHADER_CACHE"] = str(shader_cache(ROOT))
     runners = [runner_path()] + ([runner_path(vulkan=True)] if sys.platform == "win32" else [])
-    for runner in runners:
+
+    def run_one(runner):
         log_path = logs / f"precompile-{runner.stem}.log"
         start = time.monotonic()
         try:
@@ -227,15 +236,21 @@ def precompile_shaders(logs):
                 code = subprocess.call([str(runner), "--xbe", str(xbe), "--precompile-shaders"],
                                        stdout=log, stderr=subprocess.STDOUT, env=env)
         except OSError as error:
-            print(f"Warning: could not run {runner.name} to fill the shader cache ({error}); "
-                  "the game compiles its draw shaders at the next launch.", flush=True)
-            continue
+            return (f"Warning: could not run {runner.name} to fill the shader cache ({error}); "
+                    "the game compiles its draw shaders at the next launch.")
         elapsed = time.monotonic() - start
         if code:
-            print(f"Warning: {runner.name} could not fill the shader cache (exit code {code}); "
-                  f"the game compiles its draw shaders at the next launch (log: {log_path}).", flush=True)
-        else:
-            print(f"Precompiled draw shaders for {runner.name} in {elapsed:.1f} s (log: {log_path})", flush=True)
+            return (f"Warning: {runner.name} could not fill the shader cache (exit code {code}); "
+                    f"the game compiles its draw shaders at the next launch (log: {log_path}).")
+        return f"Precompiled draw shaders for {runner.name} in {elapsed:.1f} s (log: {log_path})"
+
+    if len(runners) > 1:
+        with ThreadPoolExecutor(max_workers=len(runners)) as pool:
+            messages = list(pool.map(run_one, runners))
+    else:
+        messages = [run_one(r) for r in runners]
+    for message in messages:
+        print(message, flush=True)
 
 
 def program_manifest(generated):
@@ -455,114 +470,147 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                       " a new Python version may have no prebuilt Pillow yet.")
     if iso is not None:
         import_disc(iso, extractor)
-    # Fetch the compiler before the long lift, so a failed download stops early.
+    # Fetch the compiler and Ninja before the long lift, so a failed download stops early.
     compiler = llvm_mingw(ROOT) if windows and not lift_only else None
-    if windows and not lift_only:
-        # Only the DOA4 importers need it, so a failed download does not stop the build.
-        try:
-            ffmpeg(ROOT)
-        except (OSError, ValueError) as error:
-            print(f"{error} The DOA4 hit voices and soundtrack need an ffmpeg on PATH until a build fetches one.")
-    import capstone
-    xbe = selected_xbe()
-    revision = lifter_revision()
-    work = ROOT / "private/program"
-    work.mkdir(parents=True, exist_ok=True)
-    logs = ROOT / "private/build-logs" / uuid.uuid4().hex[:8]
-    logs.mkdir(parents=True)
-    generated, disasm, functions = work / "generated", work / "disasm", work / "functions.json"
-    receipt_path = work / "receipt.json"
-
-    def program_recipe():
-        return dict(xbe_sha256=sha256(xbe), lifter_commit=revision, capstone=capstone.__version__,
-                    functions_sha256=sha256(functions))
-
-    reuse = recipe = None
-    if not (build_only or lift_only or disassemble):
-        merge_functions(functions)
-        recipe = program_recipe()
-        reuse = reusable_program(receipt_path, generated, recipe, checked)
-        if reuse:
-            print("The generated program already matches this executable and lifter; skipping the lift.", flush=True)
-    lift = [] if build_only or reuse else ["xbe-parser", "disasm", "lift"] if disassemble else ["lift"]
-    progress = Progress(lift + ([] if lift_only else ["configure", "build"]))
-    if disassemble:
-        analysis = work / "analysis.json"
-        progress.run([sys.executable, "-u", "-m", "tools.xbe_parser", xbe, "--json", analysis],
-                     logs / "xbe-parser.log", LIFTER)
-        progress.run([sys.executable, "-u", "-m", "tools.disasm", xbe, "-o", disasm,
-                      "--analysis-json", analysis,
-                      "--seed-functions", ROOT / "tools/doa2u/seed_functions.json"],
-                     logs / "disasm.log", LIFTER)
-        write_functions(disasm)
-    if recipe is None:  # build-only, lift-only, or shards rewritten by the disassembly
-        merge_functions(functions)
-        recipe = program_recipe()
-    if reuse:
-        receipt = reuse
-    elif build_only:
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        if receipt["recipe"] != recipe:
-            raise ValueError("Generated receipt belongs to a different executable or lifter recipe")
-        if program_manifest(generated) != (receipt["manifest_sha256"], receipt["ebp_count"]):
-            raise ValueError("Generated program differs from its authenticated receipt")
-    else:
-        progress.run([sys.executable, "-u", "-m", "tools.recomp", xbe, "--all", "--split", "1000",
-                    "--game-name", "Dead or Alive 2 Ultimate", "--disasm-dir", work / "none",
-                    "--functions", functions,
-                    "--func-id-dir", work / "none", "--abi-dir", work / "none",
-                    "--icall-sites", work / "none.json", "--gen-dir", generated,
-                    "--output-dir", work / "metadata"], logs / "lift.log", LIFTER)
-        use_windows_newlines(generated)
-        manifest, ebp = program_manifest(generated)
-        if checked and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
-            raise ValueError(f"Generated program {manifest} differs from the validated {PROGRAM_SHA256}")
-        receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
-        write_receipt(receipt_path, receipt)
-    if lift_only:
-        return
+    ninja_exe = ninja(ROOT) if windows and not lift_only else None
     build_dir = runner_path().parent
-    if windows:
-        generator = ["-G", "MinGW Makefiles", "-DCMAKE_BUILD_TYPE=Release",
-                     f"-DCMAKE_C_COMPILER={compiler.as_posix()}",
-                     f"-DCMAKE_CXX_COMPILER={compiler.with_name('clang++.exe').as_posix()}"]
-    else:
-        generator = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
-    clang = sys.platform == "darwin"  # Apple's cc is clang
-    if sys.platform.startswith("linux"):
-        generator.append("-DRECOMP_FETCH_SDL3=ON")  # used only when the system has no SDL3
-        compilers = linux_compilers()
-        if compilers:
-            generator += [f"-DCMAKE_C_COMPILER={compilers[0]}", f"-DCMAKE_CXX_COMPILER={compilers[1]}"]
-        # The compiler CMake will use: clang, else CC, else cc.
-        compiler = compilers[0] if compilers else shutil.which(os.environ.get("CC") or "cc")
-        # Clang passed by name may be a ccache link; CC or cc is clang if its name or target says so.
-        clang = bool(compilers) or (compiler is not None and any(
-            "clang" in name for name in (Path(compiler).name, Path(compiler).resolve().name)))
-        drop_stale_cache(build_dir, compiler)
-    progress.run(["cmake", "-S", ROOT / "recomp-runtime", "-B", build_dir, *generator,
-                f"-DRECOMP_PROGRAM_DIR={generated.as_posix()}",
-                f"-DRECOMP_XBE_SHA256={recipe['xbe_sha256']}",
-                f"-DRECOMP_PROGRAM_MANIFEST_SHA256={receipt['manifest_sha256']}",
-                f"-DRECOMP_PROGRAM_EBP_EXPECTED={receipt['ebp_count']}"], logs / "configure.log")
-    # Linux builds the settings launcher beside the runner; SteamOS has no compiler.
-    # recomp_adx_encode: tools/import_soundtrack.py encodes DOA4's music for the Jukebox with it.
-    targets = ["recomp_program_runner", "recomp_adx_encode"] + (["recomp_launcher"] if sys.platform.startswith("linux") else [])
-    if windows:
-        targets.append("recomp_program_runner_vulkan")
-    # Generated chunks are large; outside Windows, size the jobs to the free memory.
-    jobs = str(os.cpu_count() or 4) if windows else str(build_jobs(clang, memory=available_memory()))
-    progress.run(["cmake", "--build", build_dir, "--parallel", jobs,
-                "--target", *targets], logs / "build.log")
-    receipt["runner_sha256"] = sha256(runner_path())
-    if windows:
-        receipt["vulkan_runner_sha256"] = sha256(runner_path(vulkan=True))
-    # run_game.py builds again when an update changes the release ZIP's VERSION.
-    receipt["version"] = installed_version()
-    write_receipt(receipt_path, receipt)
-    precompile_shaders(logs)
-    if iso is not None and not build_only:
-        drop_owned_extraction()
+    linux_cc = linux_compilers() if sys.platform.startswith("linux") and not lift_only else None
+    background_pool = None
+    prefetch_future = ffmpeg_future = None
+    if not lift_only:
+        # Overlap CMake archive downloads (and Windows ffmpeg, or first-run Linux SDL3 cache build)
+        # with the lift and compile.
+        background_pool = ThreadPoolExecutor(max_workers=2 if windows else 1)
+
+        def prepare_cmake():
+            prefetch_cmake_downloads(build_dir)
+            if sys.platform.startswith("linux"):
+                sdl_jobs = max(2, (os.cpu_count() or 4) // 2)
+                return ensure_linux_sdl3_cache(build_dir, compilers=linux_cc, jobs=sdl_jobs)
+            return None
+
+        prefetch_future = background_pool.submit(prepare_cmake)
+        if windows:
+            def fetch_ffmpeg():
+                try:
+                    ffmpeg(ROOT)
+                except (OSError, ValueError) as error:
+                    print(f"{error} The DOA4 hit voices and soundtrack need an ffmpeg on PATH until a build fetches one.")
+
+            ffmpeg_future = background_pool.submit(fetch_ffmpeg)
+    try:
+        import capstone
+        xbe = selected_xbe()
+        revision = lifter_revision()
+        work = ROOT / "private/program"
+        work.mkdir(parents=True, exist_ok=True)
+        logs = ROOT / "private/build-logs" / uuid.uuid4().hex[:8]
+        logs.mkdir(parents=True)
+        generated, disasm, functions = work / "generated", work / "disasm", work / "functions.json"
+        receipt_path = work / "receipt.json"
+
+        def program_recipe():
+            return dict(xbe_sha256=sha256(xbe), lifter_commit=revision, capstone=capstone.__version__,
+                        functions_sha256=sha256(functions), split=PROGRAM_SPLIT)
+
+        reuse = recipe = None
+        if not (build_only or lift_only or disassemble):
+            merge_functions(functions)
+            recipe = program_recipe()
+            reuse = reusable_program(receipt_path, generated, recipe, checked)
+            if reuse:
+                print("The generated program already matches this executable and lifter; skipping the lift.", flush=True)
+        lift = [] if build_only or reuse else ["xbe-parser", "disasm", "lift"] if disassemble else ["lift"]
+        progress = Progress(lift + ([] if lift_only else ["configure", "build"]))
+        if disassemble:
+            analysis = work / "analysis.json"
+            progress.run([sys.executable, "-u", "-m", "tools.xbe_parser", xbe, "--json", analysis],
+                         logs / "xbe-parser.log", LIFTER)
+            progress.run([sys.executable, "-u", "-m", "tools.disasm", xbe, "-o", disasm,
+                          "--analysis-json", analysis,
+                          "--seed-functions", ROOT / "tools/doa2u/seed_functions.json"],
+                         logs / "disasm.log", LIFTER)
+            write_functions(disasm)
+        if recipe is None:  # build-only, lift-only, or shards rewritten by the disassembly
+            merge_functions(functions)
+            recipe = program_recipe()
+        if reuse:
+            receipt = reuse
+        elif build_only:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if receipt["recipe"] != recipe:
+                raise ValueError("Generated receipt belongs to a different executable or lifter recipe")
+            if program_manifest(generated) != (receipt["manifest_sha256"], receipt["ebp_count"]):
+                raise ValueError("Generated program differs from its authenticated receipt")
+        else:
+            progress.run([sys.executable, "-u", str(ROOT / "tools/lift_parallel.py"), xbe,
+                        "--split", str(PROGRAM_SPLIT), "--game-name", "Dead or Alive 2 Ultimate",
+                        "--functions", functions, "--gen-dir", generated,
+                        "--output-dir", work / "metadata"], logs / "lift.log", ROOT)
+            use_windows_newlines(generated)
+            manifest, ebp = program_manifest(generated)
+            if checked and (manifest, ebp) != (PROGRAM_SHA256, PROGRAM_EBP):
+                raise ValueError(f"Generated program {manifest} differs from the validated {PROGRAM_SHA256}")
+            receipt = dict(recipe=recipe, manifest_sha256=manifest, ebp_count=ebp)
+            write_receipt(receipt_path, receipt)
+        if lift_only:
+            return
+        cached_sdl3 = None
+        if prefetch_future is not None:
+            try:
+                cached_sdl3 = prefetch_future.result()
+            except Exception as error:  # best-effort: CMake downloads and builds SDL3 itself
+                print(f"Warning: preparing CMake downloads failed ({error}); configure fetches them.", flush=True)
+        if windows:
+            drop_stale_cache(build_dir, None, "Ninja")
+            generator = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                         f"-DCMAKE_MAKE_PROGRAM={ninja_exe.as_posix()}",
+                         f"-DCMAKE_C_COMPILER={compiler.as_posix()}",
+                         f"-DCMAKE_CXX_COMPILER={compiler.with_name('clang++.exe').as_posix()}"]
+        else:
+            generator = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
+        clang = sys.platform == "darwin"  # Apple's cc is clang
+        if sys.platform.startswith("linux"):
+            if cached_sdl3 is not None:
+                generator += [f"-DSDL3_DIR={cached_sdl3.as_posix()}", "-DRECOMP_COPY_SDL3=ON"]
+            generator.append("-DRECOMP_FETCH_SDL3=ON")  # used only when the system and cache have no SDL3
+            compilers = linux_cc
+            if compilers:
+                generator += [f"-DCMAKE_C_COMPILER={compilers[0]}", f"-DCMAKE_CXX_COMPILER={compilers[1]}"]
+            # The compiler CMake will use: clang, else CC, else cc.
+            compiler = compilers[0] if compilers else shutil.which(os.environ.get("CC") or "cc")
+            # Clang passed by name may be a ccache link; CC or cc is clang if its name or target says so.
+            clang = bool(compilers) or (compiler is not None and any(
+                "clang" in name for name in (Path(compiler).name, Path(compiler).resolve().name)))
+            drop_stale_cache(build_dir, compiler)
+        progress.run(["cmake", "-S", ROOT / "recomp-runtime", "-B", build_dir, *generator,
+                    f"-DRECOMP_PROGRAM_DIR={generated.as_posix()}",
+                    f"-DRECOMP_XBE_SHA256={recipe['xbe_sha256']}",
+                    f"-DRECOMP_PROGRAM_MANIFEST_SHA256={receipt['manifest_sha256']}",
+                    f"-DRECOMP_PROGRAM_EBP_EXPECTED={receipt['ebp_count']}"], logs / "configure.log")
+        # Linux builds the settings launcher beside the runner; SteamOS has no compiler.
+        # recomp_adx_encode: tools/import_soundtrack.py encodes DOA4's music for the Jukebox with it.
+        targets = ["recomp_program_runner", "recomp_adx_encode"] + (["recomp_launcher"] if sys.platform.startswith("linux") else [])
+        if windows:
+            targets.append("recomp_program_runner_vulkan")
+        # Generated chunks are large; outside Windows, size the jobs to the free memory.
+        jobs = str(os.cpu_count() or 4) if windows else str(build_jobs(clang, memory=available_memory()))
+        progress.run(["cmake", "--build", build_dir, "--parallel", jobs,
+                    "--target", *targets], logs / "build.log")
+        receipt["runner_sha256"] = sha256(runner_path())
+        if windows:
+            receipt["vulkan_runner_sha256"] = sha256(runner_path(vulkan=True))
+        # run_game.py builds again when an update changes the release ZIP's VERSION.
+        receipt["version"] = installed_version()
+        write_receipt(receipt_path, receipt)
+        precompile_shaders(logs)
+        if iso is not None and not build_only:
+            drop_owned_extraction()
+    finally:
+        if ffmpeg_future is not None:
+            ffmpeg_future.result()
+        if background_pool is not None:
+            background_pool.shutdown(wait=True)
 
 
 def soundtrack(args, warning):

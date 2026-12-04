@@ -182,6 +182,101 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
         self.assertEqual(list((self.root / "private").iterdir()), [])
 
+    def ninja_zip(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("ninja.exe", b"ninja")
+        return data.getvalue()
+
+    def test_ninja_downloads_verified_binary_once(self):
+        payload = self.ninja_zip()
+        self.download.side_effect = lambda *args, **kwargs: io.BytesIO(payload)
+        with mock.patch.object(prerequisites.sys, "platform", "win32"), \
+                mock.patch.object(prerequisites.shutil, "which", return_value=None), \
+                mock.patch.object(prerequisites, "NINJA_SHA256", hashlib.sha256(payload).hexdigest()):
+            tool = prerequisites.ninja(self.root)
+            self.assertEqual(prerequisites.ninja(self.root), tool)
+        self.assertEqual(tool.read_bytes(), b"ninja")
+        self.assertEqual(list((self.root / "private").iterdir()), [])
+        self.download.assert_called_once_with(prerequisites.NINJA_URL, timeout=60)
+
+    def test_ninja_uses_path_without_download(self):
+        bin_dir = self.root / "path-ninja"
+        bin_dir.mkdir(parents=True)
+        existing = bin_dir / "ninja.exe"
+        existing.write_bytes(b"ninja")
+        with mock.patch.object(prerequisites.sys, "platform", "win32"), \
+                mock.patch.object(prerequisites.shutil, "which", return_value=str(existing)):
+            self.assertEqual(prerequisites.ninja(self.root), existing)
+        self.download.assert_not_called()
+
+    def test_prefetch_cmake_downloads_fetches_missing_and_skips_matching(self):
+        build_dir = self.root / "build"
+        present = build_dir / "present.bin"
+        present.parent.mkdir(parents=True)
+        present.write_bytes(b"already here")
+        present_hash = hashlib.sha256(b"already here").hexdigest()
+        missing_bytes = b"fresh download"
+        missing_hash = hashlib.sha256(missing_bytes).hexdigest()
+        downloads = (
+            ("present.bin", "https://example.invalid/present.bin", present_hash),
+            ("sub/missing.bin", "https://example.invalid/missing.bin", missing_hash),
+        )
+        self.download.side_effect = lambda *args, **kwargs: io.BytesIO(missing_bytes)
+        with mock.patch.object(prerequisites, "CMAKE_DOWNLOADS", downloads):
+            prerequisites.prefetch_cmake_downloads(build_dir, platform_name="win32")
+        self.assertEqual((build_dir / "sub/missing.bin").read_bytes(), missing_bytes)
+        self.download.assert_called_once_with("https://example.invalid/missing.bin", timeout=60)
+
+    def test_prefetch_cmake_downloads_linux_fetches_sdl3_only_when_system_lacks_it(self):
+        build_dir = self.root / "build-linux"
+        sdl_bytes, common_bytes = b"sdl3-src", b"smaa-src"
+        sdl_dl = (("sdl.tar.gz", "https://example.invalid/sdl.tar.gz",
+                   hashlib.sha256(sdl_bytes).hexdigest()),)
+        common_dl = (("common.tar.gz", "https://example.invalid/common.tar.gz",
+                      hashlib.sha256(common_bytes).hexdigest()),)
+        payloads = {"https://example.invalid/sdl.tar.gz": sdl_bytes,
+                    "https://example.invalid/common.tar.gz": common_bytes}
+        self.download.side_effect = lambda url, **kwargs: io.BytesIO(payloads[url])
+        with mock.patch.object(prerequisites, "CMAKE_LINUX_SDL3_DOWNLOAD", sdl_dl), \
+                mock.patch.object(prerequisites, "CMAKE_COMMON_DOWNLOADS", common_dl), \
+                mock.patch.object(prerequisites, "_has_system_sdl3", return_value=True):
+            prerequisites.prefetch_cmake_downloads(build_dir, platform_name="linux")
+        self.assertFalse((build_dir / "sdl.tar.gz").exists())
+        self.assertEqual((build_dir / "common.tar.gz").read_bytes(), common_bytes)
+        with mock.patch.object(prerequisites, "CMAKE_LINUX_SDL3_DOWNLOAD", sdl_dl), \
+                mock.patch.object(prerequisites, "CMAKE_COMMON_DOWNLOADS", common_dl), \
+                mock.patch.object(prerequisites, "_has_system_sdl3", return_value=False), \
+                mock.patch.object(prerequisites, "_find_cached_sdl3_cmake_dir", return_value=None):
+            prerequisites.prefetch_cmake_downloads(build_dir, platform_name="linux")
+        self.assertEqual((build_dir / "sdl.tar.gz").read_bytes(), sdl_bytes)
+
+    def test_ensure_linux_sdl3_cache_reuses_ready_prefix_and_skips_when_system_has_sdl3(self):
+        cache_root = self.root / "xdg-cache"
+        with mock.patch.object(prerequisites, "_has_system_sdl3", return_value=True):
+            self.assertIsNone(prerequisites.ensure_linux_sdl3_cache(self.root / "build", cache_root=cache_root))
+        prefix = prerequisites.linux_sdl3_cache_dir(cache_root)
+        cmake_dir = prefix / "lib" / "cmake" / "SDL3"
+        cmake_dir.mkdir(parents=True)
+        (cmake_dir / "SDL3Config.cmake").write_text("# cached\n", encoding="utf-8")
+        (prefix / ".doa2u-sdl3-ready").write_text(prerequisites._linux_sdl3_stamp(), encoding="utf-8")
+        with mock.patch.object(prerequisites, "_has_system_sdl3", return_value=False), \
+                mock.patch.object(prerequisites.subprocess, "run") as run:
+            found = prerequisites.ensure_linux_sdl3_cache(self.root / "build", cache_root=cache_root)
+        self.assertEqual(found, cmake_dir)
+        run.assert_not_called()
+        # A stale stamp invalidates the cached prefix.
+        (prefix / ".doa2u-sdl3-ready").write_text("stale\n", encoding="utf-8")
+        self.assertIsNone(prerequisites._find_cached_sdl3_cmake_dir(prefix))
+
+    def test_cmake_downloads_stay_in_sync_with_cmakelists(self):
+        cmake_text = (Path(__file__).resolve().parents[1] / "recomp-runtime/CMakeLists.txt").read_text(
+            encoding="utf-8")
+        for rel, url, digest in prerequisites.CMAKE_DOWNLOADS + prerequisites.CMAKE_LINUX_SDL3_DOWNLOAD:
+            with self.subTest(rel=rel):
+                self.assertIn(digest, cmake_text)
+                self.assertIn(url.rsplit("/", 1)[-1], cmake_text)
+
 
 if __name__ == "__main__":
     unittest.main()

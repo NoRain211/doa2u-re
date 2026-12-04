@@ -116,8 +116,11 @@ Lee, Luigi Auriemma, and the MonoGame Team, under the zlib license, whose
 full text the file keeps.
 
 tools/build_prerequisites.py and its test are adapted from NoRain211/doaxbv-re
-at commit 5761e89, under GPL-3.0-or-later. The build downloads, but does not
-redistribute, the llvm-mingw compiler by Martin Storsjö and contributors.
+at commit 5761e89, under GPL-3.0-or-later. On Windows, source checkouts download
+the llvm-mingw compiler by Martin Storsjö and contributors and Ninja v1.13.2
+(ninja-build/ninja, Apache License 2.0); the Windows release ZIP redistributes
+both under tools/llvm-mingw and tools/ninja (with the Apache License 2.0 text in
+tools/ninja/COPYING and recomp-runtime/licenses/SPIRV-Cross.txt).
 The soundtrack and voice importers likewise download, but do not
 redistribute, Gyan Doshi's ffmpeg essentials build (FFmpeg, GPL), whose
 license remains in tools/ffmpeg.

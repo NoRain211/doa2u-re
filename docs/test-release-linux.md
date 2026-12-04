@@ -35,7 +35,7 @@ needs glibc 2.34 or newer; elsewhere, build extract-xiso from
 github.com/XboxDev/extract-xiso and add --extractor /path/to/extract-xiso
 to step 2.
 
-Build (once, about 15 to 25 minutes):
+Build (once, about 2 to 6 minutes):
 
 1. Extract this ZIP to a new folder and open a terminal in that folder.
 2. Build from your ISO. The ISO is only read; quote the path if it has
