@@ -9,10 +9,10 @@
 /* The runner's own guest data (menu text, layouts and sprites), which
    runner_assets.c hands out at each boot; the startup stack follows it. */
 #define XBOX_RUNNER_ASSET_BASE XBOX_GUEST_ALLOC_LIMIT
-/* 256 KB: the PC Settings, Quit Game and Jukebox sprites alone take some
-   92 KB in whole pages, and every menu's text comes in six languages. The
-   startup stack keeps about 700 KB. */
-#define XBOX_RUNNER_ASSET_SIZE 0x40000u
+/* 384 KB: the main menu's custom entries and XMB categories' sprites (page-
+   aligned) plus every menu's text in six languages. The startup stack keeps
+   about 576 KB. */
+#define XBOX_RUNNER_ASSET_SIZE 0x60000u
 #define XBOX_STARTUP_STACK_BASE (XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE)
 #define XBOX_KERNEL_DATA_BASE 0x03ff0000u
 #define XBOX_KERNEL_DATA_SIZE 0x1000u

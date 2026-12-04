@@ -91,6 +91,13 @@ void sub_001343D0(void) { ret(5u); }
 void sub_001345C0(void) { ret(0x95u); }
 void sub_000FED70(void) { if (sound_count < 16u) sounds[sound_count++] = arg(1u); ret(0u); }
 void sub_00127840(void) { ret(0u); }
+void sub_001285F0(void) { ret(0u); }
+void sub_00075A50(void) { ret(0u); }
+void sub_0011B3F0(void) { ret(0u); }
+void sub_0011B450(void) { ret(0u); }
+void sub_000FE450(void) { ret(0u); }
+void sub_000A0920(void) { ret(0u); }
+void sub_002BB87E(void) { ret(0u); }
 /* The menu's update: the carousel's confirm starts its leave (0x127840 with 2,
    on the carousel) and plays sound 0x24; a dialog in the same update (the
    first boot's profile screen) plays 0x24 alone. */

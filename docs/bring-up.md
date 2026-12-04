@@ -1192,12 +1192,36 @@ QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and
 `0x1343d0` read it), with mode `0x13`, which no entry uses and the mode
 switch ignores. Its confirm quits to the desktop at once, without asking.
-PC SETTINGS and the JUKEBOX are positions before it with Options' mode. A
+PC SETTINGS and the JUKEBOX are absorbed into the SETTINGS and BONUS XMB
+categories below when categories are enabled, and otherwise fall back to
+standalone positions before QUIT GAME with Options' mode. A
 confirm counts only after the carousel's own leave (`0x127840` with state 2
 on the carousel at `0xdf5d28`): the first boot's region and profile screens
 play the same confirm sound inside the menu's update. PC SETTINGS' label is
 the P of SPARRING (`0x70015`), the C of CG GALLERY (`0x7000e`) and the whole
 of SETTINGS (`0x70009`, the Options entry's own label).
+
+Main-menu XMB categories (`menu_categories.c`) condense related modes into
+three horizontal carousel slots after `0x134330` builds the unlocked list,
+reducing the 19-entry title menu to 7 slots in the order `STORY`, `VERSUS`,
+`BATTLE`, `DOA ONLINE`, `SETTINGS`, `BONUS`, `QUIT GAME`:
+- **BATTLE**: Time Attack (`1`), Survival (`2`), Tag Battle (`3`), Team Battle
+  (`4`) and Sparring (`6`), with a crossed-blades picture (`quit_icon.c`) and
+  the second word of TEAM BATTLE (`0x7000f`).
+- **SETTINGS**: Settings (`0x0a`), the runner's PC Settings and User (`0x16`),
+  with a three-slider control panel picture (`quit_icon.c`) and Settings'
+  native label.
+- **BONUS**: Watch (`8`), Replay (`9`), Ranking (`0x18`), Collection (`0xb`),
+  CG Gallery (`0x17`), the runner's Jukebox (offline only) and Booster
+  (`0x15`), with a film-strip/gallery/music-note picture (`quit_icon.c`) and a
+  `BONUS` label from group-7 letters.
+
+When a multi-item category is focused, `0x12b610` (`frontend_carousel_draw`)
+draws up to 4 sub-mode icons and labels in a vertical column between the top
+header and horizontal bar (`x = 360`, active item affixed at `y = 168`); Up
+and Down step through the sub-modes through the game's pad-repeat helpers
+(`0x11b3f0` / `0x11b450`), play sound `0x23` and refresh the bottom help bar
+(`0x1345c0` / `0x6a3e0` / `0xa0920`), while A launches the selected sub-mode.
 
 HUD text (`game_hud_text.c`) is one shared way for the runner's overlays to
 print in the game's own lettering, with no host rectangle or font. Sparring's

@@ -23,6 +23,7 @@ enum {
 };
 
 static uint32_t cursor = XBOX_RUNNER_ASSET_BASE;
+static uint32_t sprite_headers; /* packed 40-byte sprite descriptors, avoiding per-sprite page padding */
 /* Each slot's rectangle, followed by its texture entry and texture header. */
 static struct { uint32_t rectangle, pixels, width, height; } sprites[RECOMP_RUNNER_SPRITE_SLOTS];
 static struct { uint32_t number, text[6]; } texts[TEXTS];
@@ -34,6 +35,7 @@ void recomp_runner_assets_reset(void)
     for (uint32_t offset = 0u; offset < XBOX_RUNNER_ASSET_SIZE; offset += 0x1000u)
         memset(recomp_memory(XBOX_RUNNER_ASSET_BASE + offset, 0x1000u), 0, 0x1000u);
     cursor = XBOX_RUNNER_ASSET_BASE;
+    sprite_headers = 0u;
     memset(sprites, 0, sizeof sprites);
     memset(texts, 0, sizeof texts);
     text_count = 0u;
@@ -65,7 +67,10 @@ uint32_t recomp_runner_palette(uint32_t *colours)
 void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette)
 {
     if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
-    const uint32_t rectangle = recomp_runner_alloc(12u + 8u + 20u, 4u), entry = rectangle + 12u,
+    enum { DESCRIPTOR_BYTES = 12u + 8u + 20u };
+    if (sprite_headers == 0u)
+        sprite_headers = recomp_runner_alloc(RECOMP_RUNNER_SPRITE_SLOTS * DESCRIPTOR_BYTES, 4u);
+    const uint32_t rectangle = sprite_headers + slot * DESCRIPTOR_BYTES, entry = rectangle + 12u,
                    texture = entry + 8u;
     const uint32_t width = 1u << log_width, height = 1u << log_height;
     const uint32_t pixels = recomp_runner_alloc(width * height, 0x1000u);
