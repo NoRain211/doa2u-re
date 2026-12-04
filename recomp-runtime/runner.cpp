@@ -121,9 +121,26 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
     recomp_rebind_filter(port, gamepad);
 }
 
+static void updateButtonPrompts()
+{
+    const RecompInputPromptMode mode = recomp_input_host_prompt_mode();
+    recomp_playstation_buttons_set_active(mode == RECOMP_INPUT_PROMPT_PLAYSTATION);
+    recomp_playstation_buttons_set_keyboard_active(mode == RECOMP_INPUT_PROMPT_KEYBOARD);
+    if (mode == RECOMP_INPUT_PROMPT_KEYBOARD) {
+        static const unsigned kPromptBindings[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT] = {
+            RECOMP_INPUT_BIND_A, RECOMP_INPUT_BIND_B, RECOMP_INPUT_BIND_X, RECOMP_INPUT_BIND_Y,
+            RECOMP_INPUT_BIND_LTRIG, RECOMP_INPUT_BIND_RTRIG,
+        };
+        const char *labels[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
+        for (unsigned i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i)
+            labels[i] = recomp_input_host_source_name(false, recomp_input_host_bound(kPromptBindings[i], false));
+        recomp_playstation_buttons_set_keyboard_labels(labels);
+    }
+}
+
 static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
 {
-    recomp_playstation_buttons_set_active(recomp_input_host_playstation_pad());
+    if (port == 0u) updateButtonPrompts();
     bool present = false;
     if (recomp_netplay_session_pad(port, gamepad, &present)) return present;
     if (port != 0u) {
@@ -174,6 +191,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
+    case RECOMP_PC_KEYBOARD_PORT: recomp_input_host_set_keyboard_port(choice); break;
     case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
     case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
@@ -303,6 +321,7 @@ static void installPcSettings(bool online)
     recomp_hold_feedback_set_enabled(!online && choices[RECOMP_PC_HOLD_FEEDBACK] == 1u);
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     recomp_jukebox_toast_set_enabled(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u);
+    recomp_input_host_set_keyboard_port(choices[RECOMP_PC_KEYBOARD_PORT]);
     recomp_combo_hud_set_frame_data(choices[RECOMP_PC_FRAME_DATA] == 1u);
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);

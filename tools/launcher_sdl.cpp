@@ -36,8 +36,9 @@ const char *const kSharpens[] = {"off", "low", "medium", "high"};
 const char *const kDumps[] = {"off", "png", "dds"};
 const char *const kSharpenLabels[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
 const char *const kDumpLabels[] = {"OFF", "PNG", "DDS"};
+const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
-enum Item { RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, SURROUND, SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, UPDATE, CHECK_UPDATES, CHOOSE_ISO, BUILD, PLAY, ITEM_COUNT };
+enum Item { RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, SURROUND, SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT, UPDATE, CHECK_UPDATES, CHOOSE_ISO, BUILD, PLAY, ITEM_COUNT };
 // One row per Item, in Item order: its label, how many values it steps through and what it does.
 struct Row { const char *label; int count; const char *info; };
 const Row kRows[] = {
@@ -55,6 +56,7 @@ const Row kRows[] = {
     {"FREE CAMERA", 2, "In game, F1 or a right-stick click flies the camera"},
     {"DEDICATION", 2, "Shows a memorial card before the staff roll"},
     {"TEXTURE DUMP", static_cast<int>(std::size(kDumps)), "Writes each texture once to textures/dumps for editing"},
+    {"KEYBOARD PLAYER", 4, "Which player port the keyboard controls when a controller is also plugged in"},
     {"UPDATE", 1, "Checks GitHub for a newer release and installs it"},
     {"CHECK AT START", 2, "Looks for a newer release when the launcher opens"},
     {"DISC 2 ISO", 1, ""}, // its information is the build status
@@ -70,7 +72,7 @@ const Page kPages[] = {
     {"VIDEO", "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape and the intro movies",
         {RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, SKIP_INTRO}},
     {"AUDIO", "Chooses stereo or the game's own 5.1 surround mix", {SURROUND}},
-    {"GAMEPLAY", "Chooses unlocks, CPU costumes, free camera, dedication and texture dumps", {UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP}},
+    {"GAMEPLAY", "Chooses unlocks, CPU costumes, free camera, dedication, texture dumps and keyboard port", {UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT}},
     {"UPDATE", "Checks GitHub for a newer release and installs it", {UPDATE, CHECK_UPDATES}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
@@ -93,6 +95,7 @@ struct Settings {
     bool random_cpu_costumes = false;
     bool free_camera = false;
     bool dedication = true;
+    int keyboard_port = 0;
     std::string texture_dump = "off"; // "off", "png" or "dds"
     std::string display_mode = "borderless"; // "windowed", "borderless" or "fullscreen", the game's PC SETTINGS row
     std::string game_source; // the Disc 2 ISO the GAME page builds from, shared with the Windows launcher's key
@@ -192,6 +195,10 @@ Settings loadSettings(const std::string &path)
     if (jsonValue(text, "randomCpuCostumes", value)) settings.random_cpu_costumes = value == "true";
     if (jsonValue(text, "dedicationCard", value)) settings.dedication = value == "true";
     jsonText(text, "textureDump", settings.texture_dump);
+    if (jsonValue(text, "keyboardPort", value)) {
+        const int port = std::atoi(value.c_str());
+        settings.keyboard_port = port >= 0 && port < 4 ? port : 0;
+    }
     jsonText(text, "displayMode", settings.display_mode); // the game's PC SETTINGS row, kept as saved
     // Only its three values are saved back; anything else is borderless, as the game reads it.
     if (settings.display_mode != "windowed" && settings.display_mode != "fullscreen") settings.display_mode = "borderless";
@@ -297,6 +304,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("randomCpuCostumes", settings.random_cpu_costumes ? "true" : "false");
     put("dedicationCard", settings.dedication ? "true" : "false");
     put("textureDump", std::string("\"") + settings.texture_dump + "\"");
+    put("keyboardPort", std::to_string(settings.keyboard_port & 3));
     put("displayMode", std::string("\"") + settings.display_mode + "\"");
     if (!settings.game_source.empty()) {
         std::string quoted = "\"";
@@ -426,6 +434,7 @@ struct Launcher {
         case CPU_COSTUMES: return choice[item] ? "RANDOM" : "DEFAULT";
         case DEDICATION: return choice[item] ? "HIDE" : "SHOW";
         case TEXTURE_DUMP: return kDumpLabels[choice[item]];
+        case KEYBOARD_PORT: return kKeyboardPortLabels[choice[item] & 3];
         default: return choice[item] ? "ON" : "OFF";
         }
     }
@@ -959,6 +968,7 @@ int main(int argc, char **argv)
     launcher.choice[DEDICATION] = settings.dedication ? 0 : 1;
     for (int i = 0; i < static_cast<int>(std::size(kDumps)); ++i) {
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
+    launcher.choice[KEYBOARD_PORT] = settings.keyboard_port & 3;
     }
     launcher.row = launcher.built ? kPlayRow : kDiscRow;
     // A plain exit keeps an untouched 21:9 shape; play saves what the rows show.
@@ -1099,6 +1109,7 @@ int main(int argc, char **argv)
         settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
         settings.dedication = launcher.choice[DEDICATION] == 0;
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
+        settings.keyboard_port = launcher.choice[KEYBOARD_PORT] & 3;
         settings.game_source = launcher.game_source;
         if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
         if (!saveSettings(settings_path, settings)) {

@@ -143,6 +143,23 @@ static int keymap(void)
     CHECK(keys.buttons == 0x0010u && keys.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
     CHECK(keys.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu && keys.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0u);
     CHECK(keys.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
+    /* Keyboard player port assignment: moving the keyboard to P2 drives port 1
+       and leaves port 0 disconnected when no physical pad is on port 0. */
+    recomp_input_keyboard_reset();
+    recomp_input_host_bind(RECOMP_INPUT_BIND_A, false, -1);
+    recomp_input_host_set_keyboard_port(1u);
+    CHECK(recomp_input_host_keyboard_port() == 1u);
+    recomp_input_host_set_keyboard_port(99u);
+    CHECK(recomp_input_host_keyboard_port() == 1u);
+    recomp_input_keyboard_event('Z', true);
+    const bool p0 = recomp_input_host_sample(0u, &pad);
+    CHECK(p0 == recomp_input_host_pad_connected(0u) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    CHECK(recomp_input_host_prompt_mode() == RECOMP_INPUT_PROMPT_KEYBOARD);
+    recomp_input_keyboard_event('Z', false);
+    recomp_input_host_set_keyboard_port(0u);
+    CHECK(recomp_input_host_sample(0u, &pad) &&
+          recomp_input_host_sample(1u, &pad) == recomp_input_host_pad_connected(1u));
     puts("input host keymap: ok");
     return 0;
 }

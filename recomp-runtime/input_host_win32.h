@@ -29,10 +29,13 @@ bool recomp_input_host_pad_name(uint32_t port, char name[RECOMP_INPUT_PAD_NAME_M
 typedef void (*RecompInputCaptureHook)(uint32_t port, RecompInputGamepad *gamepad, uint16_t stick_clicks);
 void recomp_input_host_set_capture_hook(RecompInputCaptureHook hook);
 
-/* The pad buttons the keyboard pressed in port 0's last sample: the default
+/* The pad buttons the keyboard pressed in the last sample: the default
    keys' (A S Z X Q W E R, the arrows, Return, Backspace) or RECOMP_KEYMAP's.
    The free camera leaves them out while it flies. */
 void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed_buttons);
+/* The player port (0..3, default 0) that the keyboard drives. */
+void recomp_input_host_set_keyboard_port(uint32_t port);
+uint32_t recomp_input_host_keyboard_port(void);
 
 /* The pad buttons the keyboard and host pads press, in the Rebind screen's
    order. private/keyboard.json and private/controller.json replace the
@@ -68,6 +71,15 @@ const char *recomp_input_host_binding_label(unsigned binding);
 /* True when the pad the menus speak for (port 0's, else the first connected)
    is a PlayStation pad: SDL3's PS3, PS4 or PS5 type. */
 bool recomp_input_host_playstation_pad(void);
+/* Which device's button prompts the game should show: Keyboard when no pad is
+   connected or the keyboard was pressed most recently, else PlayStation or
+   Xbox for the active pad. */
+typedef enum RecompInputPromptMode {
+    RECOMP_INPUT_PROMPT_XBOX = 0,
+    RECOMP_INPUT_PROMPT_PLAYSTATION = 1,
+    RECOMP_INPUT_PROMPT_KEYBOARD = 2,
+} RecompInputPromptMode;
+RecompInputPromptMode recomp_input_host_prompt_mode(void);
 /* The source a name stands for, in any case; -1 when it names none that can be bound. */
 int recomp_input_host_source(bool pad, const char *name);
 /* A bindings file's entries: each given binding takes its source (-1 for

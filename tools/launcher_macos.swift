@@ -145,14 +145,16 @@ final class LauncherView: NSView {
                          boolSetting("dedicationCard", true) ? 0 : 1)
     let textureDump = Row("Texture Dump", "Writes each texture once to textures/dumps for editing; can stutter while it writes",
                           ["Off", "PNG", "DDS"], dumps.firstIndex(of: stringSetting("textureDump", "off")) ?? 0)
+    let keyboardPort = Row("Keyboard Player", "Which player port the keyboard controls when a controller is also plugged in",
+                           ["P1", "P2", "P3", "P4"], max(0, min(3, intSetting("keyboardPort", 0))))
     // No JUKEBOX page: this launcher has no jukebox rows.
     lazy var pages = [
         Page(name: "GAME", info: "Starts the game, or builds it from your own Disc 2 ISO", rows: [playRow, chooseGame, buildRow]),
         Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape and the intro movies",
              rows: [resolution, msaa, smaa, sharpen, ao, lighting, screen, intro]),
         Page(name: "AUDIO", info: "Chooses stereo or the game's own 5.1 surround mix", rows: [surround]),
-        Page(name: "GAMEPLAY", info: "Chooses the unlocks, CPU costumes, free camera, dedication card and texture dumping",
-             rows: [unlock, cpuCostumes, freeCamera, dedication, textureDump]),
+        Page(name: "GAMEPLAY", info: "Chooses the unlocks, CPU costumes, free camera, dedication card, texture dumping and keyboard port",
+             rows: [unlock, cpuCostumes, freeCamera, dedication, textureDump, keyboardPort]),
         Page(name: "UPDATE", info: "Checks GitHub for a newer release and installs it", rows: [updateRow, checkAtStart]),
     ]
     // Focus is on the page tabs, or (inPage) on the current page's row. It opens on Start Game, or on
@@ -217,6 +219,7 @@ final class LauncherView: NSView {
             "randomCpuCostumes": cpuCostumes.index == 1,
             "dedicationCard": dedication.index == 0,
             "textureDump": dumps[textureDump.index],
+            "keyboardPort": keyboardPort.index,
         ]
         if !gameSource.isEmpty { chosen["game_source"] = gameSource }
         return chosen

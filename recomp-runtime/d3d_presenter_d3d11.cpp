@@ -196,6 +196,7 @@ struct TextureEntry {
     uint8_t palette[kPaletteBytes];
     uint64_t fingerprint;
     uint32_t scale;  // texture_upscale.h: the 2D art's redrawn copy
+    uint32_t prompt_generation;  // button prompt art version when uploaded
     uint64_t upscale_job;  // while that copy is drawn, view is the plain texture
     ID3D11ShaderResourceView *view;
 };
@@ -2806,6 +2807,7 @@ ID3D11ShaderResourceView *lookupTexture(
             desc.height * 4u <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
         ? recomp_texture_upscale_factor(desc.width, desc.height) : 1u;
     const auto cached = presenter->texture_index.equal_range(desc.data);
+    const uint32_t prompt_gen = recomp_playstation_buttons_generation();
     const bool fingerprinted = !linear_bgra && draw.texture_bytes != nullptr;
     const uint64_t fingerprint = fingerprinted
         ? textureFingerprint(draw.texture_bytes, draw.texture_byte_count) : 0u;
@@ -2816,6 +2818,13 @@ ID3D11ShaderResourceView *lookupTexture(
             entry.width == desc.width && entry.height == desc.height && entry.volume_depth == desc.volume_depth &&
             entry.mip_levels == levels && entry.scale == scale &&
             (!palettized || std::memcmp(entry.palette, draw.palette_bytes, kPaletteBytes) == 0)) {
+            if (!volume && entry.width <= 128u && entry.height <= 128u &&
+                entry.prompt_generation != prompt_gen) {
+                unindexTexture(presenter, it->second);
+                releaseCom(entry.view);
+                entry.used = false;
+                break;
+            }
             if (fingerprinted && entry.fingerprint != fingerprint) {
                 static unsigned reported;
                 if (reported < 32u) {
@@ -2892,6 +2901,7 @@ ID3D11ShaderResourceView *lookupTexture(
         if (palettized) std::memcpy(entry.palette, draw.palette_bytes, kPaletteBytes);
         entry.fingerprint = fingerprint;
         entry.scale = scale;
+        entry.prompt_generation = prompt_gen;
         entry.upscale_job = upscale_job;
         entry.view = view;
         try {

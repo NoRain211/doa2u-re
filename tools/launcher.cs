@@ -345,7 +345,7 @@ class LauncherForm : Form
     const int W = 960, H = 540, TopH = 44, Side = 30, FadeY = 334;
     const int PanelW = 480, Inset = 20, TabY = TopH + 12, TabH = 26, ListY = TabY + TabH + 18, RowH = 36, InfoY = H - 64;
 
-    readonly Row resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, chooseGame, updateRow, checkAtStart;
+    readonly Row resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a row on it; focus is on that row, or on the tabs when not inPage.
     int menu, row;
@@ -477,6 +477,9 @@ class LauncherForm : Form
         textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; can stutter while it writes",
             Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
+        keyboardPort = new Row { Label = "Keyboard Player", Info = "Which player port the keyboard controls when a controller is also plugged in",
+            Names = new[] { "P1", "P2", "P3", "P4" }, Default = 0,
+            Index = Clamp(Game.Int(settings, "keyboardPort", 0), 3) };
         gameSource = Game.Str(settings, "game_source", null);
         lifeBarColour = Game.Str(settings, "lifeBarColour", "default");
         lifeBarCustom = Game.Str(settings, "lifeBarCustom", "FFFFFF");
@@ -504,7 +507,9 @@ class LauncherForm : Form
                 Rows = PageRows(surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; your existing clip selections are kept", Action = "voices" },
                     new Row { Label = "Edit Voices", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" }) },
-            new Page { Name = "GAMEPLAY", Info = "Chooses the unlocks, CPU costumes, free camera, dedication card and texture dumping", Rows = PageRows(unlock, cpuCostumes, freeCamera, dedication, textureDump) },
+            new Page { Name = "GAMEPLAY", Info = "Chooses the unlocks, CPU costumes, free camera, dedication card, texture dumping and keyboard controls",
+                Rows = PageRows(unlock, cpuCostumes, freeCamera, dedication, textureDump, keyboardPort,
+                    new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" }) },
             new Page { Name = "JUKEBOX", Info = JukeboxStatus(), Rows = new[] { importRow, new Row { Label = "Edit Tracks", Info = "Opens the Jukebox Editor: hear, rename and assign every track", Action = "names" } } },
             new Page { Name = "UPDATE", Info = UpdateStatus(), Rows = PageRows(updateRow, checkAtStart) },
         };
@@ -619,14 +624,16 @@ class LauncherForm : Form
             { "hitVoiceVolume", voiceSetting.Index == 1 ? "quiet" : voiceSetting.Index == 3 ? "loud" : "normal" }, { "koReplay", koReplay }, { "fightHud", fightHud },
             { "holdFeedback", holdFeedback },
             { "displayMode", displayMode }, { "frameData", frameData },
-            { "netplayStats", netplayStats }, { "jukeboxToast", jukeboxToast } };
+            { "netplayStats", netplayStats }, { "jukeboxToast", jukeboxToast },
+            { "keyboardPort", keyboardPort.Index } };
     }
 
     static Color Rgb(int r, int g, int b, int a = 255) { return Color.FromArgb(a, r, g, b); }
     string Verb(string action)
     {
         return action == "build" ? "BUILD" : action == "default" ? "RESET" : action == "play" ? "START"
-            : action == "update" ? (pending != null ? "INSTALL" : "CHECK") : action == "names" || action == "voice-editor" ? "EDIT" : "CHOOSE";
+            : action == "update" ? (pending != null ? "INSTALL" : "CHECK")
+            : action == "names" || action == "voice-editor" || action == "key-bindings" ? "EDIT" : "CHOOSE";
     }
 
     // The generated backdrop (tools/launcher-background.jpg, embedded by package_test.py) between letterbox bars.
@@ -1085,6 +1092,11 @@ class LauncherForm : Form
                 try { Process.Start(editor); }
                 catch (Exception error) { notice = "Could not open Voice Editor: " + error.Message; }
             }
+            else if (r.Action == "key-bindings")
+            {
+                using (var dialog = new KeyBindingsDialog())
+                    dialog.ShowDialog(this);
+            }
             else if (r.Action == "update") Update(false);
             else if (r.Action == "names")
             {
@@ -1308,6 +1320,242 @@ class LauncherForm : Form
         RectangleF value = values != null && i < values.Length ? values[i] : RectangleF.Empty;
         if (value.Contains(x, y)) ChangeValue(x < value.X + value.Width / 2 ? -1 : 1);
         Invalidate();
+    }
+}
+
+class KeyBindingsDialog : Form
+{
+    struct BindingSpec
+    {
+        public string JsonKey, Label, DefaultKey;
+        public BindingSpec(string jsonKey, string label, string defaultKey)
+        {
+            JsonKey = jsonKey; Label = label; DefaultKey = defaultKey;
+        }
+    }
+
+    static readonly BindingSpec[] Specs = new[] {
+        new BindingSpec("a", "A", "Z"),
+        new BindingSpec("b", "B", "X"),
+        new BindingSpec("x", "X", "A"),
+        new BindingSpec("y", "Y", "S"),
+        new BindingSpec("white", "White", "Q"),
+        new BindingSpec("black", "Black", "W"),
+        new BindingSpec("ltrig", "L Trigger", "E"),
+        new BindingSpec("rtrig", "R Trigger", "R"),
+        new BindingSpec("up", "D-Pad Up", "Up"),
+        new BindingSpec("down", "D-Pad Down", "Down"),
+        new BindingSpec("left", "D-Pad Left", "Left"),
+        new BindingSpec("right", "D-Pad Right", "Right"),
+        new BindingSpec("start", "Start", "Enter"),
+        new BindingSpec("back", "Back", "Backspace"),
+    };
+
+    readonly string[] bound = new string[Specs.Length];
+    readonly Button[] buttons = new Button[Specs.Length];
+    readonly Label hint;
+    int listening = -1;
+
+    public KeyBindingsDialog()
+    {
+        Text = "Key Bindings";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        KeyPreview = true;
+        BackColor = Color.FromArgb(24, 20, 18);
+        ForeColor = Color.FromArgb(240, 232, 224);
+        ClientSize = new Size(460, 344);
+
+        LoadBindings();
+
+        var labelFont = new Font("Arial", 10, FontStyle.Bold);
+        var keyFont = new Font("Arial", 9.5f, FontStyle.Bold);
+        for (int i = 0; i < Specs.Length; i++)
+        {
+            int col = i / 7, r = i % 7;
+            int x = 18 + col * 220, y = 18 + r * 36;
+            Controls.Add(new Label {
+                Text = Specs[i].Label, Font = labelFont, ForeColor = Color.FromArgb(228, 218, 208),
+                Location = new Point(x, y + 5), Size = new Size(88, 22), TextAlign = ContentAlignment.MiddleLeft
+            });
+            int index = i;
+            var btn = new Button {
+                Font = keyFont, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(44, 36, 32),
+                ForeColor = Color.FromArgb(248, 240, 230), Location = new Point(x + 92, y), Size = new Size(106, 28),
+                TabStop = false
+            };
+            btn.FlatAppearance.BorderColor = Color.FromArgb(110, 92, 80);
+            btn.Click += delegate { ToggleListen(index); };
+            buttons[i] = btn;
+            Controls.Add(btn);
+        }
+
+        hint = new Label {
+            Text = "Click a key to rebind it. Click it again to cancel.",
+            Font = new Font("Arial", 9, FontStyle.Italic), ForeColor = Color.FromArgb(196, 180, 166),
+            Location = new Point(18, 276), Size = new Size(424, 20)
+        };
+        Controls.Add(hint);
+
+        var resetBtn = MakeActionButton("Defaults", 18, 304, 100);
+        resetBtn.Click += delegate { ResetDefaults(); };
+        var cancelBtn = MakeActionButton("Cancel", 246, 304, 92);
+        cancelBtn.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+        var saveBtn = MakeActionButton("Save", 346, 304, 96);
+        saveBtn.BackColor = Color.FromArgb(164, 58, 36);
+        saveBtn.Click += delegate { SaveBindings(); DialogResult = DialogResult.OK; Close(); };
+        Controls.Add(resetBtn);
+        Controls.Add(cancelBtn);
+        Controls.Add(saveBtn);
+
+        RefreshButtons();
+    }
+
+    static Button MakeActionButton(string text, int x, int y, int w)
+    {
+        var btn = new Button {
+            Text = text, Font = new Font("Arial", 9.5f, FontStyle.Bold), FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(52, 42, 38), ForeColor = Color.FromArgb(248, 240, 230),
+            Location = new Point(x, y), Size = new Size(w, 28), TabStop = false
+        };
+        btn.FlatAppearance.BorderColor = Color.FromArgb(120, 98, 84);
+        return btn;
+    }
+
+    void LoadBindings()
+    {
+        for (int i = 0; i < Specs.Length; i++) bound[i] = Specs[i].DefaultKey;
+        string path = Game.Private("keyboard.json");
+        if (!File.Exists(path)) return;
+        try
+        {
+            var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            if (data == null) return;
+            var given = new bool[Specs.Length];
+            for (int i = 0; i < Specs.Length; i++)
+            {
+                object val;
+                if (data.TryGetValue(Specs[i].JsonKey, out val) && val is string)
+                {
+                    string name = CanonicalKeyName((string)val);
+                    if (name != null || ((string)val).Length == 0)
+                    {
+                        bound[i] = name ?? "";
+                        given[i] = true;
+                    }
+                }
+            }
+            for (int i = 0; i < Specs.Length; i++)
+                for (int j = 0; j < Specs.Length; j++)
+                    if (!given[i] && given[j] && bound[i].Length > 0 &&
+                        string.Equals(bound[i], bound[j], StringComparison.OrdinalIgnoreCase))
+                        bound[i] = "";
+        }
+        catch (Exception) { }
+    }
+
+    void SaveBindings()
+    {
+        Directory.CreateDirectory(Game.Private(""));
+        var sb = new StringBuilder();
+        sb.Append("{\n");
+        for (int i = 0; i < Specs.Length; i++)
+            sb.AppendFormat("  \"{0}\": \"{1}\"{2}\n", Specs[i].JsonKey, bound[i] ?? "", i + 1 < Specs.Length ? "," : "");
+        sb.Append("}\n");
+        File.WriteAllText(Game.Private("keyboard.json"), sb.ToString(), new UTF8Encoding(false));
+    }
+
+    void ResetDefaults()
+    {
+        listening = -1;
+        for (int i = 0; i < Specs.Length; i++) bound[i] = Specs[i].DefaultKey;
+        hint.Text = "Defaults restored. Click Save to keep them.";
+        RefreshButtons();
+    }
+
+    void ToggleListen(int index)
+    {
+        listening = listening == index ? -1 : index;
+        hint.Text = listening >= 0
+            ? "Press the new key for " + Specs[listening].Label + "..."
+            : "Click a key to rebind it. Click it again to cancel.";
+        RefreshButtons();
+    }
+
+    void RefreshButtons()
+    {
+        for (int i = 0; i < Specs.Length; i++)
+        {
+            bool active = i == listening;
+            buttons[i].Text = active ? "Press a key..." : (bound[i].Length > 0 ? bound[i] : "-");
+            buttons[i].BackColor = active ? Color.FromArgb(164, 58, 36) : Color.FromArgb(44, 36, 32);
+        }
+    }
+
+    static string CanonicalKeyName(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return null;
+        if (name.Length == 1)
+        {
+            char c = char.ToUpperInvariant(name[0]);
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return c.ToString();
+            return null;
+        }
+        string[] named = {
+            "Backspace", "Tab", "Enter", "Shift", "Ctrl", "Esc", "Space",
+            "Left", "Up", "Right", "Down",
+            "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F12"
+        };
+        foreach (string each in named)
+            if (string.Equals(each, name, StringComparison.OrdinalIgnoreCase)) return each;
+        return null;
+    }
+
+    static string KeyNameFromCode(Keys code)
+    {
+        if (code >= Keys.A && code <= Keys.Z) return ((char)('A' + (code - Keys.A))).ToString();
+        if (code >= Keys.D0 && code <= Keys.D9) return ((char)('0' + (code - Keys.D0))).ToString();
+        switch (code)
+        {
+            case Keys.Back: return "Backspace";
+            case Keys.Tab: return "Tab";
+            case Keys.Return: return "Enter";
+            case Keys.ShiftKey: case Keys.LShiftKey: case Keys.RShiftKey: return "Shift";
+            case Keys.ControlKey: case Keys.LControlKey: case Keys.RControlKey: return "Ctrl";
+            case Keys.Escape: return "Esc";
+            case Keys.Space: return "Space";
+            case Keys.Left: return "Left";
+            case Keys.Up: return "Up";
+            case Keys.Right: return "Right";
+            case Keys.Down: return "Down";
+            case Keys.F1: return "F1"; case Keys.F2: return "F2"; case Keys.F3: return "F3";
+            case Keys.F4: return "F4"; case Keys.F5: return "F5"; case Keys.F6: return "F6";
+            case Keys.F7: return "F7"; case Keys.F8: return "F8"; case Keys.F9: return "F9";
+            case Keys.F12: return "F12";
+            default: return null;
+        }
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (listening >= 0)
+        {
+            string name = KeyNameFromCode(keyData & Keys.KeyCode);
+            if (name != null)
+            {
+                for (int i = 0; i < Specs.Length; i++)
+                    if (i != listening && string.Equals(bound[i], name, StringComparison.OrdinalIgnoreCase))
+                        bound[i] = bound[listening];
+                bound[listening] = name;
+                listening = -1;
+                hint.Text = "Click a key to rebind it. Click it again to cancel.";
+                RefreshButtons();
+                return true;
+            }
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 }
 

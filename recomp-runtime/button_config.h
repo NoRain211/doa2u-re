@@ -40,6 +40,9 @@ RecompFunction recomp_button_config_lookup_manual(uint32_t guest_address);
 
 /* True when it handled the call, so the caller leaves it to the game. */
 bool recomp_button_config_input(void);          /* Options update: the Rebind row */
+/* Opens the Button Config rebind screen from PC SETTINGS -> Controllers,
+   returning there when closed. False when no host is installed. */
+bool recomp_button_config_open_from_pc(void);
 bool recomp_button_config_rows(uint16_t page, uint32_t *rows);
 bool recomp_button_config_text(void);           /* 0x910a0: the Rebind row's label */
 /* The help line's text id, or 0 for the game's; may rewrite args. */

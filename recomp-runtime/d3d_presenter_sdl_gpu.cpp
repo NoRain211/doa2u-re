@@ -189,6 +189,7 @@ struct TextureEntry {
     uint8_t palette[kPaletteBytes]{};
     uint64_t fingerprint = 0u;
     uint32_t scale = 1u;  // texture_upscale.h: the 2D art's redrawn copy
+    uint32_t prompt_generation = 0u;  // button prompt art version when uploaded
     uint64_t upscale_job = 0u;  // while that copy is drawn, texture is the plain one
     SDL_GPUTexture *texture = nullptr;
 };
@@ -1200,6 +1201,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
             desc.width * 4u <= kMaxTextureSize && desc.height * 4u <= kMaxTextureSize
         ? recomp_texture_upscale_factor(desc.width, desc.height) : 1u;
     const auto cached = presenter->texture_index.equal_range(desc.data);
+    const uint32_t prompt_gen = recomp_playstation_buttons_generation();
     const bool fingerprinted = !linear_bgra && draw.texture_bytes != nullptr;
     const uint64_t fingerprint = fingerprinted
         ? textureFingerprint(draw.texture_bytes, draw.texture_byte_count) : 0u;
@@ -1209,6 +1211,13 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
             entry.height == desc.height && entry.volume_depth == desc.volume_depth &&
             entry.mip_levels == levels && entry.scale == scale &&
             (!palettized || std::memcmp(entry.palette, draw.palette_bytes, kPaletteBytes) == 0)) {
+            if (!volume && entry.width <= 128u && entry.height <= 128u &&
+                entry.prompt_generation != prompt_gen) {
+                unindexTexture(presenter, it->second);
+                retireTexture(presenter, entry.texture);
+                entry.used = false;
+                break;
+            }
             if (fingerprinted && entry.fingerprint != fingerprint) {
                 static unsigned reported;
                 if (reported < 32u) {
@@ -1277,6 +1286,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         if (palettized) std::memcpy(entry.palette, draw.palette_bytes, kPaletteBytes);
         entry.fingerprint = fingerprint;
         entry.scale = scale;
+        entry.prompt_generation = prompt_gen;
         entry.upscale_job = upscale_job;
         entry.texture = created;
         presenter->texture_index.emplace(desc.data, slot);
