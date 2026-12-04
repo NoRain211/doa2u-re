@@ -148,6 +148,8 @@ int main(void)
     CHECK(recomp_runtime.registers.eax == 0u && recomp_dsound_current_device() != 0u);
     CHECK(recomp_dsound_api_lookup_manual(0u) == NULL &&
         recomp_dsound_api_lookup_manual(UINT32_MAX) == NULL);
+    if (setjmp(stopped) == 0) { call(0x366257u, args, 0u); return 1; }
+    CHECK(strncmp(stop_reason, "dsound:stream-api-unbound", 25u) == 0);
     ready = 0;
     args[0] = recomp_dsound_current_device();
     call(0x363626u, args, 1u);

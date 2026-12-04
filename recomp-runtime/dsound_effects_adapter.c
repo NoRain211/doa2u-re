@@ -20,9 +20,9 @@ static bool listener_dirty;
 static uint8_t *dirty;
 /* What the native reverb plays; restore puts the saved one back. */
 static RecompAudioReverb applied_listener;
-/* Bumped when the image and its host buffers are freed, which a saved state
-   still pointing at them cannot survive. */
-static uint32_t image_releases;
+/* Bumped when the image and its host buffers are freed or mutated in place,
+   which a saved state holding raw pointers to them cannot restore. */
+static uint32_t image_releases, heap_mutations;
 
 typedef struct DsoundEffectsState {
     RecompDsoundEffectsImage effects;
@@ -30,7 +30,7 @@ typedef struct DsoundEffectsState {
     uint32_t locations[2];
     RecompAudioReverb pending_listener;
     RecompAudioReverb applied_listener;
-    uint32_t image_releases;
+    uint32_t image_releases, heap_mutations;
     bool listener_dirty;
     uint8_t *dirty;
 } DsoundEffectsState;
@@ -47,6 +47,7 @@ void recomp_dsound_effects_state_save(void *state)
     out->pending_listener = pending_listener;
     out->applied_listener = applied_listener;
     out->image_releases = image_releases;
+    out->heap_mutations = heap_mutations;
     out->listener_dirty = listener_dirty;
     out->dirty = dirty;
 }
@@ -68,8 +69,9 @@ void recomp_dsound_effects_state_restore(const void *state)
 bool recomp_dsound_effects_state_restorable(const void *state)
 {
     const DsoundEffectsState *in = state;
-    if (in->image_releases == image_releases) return true;
-    fprintf(stderr, "recomp dsound: effects image replaced since the save\n");
+    if (in->image_releases == image_releases && in->heap_mutations == heap_mutations) return true;
+    fprintf(stderr, "recomp dsound: effects image %s since the save\n",
+        in->image_releases != image_releases ? "replaced" : "mutated");
     return false;
 }
 
@@ -221,6 +223,7 @@ static void set_effect_data(void)
     if (offset > map->state_bytes || bytes > map->state_bytes - offset || flags > 1u) {
         kernel_return(6u, RECOMP_DSOUND_INVALID_PARAM); return;
     }
+    if (bytes) ++heap_mutations;
     memmove(effects.payload + map->state_offset + offset, data, bytes);
     if (flags == 0u) {
         memmove(recomp_memory(payload + map->state_offset + offset, bytes), data, bytes);
@@ -237,18 +240,21 @@ static uint32_t commit_listener(void)
     uint32_t *flags = recomp_memory_u32(settings_address() + 0x30u);
     const bool moved = (*flags & 3u) != 0u;
     *flags &= ~3u;
-    if (moved) recomp_dsound_buffers_refresh_routing();
+    if (moved) recomp_dsound_buffers_refresh_3d();
     if (!listener_dirty) return RECOMP_DSOUND_OK;
     if (locations[0] == NO_EFFECT) return INVALID_EFFECT;
     if (!set_reverb(&pending_listener)) {
         return recomp_audio_output_ready() ? RECOMP_DSOUND_INVALID_PARAM : RECOMP_DSOUND_FAIL;
     }
+    bool flushed = false;
     for (uint32_t i = effects.state_offset; i < effects.payload_bytes; ++i) {
         if (dirty[i]) {
             *recomp_memory_i8(payload + i) = (int8_t)effects.payload[i];
             dirty[i] = 0u;
+            flushed = true;
         }
     }
+    if (flushed) ++heap_mutations;
     const uint32_t control = effects.maps[locations[0]].state_offset + 0x10u;
     *recomp_memory_u32(payload + control) |= 4u;
     *recomp_memory_u32(settings_address() + 0x80u) = 0u;

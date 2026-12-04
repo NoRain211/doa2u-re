@@ -2,6 +2,7 @@
 #include "dsound_buffer_adapter.h"
 #include "dsound_buffer_model.h"
 #include "dsound_api_adapter.h"
+#include "dsound_hrtf.h"
 #include "audio_output.h"
 #include "kernel_abi.h"
 #include "stop_report.h"
@@ -22,7 +23,7 @@ static int fail_after = -1;
 static struct Allocation { uint32_t base, size; int live; } allocations[1024];
 static uint64_t now, wall;
 static int ready = 1, muted;
-static uint32_t output_calls, resets;
+static uint32_t output_calls, resets, route_calls;
 static float listener[6], route_dry[18], route_wet[6];
 static uint32_t speakers = 2u;
 static uint32_t route_channels;
@@ -71,6 +72,7 @@ void recomp_dsound_listener_vectors(float vectors[6]) { memcpy(vectors, listener
 int recomp_audio_output_set_voice_routing(uint32_t slot, uint32_t channels, const float *dry, const float *wet)
 {
     CHECK(slot < 256u && channels >= 1u && channels <= 3u && dry && wet);
+    ++route_calls;
     route_channels = channels;
     memcpy(route_dry, dry, speakers * channels * sizeof *dry);
     memcpy(route_wet, wet, 2u * channels * sizeof *wet);
@@ -361,7 +363,7 @@ static void test_validation_and_guards(void)
     CHECK(read32(read32(handle) + 0x24u) == 1u &&
         *recomp_memory_i8(read32(handle) + 0x28u) == 10);
     expect_stop(0x365159, handle, "dsound:buffer-not-3d");
-    expect_stop(0x366257, handle, "dsound:stream-unbound");
+    CHECK(recomp_dsound_buffer_lookup_manual(0x366257) == NULL);
     CHECK(recomp_dsound_buffer_lookup_manual(0x1234) == NULL);
     stop_armed = 1;
     if (setjmp(stop_environment) == 0) { CALL(0x364802, handle, 0, 0, 4); CHECK(0); }
@@ -413,7 +415,7 @@ static void test_3d(void)
     CHECK(output.bits == 32 && output.channels == 3 && output.rate == 48000 && output.bytes >= 900 * 12);
     const float *ears = (const float *)(const void *)output.pcm;
     /* Equal ears settle at in / (1 - feed / (1 - pole)) through the crosstalk canceller. */
-    const float pole = (float)0x7645a1 / 0x800000, feed = (float)(0xf88313 - 0x1000000) / 0x800000;
+    const float pole = RECOMP_XTALK_POLE, feed = RECOMP_XTALK_FEED;
     CHECK(near(ears[2400], 1000.f / 16 / 32768 / (1 - feed / (1 - pole))) && ears[2401] == ears[2400] &&
         near(ears[2402], 1000.f / 32768));
     /* Default 3D bins: doubled ears to their sides; I3DL2 (route 4) takes the unfiltered voice. */
@@ -439,9 +441,20 @@ static void test_3d(void)
     CHECK(route_dry[0] == 0 && route_dry[8] == 0 && near(route_dry[12], .2f) && near(route_dry[16], .2f));
     speakers = 2;
     CHECK(CALL(0x3651a1, handle, 0, 0, fbits(10), 1) == 0);
-    /* Listener commit: at the source, only the center split remains. */
-    listener[2] = 10; recomp_dsound_buffers_refresh_routing();
+    /* Listener commit: at the source, only the center split remains.
+       refresh_3d skips 2D buffers while still refreshing 3D voices. */
+    write32(DESC + 4, 0u);
+    CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == 0);
+    uint32_t handle_2d = read32(OUTPUT);
+    write32(DESC + 4, 0x40010u);
+    uint32_t routes_before = route_calls;
+    listener[2] = 10; recomp_dsound_buffers_refresh_3d();
+    CHECK(route_calls == routes_before + 1u);
     CHECK(near(route_dry[4], 2 * powf(10, -249 / 2000.f)));
+    routes_before = route_calls;
+    recomp_dsound_buffers_refresh_routing();
+    CHECK(route_calls == routes_before + 2u);
+    CHECK(CALL(0x363641, handle_2d) == 0);
     /* Approaching at half the speed of sound plays 1.5x: 1000 Hz becomes 1500 Hz. */
     listener[2] = 0; now = 100;
     CHECK(CALL(0x36489e, handle, OUTPUT, 0) == 0);
@@ -611,6 +624,23 @@ static void test_real_clock_output(void)
     now = 150; wall = 200; recomp_dsound_buffers_pump(); CHECK(output_calls == calls);
     now = 160; wall = 210; recomp_dsound_buffers_pump();
     CHECK(output.bytes == 20 && first_sample() == 150);
+    CHECK(CALL(0x363641, handle) == 0);
+
+    /* A short timed ring (200 ms, half filled) plays smoothly while slightly
+       behind the guest cursor without wrapping into the ahead zone. */
+    fixture(1, 1, 0);
+    handle = create();
+    for (uint16_t i = 0; i < 200; ++i) write16(DATA + i * 2u, i); /* 200 ms at 1000 Hz */
+    CHECK(CALL(0x365793, handle, DATA, 400) == 0 && CALL(0x364802, handle, 0, 0, 1) == 0);
+    recomp_dsound_buffers_pump();
+    CHECK(CALL(0x3648da, handle, 0, 200, OUTPUT, OUTPUT + 4, OUTPUT + 8, OUTPUT + 12, 1) == 0);
+    CHECK(CALL(0x36363c, handle, DATA, 200, 0, 0) == 0);
+    /* Guest advances 40 ms while host wall advances 20 ms (heard is 40 ms behind guest). */
+    now = 40; wall = 20; recomp_dsound_buffers_pump();
+    CHECK(output.bytes == 40 && first_sample() == 0);
+    /* Another 20 ms of wall time keeps playing from sample 20 without dropping room. */
+    now = 60; wall = 40; recomp_dsound_buffers_pump();
+    CHECK(output.bytes == 40 && first_sample() == 20);
     CHECK(CALL(0x363641, handle) == 0);
     recomp_dsound_buffer_set_frame_clock(false);
 }
