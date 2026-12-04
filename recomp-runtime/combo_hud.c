@@ -35,7 +35,9 @@
    Life bars (0xb36a0): the fill is sprite 0x1001c (texture page 2 of group
    1, an image of its own), drawn through 0xb11e0 from x (record + 0xc,
    1/16 px) at width record + 0x14 = pixels / 8, mirrored for side 0
-   (0x8a09a0 = 1, side 1 0xff). 259 px are full life (0x87d498 + 2 d). */
+   (0x8a09a0 = 1, side 1 0xff). 259 px are full life (0x87d498 + 2 d).
+   record + 0x10 is 1 for the active fighter's bar and 2 for the inactive Tag
+   partner's bar. */
 enum {
     BATTLE_MODE = 0x0087cfa0u,
     HUD_Y = 0x008a2f4cu,
@@ -400,10 +402,13 @@ void recomp_combo_hud_set_life_bar_colour(unsigned colour, uint32_t custom_rgb)
     if (colour == RECOMP_LIFE_BAR_CUSTOM && life_rgb == 0u) life_rgb = 0x010101u; /* black, not the default */
 }
 
-/* After a life fill, the critical stun's remaining damage as a darker segment
-   at its draining end, as Sparring's bar shows it. */
+/* After an active fighter's life fill, the critical stun's remaining damage as
+   a darker segment at its draining end, as Sparring's bar shows it. In Tag
+   mode, fight_hud_draw_side (0xb36a0) marks the inactive partner's bar with
+   record + 0x10 == 2 (active fighter is 1), so skip non-active bars. */
 static void critical_segment(uint32_t record)
 {
+    if (*recomp_memory(record + 0x10u, 1u) != 1u) return;
     const unsigned side = *recomp_memory(SPRITE_FLIP, 1u) == 1u ? 0u : 1u;
     if (*recomp_memory(CRITICAL + side, 1u) != 1u) return;
     const unsigned allows = *recomp_memory_u16(CRITICAL_ALLOWS + 2u * side);
