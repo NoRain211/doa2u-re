@@ -6,6 +6,7 @@
 #include "dsound_effects_adapter.h"
 #include "dsound_hrtf.h"
 #include "audio_output.h"
+#include "host_time.h"
 #include "xbox_adpcm.h"
 #include "xapi_time_adapter.h"
 #include "kernel_abi.h"
@@ -197,16 +198,8 @@ static uint64_t wall_ms(void)
 #ifdef RECOMP_DSOUND_TEST_CLOCK
     uint64_t recomp_test_dsound_wall_ms(void);
     return recomp_test_dsound_wall_ms();
-#elif defined(_WIN32)
-    LARGE_INTEGER count, frequency;
-    QueryPerformanceCounter(&count);
-    QueryPerformanceFrequency(&frequency);
-    return (uint64_t)(count.QuadPart / frequency.QuadPart * 1000 +
-        count.QuadPart % frequency.QuadPart * 1000 / frequency.QuadPart);
 #else
-    struct timespec time;
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    return (uint64_t)time.tv_sec * 1000u + (uint64_t)time.tv_nsec / 1000000u;
+    return recomp_host_monotonic_ms_u64();
 #endif
 }
 
@@ -311,15 +304,18 @@ static void apply_routing(Buffer *buffer)
     }
 }
 
-void recomp_dsound_buffers_refresh_routing(void)
+static void refresh_routing(bool only_3d)
 {
     recomp_dsound_output_lock();
-    for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root) {
+    for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root && (!only_3d || buffers[i].is3d)) {
         update_3d(&buffers[i]);
         apply_routing(&buffers[i]);
     }
     recomp_dsound_output_unlock();
 }
+
+void recomp_dsound_buffers_refresh_routing(void) { refresh_routing(false); }
+void recomp_dsound_buffers_refresh_3d(void) { refresh_routing(true); }
 
 static uint32_t read_mix(RecompDsoundMixModel *mix, uint32_t address, bool replace, bool is3d)
 {
@@ -412,14 +408,13 @@ static void resume_past(Heard *h, const RecompDsoundBufferModel *guest, uint64_t
    is still there. Past either bound it waits, or skips to the guest's cursor
    (a ring to just past it).
    The pump thread reads a copy of the guest model, which only the game thread moves. */
-static uint32_t heard_span(Buffer *buffer, uint64_t now, bool background, uint32_t *offset)
+static uint32_t heard_span(Buffer *buffer, uint64_t now, uint64_t wall, bool background, uint32_t *offset)
 {
     Heard *h = &heard[buffer - buffers];
     RecompDsoundBufferModel copy = buffer->model, *guest = background ? &copy : &buffer->model;
     recomp_dsound_buffer_cursor(guest, now);
     /* A re-simulated frame neither plays nor moves output, which resumes at real time. */
     if (output_suppressed) return 0u;
-    const uint64_t wall = wall_ms();
     if (h->identity != identity[buffer - buffers] || h->generation != buffer->generation ||
         h->model.size_bytes != guest->size_bytes || h->model.block_align != guest->block_align ||
         h->model.loop_start_bytes != guest->loop_start_bytes ||
@@ -480,7 +475,8 @@ static uint32_t heard_span(Buffer *buffer, uint64_t now, bool background, uint32
         if (behind > kept) behind = kept;
         if (start >= guest->loop_start_bytes && guest->cursor_bytes >= guest->loop_start_bytes) {
             const uint64_t forward = ((uint64_t)start + span - guest->cursor_bytes) % span;
-            place = forward <= ahead + (span - ahead - behind) / 2u ? (int64_t)forward : (int64_t)forward - (int64_t)span;
+            const uint64_t mid = span > ahead + behind ? (span - ahead - behind) / 2u : 0u;
+            place = forward <= ahead + mid ? (int64_t)forward : (int64_t)forward - (int64_t)span;
         }
     }
     /* A ring too full to trail its cursor by a frame step moves past it as
@@ -510,7 +506,7 @@ static void output_span(Buffer *buffer, uint32_t offset, uint32_t bytes, bool ba
 
 /* Copies the cursor's span up to now into host output. The pump thread
    (background) batches >= 10 ms and leaves failures to the game thread. */
-static void pump(Buffer *buffer, uint64_t now, bool background)
+static void pump(Buffer *buffer, uint64_t now, uint64_t wall, bool background)
 {
     if (!recomp_audio_output_ready()) {
         if (background) return;
@@ -521,7 +517,7 @@ static void pump(Buffer *buffer, uint64_t now, bool background)
     const uint32_t slot = (uint32_t)(buffer - buffers);
     if (!buffer->pcm || !(buffer->model.playing || (frame_clock && heard[slot].model.playing))) return;
     uint32_t offset = 0u, bytes;
-    if (frame_clock) bytes = heard_span(buffer, now, background, &offset);
+    if (frame_clock) bytes = heard_span(buffer, now, wall, background, &offset);
     else {
         /* A stalled game cannot refill a ring: play what its last Lock filled, and
            at least 100 ms, then go quiet; past that the ring would replay audio
@@ -535,6 +531,11 @@ static void pump(Buffer *buffer, uint64_t now, bool background)
         bytes = recomp_dsound_buffer_consume(&buffer->model, now, &offset);
     }
     if (bytes) output_span(buffer, offset, bytes, background);
+}
+
+static void pump_one(Buffer *buffer, uint64_t now)
+{
+    pump(buffer, now, frame_clock ? wall_ms() : 0u, false);
 }
 
 /* Apart from pump, so a call with nothing to play skips probing this 80 KB stack frame. */
@@ -611,7 +612,7 @@ static void update_3d(Buffer *buffer)
     static const float *front_table, *center_table;
     float listener[6], d[3], n[3] = {0.0f, 0.0f, 0.0f}, u = 0.0f, azimuth, elevation;
     if (!buffer->is3d) return;
-    pump(buffer, now_ms(), false);
+    pump_one(buffer, now_ms());
     recomp_dsound_listener_vectors(listener);
     for (int i = 0; i < 3; ++i) d[i] = buffer->position[i] - listener[i];
     const float distance = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -650,9 +651,12 @@ static void update_3d(Buffer *buffer)
     const float v = buffer->distance_factor * u;
     buffer->doppler = v == 0.0f ? 0 : !(v < 342.0f) ? -32767 : !(v > -342.0f) ? 4096
         : (int32_t)lrintf(4096.0f * log2f(1.0f - v * 0.0029239766f));
-    if (buffer->size && buffer->model.sample_rate != pitch_hz(buffer)) {
-        recomp_dsound_buffer_set_frequency(&buffer->model, pitch_hz(buffer), now_ms());
-        buffer->filled_until_ms = buffer->locked_until_ms = 0u; /* timed at the old rate */
+    if (buffer->size) {
+        const uint32_t next_rate = pitch_hz(buffer);
+        if (buffer->model.sample_rate != next_rate) {
+            recomp_dsound_buffer_set_frequency(&buffer->model, next_rate, now_ms());
+            buffer->filled_until_ms = buffer->locked_until_ms = 0u; /* timed at the old rate */
+        }
     }
 }
 
@@ -660,8 +664,8 @@ void recomp_dsound_buffers_pump(void)
 {
     recomp_dsound_output_lock();
     if (pump_failure) recomp_stop(2, "%s", pump_failure);
-    uint64_t now = now_ms();
-    for (uint32_t i = 0; i < BUFFER_COUNT; ++i) if (buffers[i].root) pump(&buffers[i], now, false);
+    const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
+    for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root) pump(&buffers[i], now, wall, false);
     recomp_dsound_output_unlock();
 }
 
@@ -674,8 +678,8 @@ static bool pump_pass(void)
     recomp_dsound_output_lock();
     const bool running = !pump_stopping;
     if (running) {
-        const uint64_t now = now_ms();
-        for (uint32_t i = 0; i < BUFFER_COUNT; ++i) if (buffers[i].root) pump(&buffers[i], now, true);
+        const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
+        for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root) pump(&buffers[i], now, wall, true);
     }
     if (!running) pump_started = false; /* the next buffer after a reboot starts another */
     recomp_dsound_output_unlock();
@@ -786,7 +790,7 @@ static uint32_t set_data(Buffer *buffer, uint32_t data, uint32_t size)
         if (!storage) { recomp_kernel_free_pool(owned); return RECOMP_DSOUND_OUT_OF_MEMORY; }
         memset(storage, buffer->format == 1u && buffer->bits == 8u ? 0x80 : 0, size);
     }
-    pump(buffer, now_ms(), false);
+    pump_one(buffer, now_ms());
     reset_output(buffer);
     if (buffer->owned) recomp_kernel_free_pool(buffer->owned);
     buffer->owned = owned;
@@ -932,7 +936,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
         uint32_t p1 = kernel_arg(4u), n1 = kernel_arg(5u), p2 = kernel_arg(6u), n2 = kernel_arg(7u);
         if (!span(p1, 4u) || !span(n1, 4u) || (p2 && !span(p2, 4u)) ||
             (n2 && !span(n2, 4u)) || (!p2 != !n2)) { result = RECOMP_DSOUND_POINTER_ERROR; break; }
-        pump(buffer, now, false);
+        pump_one(buffer, now);
         if (flags & 1u) value = source_cursor(buffer);
         if (flags & 2u) bytes = size;
         if (!size || value >= size || !bytes || bytes > size || (flags & ~3u) ||
@@ -971,7 +975,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
     case PLAY: {
         uint32_t flags = kernel_arg(4u);
         if (flags & ~3u) recomp_stop(2, "dsound:buffer-play-flags-unbound:%08x", flags);
-        pump(buffer, now, false);
+        pump_one(buffer, now);
         uint32_t continuing = buffer->model.playing && !(flags & RECOMP_DSOUND_PLAY_FROMSTART);
         result = recomp_dsound_buffer_play(&buffer->model, flags, now);
         if (!result && !continuing) reset_output(buffer);
@@ -981,32 +985,32 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
         if (value || kernel_arg(3u) || kernel_arg(4u)) recomp_stop(2, "dsound:buffer-stop-ex-unbound");
         /* Zero time/flags have immediate Stop semantics. */
     case STOP:
-        pump(buffer, now, false); recomp_dsound_buffer_stop(&buffer->model, now);
+        pump_one(buffer, now); recomp_dsound_buffer_stop(&buffer->model, now);
         reset_output(buffer); break;
     case STATUS:
         if (!span(value, 4u)) { result = RECOMP_DSOUND_POINTER_ERROR; break; }
-        pump(buffer, now, false);
+        pump_one(buffer, now);
         write32(value, buffer->model.playing ? 1u | ((buffer->model.play_flags & 1u) ? 4u : 0u) : 0u); break;
     case POSITION: {
         uint32_t write = kernel_arg(3u);
         if ((!value && !write) || (value && !span(value, 4u)) || (write && !span(write, 4u))) {
             result = RECOMP_DSOUND_POINTER_ERROR; break;
         }
-        pump(buffer, now, false);
+        pump_one(buffer, now);
         if (value) write32(value, source_cursor(buffer));
         if (write) write32(write, source_cursor(buffer));
         break;
     }
     case SEEK:
         if (value >= buffer->size || value % buffer->align) { result = RECOMP_DSOUND_INVALID_PARAM; break; }
-        pump(buffer, now, false);
+        pump_one(buffer, now);
         result = recomp_dsound_buffer_set_position(&buffer->model, decoded_bytes(buffer, value), now);
         if (!result) reset_output(buffer); break;
     case LOOP: {
         uint32_t length = kernel_arg(3u);
         if (value >= buffer->size || !length || length > buffer->size - value ||
             value % buffer->align || length % buffer->align) { result = RECOMP_DSOUND_INVALID_PARAM; break; }
-        pump(buffer, now, false);
+        pump_one(buffer, now);
         buffer->model.loop_start_bytes = decoded_bytes(buffer, value);
         buffer->model.loop_end_bytes = decoded_bytes(buffer, value + length);
         reset_output(buffer); break;
@@ -1014,7 +1018,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
     case FREQUENCY:
         if (!value) value = buffer->rate;
         if (value < 1000u || value > 200000u) { result = RECOMP_DSOUND_INVALID_PARAM; break; }
-        pump(buffer, now, false); buffer->frequency = value;
+        pump_one(buffer, now); buffer->frequency = value;
         buffer->filled_until_ms = buffer->locked_until_ms = 0u; /* timed at the old rate */
         if (buffer->size) result = recomp_dsound_buffer_set_frequency(&buffer->model, pitch_hz(buffer), now); break;
     case VOLUME: case HEADROOM: {
@@ -1025,7 +1029,7 @@ static void buffer_call(enum Operation operation, uint32_t arguments)
         if ((operation == VOLUME && (input < -10000 || input > 0)) || volume < INT32_MIN || volume > 0) {
             result = RECOMP_DSOUND_INVALID_PARAM; break;
         }
-        pump(buffer, now, false); buffer->volume = (int32_t)volume;
+        pump_one(buffer, now); buffer->volume = (int32_t)volume;
         if (operation == HEADROOM) { buffer->headroom = value; write32(buffer->settings + 0x20u, value); }
         write32(buffer->settings + 0x1cu, (uint32_t)buffer->volume); break;
     }
@@ -1050,7 +1054,6 @@ static void private_release(void)
     kernel_return(1u, release_buffer(buffer_at(kernel_arg(1u) + PUBLIC_OFFSET)));
     recomp_dsound_output_unlock();
 }
-static void unbound_stream(void) { recomp_stop(2, "dsound:stream-unbound"); }
 
 RecompFunction recomp_dsound_buffer_lookup_manual(uint32_t address)
 {
@@ -1067,9 +1070,6 @@ RecompFunction recomp_dsound_buffer_lookup_manual(uint32_t address)
     case 0x365159u: return max_distance; case 0x36517du: return min_distance;
     case 0x3651a1u: return position_3d; case 0x3651d6u: return velocity_3d;
     case 0x36520bu: return distance_factor; case 0x36522fu: return rolloff;
-    case 0x363f70u: case 0x363fb7u: case 0x364005u: case 0x364104u:
-    case 0x364155u: case 0x36406cu: case 0x3640b9u: case 0x36490au:
-    case 0x36490fu: case 0x364914u: case 0x365253u: case 0x366257u: return unbound_stream;
     default: return NULL;
     }
 }

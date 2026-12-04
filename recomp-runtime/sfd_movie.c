@@ -3,6 +3,7 @@
 #include "adx_decoder.h"
 #include "audio_output.h"
 #include "dsound_buffer_adapter.h"
+#include "host_time.h"
 #include "movie_color_model.h"
 #include "sfd_format.h"
 
@@ -15,28 +16,20 @@
 #include "pl_mpeg.h"
 
 #ifdef _WIN32
-#include <windows.h>
 typedef SRWLOCK Lock;
 static void lock_init(Lock *l) { InitializeSRWLock(l); }
 static void lock(Lock *l) { AcquireSRWLockExclusive(l); }
 static void unlock(Lock *l) { ReleaseSRWLockExclusive(l); }
 static void pause_ms(unsigned ms) { Sleep(ms); }
-static uint64_t host_ms(void) { return GetTickCount64(); }
 #else
 #include <pthread.h>
-#include <time.h>
 typedef pthread_mutex_t Lock;
 static void lock_init(Lock *l) { pthread_mutex_init(l, NULL); }
 static void lock(Lock *l) { pthread_mutex_lock(l); }
 static void unlock(Lock *l) { pthread_mutex_unlock(l); }
 static void pause_ms(unsigned ms) { const struct timespec t = {0, (long)ms * 1000000L}; nanosleep(&t, NULL); }
-static uint64_t host_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
-}
 #endif
+static uint64_t host_ms(void) { return recomp_host_monotonic_ms_u64(); }
 
 /* Eight decoded frames hold about a quarter second; audio keeps up to two seconds
    decoded and is submitted 100 ms ahead of the clock, the output's own cushion. */
@@ -213,10 +206,14 @@ static bool decode_audio(RecompSfdMovie *movie)
             movie->pcm_count + RECOMP_ADX_FRAME_SAMPLES <= movie->pcm_frames; used += group) {
         const uint32_t count = recomp_adx_decode(&movie->adx, movie->adx_bytes + used, samples);
         if (count == 0u) return false;
-        for (uint32_t i = 0u; i < count; ++i) {
-            const uint32_t at = (movie->pcm_read + movie->pcm_count + i) % movie->pcm_frames;
-            memcpy(movie->pcm + (size_t)at * movie->adx.channels, samples + i * movie->adx.channels,
-                movie->adx.channels * sizeof(int16_t));
+        const uint32_t channels = movie->adx.channels;
+        const uint32_t write = (movie->pcm_read + movie->pcm_count) % movie->pcm_frames;
+        const uint32_t first = movie->pcm_frames - write < count ? movie->pcm_frames - write : count;
+        memcpy(movie->pcm + (size_t)write * channels, samples,
+            (size_t)first * channels * sizeof(int16_t));
+        if (first < count) {
+            memcpy(movie->pcm, samples + (size_t)first * channels,
+                (size_t)(count - first) * channels * sizeof(int16_t));
         }
         movie->pcm_count += count;
     }
@@ -266,10 +263,6 @@ static void *run(void *user)
         unlock(&movie->guard);
         if (stopping) break;
         bool busy = false;
-        if (slot != NULL && !done) {
-            decode_video(movie, slot);
-            busy = true;
-        }
         if (audio && !done && (movie->pcm == NULL ||
                 movie->pcm_frames - movie->pcm_count >= movie->adx.sample_rate / 10u)) {
             if (!decode_audio(movie)) {
@@ -280,7 +273,12 @@ static void *run(void *user)
             }
             busy = true;
         }
+        /* Feed audio before MPEG video decode so video bursts never starve audio. */
         if (started && movie->pcm != NULL) submit_audio(movie, start_ms, volume);
+        if (slot != NULL && !done) {
+            decode_video(movie, slot);
+            busy = true;
+        }
         lock(&movie->guard);
         movie->ready |= movie->decoded != 0u && (!movie->sound || movie->header);
         unlock(&movie->guard);

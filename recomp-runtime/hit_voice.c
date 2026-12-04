@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "hit_voice.h"
 #include "audio_output.h"
+#include "host_time.h"
 #include "kernel_abi.h"
 #include "ko_replay.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -211,12 +216,7 @@ static double clock_offset;
 
 void recomp_hit_voice_advance_clock(double ms) { clock_offset += ms; }
 
-static double now_ms(void)
-{
-    struct timespec t;
-    timespec_get(&t, TIME_UTC);
-    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6 + clock_offset;
-}
+static double now_ms(void) { return recomp_host_monotonic_ms() + clock_offset; }
 
 static uint32_t draw_threshold(const RecompHitVoiceTuning *tuning)
 {
@@ -243,7 +243,8 @@ static bool load_clip(const char *path, Clip *clip)
             if (fread(fmt, 1, 16, file) != 16) { ok = false; break; }
             format = fmt[0] == 1 && fmt[1] == 0 && fmt[2] == 1 && fmt[3] == 0 && le32(fmt + 4) == RATE &&
                 fmt[14] == 16 && fmt[15] == 0;
-            if (fseek(file, (long)(size - 16u + (size & 1u)), SEEK_CUR) != 0) ok = false;
+            const uint64_t skip = (uint64_t)(size - 16u) + (size & 1u);
+            if (skip > (uint64_t)LONG_MAX || fseek(file, (long)skip, SEEK_CUR) != 0) ok = false;
         } else if (memcmp(chunk, "data", 4) == 0) {
             if (!format || size < 2u) { ok = false; break; }
             clip->frames = size / 2u;
@@ -251,8 +252,9 @@ static bool load_clip(const char *path, Clip *clip)
             ok = clip->pcm != NULL && fread(clip->pcm, 2, clip->frames, file) == clip->frames;
             /* WAV is little-endian, as every host this runs on. */
             break;
-        } else if (fseek(file, (long)(size + (size & 1u)), SEEK_CUR) != 0) {
-            ok = false;
+        } else {
+            const uint64_t skip = (uint64_t)size + (size & 1u);
+            if (skip > (uint64_t)LONG_MAX || fseek(file, (long)skip, SEEK_CUR) != 0) ok = false;
         }
     }
     fclose(file);

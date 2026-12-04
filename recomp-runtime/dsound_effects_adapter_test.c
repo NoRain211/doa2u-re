@@ -23,7 +23,7 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint32_t memory[RECOMP_XBOX_RAM_SIZE / 4u];
 static struct Allocation { uint32_t base, bytes; bool live; } allocations[64];
-static uint32_t cursor = 0x01000000u, allocated, freed, refreshes, reverb_calls;
+static uint32_t cursor = 0x01000000u, allocated, freed, refreshes, refreshes_3d, reverb_calls;
 static int fail_after = -1, reverb_ready = 1, backend_ready = 1, output_locked;
 static RecompAudioReverb reverb_applied;
 static jmp_buf stopped;
@@ -63,6 +63,7 @@ void recomp_dsound_require_device(uint32_t handle)
 }
 /* The real routing refresh takes the non-recursive output lock itself. */
 void recomp_dsound_buffers_refresh_routing(void) { CHECK(!output_locked); ++refreshes; }
+void recomp_dsound_buffers_refresh_3d(void) { CHECK(!output_locked); ++refreshes_3d; }
 void recomp_dsound_output_lock(void) { CHECK(!output_locked); output_locked = 1; }
 void recomp_dsound_output_unlock(void) { CHECK(output_locked); output_locked = 0; }
 int recomp_audio_output_ready(void) { return backend_ready; }
@@ -283,19 +284,33 @@ int main(void)
     CHECK(recomp_dsound_effects_headroom(32u) == 0u);
 
     /* Listener position/velocity: deferred writes mark dirty, commit retires them
-       and recomputes 3D voices once. */
+       and recomputes 3D voices once (without touching 2D routing). */
     write32(SETTINGS + 0x30u, 0u);
-    refreshes = 0u;
+    refreshes = 0u; refreshes_3d = 0u;
     CHECK(CALL(0x365fe0u, DEVICE, 0x3f800000u, 0x40000000u, 0x40400000u, 1u) == RECOMP_DSOUND_OK);
     CHECK(read32(SETTINGS + 0x38u) == 0x3f800000u && read32(SETTINGS + 0x40u) == 0x40400000u);
-    CHECK(read32(SETTINGS + 0x30u) == 1u && refreshes == 0u);
+    CHECK(read32(SETTINGS + 0x30u) == 1u && refreshes == 0u && refreshes_3d == 0u);
     CHECK(CALL(0x366015u, DEVICE, 0xbf800000u, 0u, 0x41200000u, 0u) == RECOMP_DSOUND_OK);
     CHECK(read32(SETTINGS + 0x44u) == 0xbf800000u && read32(SETTINGS + 0x4cu) == 0x41200000u);
-    CHECK(read32(SETTINGS + 0x30u) == 0u && refreshes == 1u);
+    CHECK(read32(SETTINGS + 0x30u) == 0u && refreshes == 0u && refreshes_3d == 1u);
     float vectors[6];
     recomp_dsound_listener_vectors(vectors);
     CHECK(vectors[0] == 1.0f && vectors[2] == 3.0f && vectors[3] == -1.0f && vectors[5] == 10.0f);
-    CHECK(CALL(0x365c6eu, DEVICE) == RECOMP_DSOUND_OK && refreshes == 1u);
+    CHECK(CALL(0x365c6eu, DEVICE) == RECOMP_DSOUND_OK && refreshes == 0u && refreshes_3d == 1u);
+
+    /* Rollback state stays restorable across untouched frames, but a heap
+       mutation via SetEffectData invalidates earlier snapshots. */
+    {
+        void *saved = malloc(recomp_dsound_effects_state_size());
+        CHECK(saved != NULL);
+        recomp_dsound_effects_state_save(saved);
+        CHECK(CALL(0x365c6eu, DEVICE) == RECOMP_DSOUND_OK);
+        CHECK(recomp_dsound_effects_state_restorable(saved));
+        write32(UPDATE, 0x13572468u);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x10u, UPDATE, 4u, 0u) == RECOMP_DSOUND_OK);
+        CHECK(!recomp_dsound_effects_state_restorable(saved));
+        free(saved);
+    }
     stop_armed = 1;
     if (setjmp(stopped) == 0) { CALL(0x365fe0u, DEVICE + 4u, 0u, 0u, 0u, 0u); CHECK(0); }
     stop_armed = 0;

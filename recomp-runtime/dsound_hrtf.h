@@ -13,6 +13,10 @@ extern "C" {
 enum { RECOMP_HRTF_TAPS = 31, RECOMP_HRTF_RATE = 48000, RECOMP_HRTF_HISTORY = 128,
     RECOMP_XTALK_DELAY = 11, RECOMP_HRTF_LAGRANGE_TAPS = 8 };
 
+/* DOA2's xtalkamp.bin effect 14 24-bit fixed-point coefficients. */
+#define RECOMP_XTALK_POLE ((float)0x7645a1 / 0x800000)
+#define RECOMP_XTALK_FEED ((float)(0xf88313 - 0x1000000) / 0x800000)
+
 typedef struct RecompHrtfFilter {
     const int8_t *left, *right; /* 32-byte ear records; NULL = silent */
     int delay;                  /* 48 kHz samples; > 0 delays the left ear */

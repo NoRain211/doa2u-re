@@ -10,6 +10,7 @@ extern "C" {
 RecompFunction recomp_dsound_buffer_lookup_manual(uint32_t address);
 void recomp_dsound_buffers_pump(void);
 void recomp_dsound_buffers_refresh_routing(void);
+void recomp_dsound_buffers_refresh_3d(void);
 /* Serializes host output calls with the buffer output pump thread. */
 void recomp_dsound_output_lock(void);
 void recomp_dsound_output_unlock(void);

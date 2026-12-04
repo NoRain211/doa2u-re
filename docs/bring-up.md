@@ -1628,7 +1628,7 @@ Some frames cannot be rewound and are skipped rather than reported:
   host disk, outside the snapshot.
 - A save taken on another guest thread, or before a guest thread's native
   fiber was created or replaced.
-- A save from before the DirectSound effects image was replaced or released.
+- A save from before the DirectSound effects image was replaced, released or mutated.
 - A frame boundary with a guest thread waiting on a host read: the worker may
   still be writing guest RAM. SyncTest makes reads synchronous, so this
   does not happen while it runs.

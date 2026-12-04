@@ -16,6 +16,8 @@ typedef struct RecompAdxDecoder {
     bool ended;
 } RecompAdxDecoder;
 
+/* Computes the ADX v4 high-pass predictor coefficients for sample_rate and cutoff. */
+void recomp_adx_coefficients(uint32_t sample_rate, uint32_t cutoff, int32_t *coef1, int32_t *coef2);
 /* Reads the header at the start of the stream. Returns the offset of the
    first frame, or 0 when the header is incomplete or not a supported ADX. */
 uint32_t recomp_adx_open(RecompAdxDecoder *decoder, const uint8_t *bytes, uint32_t size);
