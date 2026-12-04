@@ -384,6 +384,14 @@ static unsigned goodbyesSent()
     return count;
 }
 
+static unsigned endedSent()
+{
+    unsigned count = 0u;
+    for (const Packet &packet : outbox)
+        if (packet.size() == 4u && get32(packet.data()) == ENDED_MAGIC) ++count;
+    return count;
+}
+
 /* --- driving the session -------------------------------------------------- */
 
 struct Frame {
@@ -712,11 +720,11 @@ static void testSaveOnMispredictedFrameHandsBack()
     recomp_kernel_profile_mutation_hook();
     CHECK(stops == 0u);
     CHECK(recomp_live_rollback_active()); // the session ends at the next frame boundary
-    const unsigned goodbyes = goodbyesSent();
-    CHECK(goodbyes >= 1u);
+    const unsigned endedNotices = endedSent();
+    CHECK(endedNotices >= 1u && goodbyesSent() == 0u);
     // A second write in the same frame neither waits nor tells the other player again.
     recomp_kernel_profile_mutation_hook();
-    CHECK(stops == 0u && goodbyesSent() == goodbyes);
+    CHECK(stops == 0u && endedSent() == endedNotices && goodbyesSent() == 0u);
 
     const Frame ended = runFrame();
     CHECK(!ended.ran && stops == 0u);
@@ -1100,7 +1108,7 @@ static void testDesyncHandsBack()
     // The runner lives and the game's own Live code continues: both sides were told, nothing stopped.
     CHECK(stops == 0u);
     CHECK(!recomp_live_rollback_active());
-    CHECK(goodbyesSent() >= 3u);
+    CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
     CHECK(leaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
@@ -1217,7 +1225,7 @@ static void testRematchResetsSession()
     peer.send(30u, frames.back().hash ^ 1u);
     const Frame ended = runFrame();
     CHECK(!ended.ran && stops == 0u);
-    CHECK(goodbyesSent() >= 3u);
+    CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
     ends();
 }
 

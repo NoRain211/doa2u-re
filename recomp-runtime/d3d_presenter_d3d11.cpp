@@ -5013,6 +5013,7 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
 {
     if (config == nullptr) return 0u;
     std::vector<RecompD3dDrawShaderKey> keys;
+    std::atomic<unsigned> compiled{0u};
     try {
         ID3DBlob *blob = nullptr;
         if (compileCachedShader(kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
@@ -5037,6 +5038,7 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
                                     other.program_count == key.program_count &&
                                     other.program == key.program &&
                                     other.coverage_only == key.coverage_only &&
+                                    other.alpha_discard == key.alpha_discard &&
                                     other.scaled_depth_bias == key.scaled_depth_bias &&
                                     other.sample_depth_bias == key.sample_depth_bias &&
                                     other.projected_stages == key.projected_stages;
@@ -5047,7 +5049,6 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
             }
         }
         std::atomic<size_t> next{0u};
-        std::atomic<unsigned> compiled{0u};
         const unsigned hw = std::thread::hardware_concurrency();
         const size_t workers = keys.size() < (hw ? hw : 1u) ? keys.size() : (hw ? hw : 1u);
         const auto run = [&]() {
