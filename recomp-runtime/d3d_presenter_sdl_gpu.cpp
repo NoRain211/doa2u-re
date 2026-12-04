@@ -452,6 +452,7 @@ struct RecompD3dPresenter {
     bool ao_done = false;    // the frame's occlusion has been baked into the main target
     bool ao_reported = false;
     float ao_projection[16]{};
+    RecompAoFog ao_fog{};
     SDL_GPUGraphicsPipeline *ao_linear_z_pipeline = nullptr;  // half-res linear view depth
     SDL_GPUTexture *ao_linear_z_texture = nullptr;             // R16_FLOAT, read by the occlusion pass
     SDL_GPUGraphicsPipeline *ao_occlusion_pipeline = nullptr;
@@ -2292,6 +2293,7 @@ RecompD3dPresenterError submitClear(RecompD3dPresenter *presenter, const RecompD
     // A main-target clear starts the frame's scene again.
     if (clear.clear_color && !clear.target.offscreen) {
         presenter->ao_scene = presenter->ao_done = false;
+        presenter->ao_fog = {};
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
     }
@@ -3422,6 +3424,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
        before the resolve and the output read the picture. */
     if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
     presenter->ao_scene = presenter->ao_done = false;
+    presenter->ao_fog = {};
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;

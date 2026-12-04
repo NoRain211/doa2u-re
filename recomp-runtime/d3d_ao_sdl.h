@@ -270,7 +270,7 @@ bool runAo(RecompD3dPresenter *presenter)
     SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
     if (commands == nullptr) return false;
     RecompAoConstants constants = recomp_ao_constants(presenter->ao_projection,
-        mainWidth(presenter), mainHeight(presenter), presenter->ao_width, presenter->ao_height);
+        mainWidth(presenter), mainHeight(presenter), presenter->ao_width, presenter->ao_height, presenter->ao_fog);
     if (copy) resolveDepthCopy(presenter);
     else flushPendingClearFor(presenter, presenter->main_depth);
     const SDL_GPUTextureSamplerBinding depth = {copy ? presenter->ao_copy_resolved : presenter->main_depth,
@@ -346,7 +346,7 @@ void aoDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawC
     const RecompD3dVertexLayout &layout)
 {
     recompD3dAoDrawBoundary(presenter->ao, presenter->ao_scene, presenter->ao_done,
-        presenter->ao_projection, draw, layout, [&] { runAo(presenter); });
+        presenter->ao_projection, presenter->ao_fog, draw, layout, [&] { runAo(presenter); });
 }
 
 #endif
