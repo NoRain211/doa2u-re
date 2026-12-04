@@ -4,15 +4,12 @@
 #endif
 #include "jukebox_toast.h"
 #include "game_hud_text.h"
+#include "host_time.h"
 #include "overlay_text.h"
 #include "utf8_text.h"
 
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 /* Shown after a preview starts (the page's A, Play All and Shuffle advancing)
    and after the game starts a track assigned to one of its music entries, the
@@ -38,39 +35,18 @@ static double start_ms;
 static bool showing, enabled = true;
 
 #ifdef _WIN32
-static volatile LONG toast_lock;
-
-static void lock(void)
-{
-    while (InterlockedExchange(&toast_lock, 1) != 0) {
-    }
-}
-
-static void unlock(void) { InterlockedExchange(&toast_lock, 0); }
+static SRWLOCK toast_lock = SRWLOCK_INIT;
+static void lock(void) { AcquireSRWLockExclusive(&toast_lock); }
+static void unlock(void) { ReleaseSRWLockExclusive(&toast_lock); }
 #else
-#include <stdatomic.h>
-static atomic_flag toast_lock = ATOMIC_FLAG_INIT;
-
-static void lock(void)
-{
-    while (atomic_flag_test_and_set_explicit(&toast_lock, memory_order_acquire)) {
-    }
-}
-
-static void unlock(void) { atomic_flag_clear_explicit(&toast_lock, memory_order_release); }
+#include <pthread.h>
+static pthread_mutex_t toast_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock(void) { pthread_mutex_lock(&toast_lock); }
+static void unlock(void) { pthread_mutex_unlock(&toast_lock); }
 #endif
 
 /* Monotonic host milliseconds: a clock change must not keep a toast up. */
-static double now_ms(void)
-{
-#ifdef _WIN32
-    return (double)GetTickCount64();
-#else
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
-#endif
-}
+static double now_ms(void) { return recomp_host_monotonic_ms(); }
 
 /* 1 while it shows, falling to 0 at the end of the fade; -1 once it is gone.
    A clock that went backwards hides it rather than showing it forever. */

@@ -48,11 +48,14 @@ RecompJukeboxImport recomp_jukebox_import_poll(char *line, size_t size)
     if (state == RECOMP_JUKEBOX_IMPORT_DONE || state == RECOMP_JUKEBOX_IMPORT_FAILED) fake_import = RECOMP_JUKEBOX_IMPORT_IDLE;
     return state;
 }
+static bool allow_submit;
+static uint32_t last_submit_bytes;
 void recomp_audio_output_submit(uint32_t slot, const uint8_t *pcm, uint32_t bytes,
     uint32_t rate, uint32_t channels, uint32_t bits, int32_t volume)
 {
-    (void)slot; (void)pcm; (void)bytes; (void)rate; (void)channels; (void)bits; (void)volume;
-    abort(); /* These tests must never emit audio. */
+    (void)slot; (void)pcm; (void)rate; (void)channels; (void)bits; (void)volume;
+    if (!allow_submit) abort(); /* Unexpected audio emission. */
+    last_submit_bytes = bytes;
 }
 
 static void write_file(const char *path, const void *data, size_t size)
@@ -760,6 +763,47 @@ static void test_preview_toast(void)
     remove(path);
 }
 
+/* A large feed catch-up stays within audio_output's 160,000-byte submit cap. */
+static void test_feed_cap(void)
+{
+    const char *path = "jukebox-test-feed-cap.adx";
+    const uint32_t total_frames = 45000u;
+    int16_t *pcm = calloc((size_t)total_frames * 2u, sizeof *pcm);
+    CHECK(pcm != NULL);
+    if (pcm == NULL) return;
+    size_t size = 0u;
+    uint8_t *adx = recomp_adx_encode(pcm, total_frames, 2u, 48000u, -1, -1, &size);
+    free(pcm);
+    CHECK(adx != NULL);
+    if (adx == NULL) return;
+    write_file(path, adx, size);
+    free(adx);
+    static Track track;
+    static Album album;
+    memset(&track, 0, sizeof track);
+    memset(&album, 0, sizeof album);
+    snprintf(track.path, sizeof track.path, "%s", path);
+    snprintf(track.name, sizeof track.name, "Long Track");
+    album.tracks = &track;
+    album.count = 1u;
+    snprintf(album.tab, sizeof album.tab, "DOA3");
+    albums[0] = album;
+    album_count = 1u;
+    play(0u, 0u);
+    CHECK(player.playing);
+    /* 750 ms elapsed + 120 ms lead = 41,760 frames (> 40,000, leaving 130 ms before 1 s stall reset). */
+    player.start_ms -= 750.0;
+    allow_submit = true;
+    last_submit_bytes = 0u;
+    feed();
+    allow_submit = false;
+    CHECK(last_submit_bytes == 40000u * 4u && player.sent == 40000u);
+    stop();
+    memset(&albums[0], 0, sizeof albums[0]);
+    album_count = 0u;
+    remove(path);
+}
+
 int main(void)
 {
     const char *root = "jukebox-test";
@@ -807,6 +851,7 @@ int main(void)
     test_doa1u_table("jukebox-test-doa1");
     test_known_albums("jukebox-test-known");
     test_preview_toast();
+    test_feed_cap();
     test_assignments(root);
     return failures != 0u;
 }

@@ -11,16 +11,6 @@ enum { FRAME = RECOMP_ADX_FRAME_BYTES, SAMPLES = RECOMP_ADX_FRAME_SAMPLES, SECTO
 static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 static void put32(uint8_t *p, uint32_t v) { put16(p, v >> 16); put16(p + 2, v); }
 
-/* The predictor adx_decoder.c (and the game's library) derives from the cutoff. */
-static void coefficients(uint32_t rate, int32_t *coef1, int32_t *coef2)
-{
-    const float z = cosf(6.28318530718f * (float)CUTOFF / (float)rate);
-    const float a = 1.41421353816986f - z, b = 0.414213538169861f;
-    const float c = (a - sqrtf((a + b) * (a - b))) / b;
-    *coef1 = (int16_t)(c * 8192.0f);
-    *coef2 = (int16_t)(c * c * -4096.0f);
-}
-
 /* One channel's 32 samples into an 18-byte frame, from and into its history;
    decodes exactly as recomp_adx_decode does (stored scale + 1). */
 static void encode_frame(const int16_t *in, uint32_t stride, int32_t coef1, int32_t coef2,
@@ -110,7 +100,7 @@ uint8_t *recomp_adx_encode(const int16_t *pcm, uint32_t frames, uint32_t channel
     memcpy(out + data - 6u, "(c)CRI", 6u);
 
     int32_t coef1, coef2, history[2][2] = {{0}};
-    coefficients(sample_rate, &coef1, &coef2);
+    recomp_adx_coefficients(sample_rate, CUTOFF, &coef1, &coef2);
     int16_t block[SAMPLES * 2];
     for (uint32_t b = 0u; b < blocks; ++b) {
         for (uint32_t i = 0u; i < SAMPLES; ++i) {
