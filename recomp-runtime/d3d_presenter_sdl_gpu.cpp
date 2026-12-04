@@ -584,12 +584,17 @@ long long steadyNs()
 }
 
 // VRR presents IMMEDIATE and paces itself, so it outranks immediate_present, as in the D3D11 backend.
-SDL_GPUPresentMode presentMode(RecompD3dPresenter *presenter)
+SDL_GPUPresentMode presentMode(RecompD3dPresenter *presenter, bool immediate)
 {
     if (presenter->vrr) return SDL_GPU_PRESENTMODE_IMMEDIATE;
-    return preferMailbox(immediate_present.load(std::memory_order_relaxed)) &&
+    return preferMailbox(immediate) &&
             SDL_WindowSupportsGPUPresentMode(presenter->device, presenter->window, SDL_GPU_PRESENTMODE_MAILBOX)
         ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPU_PRESENTMODE_VSYNC;
+}
+
+SDL_GPUPresentMode presentMode(RecompD3dPresenter *presenter)
+{
+    return presentMode(presenter, immediate_present.load(std::memory_order_relaxed));
 }
 
 SDL_GPUCommandBuffer *commandBuffer(RecompD3dPresenter *presenter)
@@ -1357,7 +1362,9 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
     const auto cached = presenter->texture_index.equal_range(desc.data);
     const bool fingerprinted = !linear_bgra && sample.bytes != nullptr;
     const uint64_t fingerprint = sample.bytes != nullptr
-        ? presenter->fingerprint_memo.lookup(sample.bytes, sample.byte_count) : 0u;
+        ? (linear_bgra ? recompD3dTextureFingerprint(sample.bytes, sample.byte_count)
+                       : presenter->fingerprint_memo.lookup(sample.bytes, sample.byte_count))
+        : 0u;
     for (auto it = cached.first; it != cached.second; ++it) {
         TextureEntry &entry = presenter->textures[it->second];
         if (entry.format_byte == desc.format_byte && entry.width == desc.width &&

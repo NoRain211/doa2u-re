@@ -43,7 +43,7 @@ bool createSmaa(RecompD3dPresenter *presenter)
         presenter->smaa_stencil = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, fmt,
             SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, width, height);
         presenter->smaa_stencil_format = presenter->smaa_stencil != nullptr ? fmt : SDL_GPU_TEXTUREFORMAT_INVALID;
-        break;
+        if (presenter->smaa_stencil != nullptr) break;
     }
     const SDL_GPUTextureFormat stencil = presenter->smaa_stencil_format;
     const auto stencilState = [](SDL_GPUStencilOp pass_op, SDL_GPUCompareOp compare, uint8_t write_mask) {

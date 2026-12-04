@@ -522,13 +522,11 @@ Other third-stage combiners and coordinate sources remain guarded.
 A capture packet also keeps standing texture bytes: a copy keyed by guest
 address, length and sampled contents survives the present that queued it, so
 the next frame's draws reuse it instead of copying it again. A write lock,
-Register, guest heap free (through `kernel_memory.c`), or rollback state
-restore (which invalidates cached CPU texture uploads across guest RAM), the
-events that also invalidate presenter textures, drops the affected spans in
-every packet; linear surfaces and palettes are rewritten in place and stay
-per-present. A raw guest store that skips those wrappers can leave later binds
-with the previous contents until the span is locked, registered, freed, or
-invalidated.
+Register, or guest heap free (through `kernel_memory.c`), the events that also
+invalidate presenter textures, drops the affected spans in every packet; linear
+surfaces and palettes are rewritten in place and stay per-present. A raw guest
+store that skips those wrappers can leave later binds with the previous
+contents until the span is locked, registered, freed, or invalidated.
 
 Vertex records may overlap: SetStateUP (0x3506f0) and DrawVerticesUP copy the
 full declaration and advance by the caller's stride, even when it is smaller

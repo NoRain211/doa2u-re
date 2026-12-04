@@ -402,14 +402,18 @@ static void fighter_vertex_chain_constrain(void)
                 (void)call_guest_from(0x0004ff50u, frame_address - 0x0cu, 0x00283840u,
                     frame_address + CHAIN_CROSS, 0u, NULL, 0u);
                 for (uint32_t slot = 0; slot < 3u; ++slot) {
-                    float *target = (float *)(void *)game_guest_memory(
+                    uint8_t *target = game_guest_memory(
                         frame_u32(frame, CHAIN_REST_TABLE + (slot << 2)), 12u);
 
-                    target[0] = target[0] + frame_f32(frame, CHAIN_CROSS);
-                    target[1] = target[1] +
-                        frame_f32(frame, CHAIN_CROSS + 4u);
-                    target[2] = target[2] +
-                        frame_f32(frame, CHAIN_CROSS + 8u);
+                    game_guest_float_store(target, 0u,
+                        game_guest_float_load(target, 0u) +
+                            frame_f32(frame, CHAIN_CROSS));
+                    game_guest_float_store(target, 1u,
+                        game_guest_float_load(target, 1u) +
+                            frame_f32(frame, CHAIN_CROSS + 4u));
+                    game_guest_float_store(target, 2u,
+                        game_guest_float_load(target, 2u) +
+                            frame_f32(frame, CHAIN_CROSS + 8u));
                 }
                 left = frame_u32(frame, CHAIN_INDEX_LIST) - 1u;
                 frame_set_u32(frame, CHAIN_INDEX_LIST, left);

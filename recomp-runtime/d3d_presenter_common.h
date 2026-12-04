@@ -6,6 +6,7 @@
 
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
+#include "d3d_env.h"
 #include "d3d_presenter.h"
 #include "d3d_texture_model.h"
 #include "playstation_buttons.h"
@@ -46,24 +47,6 @@ constexpr char kRecompD3dFullscreenTriangleVsHlsl[] =
     RECOMP_FULLSCREEN_TRIANGLE_FN_HLSL
     "float4 vs(uint id : SV_VertexID, out float2 uv : TEXCOORD0) : SV_Position {\n"
     " float4 pos; recompFullscreenTriangle(id, pos, uv); return pos; }\n";
-
-inline bool recompD3dEnvFlag(const char *name, bool default_value = false)
-{
-    const char *value = std::getenv(name);
-    if (value == nullptr || value[0] == '\0') return default_value;
-    const auto ieq = [value](const char *other) {
-        for (size_t i = 0u;; ++i) {
-            unsigned char a = static_cast<unsigned char>(value[i]);
-            unsigned char b = static_cast<unsigned char>(other[i]);
-            if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a + ('a' - 'A'));
-            if (a != b) return false;
-            if (a == '\0') return true;
-        }
-    };
-    if (ieq("0") || ieq("false") || ieq("off") || ieq("no")) return false;
-    if (ieq("1") || ieq("true") || ieq("on") || ieq("yes")) return true;
-    return default_value;
-}
 
 // RECOMP_UNPACED=1 skips host waits, so the game runs faster than 60 Hz.
 inline bool recompD3dUnpacedRun()
@@ -139,8 +122,10 @@ inline uint64_t recompD3dTextureFingerprint(const void *bytes, size_t size)
 }
 
 /* Per-frame texture fingerprint memo shared by both D3D11 and SDL_GPU.
-   Spans <= 1024 B always hash every byte directly (~15 ns in 8-byte words) so
-   small dynamic textures never go stale; larger spans memoize in a fixed
+   Used only for non-linear standing textures between presents and memory
+   invalidations (linear surfaces rewritten in place hash directly). Spans
+   <= 1024 B always hash every byte directly (~15 ns in 8-byte words) so small
+   dynamic textures never go stale; larger standing spans memoize in a fixed
    power-of-2 table guarded by 24 bytes (head/mid/tail) and O(1) generation
    reset on present or texture invalidation. */
 struct RecompD3dFingerprintMemo {
@@ -261,15 +246,15 @@ inline bool recompD3dWriteBmp(
     std::memcpy(header + 26, &planes, 2);
     std::memcpy(header + 28, &bpp, 2);
     std::memcpy(header + 34, &image_bytes, 4);
-    std::fwrite(header, 1, sizeof header, file);
+    bool ok = std::fwrite(header, 1, sizeof header, file) == sizeof header;
     std::vector<uint8_t> row(padded, 0u);
-    for (uint32_t y = 0u; y < height; ++y) {
+    for (uint32_t y = 0u; ok && y < height; ++y) {
         const uint8_t *source = pixels + static_cast<size_t>(height - 1u - y) * row_pitch;
         for (uint32_t x = 0u; x < width; ++x) std::memcpy(&row[x * 3u], source + x * 4u, 3u);
-        std::fwrite(row.data(), 1, padded, file);
+        ok = std::fwrite(row.data(), 1, padded, file) == padded;
     }
-    std::fclose(file);
-    return true;
+    if (std::fclose(file) != 0) ok = false;
+    return ok;
 }
 
 inline RecompD3dPresenterError recompD3dValidateDrawCommon(

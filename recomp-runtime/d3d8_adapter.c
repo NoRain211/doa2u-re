@@ -230,11 +230,21 @@ void recomp_d3d8_state_restore(const void *state)
     visibility_high_water = restored_high_water;
     memcpy(pending_callbacks, in->pending_callbacks, sizeof pending_callbacks);
     pending_callback_count = in->pending_callback_count;
-    if (presenter != NULL && in->has_gamma &&
-        (!last_submitted_gamma_valid ||
-         memcmp(last_submitted_gamma, in->gamma, sizeof in->gamma) != 0)) {
+    if (presenter != NULL &&
+        ((!in->has_gamma && last_submitted_gamma_valid) ||
+         (in->has_gamma &&
+          (!last_submitted_gamma_valid ||
+           memcmp(last_submitted_gamma, in->gamma, sizeof in->gamma) != 0)))) {
         RecompD3dPresenterCommand command = {.type = RECOMP_D3D_PRESENTER_COMMAND_GAMMA};
-        memcpy(command.data.gamma, in->gamma, sizeof command.data.gamma);
+        if (in->has_gamma) {
+            memcpy(command.data.gamma, in->gamma, sizeof command.data.gamma);
+        } else {
+            for (uint32_t i = 0u; i < 256u; ++i) {
+                command.data.gamma[0][i] = (uint8_t)i;
+                command.data.gamma[1][i] = (uint8_t)i;
+                command.data.gamma[2][i] = (uint8_t)i;
+            }
+        }
         recomp_d3d8_submit(&command);
     }
 }

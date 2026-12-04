@@ -75,21 +75,11 @@ static inline void game_guest_float_store(
 /* x87 precision control (control word bits 8-9). Under PC=3 (0x037f, the
    game's default) results stay double; under PC=0 (24-bit precision) every
    result rounds to float precision while keeping the double exponent range,
-   matching RECOMP_FP_PC in recomp_types.h. */
+   reusing recomp_fp_round24 from runtime.h (matching RECOMP_FP_PC). */
 static inline double game_x87_round(double value)
 {
-    double magnitude;
-    int exponent;
-
     if ((recomp_runtime.fpu_control_word & 0x300u) != 0u) return value;
-    magnitude = fabs(value);
-    if ((magnitude <= 3.4028234663852886e38 &&
-         magnitude >= 1.1754943508222875e-38) ||
-        magnitude == 0.0 || value != value || magnitude == INFINITY) {
-        return (double)(float)value;
-    }
-    value = frexp(value, &exponent);
-    return ldexp((double)(float)value, exponent);
+    return recomp_fp_round24(value);
 }
 
 /* 0x283aa0: vec3 dot product. x87 multiplies and adds the three terms in

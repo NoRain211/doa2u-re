@@ -77,7 +77,13 @@ static void verify_png_file(const char *path, const uint8_t *bgra,
         fclose(file);
         return;
     }
-    check(fread(data, 1, (size_t)file_size, file) == (size_t)file_size, "PNG file reads in full");
+    if (fread(data, 1, (size_t)file_size, file) != (size_t)file_size) {
+        check(false, "PNG file reads in full");
+        fclose(file);
+        free(data);
+        return;
+    }
+    check(true, "PNG file reads in full");
     fclose(file);
 
     static const uint8_t signature[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};

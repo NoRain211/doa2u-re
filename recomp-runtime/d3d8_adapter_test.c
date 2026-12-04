@@ -544,6 +544,23 @@ static int state_save_restore_tests(void)
         recomp_d3d8_state_restore(a);
         passed &= expect("subsequent restore with matching gamma skips gamma submit",
             submit_count == submits_before);
+        /* Restoring a snapshot taken before device creation (has_gamma == false)
+           resets host gamma back to an identity ramp. */
+        RecompD3dPresenterCommand tinted = {.type = RECOMP_D3D_PRESENTER_COMMAND_GAMMA};
+        memset(tinted.data.gamma, 0x40u, sizeof tinted.data.gamma);
+        recomp_d3d8_submit(&tinted);
+        unsigned char *no_gamma = calloc(1u, size);
+        passed &= expect("no_gamma buffer allocated", no_gamma != NULL);
+        if (no_gamma != NULL) {
+            submits_before = submit_count;
+            recomp_d3d8_state_restore(no_gamma);
+            passed &= expect("restore without gamma submits identity ramp",
+                submit_count == submits_before + 1u &&
+                submitted.type == RECOMP_D3D_PRESENTER_COMMAND_GAMMA &&
+                submitted.data.gamma[0][0] == 0u && submitted.data.gamma[0][128] == 128u &&
+                submitted.data.gamma[0][255] == 255u);
+            free(no_gamma);
+        }
     }
     free(a);
     free(b);

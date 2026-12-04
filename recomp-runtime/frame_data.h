@@ -25,7 +25,7 @@ extern "C" {
    knocked the defender down (KNOCKDOWN) or put it in a critical stun
    (CRITICAL), which have no advantage. `advantage` is the defender's
    remaining stun less the attacker's remaining recovery: positive is the
-   attacker's. The outcome is cleared when the side's next move starts. */
+   attacker's. The outcome is cleared when the side's next attack starts. */
 typedef struct RecompFrameDataMove {
     bool valid;
     uint16_t move;          /* the game's own move id (0x87ae62) */

@@ -61,9 +61,11 @@ void switchHdr(RecompD3dPresenter *presenter)
     const SDL_GPUSwapchainComposition composition = wanted ? SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR
         : SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
     if (composition == presenter->hdr.composition) return;
-    if (SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, composition, presentMode(presenter))) {
+    const bool immediate = immediate_present.load(std::memory_order_relaxed);
+    if (SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, composition,
+            presentMode(presenter, immediate))) {
         presenter->hdr.composition = composition;
-        presenter->immediate_present_applied = immediate_present.load(std::memory_order_relaxed);
+        presenter->immediate_present_applied = immediate;
         std::fprintf(stderr, "recomp d3d presenter: %s present, SDR white %.2f\n",
             wanted ? "scRGB" : "SDR", presenter->hdr.white);
     } else {

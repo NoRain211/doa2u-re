@@ -171,7 +171,7 @@ static void load_video(plm_buffer_t *buffer, void *user)
     }
     /* TMPGEnc tags its streams in user data and codes 11-bit intra DC; FFmpeg keys on the same tag. */
     static const char tmpgenc[9] = "\0TMPGEXS\0";
-    if (movie->decoded == 0u && movie->decoder->intra_dc_precision == 0) {
+    if (movie->decoder->intra_dc_precision == 0) {
         for (uint32_t i = 0u; i + sizeof tmpgenc <= packet.size; i++) {
             if (memcmp((const uint8_t *)packet.payload + i, tmpgenc, sizeof tmpgenc) == 0) {
                 movie->decoder->intra_dc_precision = 3;

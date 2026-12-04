@@ -581,7 +581,23 @@ std::string cacheKeyHex(const std::string &hlsl, const char *entry_point, bool v
     };
     const char *format_tag = target == RecompShaderTarget::Msl ? "msl-2.1"
         : target == RecompShaderTarget::Dxil ? "dxil" : "spirv";
+    /* Bump kToolchainRevision whenever pinned shaderc, SPIRV-Cross, or DXC
+       artifacts are updated so cached outputs recompile cleanly. */
+    static constexpr char kToolchainRevision[] = "toolchain-rev=1";
     mix("doa2u-shader-cache-2");
+    mix(kToolchainRevision);
+#ifdef _WIN32
+    char shadercross_ver[64];
+    std::snprintf(shadercross_ver, sizeof shadercross_ver, "shadercross=%d.%d.%d",
+        SDL_SHADERCROSS_MAJOR_VERSION, SDL_SHADERCROSS_MINOR_VERSION, SDL_SHADERCROSS_MICRO_VERSION);
+    mix(shadercross_ver);
+#endif
+#ifdef __APPLE__
+    char spvc_ver[64];
+    std::snprintf(spvc_ver, sizeof spvc_ver, "spvc=%u.%u.%u",
+        SPVC_C_API_VERSION_MAJOR, SPVC_C_API_VERSION_MINOR, SPVC_C_API_VERSION_PATCH);
+    mix(spvc_ver);
+#endif
     mix(format_tag);
     mix("hlsl-offsets=1;auto-loc=1;opt=perf");
     mix(hlsl);

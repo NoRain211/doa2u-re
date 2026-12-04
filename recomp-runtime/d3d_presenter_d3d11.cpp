@@ -3023,7 +3023,9 @@ ID3D11ShaderResourceView *lookupTexture(
     const auto cached = presenter->texture_index.equal_range(desc.data);
     const bool fingerprinted = !linear_bgra && sample.bytes != nullptr;
     const uint64_t fingerprint = sample.bytes != nullptr
-        ? presenter->fingerprint_memo.lookup(sample.bytes, sample.byte_count) : 0u;
+        ? (linear_bgra ? recompD3dTextureFingerprint(sample.bytes, sample.byte_count)
+                       : presenter->fingerprint_memo.lookup(sample.bytes, sample.byte_count))
+        : 0u;
     for (auto it = cached.first; it != cached.second; ++it) {
         TextureEntry &entry = presenter->textures[it->second];
 

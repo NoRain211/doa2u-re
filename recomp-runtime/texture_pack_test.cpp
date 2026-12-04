@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "texture_pack.h"
 
+#include <SDL3/SDL_error.h>
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -155,7 +157,9 @@ int main()
         image.format == RECOMP_TEXTURE_PACK_BGRA8 && image.generate_mips &&
         image.width == 2u && image.levels.size() == 1u && image.levels[0].bytes == png_pixels);
 
-    /* Oversized PNG IHDR headers are rejected before SDL_LoadPNG decodes them. */
+    /* Oversized PNG IHDR headers are rejected before SDL_LoadPNG decodes them.
+       SDL_GetError stays empty only when the pre-decode IHDR cap rejects the
+       file; falling through to SDL_LoadPNG on a 24-byte header sets an SDL error. */
     {
         const auto writeHeader = [](const fs::path &path, uint32_t w, uint32_t h) {
             auto putBe32 = [](uint8_t *p, uint32_t v) {
@@ -169,14 +173,20 @@ int main()
             putBe32(bytes + 16u, w);
             putBe32(bytes + 20u, h);
             std::ofstream out(path, std::ios::binary);
+            if (!out) return false;
             out.write(reinterpret_cast<const char *>(bytes), sizeof bytes);
+            return static_cast<bool>(out);
         };
         const fs::path bomb_bytes = root / "bomb_bytes.png";
         const fs::path bomb_side = root / "bomb_side.png";
-        writeHeader(bomb_bytes, 8192u, 8192u);   // 256 MiB > 64 MiB cap
-        writeHeader(bomb_side, 20000u, 1u);      // > 16384 side cap
-        expect("reject oversized PNG byte budget", !recomp_texture_pack_read_png(bomb_bytes.u8string(), image));
-        expect("reject oversized PNG side", !recomp_texture_pack_read_png(bomb_side.u8string(), image));
+        expect("write oversized PNG byte header", writeHeader(bomb_bytes, 8192u, 8192u));   // 256 MiB > 64 MiB cap
+        expect("write oversized PNG side header", writeHeader(bomb_side, 20000u, 1u));      // > 16384 side cap
+        SDL_ClearError();
+        expect("reject oversized PNG byte budget before SDL_LoadPNG",
+            !recomp_texture_pack_read_png(bomb_bytes.u8string(), image) && SDL_GetError()[0] == '\0');
+        SDL_ClearError();
+        expect("reject oversized PNG side before SDL_LoadPNG",
+            !recomp_texture_pack_read_png(bomb_side.u8string(), image) && SDL_GetError()[0] == '\0');
     }
 
     /* Uncompressed 32-bit X8R8G8B8 DDS (dwABitMask == 0, no DDPF_ALPHAPIXELS)

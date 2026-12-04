@@ -25,11 +25,9 @@ bool recomp_d3d_for_each_boot_shader(const RecompD3dPresenterConfig *config, boo
             boot.depth_bias && samples > 1u, boot.projected_stages};
         key.per_pixel_lighting = per_pixel;
         if (!build(key, boot.output)) return false;
-        /* Also boot the opaque shader for every color pass; most draws never discard. */
-        if (boot.output == 0u) {
-            key.alpha_discard = false;
-            if (!build(key, boot.output)) return false;
-        }
+        /* Also boot the opaque shader for every pass; most draws never discard. */
+        key.alpha_discard = false;
+        if (!build(key, boot.output)) return false;
     }
     for (uint32_t i = 0u; i < config->program_count; ++i) {
         const RecompD3dBootProgram &program = config->programs[i];

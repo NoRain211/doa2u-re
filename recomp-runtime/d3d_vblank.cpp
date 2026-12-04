@@ -1,5 +1,5 @@
 #include "d3d_vblank.h"
-#include "d3d_presenter_common.h"
+#include "d3d_env.h"
 #include "xapi_time_adapter.h"
 
 #ifdef _WIN32
@@ -200,7 +200,7 @@ void recomp_d3d_wait_present(void)
     const auto now = guest_now();
     if (last_vblank < now) last_vblank = nextRefresh(now);
     const auto flip = last_vblank;
-    const bool enabled = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
+    static const bool enabled = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
     char breakdown[512] = "";
     if (enabled && recomp_d3d_frame_breakdown != nullptr) recomp_d3d_frame_breakdown(breakdown, sizeof breakdown);
     if (enabled && flip - presented_vblank >= kRefreshInterval * 2) {
@@ -222,7 +222,8 @@ void recomp_d3d_wait_present(void)
 
 void recomp_d3d_note_block(uint32_t return_address)
 {
-    if (!recompD3dEnvFlag("RECOMP_PERF_COUNTER", false)) return;
+    static const bool enabled = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
+    if (!enabled) return;
     next_caller = return_address;
     ++block_callers[return_address];
     const auto now = Clock::now();

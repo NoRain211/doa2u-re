@@ -10,21 +10,26 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <type_traits>
+#include <utility>
 
 namespace {
 
 constexpr uint64_t kPruneInterval = 64u;
 constexpr size_t kMaxCacheLimitOverride = 65536u;
+constexpr auto kOrphanTempAge = std::chrono::hours(1);
 
 std::mutex cache_prune_lock;
+std::mutex cache_cadence_lock;
 std::atomic<uint64_t> cache_tmp_seq{0u};
-std::atomic<uint64_t> cache_write_count{0u};
+std::map<std::pair<std::filesystem::path, std::string>, uint64_t> cache_write_counts;
 
 bool isAsciiAlnum(unsigned char c)
 {
@@ -108,7 +113,7 @@ bool stemToAsciiHex(const std::filesystem::path &path, std::string &out)
 size_t cacheEntryLimit()
 {
     const char *text = std::getenv("RECOMP_SHADER_CACHE_LIMIT");
-    if (text == nullptr || text[0] == '\0') return kRecompD3dShaderCacheMaxEntries;
+    if (text == nullptr || text[0] < '0' || text[0] > '9') return kRecompD3dShaderCacheMaxEntries;
     char *end = nullptr;
     const unsigned long parsed = std::strtoul(text, &end, 10);
     if (end == text || *end != '\0' || parsed == 0ul) return kRecompD3dShaderCacheMaxEntries;
@@ -127,13 +132,25 @@ void pruneCacheDirectory(const std::filesystem::path &dir, const std::string &no
 {
     std::lock_guard<std::mutex> lock(cache_prune_lock);
     const size_t max_entries = cacheEntryLimit();
+    const auto now = std::filesystem::file_time_type::clock::now();
     std::error_code ec;
     std::vector<std::filesystem::path> matching;
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code entry_ec;
         if (!it->is_regular_file(entry_ec) || entry_ec) continue;
         const std::filesystem::path &path = it->path();
-        if (isTempFilename(path) || !extensionMatches(path, normalized_ext)) continue;
+        if (isTempFilename(path)) {
+            std::error_code time_ec;
+            const auto mtime = std::filesystem::last_write_time(path, time_ec);
+            if (!time_ec && now > mtime && (now - mtime) >= kOrphanTempAge) {
+                std::error_code remove_ec;
+                std::filesystem::remove(path, remove_ec);
+            }
+            continue;
+        }
+        if (!extensionMatches(path, normalized_ext)) continue;
+        std::string key;
+        if (!stemToAsciiHex(path, key)) continue;
         matching.push_back(path);
     }
     if (matching.size() <= max_entries) return;
@@ -152,6 +169,8 @@ void pruneCacheDirectory(const std::filesystem::path &dir, const std::string &no
     }
     if (timed.size() <= max_entries) return;
 
+    /* Evict FIFO by write mtime (not LRU) so reads never pay for filesystem
+       metadata writes during shader startup. */
     const size_t keep = max_entries > 4u ? (max_entries * 3u) / 4u
         : (max_entries > 1u ? max_entries - 1u : 1u);
     if (timed.size() <= keep) return;
@@ -280,7 +299,11 @@ void recompD3dShaderCacheWrite(const char *extension, const char *key_hex,
     }
 #endif
 
-    const uint64_t write_num = cache_write_count.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    uint64_t write_num = 0u;
+    {
+        std::lock_guard<std::mutex> lock(cache_cadence_lock);
+        write_num = ++cache_write_counts[{dir, normalized_ext}];
+    }
     if ((write_num % kPruneInterval) == 0u) {
         pruneCacheDirectory(dir, normalized_ext);
     }

@@ -36,7 +36,9 @@ bool recompD3dShaderCacheRead(const char *extension, const char *key_hex,
 
 /* Atomically writes `size` bytes to <cache>/<key_hex>.<extension>, creating
    the cache directory when missing and amortizing extension-scoped pruning
-   every 64 writes. Silently no-ops on error or when disabled. */
+   every 64 writes per directory and extension (FIFO by write mtime, so cache
+   reads perform no filesystem metadata writes on startup). Silently no-ops on
+   error or when disabled. */
 void recompD3dShaderCacheWrite(const char *extension, const char *key_hex,
     const void *data, size_t size);
 

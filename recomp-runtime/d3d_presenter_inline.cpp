@@ -106,10 +106,16 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             !d3d_backend_paces_present(active->backend)) {
             recomp_d3d_pace_present(d3d_backend_flush, active->backend);
         }
+        const bool is_visibility_end =
+            command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END;
+        InlinePresenter::Visibility *visibility_entry = nullptr;
+        if (is_visibility_end) {
+            visibility_entry = &active->visibility[command->data.visibility_index];
+            ++visibility_entry->pending;
+        }
         error = d3d_backend_submit(active->backend, command);
-        if (error == RECOMP_D3D_PRESENTER_OK &&
-            command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END) {
-            ++active->visibility[command->data.visibility_index].pending;
+        if (error != RECOMP_D3D_PRESENTER_OK && visibility_entry != nullptr) {
+            --visibility_entry->pending;
         }
         return error;
     });
@@ -144,8 +150,16 @@ RecompD3dPresenterError recomp_d3d_presenter_flush(RecompD3dPresenter *presenter
 
 bool recomp_d3d_presenter_present_ready(RecompD3dPresenter *presenter)
 {
-    return validate(presenter) != RECOMP_D3D_PRESENTER_OK ||
-        d3d_backend_present_ready(active->backend);
+    try {
+        return validate(presenter) != RECOMP_D3D_PRESENTER_OK ||
+            d3d_backend_present_ready(active->backend);
+    } catch (const std::exception &exception) {
+        std::fprintf(stderr, "recomp d3d presenter: host exception: %s\n", exception.what());
+        return true;
+    } catch (...) {
+        std::fprintf(stderr, "recomp d3d presenter: host exception of unknown type\n");
+        return true;
+    }
 }
 
 RecompD3dPresenterError recomp_d3d_presenter_draw_coverage(

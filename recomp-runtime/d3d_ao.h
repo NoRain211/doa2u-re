@@ -45,51 +45,9 @@
     " {-0.6030, -0.1067}, {0.5712, -0.3634}, {-0.1911, 0.7107}, {-0.3644, -0.7016},\n" \
     " {0.7906, 0.2887}, {-0.8224, 0.3395}, {0.3965, -0.8472}, {0.2930, 0.9341}};\n"
 
-/* ao_proj holds 1/P00, 1/P11, P22 and 1/P32 of the row-vector projection, so
-   1/z = (d - P22) / P32. The radius follows each pixel's distance, which
-   keeps the picture the same at any output resolution. */
-#define RECOMP_AO_COMMON_HLSL RECOMP_AO_DEPTH_HLSL RECOMP_AO_KERNEL_HLSL \
-    "float3 recompAoPosition(int2 p) {\n" \
-    " float invz = (recompAoDepthAt(p) - ao_proj.z) * ao_proj.w;\n" \
-    " float z = 1.0 / max(invz, 1.0e-6);\n" \
-    " float2 uv = (float2(p) + 0.5) / ao_screen.xy;\n" \
-    " return float3((uv.x * 2.0 - 1.0) * z * ao_proj.x, (1.0 - uv.y * 2.0) * z * ao_proj.y, z);\n" \
-    "}\n"
-
-#define RECOMP_AO_OCCLUSION_HLSL \
-    "float4 recompAoOcclusion(float4 position) {\n" \
-    " int2 c = int2(position.xy);\n" \
-    " int2 full = int2(ao_screen.xy);\n" \
-    " int2 p = clamp(c * 2, int2(0, 0), full - 1);\n" \
-    " if (recompAoDepthAt(p) >= 0.9999) return float4(1.0, 0.0, 0.0, 1.0);\n" \
-    " float3 P = recompAoPosition(p);\n" \
-    " float3 dx = recompAoPosition(clamp(p + int2(2, 0), int2(0, 0), full - 1)) - P;\n" \
-    " float3 dy = recompAoPosition(clamp(p + int2(0, 2), int2(0, 0), full - 1)) - P;\n" \
-    " float3 n = cross(dx, dy);\n" \
-    " float len = length(n);\n" \
-    " float ao = 1.0;\n" \
-    " if (len > 1.0e-7) {\n" \
-    "  n /= len;\n" \
-    "  if (dot(n, P) > 0.0) n = -n;\n" \
-    "  float world = clamp(P.z * ao_params.x, 0.03, 2.0);\n" \
-    "  float pixels = clamp(world * (ao_screen.y * 0.5) / (ao_proj.y * max(P.z, 1.0e-3)), 2.0, 64.0);\n" \
-    "  float angle = frac(sin(dot(float2(c), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n" \
-    "  float co = cos(angle), si = sin(angle);\n" \
-    "  float occ = 0.0;\n" \
-    "  [unroll] for (int i = 0; i < 12; ++i) {\n" \
-    "   float2 o = float2(kAoSamples[i].x * co - kAoSamples[i].y * si,\n" \
-    "    kAoSamples[i].x * si + kAoSamples[i].y * co) * pixels;\n" \
-    "   float3 v = recompAoPosition(clamp(p + int2(floor(o)), int2(0, 0), full - 1)) - P;\n" \
-    "   float d2 = dot(v, v);\n" \
-    "   if (d2 > 1.0e-8 && d2 < world * world)\n" \
-    "    occ += saturate((dot(n, v) * rsqrt(d2) - ao_params.z) / (1.0 - ao_params.z)) * (1.0 - d2 / (world * world));\n" \
-    "  }\n" \
-    "  ao = saturate(1.0 - ao_params.y * occ * (1.0 / 12.0));\n" \
-    " }\n" \
-    " return float4(ao, min(P.z, 65000.0), 0.0, 1.0); }\n"
-
-/* Half-res linear view depth, one texel per full-res pixel c * 2; sky is 0. The
-   65000 cap keeps it in R16_FLOAT. */
+/* Half-res linear view depth, one texel per full-res pixel c * 2; sky is 0.
+   ao_proj holds 1/P00, 1/P11, P22 and 1/P32 of the row-vector projection, so
+   1/z = (d - P22) / P32. The 65000 cap keeps it in R16_FLOAT. */
 #define RECOMP_AO_LINEAR_Z_HLSL \
     "float recompAoLinearZ(float4 position) {\n" \
     " int2 c = int2(position.xy);\n" \
@@ -100,7 +58,7 @@
     " float invz = (d - ao_proj.z) * ao_proj.w;\n" \
     " return min(1.0 / max(invz, 1.0e-6), 65000.0); }\n"
 
-/* recompAoOcclusion over the half-res linear depth. The backend defines
+/* recompAoHalfOcclusion over the half-res linear depth. The backend defines
    recompAoLinearZAt(int2) for its R16_FLOAT texture and includes RECOMP_AO_KERNEL_HLSL.
    Neighbours next to sky take the sky depth for normals and are skipped as taps. */
 #define RECOMP_AO_HALF_OCCLUSION_HLSL \
