@@ -168,7 +168,15 @@ static uint32_t stream_vertices(uint32_t first, uint32_t *stride)
 static uint8_t *draw_scratch[5];
 static size_t draw_scratch_size[5];
 
-static void attach_texture(uint32_t device, uint32_t stage, RecompD3dPresenterDrawCommand *draw);
+typedef struct BoundTexture {
+    RecompD3dTextureDesc desc;
+    const void *bytes;
+    uint32_t byte_count;
+    const void *palette;
+    uint32_t palette_byte_count;
+    uint32_t address_u, address_v, address_w;
+    bool bound, is_backbuffer, is_front_buffer;
+} BoundTexture;
 
 static uint8_t *scratch(unsigned slot, size_t size)
 {
@@ -179,41 +187,6 @@ static uint8_t *scratch(unsigned slot, size_t size)
         draw_scratch_size[slot] = size;
     }
     return draw_scratch[slot];
-}
-
-static RecompD3dPresenterDrawCommand texture_scratch;
-/* Every field attach_texture writes must stay inside one of the two spans
-   cleared below, or reused scratch keeps the previous draw's values. */
-#define ASSERT_EXTRA_TEXTURE_CLEARED(member) _Static_assert( \
-    (offsetof(RecompD3dPresenterDrawCommand, member) >= \
-        offsetof(RecompD3dPresenterDrawCommand, texture) && \
-     offsetof(RecompD3dPresenterDrawCommand, member) + sizeof(texture_scratch.member) <= \
-        offsetof(RecompD3dPresenterDrawCommand, point_mip_filter)) || \
-    (offsetof(RecompD3dPresenterDrawCommand, member) >= \
-        offsetof(RecompD3dPresenterDrawCommand, texture_is_backbuffer) && \
-     offsetof(RecompD3dPresenterDrawCommand, member) + sizeof(texture_scratch.member) <= \
-        offsetof(RecompD3dPresenterDrawCommand, has_alpha_mask)), \
-    #member " escapes the attach_extra_texture clear spans")
-static void attach_extra_texture(uint32_t device, uint32_t stage)
-{
-    ASSERT_EXTRA_TEXTURE_CLEARED(texture);
-    ASSERT_EXTRA_TEXTURE_CLEARED(has_texture);
-    ASSERT_EXTRA_TEXTURE_CLEARED(address_u);
-    ASSERT_EXTRA_TEXTURE_CLEARED(address_v);
-    ASSERT_EXTRA_TEXTURE_CLEARED(address_w);
-    ASSERT_EXTRA_TEXTURE_CLEARED(texture_is_backbuffer);
-    ASSERT_EXTRA_TEXTURE_CLEARED(texture_is_front_buffer);
-    ASSERT_EXTRA_TEXTURE_CLEARED(texture_bytes);
-    ASSERT_EXTRA_TEXTURE_CLEARED(texture_byte_count);
-    ASSERT_EXTRA_TEXTURE_CLEARED(palette_bytes);
-    ASSERT_EXTRA_TEXTURE_CLEARED(palette_byte_count);
-#undef ASSERT_EXTRA_TEXTURE_CLEARED
-    /* Clear every field attach_texture can set. */
-    memset(&texture_scratch.texture, 0, offsetof(RecompD3dPresenterDrawCommand, point_mip_filter) -
-        offsetof(RecompD3dPresenterDrawCommand, texture));
-    memset(&texture_scratch.texture_is_backbuffer, 0, offsetof(RecompD3dPresenterDrawCommand, has_alpha_mask) -
-        offsetof(RecompD3dPresenterDrawCommand, texture_is_backbuffer));
-    attach_texture(device, stage, &texture_scratch);
 }
 
 static void multiply(const float left[16], const float right[16], float result[16], const char *site)
@@ -236,23 +209,24 @@ static void multiply(const float left[16], const float right[16], float result[1
     }
 }
 
-static void attach_texture(uint32_t device, uint32_t stage, RecompD3dPresenterDrawCommand *draw)
+static bool read_texture(uint32_t device, uint32_t stage, uint32_t fvf, BoundTexture *out)
 {
+    *out = (BoundTexture){0};
     const uint32_t resource = *recomp_memory_u32(device + 0xf88u + stage * 4u);
-    if (!recomp_d3d8_resource_inline_texture(stage, &draw->texture)) {
-        if (resource == 0u) return;
-        if (!recomp_d3d8_resource_describe(resource, &draw->texture)) {
+    if (!recomp_d3d8_resource_inline_texture(stage, &out->desc)) {
+        if (resource == 0u) return false;
+        if (!recomp_d3d8_resource_describe(resource, &out->desc)) {
             const uint32_t common = *recomp_memory_u32(resource), type = common & 0x70000u;
             const uint32_t format = type == 0x40000u || type == 0x50000u ?
                 *recomp_memory_u32(resource + 12u) : 0u;
             recomp_stop(2, "d3d8:draw-texture-description:stage=%u:resource=%08x:common=%08x:format=%08x:fvf=%x:ret=%08x",
-                stage, resource, common, format, draw->fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
+                stage, resource, common, format, fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
         }
     }
-    if (draw->texture.depth)
+    const RecompD3dTextureDesc *desc = &out->desc;
+    if (desc->depth)
         recomp_stop(2, "d3d8:draw-texture-description:depth:stage=%u:resource=%08x:fvf=%x:ret=%08x",
-            stage, resource, draw->fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
-    const RecompD3dTextureDesc *desc = &draw->texture;
+            stage, resource, fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
     if (desc->volume_depth != 0u && stage != 0u)
         recomp_stop(2, "d3d8:volume-texture-stage:%u", stage);
     uint64_t bytes = recomp_d3d_texture_compressed_mip_span(desc);
@@ -272,27 +246,74 @@ static void attach_texture(uint32_t device, uint32_t stage, RecompD3dPresenterDr
     if (address >= RECOMP_XBOX_RAM_SIZE) recomp_stop(2, "d3d8:draw-texture-address");
     if (bytes > RECOMP_XBOX_RAM_SIZE - address) bytes = level0;
     if (bytes > RECOMP_XBOX_RAM_SIZE - address) recomp_stop(2, "d3d8:draw-texture-span");
-    draw->texture_bytes = recomp_memory(address, (size_t)bytes);
-    draw->texture_byte_count = (uint32_t)bytes;
-    draw->has_texture = true;
-    draw->address_u = *recomp_memory_u32(STAGES + stage * 128u);
-    draw->address_v = *recomp_memory_u32(STAGES + stage * 128u + 4u);
-    draw->address_w = *recomp_memory_u32(STAGES + stage * 128u + 8u);
+    out->bytes = recomp_memory(address, (size_t)bytes);
+    out->byte_count = (uint32_t)bytes;
+    out->bound = true;
+    out->address_u = *recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_ADDRESSU * 4u);
+    out->address_v = *recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_ADDRESSV * 4u);
+    out->address_w = *recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_ADDRESSW * 4u);
     if (desc->format_byte == RECOMP_D3D_TEXTURE_FORMAT_P8) {
         const uint32_t palette = *recomp_memory_u32(device + 0xf98u + stage * 4u);
         if (palette == 0u) recomp_stop(2, "d3d8:draw-missing-palette");
         if (!recomp_d3d_texture_resolve_cpu_address(*recomp_memory_u32(palette + 4u), &address))
             recomp_stop(2, "d3d8:draw-palette-address");
-        draw->palette_bytes = recomp_memory(address, 1024u);
-        draw->palette_byte_count = 1024u;
+        out->palette = recomp_memory(address, 1024u);
+        out->palette_byte_count = 1024u;
     }
     for (uint32_t slot = 0u; slot < 2u; ++slot) {
         const uint32_t header = device + 0x1a24u + slot * 24u;
         if ((*recomp_memory_u32(header + 4u) & 0x7fffffffu) == (desc->data & 0x7fffffffu)) {
-            draw->texture_is_backbuffer = true;
-            draw->texture_is_front_buffer = slot == 1u;
+            out->is_backbuffer = true;
+            out->is_front_buffer = slot == 1u;
         }
     }
+    return true;
+}
+
+static void set_primary_texture(RecompD3dPresenterDrawCommand *draw, const BoundTexture *tex)
+{
+    draw->texture = tex->desc;
+    draw->has_texture = tex->bound;
+    draw->texture_bytes = tex->bytes;
+    draw->texture_byte_count = tex->byte_count;
+    draw->palette_bytes = tex->palette;
+    draw->palette_byte_count = tex->palette_byte_count;
+    draw->address_u = tex->address_u;
+    draw->address_v = tex->address_v;
+    draw->address_w = tex->address_w;
+    draw->texture_is_backbuffer = tex->is_backbuffer;
+    draw->texture_is_front_buffer = tex->is_front_buffer;
+}
+
+static void set_reflection_texture(RecompD3dPresenterDrawCommand *draw,
+    const BoundTexture *tex, bool point_mip, float bias)
+{
+    draw->reflection_texture = tex->desc;
+    draw->reflection_bytes = tex->bytes;
+    draw->reflection_byte_count = tex->byte_count;
+    draw->reflection_address_u = tex->address_u;
+    draw->reflection_address_v = tex->address_v;
+    draw->reflection_point_mip_filter = point_mip;
+    draw->reflection_mip_lod_bias = bias;
+}
+
+static void set_reflection_stage2_texture(RecompD3dPresenterDrawCommand *draw,
+    const BoundTexture *tex, bool point_mip, float bias)
+{
+    draw->reflection_stage2_texture = tex->desc;
+    draw->reflection_stage2_bytes = tex->bytes;
+    draw->reflection_stage2_byte_count = tex->byte_count;
+    draw->reflection_stage2_address_u = tex->address_u;
+    draw->reflection_stage2_address_v = tex->address_v;
+    draw->reflection_stage2_point_mip_filter = point_mip;
+    draw->reflection_stage2_mip_lod_bias = bias;
+}
+
+static void attach_texture(uint32_t device, uint32_t stage, RecompD3dPresenterDrawCommand *draw)
+{
+    BoundTexture tex;
+    read_texture(device, stage, draw->fvf, &tex);
+    set_primary_texture(draw, &tex);
 }
 
 static bool four_tap(uint32_t device, RecompD3dPresenterDrawCommand *draw)
@@ -318,8 +339,9 @@ static bool four_tap(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     static const uint32_t factors[4] = {0x40a60u, 0x40a80u, 0x40a64u, 0x40a84u};
     /* Single-level sources make point and disabled mip filtering equivalent. */
     static const uint32_t sampler[][2] = {
-        {0u, 3u}, {1u, 3u}, {3u, 2u}, {4u, 2u},
-        {7u, 0u}, {9u, 0u}, {10u, 0u}, {11u, 0u}, {21u, 0u},
+        {RECOMP_D3D_TSS_ADDRESSU, 3u}, {RECOMP_D3D_TSS_ADDRESSV, 3u}, {RECOMP_D3D_TSS_MINFILTER, 2u}, {RECOMP_D3D_TSS_MAGFILTER, 2u},
+        {RECOMP_D3D_TSS_MAXMIPLEVEL, 0u}, {RECOMP_D3D_TSS_COLORKEYOP, 0u}, {RECOMP_D3D_TSS_COLORSIGN, 0u}, {RECOMP_D3D_TSS_ALPHAKILL, 0u},
+        {RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS, 0u},
     };
     if (!draw->has_texture || ((draw->fvf >> 8u) & 15u) != 4u ||
         draw->texture.bits_per_pixel != 32u || draw->texture.mip_levels != 1u ||
@@ -356,10 +378,11 @@ static bool four_tap(uint32_t device, RecompD3dPresenterDrawCommand *draw)
             if (*recomp_memory_u32(STAGES + stage * 128u + sampler[i][0] * 4u) != sampler[i][1])
                 return false;
         }
-        if (*recomp_memory_u32(STAGES + stage * 128u + 20u) > 1u) return false;
+        if (*recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_MIPFILTER * 4u) > 1u) return false;
         float bias;
-        recomp_guest_load(&bias, STAGES + stage * 128u + 24u, sizeof bias);
-        if (!isfinite(bias) || *recomp_memory_u32(STAGES + stage * 128u + 112u) != stage) return false;
+        recomp_guest_load(&bias, STAGES + stage * 128u + RECOMP_D3D_TSS_MIPMAPLODBIAS * 4u, sizeof bias);
+        if (!isfinite(bias) ||
+            *recomp_memory_u32(STAGES + stage * 128u + RECOMP_D3D_TSS_TEXCOORDINDEX * 4u) != stage) return false;
     }
     draw->four_tap_filter = true;
     draw->four_tap_scale = variants[variant].scale;
@@ -395,7 +418,9 @@ static bool bright_pass(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     };
     /* Gaussian-cubic min/mag, no mips, UV0, no color key, sign, kill or transform. */
     static const uint32_t sampler[][2] = {
-        {3u, 5u}, {4u, 5u}, {5u, 0u}, {9u, 0u}, {10u, 0u}, {11u, 0u}, {21u, 0u}, {28u, 0u},
+        {RECOMP_D3D_TSS_MINFILTER, 5u}, {RECOMP_D3D_TSS_MAGFILTER, 5u}, {RECOMP_D3D_TSS_MIPFILTER, 0u}, {RECOMP_D3D_TSS_COLORKEYOP, 0u},
+        {RECOMP_D3D_TSS_COLORSIGN, 0u}, {RECOMP_D3D_TSS_ALPHAKILL, 0u}, {RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS, 0u},
+        {RECOMP_D3D_TSS_TEXCOORDINDEX, 0u},
     };
     if (!draw->has_texture || ((draw->fvf >> 8u) & 15u) != 1u ||
         *recomp_memory_u32(device + 0x790u) != 1u) return false;
@@ -427,7 +452,9 @@ static bool luminance_tint(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     };
     /* Linear min/mag, no mips, UV0, no color key, kill or transform. */
     static const uint32_t sampler[][2] = {
-        {3u, 2u}, {4u, 2u}, {5u, 0u}, {9u, 0u}, {10u, 0u}, {11u, 0u}, {21u, 0u}, {28u, 0u},
+        {RECOMP_D3D_TSS_MINFILTER, 2u}, {RECOMP_D3D_TSS_MAGFILTER, 2u}, {RECOMP_D3D_TSS_MIPFILTER, 0u}, {RECOMP_D3D_TSS_COLORKEYOP, 0u},
+        {RECOMP_D3D_TSS_COLORSIGN, 0u}, {RECOMP_D3D_TSS_ALPHAKILL, 0u}, {RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS, 0u},
+        {RECOMP_D3D_TSS_TEXCOORDINDEX, 0u},
     };
     /* An absent specular attribute reads zero (0x3493de), as for the distortion pass. */
     if (!draw->has_texture || ((draw->fvf >> 8u) & 15u) != 1u ||
@@ -474,39 +501,34 @@ static bool distortion_shader(uint32_t device)
    UV3) pack into four float2 sets: UV0, tc1.st, (tc1.r, tc2.s), tc2.tr. */
 static void distortion(uint32_t device, uint32_t stride, RecompD3dPresenterDrawCommand *draw)
 {
-    attach_extra_texture(device, 2u);
-    const RecompD3dPresenterDrawCommand *scene = &texture_scratch;
-    if (stride != 56u || !draw->has_texture || !scene->has_texture || draw->palette_bytes != NULL ||
-        scene->palette_bytes != NULL || draw->texture.linear)
+    BoundTexture scene;
+    read_texture(device, 2u, draw->fvf, &scene);
+    if (stride != 56u || !draw->has_texture || !scene.bound || draw->palette_bytes != NULL ||
+        scene.palette != NULL || draw->texture.linear)
         recomp_stop(2, "d3d8:distortion-inputs");
     /* The presenter samples the normal map (stage 0) linearly: it has no point min/mag flag for it. */
-    const uint32_t normal_min = *recomp_memory_u32(STAGES + 12u), normal_mag = *recomp_memory_u32(STAGES + 16u),
-                   normal_mip = *recomp_memory_u32(STAGES + 20u);
+    const uint32_t normal_min = *recomp_memory_u32(STAGES + RECOMP_D3D_TSS_MINFILTER * 4u),
+                   normal_mag = *recomp_memory_u32(STAGES + RECOMP_D3D_TSS_MAGFILTER * 4u),
+                   normal_mip = *recomp_memory_u32(STAGES + RECOMP_D3D_TSS_MIPFILTER * 4u);
     if (normal_min != 2u || normal_mag != 2u ||
         (draw->texture.mip_levels > 1u && normal_mip != 1u && normal_mip != 2u))
         recomp_stop(2, "d3d8:distortion-normal-filter:%u,%u,%u", normal_min, normal_mag, normal_mip);
-    draw->reflection_texture = draw->texture;
-    draw->reflection_bytes = draw->texture_bytes;
-    draw->reflection_byte_count = draw->texture_byte_count;
-    draw->reflection_address_u = draw->address_u;
-    draw->reflection_address_v = draw->address_v;
-    draw->reflection_point_mip_filter = *recomp_memory_u32(STAGES + 20u) == 1u;
-    draw->reflection_mip_lod_bias = lod_bias(*recomp_memory_u32(STAGES + 24u));
-    draw->texture = scene->texture;
-    draw->texture_bytes = scene->texture_bytes;
-    draw->texture_byte_count = scene->texture_byte_count;
-    draw->address_u = scene->address_u;
-    draw->address_v = scene->address_v;
-    const uint32_t min = *recomp_memory_u32(STAGES + 256u + 12u), mag = *recomp_memory_u32(STAGES + 256u + 16u);
+    const BoundTexture normal_map = {
+        .desc = draw->texture, .bytes = draw->texture_bytes, .byte_count = draw->texture_byte_count,
+        .address_u = draw->address_u, .address_v = draw->address_v, .bound = draw->has_texture,
+    };
+    set_reflection_texture(draw, &normal_map, normal_mip == 1u,
+        lod_bias(*recomp_memory_u32(STAGES + RECOMP_D3D_TSS_MIPMAPLODBIAS * 4u)));
+    set_primary_texture(draw, &scene);
+    const uint32_t min = *recomp_memory_u32(STAGES + 256u + RECOMP_D3D_TSS_MINFILTER * 4u),
+                   mag = *recomp_memory_u32(STAGES + 256u + RECOMP_D3D_TSS_MAGFILTER * 4u);
     if (min < 1u || min > 2u || mag < 1u || mag > 2u) recomp_stop(2, "d3d8:distortion-filter:%u,%u", min, mag);
     draw->point_min_filter = min == 1u;
     draw->point_mag_filter = mag == 1u;
-    const uint32_t mip = *recomp_memory_u32(STAGES + 256u + 20u);
-    if (scene->texture.mip_levels > 1u && mip != 1u && mip != 2u) recomp_stop(2, "d3d8:distortion-mip:%u", mip);
+    const uint32_t mip = *recomp_memory_u32(STAGES + 256u + RECOMP_D3D_TSS_MIPFILTER * 4u);
+    if (scene.desc.mip_levels > 1u && mip != 1u && mip != 2u) recomp_stop(2, "d3d8:distortion-mip:%u", mip);
     draw->point_mip_filter = mip == 1u;
-    draw->mip_lod_bias = lod_bias(*recomp_memory_u32(STAGES + 256u + 24u));
-    draw->texture_is_backbuffer = scene->texture_is_backbuffer;
-    draw->texture_is_front_buffer = scene->texture_is_front_buffer;
+    draw->mip_lod_bias = lod_bias(*recomp_memory_u32(STAGES + 256u + RECOMP_D3D_TSS_MIPMAPLODBIAS * 4u));
     float *packed = (float *)(void *)scratch(3u, (size_t)draw->vertex_count * 48u);
     for (uint32_t i = 0u; i < draw->vertex_count; ++i)
         memcpy(packed + i * 12u, (const uint8_t *)draw->vertex_bytes + i * 56u, 48u);
@@ -571,43 +593,40 @@ static void bump_stages(uint32_t device, bool water, RecompD3dPresenterDrawComma
     const void *map_bytes = draw->texture_bytes;
     const uint32_t map_byte_count = draw->texture_byte_count;
     const bool has_map = draw->has_texture && draw->palette_bytes == NULL;
-    draw->has_texture = draw->texture_is_backbuffer = draw->texture_is_front_buffer = false;
     attach_texture(device, first, draw);
-    attach_extra_texture(device, 3u);
-    const RecompD3dPresenterDrawCommand *mask = &texture_scratch;
-    bool admitted = has_map && draw->has_texture && mask->has_texture && map.format_byte == 0x28u &&
-        !map.linear && map.bits_per_pixel == 16u && !mask->texture.linear &&
-        draw->palette_bytes == NULL && mask->palette_bytes == NULL && stage[0][10] == 0xe0000000u;
+    BoundTexture mask;
+    read_texture(device, 3u, draw->fvf, &mask);
+    bool admitted = has_map && draw->has_texture && mask.bound && map.format_byte == 0x28u &&
+        !map.linear && map.bits_per_pixel == 16u && !mask.desc.linear &&
+        draw->palette_bytes == NULL && mask.palette == NULL &&
+        stage[0][RECOMP_D3D_TSS_COLORSIGN] == 0xe0000000u;
     const uint32_t sampled[3] = {0u, first, 3u};
     for (uint32_t i = 0u; i < 3u; ++i) {
         const uint32_t *t = stage[sampled[i]];
-        admitted = admitted && t[3] == 2u && t[4] == 2u && t[9] == 0u && t[11] == 0u &&
-            (i == 0u || t[10] == 0u);
+        admitted = admitted && t[RECOMP_D3D_TSS_MINFILTER] == 2u && t[RECOMP_D3D_TSS_MAGFILTER] == 2u &&
+            t[RECOMP_D3D_TSS_COLORKEYOP] == 0u && t[RECOMP_D3D_TSS_ALPHAKILL] == 0u &&
+            (i == 0u || t[RECOMP_D3D_TSS_COLORSIGN] == 0u);
     }
     if (!admitted)
         recomp_stop(2, "d3d8:stage-bump-inputs:%u:%x:%u:%x:%u:%u", first, map.format_byte,
-            map.bits_per_pixel, stage[0][10], draw->has_texture, mask->has_texture);
+            map.bits_per_pixel, stage[0][RECOMP_D3D_TSS_COLORSIGN], draw->has_texture, mask.bound);
     /* shortcut: water V1 is oD1 only as observed with SPECULARENABLE on; other
        states stop until the hardware's V1 source without it is known. */
     if (water && *recomp_memory_u32(0x3553fcu) == 0u) recomp_stop(2, "d3d8:stage-water-specular");
     draw->alpha_mask = map;
     draw->alpha_mask_bytes = map_bytes;
     draw->alpha_mask_byte_count = map_byte_count;
-    draw->bump_address_u = stage[0][0];
-    draw->bump_address_v = stage[0][1];
-    draw->point_min_filter = stage[first][3] == 1u;
-    draw->point_mag_filter = stage[first][4] == 1u;
-    draw->point_mip_filter = stage[first][5] == 1u;
-    draw->mip_lod_bias = lod_bias(stage[first][6]);
-    draw->reflection_texture = mask->texture;
-    draw->reflection_bytes = mask->texture_bytes;
-    draw->reflection_byte_count = mask->texture_byte_count;
-    draw->reflection_address_u = mask->address_u;
-    draw->reflection_address_v = mask->address_v;
-    draw->reflection_point_mip_filter = stage[3][5] == 1u;
-    draw->reflection_mip_lod_bias = lod_bias(stage[3][6]);
+    draw->bump_address_u = stage[0][RECOMP_D3D_TSS_ADDRESSU];
+    draw->bump_address_v = stage[0][RECOMP_D3D_TSS_ADDRESSV];
+    draw->point_min_filter = stage[first][RECOMP_D3D_TSS_MINFILTER] == 1u;
+    draw->point_mag_filter = stage[first][RECOMP_D3D_TSS_MAGFILTER] == 1u;
+    draw->point_mip_filter = stage[first][RECOMP_D3D_TSS_MIPFILTER] == 1u;
+    draw->mip_lod_bias = lod_bias(stage[first][RECOMP_D3D_TSS_MIPMAPLODBIAS]);
+    set_reflection_texture(draw, &mask, stage[3][RECOMP_D3D_TSS_MIPFILTER] == 1u,
+        lod_bias(stage[3][RECOMP_D3D_TSS_MIPMAPLODBIAS]));
     for (uint32_t i = 0u; i < 2u; ++i) {
-        memcpy(draw->bump_matrices[i], &stage[i == 0u ? first : 3u][22], sizeof draw->bump_matrices[i]);
+        memcpy(draw->bump_matrices[i], &stage[i == 0u ? first : 3u][RECOMP_D3D_TSS_BUMPENVMAT00],
+            sizeof draw->bump_matrices[i]);
         for (uint32_t k = 0u; k < 4u; ++k)
             if (!isfinite(draw->bump_matrices[i][k])) recomp_stop(2, "d3d8:stage-bump-matrix");
     }
@@ -646,14 +665,15 @@ static void bump_stages(uint32_t device, bool water, RecompD3dPresenterDrawComma
 static bool stage0_select(const uint32_t *stage, float select[4], bool *alpha_tfactor)
 {
     /* 0x352b1e ends the chain with diffuse RGB/alpha when COLOROP is DISABLE. */
-    if (stage[12] == 1u) {
+    if (stage[RECOMP_D3D_TSS_COLOROP] == 1u) {
         select[0] = select[2] = 0.0f;
         select[1] = select[3] = 1.0f;
         return true;
     }
     for (uint32_t channel = 0u; channel < 2u; ++channel) {
-        uint32_t op = stage[12u + channel * 4u];
-        uint32_t arg1 = stage[14u + channel * 4u], arg2 = stage[15u + channel * 4u];
+        uint32_t op = stage[RECOMP_D3D_TSS_COLOROP + channel * 4u];
+        uint32_t arg1 = stage[RECOMP_D3D_TSS_COLORARG1 + channel * 4u],
+                 arg2 = stage[RECOMP_D3D_TSS_COLORARG2 + channel * 4u];
         if (arg1 == 1u) arg1 = 0u;
         if (arg2 == 1u) arg2 = 0u;
         if ((op == 2u && arg1 == 3u) || (op == 3u && arg2 == 3u)) {
@@ -702,9 +722,11 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
     const uint32_t *stage = recomp_memory_u32(STAGES);
     if (draw->has_texture && !stage0_select(stage, result->stage, NULL))
         recomp_stop(2, "d3d8:lighting-stage:%u,%u,%u/%u,%u,%u:fvf=%x:ps=%x:ret=%08x:s1=%u,%u",
-            stage[12], stage[14], stage[15], stage[16], stage[18], stage[19], draw->fvf,
+            stage[RECOMP_D3D_TSS_COLOROP], stage[RECOMP_D3D_TSS_COLORARG1], stage[RECOMP_D3D_TSS_COLORARG2],
+            stage[RECOMP_D3D_TSS_ALPHAOP], stage[RECOMP_D3D_TSS_ALPHAARG1], stage[RECOMP_D3D_TSS_ALPHAARG2], draw->fvf,
             *recomp_memory_u32(device + PIXEL_HANDLE), *recomp_memory_u32(recomp_runtime.registers.esp),
-            *recomp_memory_u32(STAGES + 128u + 48u), *recomp_memory_u32(STAGES + 128u + 64u));
+            *recomp_memory_u32(STAGES + 128u + RECOMP_D3D_TSS_COLOROP * 4u),
+            *recomp_memory_u32(STAGES + 128u + RECOMP_D3D_TSS_ALPHAOP * 4u));
     float material[17];
     recomp_guest_load(material, device + 0xf00u, sizeof material);
     /* 0x34fc80 sends diffuse alpha unchanged as the lit alpha (NV097 0x3b4),
@@ -853,9 +875,10 @@ static bool clamped_edge_transform(RecompD3dPresenterDrawCommand *draw)
 {
     const uint32_t *stage = recomp_memory_u32(STAGES);
     const float *m = draw->reflection_transform;
-    if (stage[28] != 0x20000u || (stage[21] != 2u && stage[21] != 3u) ||
+    if (stage[RECOMP_D3D_TSS_TEXCOORDINDEX] != 0x20000u ||
+        (stage[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 2u && stage[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 3u) ||
         isfinite(m[12]) || isfinite(m[13]) ||
-        stage[0] != 3u || stage[1] != 3u ||
+        stage[RECOMP_D3D_TSS_ADDRESSU] != 3u || stage[RECOMP_D3D_TSS_ADDRESSV] != 3u ||
         !draw->has_texture || draw->texture.volume_depth != 0u || draw->texture.mip_levels != 1u ||
         draw->texture.format_byte != RECOMP_D3D_TEXTURE_FORMAT_DXT5 ||
         draw->texture.width % 4u != 0u || draw->texture.height % 4u != 0u ||
@@ -910,7 +933,8 @@ static bool reflection_inputs(uint32_t device, uint32_t texture_matrix, uint32_t
         if (i % 4u < columns && !isfinite(draw->reflection_transform[i]))
             recomp_stop(2, "d3d8:reflection-transform:fvf=%x:matrix=%x:field=%u:bits=%08x:tci=%x,%x:ret=%08x",
                 draw->fvf, texture_matrix, i, *recomp_memory_u32(device + texture_matrix + i * 4u),
-                *recomp_memory_u32(STAGES + 28u * 4u), *recomp_memory_u32(STAGES + 128u + 28u * 4u),
+                *recomp_memory_u32(STAGES + RECOMP_D3D_TSS_TEXCOORDINDEX * 4u),
+                *recomp_memory_u32(STAGES + 128u + RECOMP_D3D_TSS_TEXCOORDINDEX * 4u),
                 *recomp_memory_u32(recomp_runtime.registers.esp));
     return true;
 }
@@ -928,56 +952,50 @@ static bool attach_reflection(uint32_t device, const RecompD3dVertexLayout *layo
         draw->texture.linear || draw->texture.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8 ||
         draw->palette_bytes != NULL)
         recomp_stop(2, "d3d8:reflection-layout:fvf=%x:gen=%x,%x:tex=%u,%u,%x,%u", draw->fvf,
-            stages[0][28], stages[1][28], draw->has_texture, draw->texture.linear,
-            draw->texture.format_byte, draw->palette_bytes != NULL);
+            stages[0][RECOMP_D3D_TSS_TEXCOORDINDEX], stages[1][RECOMP_D3D_TSS_TEXCOORDINDEX], draw->has_texture,
+            draw->texture.linear, draw->texture.format_byte, draw->palette_bytes != NULL);
     /* Each stage samples with its own mip filter and LOD bias (FUN_002807f0
        writes a stage-0 bias alone). shortcut: MAXMIPLEVEL needs a sampler MinLOD. */
-    if (stages[0][7] != 0u || stages[1][7] != 0u)
-        recomp_stop(2, "d3d8:reflection-sampler:maxmip=%u,%u", stages[0][7], stages[1][7]);
-    attach_extra_texture(device, 1u);
-    const RecompD3dPresenterDrawCommand *texture = &texture_scratch;
-    if (!texture->has_texture || texture->texture.linear || texture->palette_bytes != NULL ||
-        texture->texture.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8)
+    if (stages[0][RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u || stages[1][RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u)
+        recomp_stop(2, "d3d8:reflection-sampler:maxmip=%u,%u",
+            stages[0][RECOMP_D3D_TSS_MAXMIPLEVEL], stages[1][RECOMP_D3D_TSS_MAXMIPLEVEL]);
+    BoundTexture texture;
+    read_texture(device, 1u, draw->fvf, &texture);
+    if (!texture.bound || texture.desc.linear || texture.palette != NULL ||
+        texture.desc.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8)
         recomp_stop(2, "d3d8:reflection-texture");
-    if (texture->texture.mip_levels > 1u && stages[1][5] != 1u && stages[1][5] != 2u)
-        recomp_stop(2, "d3d8:reflection-sampler:mip=%u", stages[1][5]);
-    draw->reflection_point_mip_filter = stages[1][5] == 1u;
-    draw->reflection_mip_lod_bias = lod_bias(stages[1][6]);
-    draw->reflection_texture = texture->texture;
-    draw->reflection_address_u = texture->address_u;
-    draw->reflection_address_v = texture->address_v;
-    draw->reflection_bytes = texture->texture_bytes;
-    draw->reflection_byte_count = texture->texture_byte_count;
+    if (texture.desc.mip_levels > 1u &&
+        stages[1][RECOMP_D3D_TSS_MIPFILTER] != 1u && stages[1][RECOMP_D3D_TSS_MIPFILTER] != 2u)
+        recomp_stop(2, "d3d8:reflection-sampler:mip=%u", stages[1][RECOMP_D3D_TSS_MIPFILTER]);
+    set_reflection_texture(draw, &texture, stages[1][RECOMP_D3D_TSS_MIPFILTER] == 1u,
+        lod_bias(stages[1][RECOMP_D3D_TSS_MIPMAPLODBIAS]));
     if (!reflection_inputs(device, 0xd20u, 4u,
         layout->normal_offset != RECOMP_D3D_FVF_ABSENT &&
-        (stages[1][28] == 0x30000u || (stages[2][12] == 14u && stages[2][28] == 0x30000u)), draw))
+        (stages[1][RECOMP_D3D_TSS_TEXCOORDINDEX] == 0x30000u ||
+         (stages[2][RECOMP_D3D_TSS_COLOROP] == 14u && stages[2][RECOMP_D3D_TSS_TEXCOORDINDEX] == 0x30000u)), draw))
         return false;
     recomp_guest_load(draw->reflection_diffuse, device + 0xf00u, sizeof draw->reflection_diffuse);
     for (uint32_t i = 0u; i < 4u; ++i)
         if (!isfinite(draw->reflection_diffuse[i])) recomp_stop(2, "d3d8:reflection-material");
-    draw->reflection_mesh_uv = stages[1][28] == 0u;
-    draw->reflection_premultiplied = stages[1][12] == 16u;
-    draw->reflection_color_only = stages[1][16] == 2u;
-    draw->reflection_alpha_kill = stages[1][11] == 4u;
-    draw->reflection_stage2 = stages[2][12] == 14u;
+    draw->reflection_mesh_uv = stages[1][RECOMP_D3D_TSS_TEXCOORDINDEX] == 0u;
+    draw->reflection_premultiplied = stages[1][RECOMP_D3D_TSS_COLOROP] == 16u;
+    draw->reflection_color_only = stages[1][RECOMP_D3D_TSS_ALPHAOP] == 2u;
+    draw->reflection_alpha_kill = stages[1][RECOMP_D3D_TSS_ALPHAKILL] == 4u;
+    draw->reflection_stage2 = stages[2][RECOMP_D3D_TSS_COLOROP] == 14u;
     if (draw->reflection_stage2) {
-        attach_extra_texture(device, 2u);
-        const RecompD3dPresenterDrawCommand *third = &texture_scratch;
-        if (!third->has_texture || third->texture.linear || third->palette_bytes != NULL ||
-            third->texture.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8)
+        BoundTexture third;
+        read_texture(device, 2u, draw->fvf, &third);
+        if (!third.bound || third.desc.linear || third.palette != NULL ||
+            third.desc.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8)
             recomp_stop(2, "d3d8:reflection-stage2-layout");
-        if (stages[2][7] != 0u ||
-            (third->texture.mip_levels > 1u && stages[2][5] != 1u && stages[2][5] != 2u))
+        if (stages[2][RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u ||
+            (third.desc.mip_levels > 1u &&
+             stages[2][RECOMP_D3D_TSS_MIPFILTER] != 1u && stages[2][RECOMP_D3D_TSS_MIPFILTER] != 2u))
             recomp_stop(2, "d3d8:reflection-stage2-sampler");
-        draw->reflection_stage2_texture = third->texture;
-        draw->reflection_stage2_bytes = third->texture_bytes;
-        draw->reflection_stage2_byte_count = third->texture_byte_count;
-        draw->reflection_stage2_address_u = third->address_u;
-        draw->reflection_stage2_address_v = third->address_v;
-        draw->reflection_stage2_point_mip_filter = stages[2][5] == 1u;
-        draw->reflection_stage2_mip_lod_bias = lod_bias(stages[2][6]);
+        set_reflection_stage2_texture(draw, &third, stages[2][RECOMP_D3D_TSS_MIPFILTER] == 1u,
+            lod_bias(stages[2][RECOMP_D3D_TSS_MIPMAPLODBIAS]));
         /* Mesh-UV stage 2 (coordinate mode 0) never reads TEXTURE2. */
-        draw->reflection_stage2_mesh_uv = stages[2][28] == 0u;
+        draw->reflection_stage2_mesh_uv = stages[2][RECOMP_D3D_TSS_TEXCOORDINDEX] == 0u;
         if (!draw->reflection_stage2_mesh_uv) {
             recomp_guest_load(draw->reflection_stage2_transform, device + 0xd60u,
                 sizeof draw->reflection_stage2_transform);
@@ -987,7 +1005,7 @@ static bool attach_reflection(uint32_t device, const RecompD3dVertexLayout *layo
         }
     }
     /* shortcut: stage-2 texture MODULATE stays guarded; bind it when a run reaches it. */
-    draw->reflection_skip_diffuse = !draw->reflection_stage2 && stages[2][14] == 2u;
+    draw->reflection_skip_diffuse = !draw->reflection_stage2 && stages[2][RECOMP_D3D_TSS_COLORARG1] == 2u;
     if (draw->reflection_skip_diffuse && *recomp_memory_u32(device + 0xf90u) != 0u)
         recomp_stop(2, "d3d8:reflection-stage2-texture");
     draw->has_reflection = true;
@@ -1001,23 +1019,28 @@ static bool attach_reflection(uint32_t device, const RecompD3dVertexLayout *layo
 static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, uint32_t stage[][32],
     bool kill_only, RecompD3dPresenterDrawCommand *draw)
 {
-    attach_extra_texture(device, 1u);
-    const RecompD3dPresenterDrawCommand *mask = &texture_scratch;
-    if (!mask->has_texture) return;
+    BoundTexture mask;
+    if (!read_texture(device, 1u, draw->fvf, &mask)) return;
     /* Leon's Story ending (0x1aa820) reads its mask at UV0 through TEXTURE1, COUNT2,
        without ALPHAKILL; the shader's transformed mode does not discard. */
-    const bool transformed = !kill_only && stage[1][28] == 0u && stage[1][21] == 2u &&
+    const bool transformed = !kill_only && stage[1][RECOMP_D3D_TSS_TEXCOORDINDEX] == 0u &&
+        stage[1][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 2u &&
         layout->texcoord_count != 0u && !layout->pretransformed;
-    if ((kill_only ? layout->texcoord_count == 0u || stage[1][28] != 0u
-                   : !transformed && (layout->texcoord_count != 2u || stage[1][28] != 1u)) ||
-        (!transformed && stage[1][21] != 0u) || (transformed && stage[1][11] != 0u) || stage[1][20] != 0u ||
-        mask->texture.linear || mask->palette_bytes != NULL || stage[1][3] != 2u || stage[1][4] != 2u ||
-        stage[1][9] != 0u || stage[1][10] != 0u || (stage[1][11] != 0u && stage[1][11] != 4u) ||
-        (mask->texture.mip_levels > 1u && stage[1][5] != 1u && stage[1][5] != 2u))
+    if ((kill_only ? layout->texcoord_count == 0u || stage[1][RECOMP_D3D_TSS_TEXCOORDINDEX] != 0u
+                   : !transformed && (layout->texcoord_count != 2u || stage[1][RECOMP_D3D_TSS_TEXCOORDINDEX] != 1u)) ||
+        (!transformed && stage[1][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 0u) ||
+        (transformed && stage[1][RECOMP_D3D_TSS_ALPHAKILL] != 0u) || stage[1][RECOMP_D3D_TSS_RESULTARG] != 0u ||
+        mask.desc.linear || mask.palette != NULL ||
+        stage[1][RECOMP_D3D_TSS_MINFILTER] != 2u || stage[1][RECOMP_D3D_TSS_MAGFILTER] != 2u ||
+        stage[1][RECOMP_D3D_TSS_COLORKEYOP] != 0u || stage[1][RECOMP_D3D_TSS_COLORSIGN] != 0u ||
+        (stage[1][RECOMP_D3D_TSS_ALPHAKILL] != 0u && stage[1][RECOMP_D3D_TSS_ALPHAKILL] != 4u) ||
+        (mask.desc.mip_levels > 1u &&
+         stage[1][RECOMP_D3D_TSS_MIPFILTER] != 1u && stage[1][RECOMP_D3D_TSS_MIPFILTER] != 2u))
         recomp_stop(2, "d3d8:stage1-mask:tc=%u:tci=%x:ttf=%x:fmt=%x,%u,%u:filter=%u,%u,%u:kill=%u",
-            layout->texcoord_count, stage[1][28], stage[1][21], mask->texture.format_byte,
-            mask->texture.linear, mask->palette_bytes != NULL, stage[1][3], stage[1][4], stage[1][5],
-            stage[1][11]);
+            layout->texcoord_count, stage[1][RECOMP_D3D_TSS_TEXCOORDINDEX], stage[1][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS],
+            mask.desc.format_byte, mask.desc.linear, mask.palette != NULL,
+            stage[1][RECOMP_D3D_TSS_MINFILTER], stage[1][RECOMP_D3D_TSS_MAGFILTER], stage[1][RECOMP_D3D_TSS_MIPFILTER],
+            stage[1][RECOMP_D3D_TSS_ALPHAKILL]);
     if (transformed) {
         recomp_guest_load(draw->reflection_stage1_transform, device + 0xd20u,
             sizeof draw->reflection_stage1_transform);
@@ -1025,15 +1048,10 @@ static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, ui
             if (!isfinite(draw->reflection_stage1_transform[i])) recomp_stop(2, "d3d8:texture-transform");
         draw->stage1_mask_transform = true;
     }
-    draw->reflection_texture = mask->texture;
-    draw->reflection_bytes = mask->texture_bytes;
-    draw->reflection_byte_count = mask->texture_byte_count;
-    draw->reflection_address_u = mask->address_u;
-    draw->reflection_address_v = mask->address_v;
-    draw->reflection_point_mip_filter = stage[1][5] == 1u;
-    draw->reflection_mip_lod_bias = lod_bias(stage[1][6]);
+    set_reflection_texture(draw, &mask, stage[1][RECOMP_D3D_TSS_MIPFILTER] == 1u,
+        lod_bias(stage[1][RECOMP_D3D_TSS_MIPMAPLODBIAS]));
     draw->stage1_alpha_mask = true;
-    draw->stage1_alpha_kill = stage[1][11] == 4u;
+    draw->stage1_alpha_kill = stage[1][RECOMP_D3D_TSS_ALPHAKILL] == 4u;
     draw->stage1_kill_only = kill_only;
 }
 
@@ -1048,46 +1066,60 @@ static void projected_stages(uint32_t device, const uint32_t stage[4][32],
     /* Lighting was skipped, so stage 0 must not read lit RGB: SELECTARG1(TEXTURE) color
        and SELECTARG1(DIFFUSE or CURRENT) alpha. */
     const bool lit = *recomp_memory_u32(0x3553f8u) != 0u;
-    if (stage[0][21] != 0x103u || stage[0][7] != 0u || draw->texture.linear ||
-        (lit && (stage[0][12] != 2u || stage[0][14] != 2u || stage[0][16] != 2u || stage[0][18] > 1u)) ||
+    if (stage[0][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 0x103u || stage[0][RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u ||
+        draw->texture.linear ||
+        (lit && (stage[0][RECOMP_D3D_TSS_COLOROP] != 2u || stage[0][RECOMP_D3D_TSS_COLORARG1] != 2u ||
+                 stage[0][RECOMP_D3D_TSS_ALPHAOP] != 2u || stage[0][RECOMP_D3D_TSS_ALPHAARG1] > 1u)) ||
         draw->texture.volume_depth != 0u || draw->palette_bytes != NULL ||
         draw->modulate_texture_factor || draw->modulate_texture_factor_alpha ||
         draw->texture_factor_modulate || draw->texture_factor_color_scale != 0u)
-        recomp_stop(2, "d3d8:projected-stages:%x:%u:%x", stage[0][21], stage[0][7], draw->texture.format_byte);
+        recomp_stop(2, "d3d8:projected-stages:%x:%u:%x",
+            stage[0][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS], stage[0][RECOMP_D3D_TSS_MAXMIPLEVEL], draw->texture.format_byte);
     struct Slot {
-        RecompD3dTextureDesc texture;
-        const void *bytes;
-        uint32_t byte_count, u, v;
+        BoundTexture tex;
         bool point;
         float bias;
         /* Only stage 0 may point-filter min/mag; stages 1-3 are guarded to linear. */
         bool point_min, point_mag;
-    } slots[3] = {{draw->texture, draw->texture_bytes, draw->texture_byte_count,
-        draw->address_u, draw->address_v, draw->point_mip_filter, draw->mip_lod_bias,
-        draw->point_min_filter, draw->point_mag_filter}};
+    } slots[3] = {{
+        .tex = {.desc = draw->texture, .bytes = draw->texture_bytes,
+            .byte_count = draw->texture_byte_count, .address_u = draw->address_u,
+            .address_v = draw->address_v, .bound = true},
+        .point = draw->point_mip_filter, .bias = draw->mip_lod_bias,
+        .point_min = draw->point_min_filter, .point_mag = draw->point_mag_filter,
+    }};
     uint32_t used = 1u;
-    for (uint32_t i = 1u; i < 4u && stage[i][12] != 1u; ++i) {
+    for (uint32_t i = 1u; i < 4u && stage[i][RECOMP_D3D_TSS_COLOROP] != 1u; ++i) {
         const uint32_t *s = stage[i];
-        if (s[12] != 7u || s[14] != 2u || s[15] != 1u || s[16] != 2u || s[18] != 1u ||
-            s[21] != 0x103u || s[28] != 0x20000u || s[7] != 0u || s[11] != 0u || s[3] != 2u || s[4] != 2u)
+        if (s[RECOMP_D3D_TSS_COLOROP] != 7u || s[RECOMP_D3D_TSS_COLORARG1] != 2u || s[RECOMP_D3D_TSS_COLORARG2] != 1u ||
+            s[RECOMP_D3D_TSS_ALPHAOP] != 2u || s[RECOMP_D3D_TSS_ALPHAARG1] != 1u ||
+            s[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 0x103u || s[RECOMP_D3D_TSS_TEXCOORDINDEX] != 0x20000u ||
+            s[RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u || s[RECOMP_D3D_TSS_ALPHAKILL] != 0u ||
+            s[RECOMP_D3D_TSS_MINFILTER] != 2u || s[RECOMP_D3D_TSS_MAGFILTER] != 2u)
             recomp_stop(2, "d3d8:projected-stage:%u:%u,%u,%u/%u,%u:%x,%x:maxmip=%u:kill=%u:filter=%u,%u",
-                i, s[12], s[14], s[15], s[16], s[18], s[21], s[28], s[7], s[11], s[3], s[4]);
+                i, s[RECOMP_D3D_TSS_COLOROP], s[RECOMP_D3D_TSS_COLORARG1], s[RECOMP_D3D_TSS_COLORARG2],
+                s[RECOMP_D3D_TSS_ALPHAOP], s[RECOMP_D3D_TSS_ALPHAARG1], s[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS],
+                s[RECOMP_D3D_TSS_TEXCOORDINDEX], s[RECOMP_D3D_TSS_MAXMIPLEVEL], s[RECOMP_D3D_TSS_ALPHAKILL],
+                s[RECOMP_D3D_TSS_MINFILTER], s[RECOMP_D3D_TSS_MAGFILTER]);
         draw->projected_stage_count = i;
         draw->projected_slots[i - 1u] = -1;
-        attach_extra_texture(device, i);
-        const RecompD3dPresenterDrawCommand *bound = &texture_scratch;
-        if (!bound->has_texture) continue;
-        const RecompD3dTextureDesc *t = &bound->texture;
-        if (t->linear || bound->palette_bytes != NULL || t->format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8 ||
-            (t->mip_levels > 1u && s[5] != 1u && s[5] != 2u))
-            recomp_stop(2, "d3d8:projected-stage-texture:%u:%x:mip=%u", i, t->format_byte, s[5]);
-        const struct Slot wanted = {*t, bound->texture_bytes, bound->texture_byte_count,
-            bound->address_u, bound->address_v, s[5] == 1u, lod_bias(s[6]), false, false};
+        BoundTexture bound;
+        if (!read_texture(device, i, draw->fvf, &bound)) continue;
+        const RecompD3dTextureDesc *t = &bound.desc;
+        if (t->linear || bound.palette != NULL || t->format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8 ||
+            (t->mip_levels > 1u && s[RECOMP_D3D_TSS_MIPFILTER] != 1u && s[RECOMP_D3D_TSS_MIPFILTER] != 2u))
+            recomp_stop(2, "d3d8:projected-stage-texture:%u:%x:mip=%u",
+                i, t->format_byte, s[RECOMP_D3D_TSS_MIPFILTER]);
+        const struct Slot wanted = {bound, s[RECOMP_D3D_TSS_MIPFILTER] == 1u,
+            lod_bias(s[RECOMP_D3D_TSS_MIPMAPLODBIAS]), false, false};
         uint32_t slot = 0u;
-        while (slot < used && !(slots[slot].texture.data == t->data &&
-            slots[slot].texture.format_byte == t->format_byte && slots[slot].texture.width == t->width &&
-            slots[slot].texture.height == t->height && slots[slot].texture.mip_levels == t->mip_levels &&
-            slots[slot].u == wanted.u && slots[slot].v == wanted.v &&
+        while (slot < used && !(slots[slot].tex.desc.data == t->data &&
+            slots[slot].tex.desc.format_byte == t->format_byte &&
+            slots[slot].tex.desc.width == t->width &&
+            slots[slot].tex.desc.height == t->height &&
+            slots[slot].tex.desc.mip_levels == t->mip_levels &&
+            slots[slot].tex.address_u == bound.address_u &&
+            slots[slot].tex.address_v == bound.address_v &&
             slots[slot].point == wanted.point && slots[slot].bias == wanted.bias &&
             slots[slot].point_min == wanted.point_min && slots[slot].point_mag == wanted.point_mag)) ++slot;
         if (slot == 3u) recomp_stop(2, "d3d8:projected-stage-slots");
@@ -1098,24 +1130,8 @@ static void projected_stages(uint32_t device, const uint32_t stage[4][32],
         for (uint32_t k = 0u; k < 16u; ++k)
             if (k % 4u < 3u && !isfinite(m[k])) recomp_stop(2, "d3d8:projected-stage-transform:%u", i);
     }
-    if (used > 1u) {
-        draw->reflection_texture = slots[1].texture;
-        draw->reflection_bytes = slots[1].bytes;
-        draw->reflection_byte_count = slots[1].byte_count;
-        draw->reflection_address_u = slots[1].u;
-        draw->reflection_address_v = slots[1].v;
-        draw->reflection_point_mip_filter = slots[1].point;
-        draw->reflection_mip_lod_bias = slots[1].bias;
-    }
-    if (used > 2u) {
-        draw->reflection_stage2_texture = slots[2].texture;
-        draw->reflection_stage2_bytes = slots[2].bytes;
-        draw->reflection_stage2_byte_count = slots[2].byte_count;
-        draw->reflection_stage2_address_u = slots[2].u;
-        draw->reflection_stage2_address_v = slots[2].v;
-        draw->reflection_stage2_point_mip_filter = slots[2].point;
-        draw->reflection_stage2_mip_lod_bias = slots[2].bias;
-    }
+    if (used > 1u) set_reflection_texture(draw, &slots[1].tex, slots[1].point, slots[1].bias);
+    if (used > 2u) set_reflection_stage2_texture(draw, &slots[2].tex, slots[2].point, slots[2].bias);
     if (lit) {
         /* Lit RGB is never read; V0.a is the material diffuse alpha (0x34fc80). */
         float alpha;
@@ -1127,170 +1143,218 @@ static void projected_stages(uint32_t device, const uint32_t stage[4][32],
     }
 }
 
+static void fixed_stage0_sampler(const uint32_t *s0, const RecompD3dVertexLayout *layout,
+    RecompD3dPresenterDrawCommand *draw)
+{
+    if (layout->texcoord_count == 0u || s0[RECOMP_D3D_TSS_ADDRESSU] < 1u || s0[RECOMP_D3D_TSS_ADDRESSU] > 3u ||
+        s0[RECOMP_D3D_TSS_ADDRESSV] < 1u || s0[RECOMP_D3D_TSS_ADDRESSV] > 3u ||
+        /* D3DTEXF_POINT or LINEAR; anisotropic remains guarded. */
+        s0[RECOMP_D3D_TSS_MINFILTER] < 1u || s0[RECOMP_D3D_TSS_MINFILTER] > 2u ||
+        s0[RECOMP_D3D_TSS_MAGFILTER] < 1u || s0[RECOMP_D3D_TSS_MAGFILTER] > 2u ||
+        s0[RECOMP_D3D_TSS_COLORKEYOP] != 0u || s0[RECOMP_D3D_TSS_COLORSIGN] != 0u ||
+        /* ALPHAKILL is DISABLE (0) or ENABLE (4), before the texture combine. */
+        (s0[RECOMP_D3D_TSS_ALPHAKILL] != 0u && s0[RECOMP_D3D_TSS_ALPHAKILL] != 4u) ||
+        (draw->texture.mip_levels > 1u && s0[RECOMP_D3D_TSS_MIPFILTER] != 1u && s0[RECOMP_D3D_TSS_MIPFILTER] != 2u))
+        recomp_stop(2, "d3d8:draw-texture-sampler:%u,%u:%u,%u,%u:%u,%u,%u:mips=%u:tc=%u",
+            s0[RECOMP_D3D_TSS_ADDRESSU], s0[RECOMP_D3D_TSS_ADDRESSV], s0[RECOMP_D3D_TSS_MINFILTER], s0[RECOMP_D3D_TSS_MAGFILTER],
+            s0[RECOMP_D3D_TSS_MIPFILTER], s0[RECOMP_D3D_TSS_COLORKEYOP], s0[RECOMP_D3D_TSS_COLORSIGN], s0[RECOMP_D3D_TSS_ALPHAKILL],
+            draw->texture.mip_levels, layout->texcoord_count);
+    draw->alpha_kill = s0[RECOMP_D3D_TSS_ALPHAKILL] == 4u;
+    draw->point_min_filter = s0[RECOMP_D3D_TSS_MINFILTER] == 1u;
+    draw->point_mag_filter = s0[RECOMP_D3D_TSS_MAGFILTER] == 1u;
+    draw->point_mip_filter = s0[RECOMP_D3D_TSS_MIPFILTER] == 1u;
+    draw->mip_lod_bias = lod_bias(s0[RECOMP_D3D_TSS_MIPMAPLODBIAS]);
+}
+
+static bool fixed_stage0_combine(const uint32_t *s0, const RecompD3dVertexLayout *layout,
+    RecompD3dPresenterDrawCommand *draw)
+{
+    const bool color_modulate = s0[RECOMP_D3D_TSS_COLOROP] == 4u && s0[RECOMP_D3D_TSS_COLORARG1] == 2u &&
+        (s0[RECOMP_D3D_TSS_COLORARG2] == 0u || s0[RECOMP_D3D_TSS_COLORARG2] == 1u);
+    const bool alpha_modulate = s0[RECOMP_D3D_TSS_ALPHAOP] == 4u && s0[RECOMP_D3D_TSS_ALPHAARG1] == 2u &&
+        (s0[RECOMP_D3D_TSS_ALPHAARG2] == 0u || s0[RECOMP_D3D_TSS_ALPHAARG2] == 1u);
+    const bool texture_alpha = s0[RECOMP_D3D_TSS_ALPHAOP] == 2u && s0[RECOMP_D3D_TSS_ALPHAARG1] == 2u;
+    if (texture_alpha) draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_TEXTURE;
+    const bool white = layout->diffuse_offset == RECOMP_D3D_FVF_ABSENT;
+    const bool vertex_alpha = !white &&
+        ((s0[RECOMP_D3D_TSS_ALPHAOP] == 2u && s0[RECOMP_D3D_TSS_ALPHAARG1] <= 1u) ||
+         (s0[RECOMP_D3D_TSS_ALPHAOP] == 3u && s0[RECOMP_D3D_TSS_ALPHAARG2] <= 1u));
+    if (vertex_alpha) draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE;
+    /* Xbox D3D compiles stage-0 ALPHAOP DISABLE as R0.a = V0.a * 1 (0x352b1e), and
+       the final combiner reads R0.a, so it matches SELECTARG1(DIFFUSE). */
+    const bool diffuse_alpha = s0[RECOMP_D3D_TSS_ALPHAOP] == 1u;
+    if (diffuse_alpha) {
+        draw->material_alpha_mode = white ? RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE
+            : RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE;
+        draw->material_alpha = 1.0f;
+    }
+    /* Scaled texture-times-factor reads no diffuse; this path requires white vertices. */
+    if (white && (s0[RECOMP_D3D_TSS_COLOROP] == 5u || s0[RECOMP_D3D_TSS_COLOROP] == 6u) &&
+        s0[RECOMP_D3D_TSS_COLORARG1] == 2u && s0[RECOMP_D3D_TSS_COLORARG2] == 3u)
+        draw->texture_factor_color_scale = s0[RECOMP_D3D_TSS_COLOROP] == 5u ? 2u : 4u;
+    /* The trail strips (setup 0x23a42d, draw 0x23ca7e) use 1x MODULATE. */
+    draw->texture_factor_modulate = !draw->directional.enabled && white && s0[RECOMP_D3D_TSS_COLOROP] == 4u &&
+        ((s0[RECOMP_D3D_TSS_COLORARG1] == 2u && s0[RECOMP_D3D_TSS_COLORARG2] == 3u) ||
+         (s0[RECOMP_D3D_TSS_COLORARG1] == 3u && s0[RECOMP_D3D_TSS_COLORARG2] == 2u));
+    const bool white_alpha = white && layout->pretransformed &&
+        recomp_d3d_texture_material_alpha_mode(s0[RECOMP_D3D_TSS_COLOROP], s0[RECOMP_D3D_TSS_COLORARG1], s0[RECOMP_D3D_TSS_COLORARG2],
+            s0[RECOMP_D3D_TSS_ALPHAOP], s0[RECOMP_D3D_TSS_ALPHAARG1], s0[RECOMP_D3D_TSS_ALPHAARG2]) == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE;
+    if (white_alpha) {
+        draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE;
+        draw->material_alpha = 1.0f;
+    }
+    /* Unlit texture select or texture-times-factor over vertex color uses
+       the same per-channel selection as lighting; factor replaces diffuse. */
+    bool alpha_tfactor = false;
+    const bool factor_color = s0[RECOMP_D3D_TSS_COLOROP] == 4u &&
+        ((s0[RECOMP_D3D_TSS_COLORARG1] == 2u && s0[RECOMP_D3D_TSS_COLORARG2] == 3u) ||
+         (s0[RECOMP_D3D_TSS_COLORARG1] == 3u && s0[RECOMP_D3D_TSS_COLORARG2] == 2u));
+    const bool factor_alpha = s0[RECOMP_D3D_TSS_ALPHAOP] == 4u &&
+        ((s0[RECOMP_D3D_TSS_ALPHAARG1] == 2u && s0[RECOMP_D3D_TSS_ALPHAARG2] == 3u) ||
+         (s0[RECOMP_D3D_TSS_ALPHAARG1] == 3u && s0[RECOMP_D3D_TSS_ALPHAARG2] == 2u));
+    const bool unlit_select = !draw->directional.enabled && !draw->has_reflection &&
+        (!white || (factor_color && factor_alpha) || s0[RECOMP_D3D_TSS_COLOROP] == 1u) &&
+        (factor_color || s0[RECOMP_D3D_TSS_COLOROP] == 1u || (s0[RECOMP_D3D_TSS_COLOROP] == 2u && s0[RECOMP_D3D_TSS_COLORARG1] == 2u)) &&
+        stage0_select(s0, draw->directional.stage, factor_color ? NULL : &alpha_tfactor);
+    if (unlit_select) {
+        draw->directional.stage_mode = true;
+        draw->texture_factor_modulate = false;
+        draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_NONE;
+    } else alpha_tfactor = false;
+    if (!draw->directional.enabled && !draw->has_reflection && !unlit_select &&
+        (!(color_modulate || draw->texture_factor_color_scale || draw->texture_factor_modulate ||
+           (white && s0[RECOMP_D3D_TSS_COLOROP] == 2u && s0[RECOMP_D3D_TSS_COLORARG1] == 2u)) ||
+         !(alpha_modulate || white_alpha || texture_alpha || vertex_alpha || diffuse_alpha)))
+        recomp_stop(2, "d3d8:draw-texture-combine:%u,%u,%u/%u,%u,%u:fvf=%x:ret=%08x",
+            s0[RECOMP_D3D_TSS_COLOROP], s0[RECOMP_D3D_TSS_COLORARG1], s0[RECOMP_D3D_TSS_COLORARG2],
+            s0[RECOMP_D3D_TSS_ALPHAOP], s0[RECOMP_D3D_TSS_ALPHAARG1], s0[RECOMP_D3D_TSS_ALPHAARG2],
+            draw->fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
+    return alpha_tfactor;
+}
+
+static bool fixed_stage0_texcoords(uint32_t device, const uint32_t *s0,
+    const RecompD3dVertexLayout *layout, RecompD3dPresenterDrawCommand *draw)
+{
+    /* TEXTURETRANSFORMFLAGS COUNT2 over TCI_CAMERASPACEREFLECTIONVECTOR, alone
+       or under a reflection material. */
+    const bool texgen = s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 2u &&
+        s0[RECOMP_D3D_TSS_TEXCOORDINDEX] == 0x30000u && !layout->pretransformed;
+    /* COUNT2 over 2D UV0: the texture-matrix upload (0x34f7d0, case 0x220)
+       emits s = (m00, m10, 0, m20), t = (m01, m11, 0, m21) and q = 1. */
+    const bool uv_transform = (s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 2u ||
+        (draw->texture.volume_depth != 0u && s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 3u)) &&
+        s0[RECOMP_D3D_TSS_TEXCOORDINDEX] == 0u && !draw->has_reflection && !layout->pretransformed;
+    /* SDK 0x34f7d0: COUNT2/3 sample 2D S/T with Q=1; COUNT3|PROJECTED
+       takes Q from column 2. Volume COUNT3 also consumes column 2 as R. */
+    const bool camera_position = (s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 2u ||
+        s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 3u || s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 0x103u) &&
+        s0[RECOMP_D3D_TSS_TEXCOORDINDEX] == 0x20000u &&
+        (draw->texture.volume_depth == 0u || s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 3u) &&
+        !draw->has_reflection && !layout->pretransformed && layout->blend_weight_count == 0u;
+    if (s0[RECOMP_D3D_TSS_RESULTARG] != 0u ||
+        (!texgen && !uv_transform && !camera_position &&
+         (s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 0u || s0[RECOMP_D3D_TSS_TEXCOORDINDEX] != 0u)))
+        recomp_stop(2, "d3d8:draw-texture-coordinates:fvf=%x:flags=%x,%x:tci=%x:reflection=%u:pre=%u:blend=%u:ret=%08x",
+            draw->fvf, s0[RECOMP_D3D_TSS_RESULTARG], s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS], s0[RECOMP_D3D_TSS_TEXCOORDINDEX],
+            draw->has_reflection, layout->pretransformed, layout->blend_weight_count,
+            *recomp_memory_u32(recomp_runtime.registers.esp));
+    if (texgen || camera_position) {
+        /* Both stages generating: stage 1 keeps TEXTURE1 (FUN_00289680 sets only TEXTURE0). */
+        if (draw->has_reflection && !draw->reflection_mesh_uv)
+            memcpy(draw->reflection_stage1_transform, draw->reflection_transform,
+                sizeof draw->reflection_stage1_transform);
+        /* COUNT2 (case 0x320) uploads columns 0-1 and zeros; COUNT3 adds column 2. */
+        if (!reflection_inputs(device, 0xce0u, s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] & 0xffu,
+            texgen && layout->normal_offset != RECOMP_D3D_FVF_ABSENT, draw)) return false;
+        draw->texgen_reflection = texgen;
+        draw->texgen_projected = camera_position;
+        if (camera_position && draw->texture.volume_depth == 0u &&
+            (s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] & 0x100u) == 0u) {
+            draw->reflection_transform[2] = draw->reflection_transform[6] =
+                draw->reflection_transform[10] = 0.0f;
+            draw->reflection_transform[14] = 1.0f;
+        }
+    }
+    if (uv_transform) {
+        recomp_guest_load(draw->reflection_transform, device + 0xce0u, sizeof draw->reflection_transform);
+        for (uint32_t i = 0u; i < 16u; ++i)
+            if (!isfinite(draw->reflection_transform[i])) recomp_stop(2, "d3d8:texture-transform");
+        if (s0[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] == 2u) {
+            draw->reflection_transform[2] = draw->reflection_transform[6] =
+                draw->reflection_transform[10] = draw->reflection_transform[14] = 0.0f;
+        }
+        draw->texture_transform_uv = true;
+    }
+    return true;
+}
+
+static void fixed_late_stages(uint32_t device, const RecompD3dVertexLayout *layout,
+    uint32_t stage[4][32], bool alpha_tfactor, RecompD3dPresenterDrawCommand *draw)
+{
+    const uint32_t *s1 = stage[1];
+    const uint32_t final[6] = {s1[RECOMP_D3D_TSS_COLOROP], s1[RECOMP_D3D_TSS_COLORARG1], s1[RECOMP_D3D_TSS_COLORARG2],
+        s1[RECOMP_D3D_TSS_ALPHAOP], s1[RECOMP_D3D_TSS_ALPHAARG1], s1[RECOMP_D3D_TSS_ALPHAARG2]};
+    draw->modulate_texture_factor =
+        recomp_d3d_texture_factor_modulate_selected(final, stage[2][RECOMP_D3D_TSS_COLOROP]);
+    /* Stage 1 keeps CURRENT color, through SELECTARG1 or SELECTARG2, and
+       modulates its alpha by TFACTOR or by its own texture (FUN_0027be10,
+       FUN_0027c400, FUN_001aa820). */
+    const bool stage1_alpha = !draw->has_reflection &&
+        ((s1[RECOMP_D3D_TSS_COLOROP] == 2u && s1[RECOMP_D3D_TSS_COLORARG1] == 1u) ||
+         (s1[RECOMP_D3D_TSS_COLOROP] == 3u && s1[RECOMP_D3D_TSS_COLORARG2] == 1u)) &&
+        s1[RECOMP_D3D_TSS_ALPHAOP] == 4u && s1[RECOMP_D3D_TSS_ALPHAARG2] == 1u && stage[2][RECOMP_D3D_TSS_COLOROP] == 1u &&
+        ((s1[RECOMP_D3D_TSS_ALPHAARG1] == 3u && !alpha_tfactor &&
+          (s1[RECOMP_D3D_TSS_ALPHAKILL] == 0u || s1[RECOMP_D3D_TSS_ALPHAKILL] == 4u)) ||
+         s1[RECOMP_D3D_TSS_ALPHAARG1] == 2u);
+    if (stage1_alpha && s1[RECOMP_D3D_TSS_ALPHAARG1] == 3u) alpha_tfactor = true;
+    if (stage1_alpha && (s1[RECOMP_D3D_TSS_ALPHAARG1] == 2u || s1[RECOMP_D3D_TSS_ALPHAKILL] == 4u))
+        stage1_mask(device, layout, stage, s1[RECOMP_D3D_TSS_ALPHAARG1] == 3u, draw);
+    draw->modulate_texture_factor_alpha = alpha_tfactor;
+    /* The presenter applies one texture-factor mode per draw. */
+    if ((alpha_tfactor && (draw->modulate_texture_factor || draw->texture_factor_modulate ||
+            draw->texture_factor_color_scale)) ||
+        (draw->modulate_texture_factor && draw->texture_factor_modulate))
+        recomp_stop(2, "d3d8:texture-factor-twice");
+    if (draw->texgen_projected && s1[RECOMP_D3D_TSS_COLOROP] == 7u) {
+        projected_stages(device, (const uint32_t (*)[32])stage, draw);
+    } else if (s1[RECOMP_D3D_TSS_COLOROP] != 1u && !draw->modulate_texture_factor &&
+        !draw->has_reflection && !stage1_alpha) {
+        recomp_stop(2, "d3d8:draw-texture-stages:%u,%u,%u/%u,%u,%u:%u,%u,%u/%u,%u,%u:%u,%u:"
+            "s2=%u,%u/%u,%u:s3=%u:t2=%u:addr=%u,%u,%u,%u:kill=%u,%u:tc=%x,%x,%x,%x:tc2=%x,%x,%x:ret=%08x",
+            stage[0][RECOMP_D3D_TSS_COLOROP], stage[0][RECOMP_D3D_TSS_COLORARG1], stage[0][RECOMP_D3D_TSS_COLORARG2],
+            stage[0][RECOMP_D3D_TSS_ALPHAOP], stage[0][RECOMP_D3D_TSS_ALPHAARG1], stage[0][RECOMP_D3D_TSS_ALPHAARG2],
+            s1[RECOMP_D3D_TSS_COLOROP], s1[RECOMP_D3D_TSS_COLORARG1], s1[RECOMP_D3D_TSS_COLORARG2],
+            s1[RECOMP_D3D_TSS_ALPHAOP], s1[RECOMP_D3D_TSS_ALPHAARG1], s1[RECOMP_D3D_TSS_ALPHAARG2],
+            stage[2][RECOMP_D3D_TSS_COLOROP], stage[2][RECOMP_D3D_TSS_ALPHAOP], stage[2][RECOMP_D3D_TSS_COLORARG1],
+            stage[2][RECOMP_D3D_TSS_COLORARG2], stage[2][RECOMP_D3D_TSS_ALPHAARG1], stage[2][RECOMP_D3D_TSS_ALPHAARG2],
+            stage[3][RECOMP_D3D_TSS_COLOROP], *recomp_memory_u32(device + 0xf90u) != 0u,
+            stage[0][RECOMP_D3D_TSS_ADDRESSU], stage[0][RECOMP_D3D_TSS_ADDRESSV], s1[RECOMP_D3D_TSS_ADDRESSU], s1[RECOMP_D3D_TSS_ADDRESSV],
+            stage[0][RECOMP_D3D_TSS_ALPHAKILL], s1[RECOMP_D3D_TSS_ALPHAKILL],
+            stage[0][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS], stage[0][RECOMP_D3D_TSS_TEXCOORDINDEX],
+            s1[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS], s1[RECOMP_D3D_TSS_TEXCOORDINDEX],
+            stage[2][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS], stage[2][RECOMP_D3D_TSS_TEXCOORDINDEX],
+            stage[3][RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS],
+            *recomp_memory_u32(recomp_runtime.registers.esp));
+    }
+}
+
 static bool fixed_stages(uint32_t device, const RecompD3dVertexLayout *layout,
     RecompD3dPresenterDrawCommand *draw)
 {
     uint32_t stage[4][32];
     recomp_guest_load(stage, STAGES, sizeof stage);
-    draw->use_texture_factor = recomp_d3d_texture_factor_selected(stage[0][12], stage[0][14],
-        stage[0][16], stage[0][18]);
-    if (!draw->use_texture_factor && draw->has_texture) {
-        if (layout->texcoord_count == 0u || stage[0][0] < 1u || stage[0][0] > 3u ||
-            stage[0][1] < 1u || stage[0][1] > 3u ||
-            /* D3DTEXF_POINT or LINEAR; anisotropic remains guarded. */
-            stage[0][3] < 1u || stage[0][3] > 2u || stage[0][4] < 1u || stage[0][4] > 2u ||
-            stage[0][9] != 0u || stage[0][10] != 0u ||
-            /* ALPHAKILL is DISABLE (0) or ENABLE (4), before the texture combine. */
-            (stage[0][11] != 0u && stage[0][11] != 4u) ||
-            (draw->texture.mip_levels > 1u && stage[0][5] != 1u && stage[0][5] != 2u))
-            recomp_stop(2, "d3d8:draw-texture-sampler:%u,%u:%u,%u,%u:%u,%u,%u:mips=%u:tc=%u",
-                stage[0][0], stage[0][1], stage[0][3], stage[0][4], stage[0][5], stage[0][9],
-                stage[0][10], stage[0][11], draw->texture.mip_levels, layout->texcoord_count);
-        draw->alpha_kill = stage[0][11] == 4u;
-        draw->point_min_filter = stage[0][3] == 1u;
-        draw->point_mag_filter = stage[0][4] == 1u;
-        draw->point_mip_filter = stage[0][5] == 1u;
-        draw->mip_lod_bias = lod_bias(stage[0][6]);
-        const bool color_modulate = stage[0][12] == 4u && stage[0][14] == 2u &&
-            (stage[0][15] == 0u || stage[0][15] == 1u);
-        const bool alpha_modulate = stage[0][16] == 4u && stage[0][18] == 2u &&
-            (stage[0][19] == 0u || stage[0][19] == 1u);
-        const bool texture_alpha = stage[0][16] == 2u && stage[0][18] == 2u;
-        if (texture_alpha) draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_TEXTURE;
-        const bool white = layout->diffuse_offset == RECOMP_D3D_FVF_ABSENT;
-        const bool vertex_alpha = !white &&
-            ((stage[0][16] == 2u && stage[0][18] <= 1u) ||
-             (stage[0][16] == 3u && stage[0][19] <= 1u));
-        if (vertex_alpha) draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE;
-        /* Xbox D3D compiles stage-0 ALPHAOP DISABLE as R0.a = V0.a * 1 (0x352b1e), and
-           the final combiner reads R0.a, so it matches SELECTARG1(DIFFUSE). */
-        const bool diffuse_alpha = stage[0][16] == 1u;
-        if (diffuse_alpha) {
-            draw->material_alpha_mode = white ? RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE
-                : RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE;
-            draw->material_alpha = 1.0f;
-        }
-        /* Scaled texture-times-factor reads no diffuse; this path requires white vertices. */
-        if (white && (stage[0][12] == 5u || stage[0][12] == 6u) &&
-            stage[0][14] == 2u && stage[0][15] == 3u)
-            draw->texture_factor_color_scale = stage[0][12] == 5u ? 2u : 4u;
-        /* The trail strips (setup 0x23a42d, draw 0x23ca7e) use 1x MODULATE. */
-        draw->texture_factor_modulate = !draw->directional.enabled && white && stage[0][12] == 4u &&
-            ((stage[0][14] == 2u && stage[0][15] == 3u) || (stage[0][14] == 3u && stage[0][15] == 2u));
-        const bool white_alpha = white && layout->pretransformed &&
-            recomp_d3d_texture_material_alpha_mode(stage[0][12], stage[0][14], stage[0][15],
-                stage[0][16], stage[0][18], stage[0][19]) == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE;
-        if (white_alpha) {
-            draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE;
-            draw->material_alpha = 1.0f;
-        }
-        /* Unlit texture select or texture-times-factor over vertex color uses
-           the same per-channel selection as lighting; factor replaces diffuse. */
-        bool alpha_tfactor = false;
-        const bool factor_color = stage[0][12] == 4u &&
-            ((stage[0][14] == 2u && stage[0][15] == 3u) || (stage[0][14] == 3u && stage[0][15] == 2u));
-        const bool factor_alpha = stage[0][16] == 4u &&
-            ((stage[0][18] == 2u && stage[0][19] == 3u) || (stage[0][18] == 3u && stage[0][19] == 2u));
-        const bool unlit_select = !draw->directional.enabled && !draw->has_reflection &&
-            (!white || (factor_color && factor_alpha) || stage[0][12] == 1u) &&
-            (factor_color || stage[0][12] == 1u || (stage[0][12] == 2u && stage[0][14] == 2u)) &&
-            stage0_select(stage[0], draw->directional.stage, factor_color ? NULL : &alpha_tfactor);
-        if (unlit_select) {
-            draw->directional.stage_mode = true;
-            draw->texture_factor_modulate = false;
-            draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_NONE;
-        } else alpha_tfactor = false;
-        if (!draw->directional.enabled && !draw->has_reflection && !unlit_select &&
-            (!(color_modulate || draw->texture_factor_color_scale || draw->texture_factor_modulate ||
-               (white && stage[0][12] == 2u && stage[0][14] == 2u)) ||
-             !(alpha_modulate || white_alpha || texture_alpha || vertex_alpha || diffuse_alpha)))
-            recomp_stop(2, "d3d8:draw-texture-combine:%u,%u,%u/%u,%u,%u:fvf=%x:ret=%08x",
-                stage[0][12], stage[0][14], stage[0][15], stage[0][16], stage[0][18], stage[0][19],
-                draw->fvf, *recomp_memory_u32(recomp_runtime.registers.esp));
-        /* TEXTURETRANSFORMFLAGS COUNT2 over TCI_CAMERASPACEREFLECTIONVECTOR, alone
-           or under a reflection material. */
-        const bool texgen = stage[0][21] == 2u && stage[0][28] == 0x30000u &&
-            !layout->pretransformed;
-        /* COUNT2 over 2D UV0: the texture-matrix upload (0x34f7d0, case 0x220)
-           emits s = (m00, m10, 0, m20), t = (m01, m11, 0, m21) and q = 1. */
-        const bool uv_transform = (stage[0][21] == 2u ||
-            (draw->texture.volume_depth != 0u && stage[0][21] == 3u)) && stage[0][28] == 0u &&
-            !draw->has_reflection && !layout->pretransformed;
-        /* SDK 0x34f7d0: COUNT2/3 sample 2D S/T with Q=1; COUNT3|PROJECTED
-           takes Q from column 2. Volume COUNT3 also consumes column 2 as R. */
-        const bool camera_position = (stage[0][21] == 2u || stage[0][21] == 3u || stage[0][21] == 0x103u) &&
-            stage[0][28] == 0x20000u &&
-            (draw->texture.volume_depth == 0u || stage[0][21] == 3u) &&
-            !draw->has_reflection && !layout->pretransformed && layout->blend_weight_count == 0u;
-        if (stage[0][20] != 0u ||
-            (!texgen && !uv_transform && !camera_position && (stage[0][21] != 0u || stage[0][28] != 0u)))
-            recomp_stop(2, "d3d8:draw-texture-coordinates:fvf=%x:flags=%x,%x:tci=%x:reflection=%u:pre=%u:blend=%u:ret=%08x",
-                draw->fvf, stage[0][20], stage[0][21], stage[0][28], draw->has_reflection,
-                layout->pretransformed, layout->blend_weight_count,
-                *recomp_memory_u32(recomp_runtime.registers.esp));
-        if (texgen || camera_position) {
-            /* Both stages generating: stage 1 keeps TEXTURE1 (FUN_00289680 sets only TEXTURE0). */
-            if (draw->has_reflection && !draw->reflection_mesh_uv)
-                memcpy(draw->reflection_stage1_transform, draw->reflection_transform,
-                    sizeof draw->reflection_stage1_transform);
-            /* COUNT2 (case 0x320) uploads columns 0-1 and zeros; COUNT3 adds column 2. */
-            if (!reflection_inputs(device, 0xce0u, stage[0][21] & 0xffu,
-                texgen && layout->normal_offset != RECOMP_D3D_FVF_ABSENT, draw)) return false;
-            draw->texgen_reflection = texgen;
-            draw->texgen_projected = camera_position;
-            if (camera_position && draw->texture.volume_depth == 0u && (stage[0][21] & 0x100u) == 0u) {
-                draw->reflection_transform[2] = draw->reflection_transform[6] =
-                    draw->reflection_transform[10] = 0.0f;
-                draw->reflection_transform[14] = 1.0f;
-            }
-        }
-        if (uv_transform) {
-            recomp_guest_load(draw->reflection_transform, device + 0xce0u, sizeof draw->reflection_transform);
-            for (uint32_t i = 0u; i < 16u; ++i)
-                if (!isfinite(draw->reflection_transform[i])) recomp_stop(2, "d3d8:texture-transform");
-            if (stage[0][21] == 2u) {
-                draw->reflection_transform[2] = draw->reflection_transform[6] =
-                    draw->reflection_transform[10] = draw->reflection_transform[14] = 0.0f;
-            }
-            draw->texture_transform_uv = true;
-        }
-        if (stage[0][12] == 1u) {
-            draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_NONE;
-            return true;
-        }
-        const uint32_t final[6] = {stage[1][12], stage[1][14], stage[1][15],
-            stage[1][16], stage[1][18], stage[1][19]};
-        draw->modulate_texture_factor = recomp_d3d_texture_factor_modulate_selected(final, stage[2][12]);
-        /* Stage 1 keeps CURRENT color, through SELECTARG1 or SELECTARG2, and
-           modulates its alpha by TFACTOR or by its own texture (FUN_0027be10,
-           FUN_0027c400, FUN_001aa820). */
-        const bool stage1_alpha = !draw->has_reflection &&
-            ((stage[1][12] == 2u && stage[1][14] == 1u) || (stage[1][12] == 3u && stage[1][15] == 1u)) &&
-            stage[1][16] == 4u && stage[1][19] == 1u && stage[2][12] == 1u &&
-            ((stage[1][18] == 3u && !alpha_tfactor && (stage[1][11] == 0u || stage[1][11] == 4u)) ||
-             stage[1][18] == 2u);
-        if (stage1_alpha && stage[1][18] == 3u) alpha_tfactor = true;
-        if (stage1_alpha && (stage[1][18] == 2u || stage[1][11] == 4u))
-            stage1_mask(device, layout, stage, stage[1][18] == 3u, draw);
-        draw->modulate_texture_factor_alpha = alpha_tfactor;
-        /* The presenter applies one texture-factor mode per draw. */
-        if ((alpha_tfactor && (draw->modulate_texture_factor || draw->texture_factor_modulate ||
-                draw->texture_factor_color_scale)) ||
-            (draw->modulate_texture_factor && draw->texture_factor_modulate))
-            recomp_stop(2, "d3d8:texture-factor-twice");
-        if (draw->texgen_projected && stage[1][12] == 7u)
-            projected_stages(device, (const uint32_t (*)[32])stage, draw);
-        else if (stage[1][12] != 1u && !draw->modulate_texture_factor && !draw->has_reflection && !stage1_alpha)
-            recomp_stop(2, "d3d8:draw-texture-stages:%u,%u,%u/%u,%u,%u:%u,%u,%u/%u,%u,%u:%u,%u:"
-                "s2=%u,%u/%u,%u:s3=%u:t2=%u:addr=%u,%u,%u,%u:kill=%u,%u:tc=%x,%x,%x,%x:tc2=%x,%x,%x:ret=%08x",
-                stage[0][12], stage[0][14], stage[0][15], stage[0][16], stage[0][18], stage[0][19],
-                stage[1][12], stage[1][14], stage[1][15], stage[1][16], stage[1][18], stage[1][19],
-                stage[2][12], stage[2][16], stage[2][14], stage[2][15], stage[2][18], stage[2][19],
-                stage[3][12], *recomp_memory_u32(device + 0xf90u) != 0u, stage[0][0], stage[0][1],
-                stage[1][0], stage[1][1], stage[0][11], stage[1][11], stage[0][21], stage[0][28],
-                stage[1][21], stage[1][28], stage[2][21], stage[2][28], stage[3][21],
-                *recomp_memory_u32(recomp_runtime.registers.esp));
+    draw->use_texture_factor = recomp_d3d_texture_factor_selected(
+        stage[0][RECOMP_D3D_TSS_COLOROP], stage[0][RECOMP_D3D_TSS_COLORARG1],
+        stage[0][RECOMP_D3D_TSS_ALPHAOP], stage[0][RECOMP_D3D_TSS_ALPHAARG1]);
+    if (draw->use_texture_factor || !draw->has_texture) return true;
+    fixed_stage0_sampler(stage[0], layout, draw);
+    const bool alpha_tfactor = fixed_stage0_combine(stage[0], layout, draw);
+    if (!fixed_stage0_texcoords(device, stage[0], layout, draw)) return false;
+    if (stage[0][RECOMP_D3D_TSS_COLOROP] == 1u) {
+        draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_NONE;
+        return true;
     }
+    fixed_late_stages(device, layout, stage, alpha_tfactor, draw);
     return true;
 }
 
@@ -1303,7 +1367,8 @@ static bool fixed_stages(uint32_t device, const RecompD3dVertexLayout *layout,
    position/color/UV (0x7ae238, 0x142) and the stage effect's position/color
    with four UV sets v9-v12 (0x7afd0c, 0x442); admit others when a run
    reaches them. */
-static void attach_program(uint32_t device, RecompD3dPresenterDrawCommand *draw)
+static void attach_program(uint32_t device, RecompD3dPresenterDrawCommand *draw,
+    RecompD3dVertexProgram *program)
 {
     const uint32_t handle = draw->fvf;
     uint32_t words[0x114u / 4u];
@@ -1331,12 +1396,14 @@ static void attach_program(uint32_t device, RecompD3dPresenterDrawCommand *draw)
             recomp_stop(2, "d3d8:vertex-program-declaration:%08x:%u:%s", handle, i, bound);
         }
     }
+    memset(program->tokens, 0, sizeof program->tokens);
     if (words[3] > 680u || !recomp_d3d_unpack_vertex_program(
             (const uint32_t *)(const void *)recomp_memory(handle - 1u + 0x114u, words[3] * 4u),
-            words[3], words[2], draw->program))
+            words[3], words[2], program->tokens))
         recomp_stop(2, "d3d8:vertex-program-unsupported:%08x", handle);
     draw->program_count = words[2];
-    recomp_guest_load(draw->program_constants, 0x354440u, sizeof draw->program_constants);
+    draw->program = program;
+    recomp_guest_load(program->constants, 0x354440u, sizeof program->constants);
     RecompD3dViewport viewport;
     float scale[2], framebuffer[2], offset[2], depth;
     recomp_guest_load(&viewport, device + 0xee0u, sizeof viewport);
@@ -1354,7 +1421,7 @@ static void attach_program(uint32_t device, RecompD3dPresenterDrawCommand *draw)
         offset[0] -= 0.5f;
         offset[1] -= 0.5f;
     }
-    float *s = draw->program_constants[58], *o = draw->program_constants[59];
+    float *s = program->constants[58], *o = program->constants[59];
     s[0] = (float)viewport.width * scale[0] * 0.5f;
     s[1] = (float)viewport.height * scale[1] * -0.5f;
     s[2] = (viewport.max_z - viewport.min_z) * depth;
@@ -1375,7 +1442,8 @@ static void program_stages(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     uint32_t stage[3][32];
     recomp_guest_load(stage, STAGES, sizeof stage);
     const uint32_t alpha_mask[6] = {2u, 1u, 0u, 4u, 1u, 2u};
-    const uint32_t fields[6] = {12u, 14u, 15u, 16u, 18u, 19u};
+    const uint32_t fields[6] = {RECOMP_D3D_TSS_COLOROP, RECOMP_D3D_TSS_COLORARG1, RECOMP_D3D_TSS_COLORARG2,
+        RECOMP_D3D_TSS_ALPHAOP, RECOMP_D3D_TSS_ALPHAARG1, RECOMP_D3D_TSS_ALPHAARG2};
     uint32_t args[2][6];
     for (uint32_t i = 0u; i < 2u; ++i)
         for (uint32_t k = 0u; k < 6u; ++k) args[i][k] = stage[i][fields[k]];
@@ -1383,7 +1451,7 @@ static void program_stages(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     /* Stage 0 selects texture and oD0 per channel; alpha may MODULATE by
        TFACTOR (the projected shadow FUN_0027a760, the effect FUN_002718e0). */
     bool alpha_tfactor = false;
-    const bool select_texture = stage[0][12] != 1u &&
+    const bool select_texture = stage[0][RECOMP_D3D_TSS_COLOROP] != 1u &&
         stage0_select(stage[0], draw->directional.stage, &alpha_tfactor);
     draw->directional.stage_mode = true;
     draw->modulate_texture_factor_alpha = alpha_tfactor;
@@ -1392,42 +1460,50 @@ static void program_stages(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     draw->program_alpha_mask = mask_combiner && *recomp_memory_u32(device + 0xf8cu) != 0u;
     const uint32_t pixel = *recomp_memory_u32(device + PIXEL_HANDLE);
     if (pixel != 0u || !draw->has_texture ||
-        !select_texture || stage[2][12] != 1u ||
+        !select_texture || stage[2][RECOMP_D3D_TSS_COLOROP] != 1u ||
         (args[1][0] != 1u && !mask_combiner))
         recomp_stop(2, "d3d8:vertex-program-stages:%u:%u:%u:%u:%u:%u:%u:ps=%08x:n=%u", args[0][0],
-            args[0][1], args[0][3], args[0][4], args[0][5], args[1][0], stage[2][12], pixel,
-            draw->program_count);
+            args[0][1], args[0][3], args[0][4], args[0][5], args[1][0], stage[2][RECOMP_D3D_TSS_COLOROP],
+            pixel, draw->program_count);
     if (draw->program_alpha_mask) {
-        attach_extra_texture(device, 1u);
-        const RecompD3dPresenterDrawCommand *mask = &texture_scratch;
-        if (mask->palette_bytes != NULL) recomp_stop(2, "d3d8:vertex-program-mask-palette");
-        draw->reflection_texture = mask->texture;
-        draw->reflection_bytes = mask->texture_bytes;
-        draw->reflection_byte_count = mask->texture_byte_count;
+        BoundTexture mask;
+        read_texture(device, 1u, draw->fvf, &mask);
+        if (mask.palette != NULL) recomp_stop(2, "d3d8:vertex-program-mask-palette");
+        set_reflection_texture(draw, &mask, false, 0.0f);
     }
     /* Admitted: point or linear min/mag on stage 0 and linear min/mag on the
        mask, point mip on the mask, point or linear mip on stage 0, optional
        stage-0 zero-alpha kill, no color key, sign or transform. */
     for (uint32_t i = 0u; i < (draw->program_alpha_mask ? 2u : 1u); ++i) {
         const uint32_t *t = stage[i];
-        if ((i == 1u && t[0] != t[1]) || t[0] < 1u || t[0] > 3u || t[1] < 1u || t[1] > 3u ||
-            t[3] < 1u || t[3] > 2u || t[4] < 1u || t[4] > 2u ||
+        if ((i == 1u && t[RECOMP_D3D_TSS_ADDRESSU] != t[RECOMP_D3D_TSS_ADDRESSV]) ||
+            t[RECOMP_D3D_TSS_ADDRESSU] < 1u || t[RECOMP_D3D_TSS_ADDRESSU] > 3u ||
+            t[RECOMP_D3D_TSS_ADDRESSV] < 1u || t[RECOMP_D3D_TSS_ADDRESSV] > 3u ||
+            t[RECOMP_D3D_TSS_MINFILTER] < 1u || t[RECOMP_D3D_TSS_MINFILTER] > 2u ||
+            t[RECOMP_D3D_TSS_MAGFILTER] < 1u || t[RECOMP_D3D_TSS_MAGFILTER] > 2u ||
             /* The mask sampler keeps linear min/mag until it carries its own. */
-            (i == 1u && (t[3] != 2u || t[4] != 2u)) ||
-            (i == 1u && t[5] != 1u) || t[7] != 0u || t[9] != 0u || t[10] != 0u ||
-            (t[11] != 0u && (i != 0u || t[11] != 4u)) ||
-            t[21] != 0u || (i == 0u && draw->texture.mip_levels != 1u && t[5] != 1u && t[5] != 2u)) {
+            (i == 1u && (t[RECOMP_D3D_TSS_MINFILTER] != 2u || t[RECOMP_D3D_TSS_MAGFILTER] != 2u)) ||
+            (i == 1u && t[RECOMP_D3D_TSS_MIPFILTER] != 1u) ||
+            t[RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u || t[RECOMP_D3D_TSS_COLORKEYOP] != 0u || t[RECOMP_D3D_TSS_COLORSIGN] != 0u ||
+            (t[RECOMP_D3D_TSS_ALPHAKILL] != 0u && (i != 0u || t[RECOMP_D3D_TSS_ALPHAKILL] != 4u)) ||
+            t[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 0u ||
+            (i == 0u && draw->texture.mip_levels != 1u &&
+             t[RECOMP_D3D_TSS_MIPFILTER] != 1u && t[RECOMP_D3D_TSS_MIPFILTER] != 2u)) {
             recomp_stop(2, "d3d8:vertex-program-sampler:%u:uv=%u,%u:filter=%u,%u,%u:ttf=%x:"
-                "maxmip=%u:key=%x:sign=%x:kill=%u", i, t[0], t[1], t[3], t[4], t[5], t[21],
-                t[7], t[9], t[10], t[11]);
+                "maxmip=%u:key=%x:sign=%x:kill=%u", i, t[RECOMP_D3D_TSS_ADDRESSU], t[RECOMP_D3D_TSS_ADDRESSV],
+                t[RECOMP_D3D_TSS_MINFILTER], t[RECOMP_D3D_TSS_MAGFILTER], t[RECOMP_D3D_TSS_MIPFILTER],
+                t[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS], t[RECOMP_D3D_TSS_MAXMIPLEVEL], t[RECOMP_D3D_TSS_COLORKEYOP],
+                t[RECOMP_D3D_TSS_COLORSIGN], t[RECOMP_D3D_TSS_ALPHAKILL]);
         }
-        if (i == 1u) memcpy(&draw->program_mask_lod_bias, &t[6], sizeof draw->program_mask_lod_bias);
+        if (i == 1u)
+            memcpy(&draw->program_mask_lod_bias, &t[RECOMP_D3D_TSS_MIPMAPLODBIAS],
+                sizeof draw->program_mask_lod_bias);
     }
-    draw->alpha_kill = stage[0][11] == 4u;
-    draw->point_min_filter = stage[0][3] == 1u;
-    draw->point_mag_filter = stage[0][4] == 1u;
-    draw->point_mip_filter = stage[0][5] == 1u;
-    draw->mip_lod_bias = lod_bias(stage[0][6]);
+    draw->alpha_kill = stage[0][RECOMP_D3D_TSS_ALPHAKILL] == 4u;
+    draw->point_min_filter = stage[0][RECOMP_D3D_TSS_MINFILTER] == 1u;
+    draw->point_mag_filter = stage[0][RECOMP_D3D_TSS_MAGFILTER] == 1u;
+    draw->point_mip_filter = stage[0][RECOMP_D3D_TSS_MIPFILTER] == 1u;
+    draw->mip_lod_bias = lod_bias(stage[0][RECOMP_D3D_TSS_MIPMAPLODBIAS]);
     if (!isfinite(draw->program_mask_lod_bias) || draw->program_mask_lod_bias < -16.0f ||
         draw->program_mask_lod_bias > 15.99f)
         recomp_stop(2, "d3d8:vertex-program-lod-bias");
@@ -1505,25 +1581,34 @@ static void point_sprites(uint32_t device, const RecompD3dVertexLayout *layout,
         recomp_stop(2, "d3d8:draw-points-size:%g,%g,%g", point[0], size_min, point[7]);
     /* SELECTARG1 of TEXTURE or DIFFUSE, or their MODULATE. The presenter modulates both,
        so a texture-only channel whitens diffuse and a diffuse-only color whitens the texel. */
-    const bool color_texture = stage[12] == 2u && stage[14] == 2u;
-    const bool color_diffuse = stage[12] == 2u && stage[14] == 0u;
-    const bool color_modulate = stage[12] == 4u && ((stage[14] == 2u && stage[15] == 0u) ||
-        (stage[14] == 0u && stage[15] == 2u));
-    const bool alpha_texture = stage[16] == 2u && stage[18] == 2u;
-    const bool alpha_modulate = stage[16] == 4u && ((stage[18] == 2u && stage[19] == 0u) ||
-        (stage[18] == 0u && stage[19] == 2u));
-    const bool color_factor = stage[12] == 4u && ((stage[14] == 2u && stage[15] == 3u) ||
-        (stage[14] == 3u && stage[15] == 2u));
-    const bool alpha_factor = stage[16] == 4u && ((stage[18] == 2u && stage[19] == 3u) ||
-        (stage[18] == 3u && stage[19] == 2u));
+    const bool color_texture = stage[RECOMP_D3D_TSS_COLOROP] == 2u && stage[RECOMP_D3D_TSS_COLORARG1] == 2u;
+    const bool color_diffuse = stage[RECOMP_D3D_TSS_COLOROP] == 2u && stage[RECOMP_D3D_TSS_COLORARG1] == 0u;
+    const bool color_modulate = stage[RECOMP_D3D_TSS_COLOROP] == 4u &&
+        ((stage[RECOMP_D3D_TSS_COLORARG1] == 2u && stage[RECOMP_D3D_TSS_COLORARG2] == 0u) ||
+         (stage[RECOMP_D3D_TSS_COLORARG1] == 0u && stage[RECOMP_D3D_TSS_COLORARG2] == 2u));
+    const bool alpha_texture = stage[RECOMP_D3D_TSS_ALPHAOP] == 2u && stage[RECOMP_D3D_TSS_ALPHAARG1] == 2u;
+    const bool alpha_modulate = stage[RECOMP_D3D_TSS_ALPHAOP] == 4u &&
+        ((stage[RECOMP_D3D_TSS_ALPHAARG1] == 2u && stage[RECOMP_D3D_TSS_ALPHAARG2] == 0u) ||
+         (stage[RECOMP_D3D_TSS_ALPHAARG1] == 0u && stage[RECOMP_D3D_TSS_ALPHAARG2] == 2u));
+    const bool color_factor = stage[RECOMP_D3D_TSS_COLOROP] == 4u &&
+        ((stage[RECOMP_D3D_TSS_COLORARG1] == 2u && stage[RECOMP_D3D_TSS_COLORARG2] == 3u) ||
+         (stage[RECOMP_D3D_TSS_COLORARG1] == 3u && stage[RECOMP_D3D_TSS_COLORARG2] == 2u));
+    const bool alpha_factor = stage[RECOMP_D3D_TSS_ALPHAOP] == 4u &&
+        ((stage[RECOMP_D3D_TSS_ALPHAARG1] == 2u && stage[RECOMP_D3D_TSS_ALPHAARG2] == 3u) ||
+         (stage[RECOMP_D3D_TSS_ALPHAARG1] == 3u && stage[RECOMP_D3D_TSS_ALPHAARG2] == 2u));
     if (!(color_texture || color_diffuse || color_modulate || color_factor) ||
         !(alpha_texture || alpha_modulate || alpha_factor) ||
-        stage[3] < 1u || stage[3] > 2u || stage[4] < 1u || stage[4] > 2u ||
-        stage[9] != 0u || stage[10] != 0u ||
-        stage[11] != 0u || stage[20] != 0u || stage[21] != 0u)
+        stage[RECOMP_D3D_TSS_MINFILTER] < 1u || stage[RECOMP_D3D_TSS_MINFILTER] > 2u ||
+        stage[RECOMP_D3D_TSS_MAGFILTER] < 1u || stage[RECOMP_D3D_TSS_MAGFILTER] > 2u ||
+        stage[RECOMP_D3D_TSS_COLORKEYOP] != 0u || stage[RECOMP_D3D_TSS_COLORSIGN] != 0u ||
+        stage[RECOMP_D3D_TSS_ALPHAKILL] != 0u || stage[RECOMP_D3D_TSS_RESULTARG] != 0u ||
+        stage[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS] != 0u)
         recomp_stop(2, "d3d8:point-sprite-stage:%u,%u,%u/%u,%u,%u:filter=%u,%u:key=%x:sign=%x:"
-            "kill=%u:tc=%u,%x:ret=%08x", stage[12], stage[14], stage[15], stage[16], stage[18],
-            stage[19], stage[3], stage[4], stage[9], stage[10], stage[11], stage[20], stage[21],
+            "kill=%u:tc=%u,%x:ret=%08x", stage[RECOMP_D3D_TSS_COLOROP], stage[RECOMP_D3D_TSS_COLORARG1],
+            stage[RECOMP_D3D_TSS_COLORARG2], stage[RECOMP_D3D_TSS_ALPHAOP], stage[RECOMP_D3D_TSS_ALPHAARG1], stage[RECOMP_D3D_TSS_ALPHAARG2],
+            stage[RECOMP_D3D_TSS_MINFILTER], stage[RECOMP_D3D_TSS_MAGFILTER], stage[RECOMP_D3D_TSS_COLORKEYOP],
+            stage[RECOMP_D3D_TSS_COLORSIGN], stage[RECOMP_D3D_TSS_ALPHAKILL], stage[RECOMP_D3D_TSS_RESULTARG],
+            stage[RECOMP_D3D_TSS_TEXTURETRANSFORMFLAGS],
             *recomp_memory_u32(recomp_runtime.registers.esp));
     const bool lighting = *recomp_memory_u32(0x3553f8u) != 0u;
     if (lighting && (!(color_texture || color_factor) || *recomp_memory_u32(0x355494u) != 0u))
@@ -1549,16 +1634,14 @@ static void point_sprites(uint32_t device, const RecompD3dVertexLayout *layout,
         draw->material_alpha = alpha;
         draw->material_alpha_mode = RECOMP_D3D_MATERIAL_ALPHA_MODULATE_TEXTURE;
     }
-    draw->has_texture = false;
-    draw->palette_bytes = NULL;
-    draw->texture_is_backbuffer = draw->texture_is_front_buffer = false;
     attach_texture(device, 3u, draw);
-    if (!draw->has_texture || (draw->texture.mip_levels > 1u && stage[5] != 1u && stage[5] != 2u))
+    if (!draw->has_texture ||
+        (draw->texture.mip_levels > 1u && stage[RECOMP_D3D_TSS_MIPFILTER] != 1u && stage[RECOMP_D3D_TSS_MIPFILTER] != 2u))
         recomp_stop(2, "d3d8:point-sprite-texture");
-    draw->point_min_filter = stage[3] == 1u;
-    draw->point_mag_filter = stage[4] == 1u;
-    draw->point_mip_filter = stage[5] == 1u;
-    draw->mip_lod_bias = lod_bias(stage[6]);
+    draw->point_min_filter = stage[RECOMP_D3D_TSS_MINFILTER] == 1u;
+    draw->point_mag_filter = stage[RECOMP_D3D_TSS_MAGFILTER] == 1u;
+    draw->point_mip_filter = stage[RECOMP_D3D_TSS_MIPFILTER] == 1u;
+    draw->mip_lod_bias = lod_bias(stage[RECOMP_D3D_TSS_MIPMAPLODBIAS]);
     draw->texture_alpha_only = color_diffuse;
 
     float world[16], view[16], world_view[16], p[16];
@@ -1650,9 +1733,10 @@ static void attach_fog(uint32_t device, RecompD3dPresenterDrawCommand *draw)
 static bool projected_add_stages(uint32_t device)
 {
     const uint32_t *stage = recomp_memory_u32(STAGES);
-    return *recomp_memory_u32(device + PIXEL_HANDLE) == 0u && stage[28] == 0x20000u &&
-        stage[32u + 12u] == 7u && stage[32u + 14u] == 2u && stage[32u + 15u] == 1u &&
-        stage[32u + 28u] == 0x20000u;
+    return *recomp_memory_u32(device + PIXEL_HANDLE) == 0u &&
+        stage[RECOMP_D3D_TSS_TEXCOORDINDEX] == 0x20000u &&
+        stage[32u + RECOMP_D3D_TSS_COLOROP] == 7u && stage[32u + RECOMP_D3D_TSS_COLORARG1] == 2u &&
+        stage[32u + RECOMP_D3D_TSS_COLORARG2] == 1u && stage[32u + RECOMP_D3D_TSS_TEXCOORDINDEX] == 0x20000u;
 }
 
 static uint32_t draw_submitted;
@@ -1722,55 +1806,15 @@ uint32_t recomp_d3d8_draw_submitted(void)
     return draw_submitted;
 }
 
-static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
-    uint32_t stride, uint32_t index_address)
+static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t index_address,
+    uint32_t layout_stride, RecompD3dPresenterDrawCommand *draw)
 {
-    const uint32_t device = recomp_d3d8_require_device();
-    const bool quads = primitive == 8u;
-    if (quads) count &= ~3u;
-    /* An even-count quad strip covers the triangles of a strip, in the same winding. */
-    if (primitive == 9u) { primitive = 6u; count &= ~1u; }
-    /* A line list draws whole pairs; the presenter maps it to D3D11 lines. */
-    if (primitive == 2u) count &= ~1u;
-    if (count == 0u) return;
-    if (count > 65536u || vertices == 0u || stride == 0u)
-        recomp_stop(2, "d3d8:draw-span");
-    const bool points = primitive == 1u;
-    const bool line_strip = primitive == 4u;
-    const uint32_t triangles = points ? count * 2u : quads ? count / 2u : primitive == 2u ? count / 2u :
-        line_strip ? count - 1u : recomp_d3d_draw_triangle_count(primitive, count);
-    if (!points && !quads && !line_strip && primitive != 2u && (primitive < 5u || primitive > 7u))
-        recomp_stop(2, "d3d8:draw-primitive:%u", primitive);
-    if (triangles == 0u) return;
-    /* A hidden frame drops every draw once the back buffer flags are clear,
-       whatever the target, so it need not resolve one. */
-    if (recomp_d3d8_draw_skippable(false)) { ++draw_submitted; return; }
-    RecompD3dPresenterCommand command = {0};
-    RecompD3dPresenterDrawCommand *draw = &command.data.draw;
-    draw->fvf = *recomp_memory_u32(device + 0x798u);
-    const bool program = (draw->fvf & 1u) != 0u;
-    recomp_d3d8_target(&draw->target);
-    /* Counted like a built draw, so the scene freeze still sees the task draw. */
-    if (recomp_d3d8_draw_skippable(draw->target.offscreen)) { ++draw_submitted; return; }
-    if (program) attach_program(device, draw);
-    RecompD3dVertexLayout layout;
-    /* The distortion pass's STR coordinate sets (TEXCOORDSIZE3 for sets 1-2). */
-    const bool distorted = !program && draw->fvf == 0x140404u && distortion_shader(device);
-    if (distorted) draw->fvf = 0x404u;
-    /* With no stage-0 texture no texture coordinates are fetched: the menu
-       (0xb0600) draws 20-byte XYZRHW|DIFFUSE lines under its quads' FVF 0x144. */
-    if (!program && *recomp_memory_u32(device + 0xf88u) == 0u &&
-        recomp_d3d_fvf_layout(draw->fvf, &layout) && layout.stride > stride)
-        draw->fvf &= ~0xf00u;
-    if ((draw->fvf & 1u) != 0u || !recomp_d3d_fvf_layout(draw->fvf, &layout) ||
-        (draw->fvf & ~0xfdfu) != 0u)
-        recomp_stop(2, "d3d8:draw-vertex-layout:%08x:%u:raw=%08x:program=%u:ret=%08x:prim=%u:n=%u", draw->fvf, stride,
-            *recomp_memory_u32(device + 0x798u), draw->program_count,
-            *recomp_memory_u32(recomp_runtime.registers.esp), primitive, count);
     for (uint32_t i = 1u; i < 16u; ++i) {
         if (*recomp_memory_u32(STREAMS + i * 12u + 8u) != 0u)
             recomp_stop(2, "d3d8:draw-multiple-streams");
     }
+    const bool quads = draw->primitive_type == 8u, line_strip = draw->primitive_type == 4u;
+    const uint32_t triangles = draw->triangle_count, stride = draw->vertex_stride;
     const uint16_t *indices;
     uint16_t *sequential = NULL;
     uint32_t largest = count - 1u;
@@ -1799,7 +1843,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
                 expanded_indices[i * 6u + j] = indices[i * 4u + order[j]];
         sequential = expanded_indices;
         indices = sequential;
-        primitive = 5u;
+        draw->primitive_type = 5u;
         count = triangles * 3u;
     }
     if (line_strip) {
@@ -1811,7 +1855,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         }
         sequential = pairs;
         indices = pairs;
-        primitive = 2u;
+        draw->primitive_type = 2u;
         count = triangles * 2u;
     }
     /* Stage meshes index a few hundred vertices deep inside shared buffers;
@@ -1819,74 +1863,83 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     if (smallest != 0u) {
         if (sequential == NULL) {
             sequential = (uint16_t *)(void *)scratch(0u, count * sizeof *sequential);
-            memcpy(sequential, indices, count * sizeof *sequential);
-            indices = sequential;
         }
-        for (uint32_t i = 0u; i < count; ++i) sequential[i] = (uint16_t)(sequential[i] - smallest);
-        vertices += smallest * stride;
+        for (uint32_t i = 0u; i < count; ++i) sequential[i] = (uint16_t)(indices[i] - smallest);
+        indices = sequential;
+        const uint64_t base = (uint64_t)vertices + (uint64_t)smallest * stride;
+        if (base > UINT32_MAX) recomp_stop(2, "d3d8:draw-vertex-overflow");
+        vertices = (uint32_t)base;
         largest -= smallest;
     }
     draw->vertex_count = largest + 1u;
     const uint32_t bytes = recomp_d3d_draw_vertex_bytes(stride, largest);
-    const uint32_t tail = layout.stride > stride ? layout.stride - stride : 0u;
+    const uint32_t tail = layout_stride > stride ? layout_stride - stride : 0u;
     if (bytes == 0u || bytes > RECOMP_XBOX_RAM_SIZE - tail) recomp_stop(2, "d3d8:draw-vertex-span");
     draw->vertex_bytes = recomp_memory(vertices, bytes + tail);
     draw->index_bytes = indices;
     draw->index_count = count;
-    draw->vertex_stride = stride;
     if (tail != 0u) {
         /* SetStateUP (0x3506f0) and DrawVerticesUP copy each declaration, then
            add stride - declaration size; overlapping records are valid. */
-        uint8_t *packed = scratch(1u, (size_t)layout.stride * draw->vertex_count);
+        uint8_t *packed = scratch(1u, (size_t)layout_stride * draw->vertex_count);
         for (uint32_t i = 0u; i < draw->vertex_count; ++i)
-            memcpy(packed + i * layout.stride, (const uint8_t *)draw->vertex_bytes + i * stride, layout.stride);
+            memcpy(packed + i * layout_stride, (const uint8_t *)draw->vertex_bytes + i * stride,
+                layout_stride);
         draw->vertex_bytes = packed;
-        draw->vertex_stride = layout.stride;
+        draw->vertex_stride = layout_stride;
     }
-    draw->primitive_type = primitive;
-    draw->triangle_count = triangles;
+}
+
+static bool attach_draw_transforms(uint32_t device, bool program,
+    const RecompD3dVertexLayout *layout, RecompD3dPresenterDrawCommand *draw)
+{
     /* The projection alone, for ambient occlusion: a composed
        world-view-projection cannot give back near and far. Program draws use
        the same device projection, so it is captured for them too. */
     uint32_t projection_nonfinite = 0u;
-    if (!layout.pretransformed) {
+    if (!layout->pretransformed) {
         recomp_guest_load(draw->projection, device + 0xca0u, sizeof draw->projection);
         for (uint32_t i = 0u; i < 16u; ++i) projection_nonfinite += !isfinite(draw->projection[i]);
         if (projection_nonfinite != 0u) memset(draw->projection, 0, sizeof draw->projection);
     }
-    if (!layout.pretransformed && !program) {
-        float view[16], world[16], vp[16], blend[3][16];
-        recomp_guest_load(view, device + 0xc60u, sizeof view);
-        recomp_guest_load(world, device + 0xde0u, sizeof world);
-        if (layout.blend_weight_count > 3u) recomp_stop(2, "d3d8:draw-vertex-blend");
-        recomp_guest_load(blend, device + 0xe20u, layout.blend_weight_count * sizeof blend[0]);
-        /* The game occasionally poses a mesh at a NaN position (seen after fights,
-           ret 0x28708b). NV2A vertices then become NaN and are clipped, so the
-           draw shows nothing; drop it instead of stopping. */
-        uint32_t nonfinite = projection_nonfinite;  // counted before the projection was zeroed
-        for (uint32_t i = 0u; i < 16u; ++i) {
-            nonfinite += !isfinite(view[i]) + !isfinite(world[i]);
-            for (uint32_t b = 0u; b < layout.blend_weight_count; ++b) nonfinite += !isfinite(blend[b][i]);
-        }
-        if (nonfinite != 0u) {
-            static uint32_t dropped;
-            ++dropped;
-            if ((dropped & (dropped - 1u)) == 0u)
-                fprintf(stderr, "recomp d3d8: dropped nonfinite-position draws=%u cells=%u ret=%08x\n",
-                    dropped, nonfinite, *recomp_memory_u32(recomp_runtime.registers.esp));
-            return;
-        }
-        multiply(view, draw->projection, vp, "view-projection");
-        memcpy(draw->view_projection, vp, sizeof draw->view_projection);
-        multiply(world, vp, draw->transform, "world");
-        draw->has_transform = true;
-        draw->blend_weight_count = layout.blend_weight_count;
-        if (layout.blend_weight_count != 0u &&
-            *recomp_memory_u32(0x355484u) != layout.blend_weight_count * 2u - 1u)
-            recomp_stop(2, "d3d8:draw-vertex-blend");
-        for (uint32_t i = 0u; i < layout.blend_weight_count; ++i)
-            multiply(blend[i], vp, draw->blend_transforms[i], "blend-world");
+    if (layout->pretransformed || program) return true;
+    float view[16], world[16], vp[16], blend[3][16];
+    recomp_guest_load(view, device + 0xc60u, sizeof view);
+    recomp_guest_load(world, device + 0xde0u, sizeof world);
+    if (layout->blend_weight_count > 3u) recomp_stop(2, "d3d8:draw-vertex-blend");
+    recomp_guest_load(blend, device + 0xe20u, layout->blend_weight_count * sizeof blend[0]);
+    /* The game occasionally poses a mesh at a NaN position (seen after fights,
+       ret 0x28708b). NV2A vertices then become NaN and are clipped, so the
+       draw shows nothing; drop it instead of stopping. */
+    uint32_t nonfinite = projection_nonfinite;  // counted before the projection was zeroed
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        nonfinite += !isfinite(view[i]) + !isfinite(world[i]);
+        for (uint32_t b = 0u; b < layout->blend_weight_count; ++b) nonfinite += !isfinite(blend[b][i]);
     }
+    if (nonfinite != 0u) {
+        static uint32_t dropped;
+        ++dropped;
+        if ((dropped & (dropped - 1u)) == 0u)
+            fprintf(stderr, "recomp d3d8: dropped nonfinite-position draws=%u cells=%u ret=%08x\n",
+                dropped, nonfinite, *recomp_memory_u32(recomp_runtime.registers.esp));
+        return false;
+    }
+    multiply(view, draw->projection, vp, "view-projection");
+    memcpy(draw->view_projection, vp, sizeof draw->view_projection);
+    multiply(world, vp, draw->transform, "world");
+    draw->has_transform = true;
+    draw->blend_weight_count = layout->blend_weight_count;
+    if (layout->blend_weight_count != 0u &&
+        *recomp_memory_u32(0x355484u) != layout->blend_weight_count * 2u - 1u)
+        recomp_stop(2, "d3d8:draw-vertex-blend");
+    for (uint32_t i = 0u; i < layout->blend_weight_count; ++i)
+        multiply(blend[i], vp, draw->blend_transforms[i], "blend-world");
+    return true;
+}
+
+static bool attach_viewport_and_raster(uint32_t device, bool program,
+    const RecompD3dRenderStateModel *state, RecompD3dPresenterDrawCommand *draw)
+{
     RecompD3dViewport viewport;
     recomp_guest_load(&viewport, device + 0xee0u, sizeof viewport);
     const float rect[6] = {(float)viewport.x, (float)viewport.y, (float)viewport.width,
@@ -1909,7 +1962,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
             (int32_t)(viewport.x + viewport.width), (int32_t)(viewport.y + viewport.height)};
         memcpy(draw->scissor, clip, sizeof clip);
     }
-    const RecompD3dRenderStateModel *state = recomp_d3d8_state_model();
+    const uint32_t primitive = draw->primitive_type;
     const bool native_line = primitive == 2u && !program && draw->fvf == 0x42u &&
         *recomp_memory_u32(device + 0xf88u) == 0u && *recomp_memory_u32(0x3553f8u) == 0u;
     /* shortcut: polygon EdgeAntiAlias (the mirror shards at 0x277950) draws
@@ -1924,13 +1977,72 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         recomp_stop(2, "d3d8:draw-depth-bias:ret=%08x", *recomp_memory_u32(recomp_runtime.registers.esp));
     recomp_d3d_depth_state(state, &draw->depth);
     recomp_d3d_blend_state(state, &draw->blend);
-    draw->cull_mode = state->cull_mode == 0x900u ? RECOMP_D3D_CULL_CLOCKWISE :
-        state->cull_mode == 0x901u ? RECOMP_D3D_CULL_COUNTER_CLOCKWISE : RECOMP_D3D_CULL_NONE;
+    draw->cull_mode = recomp_d3d_cull_state(state);
     draw->texture_factor = state->texture_factor;
+    return native_line;
+}
+
+static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
+    uint32_t stride, uint32_t index_address)
+{
+    const uint32_t device = recomp_d3d8_require_device();
+    const bool quads = primitive == 8u;
+    if (quads) count &= ~3u;
+    /* An even-count quad strip covers the triangles of a strip, in the same winding. */
+    if (primitive == 9u) { primitive = 6u; count &= ~1u; }
+    /* A line list draws whole pairs; the presenter maps it to D3D11 lines. */
+    if (primitive == 2u) count &= ~1u;
+    if (count == 0u) return;
+    if (count > 65536u || vertices == 0u || stride == 0u)
+        recomp_stop(2, "d3d8:draw-span");
+    const bool points = primitive == 1u;
+    const bool line_strip = primitive == 4u;
+    const uint32_t triangles = points ? count * 2u : quads ? count / 2u : primitive == 2u ? count / 2u :
+        line_strip ? count - 1u : recomp_d3d_draw_triangle_count(primitive, count);
+    if (!points && !quads && !line_strip && primitive != 2u && (primitive < 5u || primitive > 7u))
+        recomp_stop(2, "d3d8:draw-primitive:%u", primitive);
+    if (triangles == 0u) return;
+    /* A hidden frame drops every draw once the back buffer flags are clear,
+       whatever the target, so it need not resolve one. */
+    if (recomp_d3d8_draw_skippable(false)) { ++draw_submitted; return; }
+    /* Resolve target before zeroing the draw command so skipped offscreen draws
+       do not touch the stack command buffer at all. */
+    RecompD3dPresenterTarget target;
+    recomp_d3d8_target(&target);
+    /* Counted like a built draw, so the scene freeze still sees the task draw. */
+    if (recomp_d3d8_draw_skippable(target.offscreen)) { ++draw_submitted; return; }
+    RecompD3dPresenterCommand command = {.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+    RecompD3dPresenterDrawCommand *draw = &command.data.draw;
+    RecompD3dVertexProgram vertex_program;
+    draw->target = target;
+    draw->fvf = *recomp_memory_u32(device + 0x798u);
+    const bool program = (draw->fvf & 1u) != 0u;
+    if (program) attach_program(device, draw, &vertex_program);
+    RecompD3dVertexLayout layout;
+    /* The distortion pass's STR coordinate sets (TEXCOORDSIZE3 for sets 1-2). */
+    const bool distorted = !program && draw->fvf == 0x140404u && distortion_shader(device);
+    if (distorted) draw->fvf = 0x404u;
+    /* With no stage-0 texture no texture coordinates are fetched: the menu
+       (0xb0600) draws 20-byte XYZRHW|DIFFUSE lines under its quads' FVF 0x144. */
+    if (!program && *recomp_memory_u32(device + 0xf88u) == 0u &&
+        recomp_d3d_fvf_layout(draw->fvf, &layout) && layout.stride > stride)
+        draw->fvf &= ~0xf00u;
+    if ((draw->fvf & 1u) != 0u || !recomp_d3d_fvf_layout(draw->fvf, &layout) ||
+        (draw->fvf & ~0xfdfu) != 0u)
+        recomp_stop(2, "d3d8:draw-vertex-layout:%08x:%u:raw=%08x:program=%u:ret=%08x:prim=%u:n=%u", draw->fvf, stride,
+            *recomp_memory_u32(device + 0x798u), draw->program_count,
+            *recomp_memory_u32(recomp_runtime.registers.esp), primitive, count);
+    draw->primitive_type = primitive;
+    draw->triangle_count = triangles;
+    draw->vertex_stride = stride;
+    prepare_draw_geometry(count, vertices, index_address, layout.stride, draw);
+    if (!attach_draw_transforms(device, program, &layout, draw)) return;
+    const RecompD3dRenderStateModel *state = recomp_d3d8_state_model();
+    const bool native_line = attach_viewport_and_raster(device, program, state, draw);
     attach_texture(device, 0u, draw);
     /* After the texture: a 2D draw of a render target is a screen effect (fit_2d_layer). */
     if (layout.pretransformed && !program) recomp_d3d8_fit_2d_layer(draw);
-    else recomp_d3d8_fit_3d_viewport(draw);
+    else recomp_d3d8_fit_3d_viewport(draw, draw->program_count != 0u ? &vertex_program : NULL);
     if (draw->texture.volume_depth != 0u &&
         (program || points || draw->fvf != 0x142u ||
          *recomp_memory_u32(device + PIXEL_HANDLE) != 0u ||
@@ -1942,10 +2054,10 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         recomp_stop(2, "d3d8:draw-points-shader:program=%u", program);
     } else if (points) {
         point_sprites(device, &layout, draw);
-    } else if (program && bump_shader(device) != 0u) {
-        bump_stages(device, bump_shader(device) == 2u, draw);
     } else if (program) {
-        program_stages(device, draw);
+        const uint32_t bump = bump_shader(device);
+        if (bump != 0u) bump_stages(device, bump == 2u, draw);
+        else program_stages(device, draw);
     } else if (*recomp_memory_u32(device + PIXEL_HANDLE) != 0u) {
         if (distorted) distortion(device, stride, draw);
         else if (!four_tap(device, draw) && !bright_pass(device, draw) && !luminance_tint(device, draw))
@@ -1957,13 +2069,12 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         if (unlit_projected && draw->projected_stage_count == 0u)
             recomp_stop(2, "d3d8:projected-stages-unrouted");
     }
-    command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
     if (!program && !layout.pretransformed && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u)
         attach_fog(device, draw);
     if (native_line) {
         draw->line_width = line_width();
         draw->line_antialias = state->edge_antialias != 0u;
-    } else if (primitive == 2u) widen_lines(program || !layout.pretransformed, draw);
+    } else if (draw->primitive_type == 2u) widen_lines(program || !layout.pretransformed, draw);
     /* The free camera's clean view leaves out the game's 2D overlay (life
        bars, timer, names, menus): fixed-function draws already in screen
        space. Screen-space effect passes run a pixel shader and are kept. The

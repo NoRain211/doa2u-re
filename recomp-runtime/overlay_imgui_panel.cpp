@@ -3,36 +3,43 @@
 
 #include "imgui.h"
 
+#include <chrono>
+#include <cstdio>
+
 namespace {
 
 /* Text is sized for the target's height, as the game's own is: ImGui's
-   13-pixel font at kReferenceHeight lines, built once at that size. */
+   13-pixel font at kReferenceHeight lines. */
 constexpr float kReferenceHeight = 480.0f;
 constexpr float kFontPixels = 13.0f;
-float panel_scale = 1.0f;
+constexpr uint32_t kRestyleThreshold = 16u;
 
-}  // namespace
+double nowMs()
+{
+    return std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
-void recomp_overlay_imgui_style(float target_height)
+void applyStyle(float target_height)
 {
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
-    panel_scale = target_height > kReferenceHeight ? target_height / kReferenceHeight : 1.0f;
+    const float scale = target_height > kReferenceHeight ? target_height / kReferenceHeight : 1.0f;
     ImFontConfig font{};
-    font.SizePixels = kFontPixels * panel_scale;
+    font.SizePixels = kFontPixels * scale;
     io.Fonts->AddFontDefault(&font);
     ImGui::StyleColorsDark();
     ImGuiStyle &style = ImGui::GetStyle();
     style.WindowRounding = 6.0f;
     style.WindowBorderSize = 0.0f;
     style.Colors[ImGuiCol_WindowBg] = ImVec4(0.02f, 0.06f, 0.10f, 0.70f);
-    style.ScaleAllSizes(panel_scale);
+    style.ScaleAllSizes(scale);
 }
 
 /* A small box under the life bars, centred: the title, then one line per
    entry (one per player for the suit switch). */
-void recomp_overlay_imgui_build(const RecompOverlayText &text, float width, float height)
+void buildPanel(const RecompOverlayText &text, float width, float height)
 {
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
@@ -58,4 +65,80 @@ void recomp_overlay_imgui_build(const RecompOverlayText &text, float width, floa
     ImGui::TextUnformatted(text.hint);
     ImGui::PopTextWrapPos();
     ImGui::End();
+}
+
+}  // namespace
+
+bool recomp_overlay_imgui_start(RecompOverlayImgui &state, uint32_t height,
+    bool (*init_backend)(void *), void *user)
+{
+    if (state.ready) return true;
+    if (state.failed) return false;
+    IMGUI_CHECKVERSION();
+    state.context = ImGui::CreateContext();
+    if (state.context == nullptr) {
+        std::fprintf(stderr, "[overlay] ImGui context creation failed\n");
+        state.failed = true;
+        return false;
+    }
+    ImGui::SetCurrentContext(state.context);
+    applyStyle(static_cast<float>(height));
+    if (init_backend == nullptr || !init_backend(user)) {
+        ImGui::DestroyContext(state.context);
+        state.context = nullptr;
+        state.failed = true;
+        return false;
+    }
+    state.styled_height = height;
+    state.ready = true;
+    state.last_ms = nowMs();
+    return true;
+}
+
+ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t width, uint32_t height,
+    const RecompOverlayText &text, void (*invalidate_fonts)(void *), void (*new_frame)(void *),
+    void *user)
+{
+    if (!state.ready) return nullptr;
+    ImGui::SetCurrentContext(state.context);
+
+    /* The window is resizable: size the panel for the new height. Ignore small
+       jitter (< 16 px) so dragging a border does not rebuild the font atlas
+       every frame. The style and font start over so the scale is not applied
+       twice; the backend rebuilds the font texture on the next frame. */
+    const uint32_t delta = height > state.styled_height
+        ? height - state.styled_height : state.styled_height - height;
+    if (delta >= kRestyleThreshold) {
+        state.styled_height = height;
+        ImGui::GetStyle() = ImGuiStyle();
+        ImGui::GetIO().Fonts->Clear();
+        applyStyle(static_cast<float>(height));
+        if (invalidate_fonts != nullptr) invalidate_fonts(user);
+    }
+
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+    const double now = nowMs();
+    io.DeltaTime = now > state.last_ms ? static_cast<float>((now - state.last_ms) / 1000.0) : 1.0f / 60.0f;
+    state.last_ms = now;
+
+    if (new_frame != nullptr) new_frame(user);
+    ImGui::NewFrame();
+    buildPanel(text, io.DisplaySize.x, io.DisplaySize.y);
+    ImGui::Render();
+    ImDrawData *draw_data = ImGui::GetDrawData();
+    return draw_data != nullptr && draw_data->CmdListsCount > 0 ? draw_data : nullptr;
+}
+
+void recomp_overlay_imgui_shutdown(RecompOverlayImgui &state, void (*shutdown_backend)(void *),
+    void *user)
+{
+    if (!state.ready) {
+        state.failed = false;
+        return;
+    }
+    ImGui::SetCurrentContext(state.context);
+    if (shutdown_backend != nullptr) shutdown_backend(user);
+    ImGui::DestroyContext(state.context);
+    state = {};
 }

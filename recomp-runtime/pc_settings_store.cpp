@@ -79,10 +79,11 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_CPU_COSTUMES] = boolean(entries, "randomCpuCostumes", false) ? 1u : 0u;
     choices[RECOMP_PC_FREE_CAMERA] = boolean(entries, "freeCamera", false) ? 1u : 0u;
     choices[RECOMP_PC_DEDICATION] = boolean(entries, "dedicationCard", true) ? 0u : 1u;
-    const std::string colour = text(entries, "lifeBarColour", RECOMP_LIFE_BAR_NAMES[0]);
+    const RecompLifeBarColour *const colours = recomp_life_bar_colours();
+    const std::string colour = text(entries, "lifeBarColour", colours[0].name);
     choices[RECOMP_PC_LIFE_BAR] = RECOMP_LIFE_BAR_DEFAULT;
     for (std::uint8_t i = 0u; i < RECOMP_LIFE_BAR_COLOURS; ++i)
-        if (colour == RECOMP_LIFE_BAR_NAMES[i]) choices[RECOMP_PC_LIFE_BAR] = i;
+        if (colour == colours[i].name) choices[RECOMP_PC_LIFE_BAR] = i;
     // hitVoices turns them off; hitVoiceVolume, added later, picks Quiet, Normal or Loud.
     const std::string volume = text(entries, "hitVoiceVolume", "normal");
     choices[RECOMP_PC_HIT_VOICES] = !boolean(entries, "hitVoices", true) ? 0u
@@ -178,7 +179,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "freeCamera", flag(choices[RECOMP_PC_FREE_CAMERA] == 1u));
     put(&entries, "dedicationCard", flag(choices[RECOMP_PC_DEDICATION] == 0u));
     put(&entries, "lifeBarColour", std::string("\"") +
-        RECOMP_LIFE_BAR_NAMES[choices[RECOMP_PC_LIFE_BAR] % RECOMP_LIFE_BAR_COLOURS] + "\"");
+        recomp_life_bar_colours()[choices[RECOMP_PC_LIFE_BAR] % RECOMP_LIFE_BAR_COLOURS].name + "\"");
     put(&entries, "hitVoices", flag(choices[RECOMP_PC_HIT_VOICES] != 0u));
     // Off keeps the volume last chosen.
     static const char *const VOLUMES[4] = {nullptr, "quiet", "normal", "loud"};

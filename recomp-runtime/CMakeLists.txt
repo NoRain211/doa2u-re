@@ -314,7 +314,7 @@ add_executable(recomp_hit_voice_test hit_voice.c hit_voice_test.c)
 add_test(NAME recomp-runtime-hit-voice COMMAND recomp_hit_voice_test)
 add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
-add_executable(recomp_combo_hud_test combo_hud.c combo_hud_test.c)
+add_executable(recomp_combo_hud_test combo_hud.c frame_data.c combo_hud_test.c)
 add_test(NAME recomp-runtime-combo-hud COMMAND recomp_combo_hud_test)
 add_executable(recomp_game_hud_text_test game_hud_text.c game_hud_text_test.c)
 add_test(NAME recomp-runtime-game-hud-text COMMAND recomp_game_hud_text_test)
@@ -588,7 +588,7 @@ add_test(NAME recomp-runtime-d3d-capture COMMAND recomp_d3d_capture_test)
 # Direct3D 11 on Windows and SDL_GPU elsewhere. Windows also builds the SDL_GPU
 # presenter as its Vulkan renderer.
 set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_model.c
-    d3d_texture_model.c d3d_vblank.cpp)
+    d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp)
 # Both presenters draw the runtime's overlay text and save screenshots.
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp overlay_text.c screenshot.c)
 if(WIN32)
@@ -930,7 +930,7 @@ if(RECOMP_PROGRAM_DIR)
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
-        synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c
+        synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c
         unlock_profile.c pc_settings.c button_config.c controller_names.c select_memory.cpp

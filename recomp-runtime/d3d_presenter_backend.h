@@ -53,6 +53,14 @@ bool d3d_backend_quality_live();
 /* recomp_d3d_presenter_set_display_mode, from any thread. */
 void d3d_backend_set_display_mode(unsigned mode);
 void d3d_backend_report_draw_textures();
+/* Pumps pending host window events on the presenter thread. Windows' worker
+   thread calls this outside runPacket so modal drag/resize loops never
+   re-enter an active packet. */
+RecompD3dPresenterError d3d_backend_pump(RecompD3dPresenter *presenter);
+#ifdef _WIN32
+/* Native HWND for the presenter worker's modal-loop timer, or nullptr if headless. */
+void *d3d_backend_hwnd(RecompD3dPresenter *presenter);
+#endif
 
 enum D3dBackendVisibilityPoll {
     D3D_BACKEND_VISIBILITY_IDLE,

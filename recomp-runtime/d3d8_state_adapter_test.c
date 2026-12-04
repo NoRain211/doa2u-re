@@ -427,5 +427,20 @@ static int check_frame_state(void)
     *recomp_memory_u32(DEVICE + 0x794u) = 0u;
     if (setjmp(stopped) == 0) { invoke(0x349320u, 0x112u, 0u); return 1; }
     CHECK(strcmp(stop_reason, "d3d8:missing-declaration") == 0);
+
+    /* Cull-mode translation covers CW, CCW, NONE, unknown values, and NULL. */
+    {
+        RecompD3dRenderStateModel cull_model;
+        recomp_d3d_render_state_reset(&cull_model);
+        CHECK(recomp_d3d_cull_state(NULL) == RECOMP_D3D_CULL_NONE);
+        cull_model.cull_mode = 0u;
+        CHECK(recomp_d3d_cull_state(&cull_model) == RECOMP_D3D_CULL_NONE);
+        cull_model.cull_mode = 0x00000900u; /* D3D_CULL_CW */
+        CHECK(recomp_d3d_cull_state(&cull_model) == RECOMP_D3D_CULL_CLOCKWISE);
+        cull_model.cull_mode = 0x00000901u; /* D3D_CULL_CCW */
+        CHECK(recomp_d3d_cull_state(&cull_model) == RECOMP_D3D_CULL_COUNTER_CLOCKWISE);
+        cull_model.cull_mode = 0xdeadbeefu;
+        CHECK(recomp_d3d_cull_state(&cull_model) == RECOMP_D3D_CULL_NONE);
+    }
     return 0;
 }

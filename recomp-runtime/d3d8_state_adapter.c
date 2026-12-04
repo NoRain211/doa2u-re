@@ -28,6 +28,8 @@ enum {
     DEV_PROGRAM_SLOT = 0x79cu,
     DEV_MATERIAL = 0xf00u,
     DEV_TEXTURE_STAGE = 0xf88u,
+    DEV_GAMMA_RAMPS = 0x1e04u,
+    DEV_GAMMA_BANK = 0x240cu,
     D3D_OUT_OF_MEMORY = 0x8007000eu,
 };
 
@@ -81,22 +83,31 @@ void recomp_d3d8_state_write_defaults(bool auto_depth)
     }
 }
 
+bool recomp_d3d8_state_read_gamma(uint8_t out[3][256])
+{
+    const uint32_t device = recomp_d3d8_require_device();
+    const uint32_t bank = *recomp_memory_u32(device + DEV_GAMMA_BANK);
+    if (bank > 1u) return false;
+    recomp_guest_load(out, device + DEV_GAMMA_RAMPS + bank * 0x300u, 3u * 256u);
+    return true;
+}
+
 static void set_gamma(void)
 {
     uint32_t device = recomp_d3d8_require_device();
     uint32_t flags = kernel_arg(1u), ramp = kernel_arg(2u);
-    uint32_t bank = *recomp_memory_u32(device + 0x240cu);
+    uint32_t bank = *recomp_memory_u32(device + DEV_GAMMA_BANK);
     RecompD3dPresenterCommand command = {0};
     if (bank > 1u) recomp_stop(2, "d3d8:invalid-gamma-bank");
     command.type = RECOMP_D3D_PRESENTER_COMMAND_GAMMA;
     recomp_guest_load(command.data.gamma, ramp, sizeof command.data.gamma);
-    if (memcmp(command.data.gamma, recomp_memory(device + 0x1e04u + bank * 0x300u,
+    if (memcmp(command.data.gamma, recomp_memory(device + DEV_GAMMA_RAMPS + bank * 0x300u,
             sizeof command.data.gamma),
             sizeof command.data.gamma) != 0) {
         bank = *recomp_memory_u32(device + 0x2478u) & 1u;
-        recomp_guest_store(device + 0x1e04u + bank * 0x300u,
+        recomp_guest_store(device + DEV_GAMMA_RAMPS + bank * 0x300u,
             command.data.gamma, sizeof command.data.gamma);
-        *recomp_memory_u32(device + 0x240cu) = bank;
+        *recomp_memory_u32(device + DEV_GAMMA_BANK) = bank;
         if ((flags & 2u) == 0u) *recomp_memory_u32(device + 0x2404u + bank * 4u) = 1u;
         recomp_d3d8_submit(&command);
     }

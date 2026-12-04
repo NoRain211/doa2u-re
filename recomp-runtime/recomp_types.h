@@ -137,21 +137,7 @@ void recomp_unimpl(const char *text, uint32_t va);
 /* rdtsc at the Xbox CPU clock, 733.33 MHz. */
 uint64_t xbox_ReadTimeStampCounter(void);
 
-/* x87 precision control (control word bits 8-9). PC=24 rounds every
-   arithmetic result to float precision while keeping the register's
-   exponent range. Ported from the lifter's runtime template. */
-static inline double recomp_fp_round24(double x)
-{
-    double ax = fabs(x);
-    int e;
-
-    if ((ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38) ||
-        ax == 0.0 || x != x || ax == INFINITY) {
-        return (double)(float)x;
-    }
-    x = frexp(x, &e);
-    return ldexp((double)(float)x, e);
-}
+/* x87 precision control (control word bits 8-9), using recomp_fp_round24 from runtime.h. */
 #define RECOMP_FP_PC(x) \
     ((g_fp_control_word & 0x300u) ? (double)(x) : recomp_fp_round24(x))
 /* RECOMP_FCMP result as status-word C3/C2/C0. */

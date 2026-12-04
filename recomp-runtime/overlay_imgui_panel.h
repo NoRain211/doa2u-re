@@ -4,10 +4,28 @@
 
 #include "overlay_text.h"
 
-/* The overlay's look and layout in Dear ImGui: call the style once after
-   creating the context, with the height of the target it will draw to, and
-   the build between ImGui::NewFrame and ImGui::Render. */
-void recomp_overlay_imgui_style(float target_height);
-void recomp_overlay_imgui_build(const RecompOverlayText &text, float width, float height);
+#include <cstdint>
+
+struct ImDrawData;
+struct ImGuiContext;
+
+/* Shared Dear ImGui lifecycle for the overlay backends: context creation and
+   destruction, target-height scaling with 16 px resize hysteresis, timing,
+   and panel layout. Each graphics backend supplies only its device/draw calls. */
+struct RecompOverlayImgui {
+    ImGuiContext *context = nullptr;
+    bool ready = false;
+    bool failed = false;
+    uint32_t styled_height = 0u;
+    double last_ms = 0.0;
+};
+
+bool recomp_overlay_imgui_start(RecompOverlayImgui &state, uint32_t height,
+    bool (*init_backend)(void *), void *user);
+ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t width, uint32_t height,
+    const RecompOverlayText &text, void (*invalidate_fonts)(void *), void (*new_frame)(void *),
+    void *user);
+void recomp_overlay_imgui_shutdown(RecompOverlayImgui &state, void (*shutdown_backend)(void *),
+    void *user);
 
 #endif

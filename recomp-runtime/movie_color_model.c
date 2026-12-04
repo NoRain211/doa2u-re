@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "movie_color_model.h"
 
 /* Sofdec's luma curve (DOA2.xbe 0x325a20): it darkens, so mid grey 128 shows as 80. */
@@ -74,23 +75,35 @@ bool recomp_movie_color_convert(
         }
     }
 
+    const uint32_t pairs = width / 2u;
     for (uint32_t y = 0u; y < height; ++y) {
         const uint8_t *luma = planes[0].data + y * planes[0].stride_bytes;
         const uint8_t *u = planes[1].data + (y / 2u) * planes[1].stride_bytes;
         const uint8_t *v = planes[2].data + (y / 2u) * planes[2].stride_bytes;
         uint8_t *out = destination + y * destination_pitch;
-        for (uint32_t x = 0u; x < width; ++x) {
-            const int16_t *yy = color_table + luma[x] * 4u;
-            const int16_t *uu = color_table + 1024u + u[x / 2u] * 4u;
-            const int16_t *vv = color_table + 2048u + v[x / 2u] * 4u;
-            for (unsigned channel = 0u; channel < 4u; ++channel) {
-                /* PADDW keeps the low 16 bits after both additions. */
-                uint16_t word = (uint16_t)((int32_t)yy[channel] + uu[channel] + vv[channel]);
-                int32_t sum = word < 32768u ? (int32_t)word : (int32_t)word - 65536;
-                /* Clamp before dividing: every negative arithmetic-shift result
-                   clamps to zero, without relying on signed right-shift rules. */
-                out[(size_t)x * 4u + channel] = sum <= 0 ? 0u :
-                    sum >= 255 * 64 ? 255u : (uint8_t)(sum / 64);
+        for (uint32_t cx = 0u; cx < chroma_width; ++cx) {
+            const int16_t *uu = color_table + 1024u + (size_t)u[cx] * 4u;
+            const int16_t *vv = color_table + 2048u + (size_t)v[cx] * 4u;
+            const int32_t uv[4] = {
+                (int32_t)uu[0] + vv[0],
+                (int32_t)uu[1] + vv[1],
+                (int32_t)uu[2] + vv[2],
+                (int32_t)uu[3] + vv[3],
+            };
+            const uint32_t x = cx * 2u;
+            const uint32_t count = cx < pairs ? 2u : 1u;
+            for (uint32_t p = 0u; p < count; ++p) {
+                const int16_t *yy = color_table + (size_t)luma[x + p] * 4u;
+                uint8_t *dst = out + (size_t)(x + p) * 4u;
+                for (unsigned channel = 0u; channel < 4u; ++channel) {
+                    /* PADDW keeps the low 16 bits after both additions. */
+                    uint16_t word = (uint16_t)((int32_t)yy[channel] + uv[channel]);
+                    int32_t sum = word < 32768u ? (int32_t)word : (int32_t)word - 65536;
+                    /* Clamp before dividing: every negative arithmetic-shift result
+                       clamps to zero, without relying on signed right-shift rules. */
+                    dst[channel] = sum <= 0 ? 0u :
+                        sum >= 255 * 64 ? 255u : (uint8_t)(sum / 64);
+                }
             }
         }
     }

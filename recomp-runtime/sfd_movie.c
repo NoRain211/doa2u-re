@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sfd_movie.h"
 
 #include "adx_decoder.h"
@@ -17,17 +18,63 @@
 
 #ifdef _WIN32
 typedef SRWLOCK Lock;
+typedef CONDITION_VARIABLE Cond;
 static void lock_init(Lock *l) { InitializeSRWLock(l); }
+static void lock_destroy(Lock *l) { (void)l; }
 static void lock(Lock *l) { AcquireSRWLockExclusive(l); }
 static void unlock(Lock *l) { ReleaseSRWLockExclusive(l); }
-static void pause_ms(unsigned ms) { Sleep(ms); }
+static void cond_init(Cond *c) { InitializeConditionVariable(c); }
+static void cond_destroy(Cond *c) { (void)c; }
+static void cond_broadcast(Cond *c) { WakeAllConditionVariable(c); }
+static void cond_wait(Cond *c, Lock *l) { SleepConditionVariableSRW(c, l, INFINITE, 0u); }
+static void cond_wait_ms(Cond *c, Lock *l, unsigned ms) { SleepConditionVariableSRW(c, l, ms, 0u); }
+static uint64_t host_ms(void) { return GetTickCount64(); }
 #else
 #include <pthread.h>
 typedef pthread_mutex_t Lock;
+typedef pthread_cond_t Cond;
 static void lock_init(Lock *l) { pthread_mutex_init(l, NULL); }
+static void lock_destroy(Lock *l) { pthread_mutex_destroy(l); }
 static void lock(Lock *l) { pthread_mutex_lock(l); }
 static void unlock(Lock *l) { pthread_mutex_unlock(l); }
-static void pause_ms(unsigned ms) { const struct timespec t = {0, (long)ms * 1000000L}; nanosleep(&t, NULL); }
+static void cond_init(Cond *c)
+{
+#if defined(CLOCK_MONOTONIC) && !defined(__APPLE__)
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(c, &attr);
+    pthread_condattr_destroy(&attr);
+#else
+    pthread_cond_init(c, NULL);
+#endif
+}
+static void cond_destroy(Cond *c) { pthread_cond_destroy(c); }
+static void cond_broadcast(Cond *c) { pthread_cond_broadcast(c); }
+static void cond_wait(Cond *c, Lock *l) { pthread_cond_wait(c, l); }
+static void cond_wait_ms(Cond *c, Lock *l, unsigned ms)
+{
+    struct timespec t;
+#if defined(CLOCK_MONOTONIC) && !defined(__APPLE__)
+    clock_gettime(CLOCK_MONOTONIC, &t);
+#else
+    clock_gettime(CLOCK_REALTIME, &t);
+#endif
+    t.tv_sec += (time_t)(ms / 1000u);
+    t.tv_nsec += (long)(ms % 1000u) * 1000000L;
+    if (t.tv_nsec >= 1000000000L) {
+        t.tv_sec += 1;
+        t.tv_nsec -= 1000000000L;
+    }
+    pthread_cond_timedwait(c, l, &t);
+}
+static uint64_t host_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+>>>>>>> origin/norain/graphics-audit-perf-cleanup
 #endif
 static uint64_t host_ms(void) { return recomp_host_monotonic_ms_u64(); }
 
@@ -63,7 +110,7 @@ struct RecompSfdMovie {
     uint64_t submitted;
     uint8_t records[RECORDS];
     uint32_t records_size;
-    double fps;
+    uint32_t video_width, video_height;
     uint32_t slot;
 #ifdef _WIN32
     HANDLE thread;
@@ -73,7 +120,9 @@ struct RecompSfdMovie {
     bool running;
     /* Guarded by guard. */
     Lock guard;
+    Cond wake;
     Frame frames[FRAMES];
+    double fps;
     uint32_t width, height, decoded;
     bool sound, header, audio_done, video_done, failed, ready, started, stopping;
     uint64_t start_ms;
@@ -85,7 +134,6 @@ struct RecompSfdMovie {
     uint8_t *current;
     uint32_t current_width, current_height;
     bool has_current;
-    uint32_t taken;
 };
 
 /* Next packet of stream id from reader; false at the end or on a damaged file. */
@@ -124,8 +172,14 @@ static void load_video(plm_buffer_t *buffer, void *user)
     }
     /* TMPGEnc tags its streams in user data and codes 11-bit intra DC; FFmpeg keys on the same tag. */
     static const char tmpgenc[9] = "\0TMPGEXS\0";
-    for (uint32_t i = 0u; movie->decoder->intra_dc_precision == 0 && i + sizeof tmpgenc <= packet.size; i++)
-        if (memcmp((const uint8_t *)packet.payload + i, tmpgenc, sizeof tmpgenc) == 0) movie->decoder->intra_dc_precision = 3;
+    if (movie->decoder->intra_dc_precision == 0) {
+        for (uint32_t i = 0u; i + sizeof tmpgenc <= packet.size; i++) {
+            if (memcmp((const uint8_t *)packet.payload + i, tmpgenc, sizeof tmpgenc) == 0) {
+                movie->decoder->intra_dc_precision = 3;
+                break;
+            }
+        }
+    }
     plm_buffer_write(buffer, (uint8_t *)packet.payload, packet.size);
 }
 
@@ -136,13 +190,39 @@ static void decode_video(RecompSfdMovie *movie, Frame *slot)
         lock(&movie->guard);
         movie->video_done = true;
         movie->failed |= movie->video.failed || movie->decoded == 0u;
+        cond_broadcast(&movie->wake);
         unlock(&movie->guard);
         return;
+    }
+    const bool bad_size = frame->width == 0u || frame->height == 0u ||
+        frame->width > 4096u || frame->height > 4096u ||
+        (movie->video_width != 0u &&
+         (frame->width != movie->video_width || frame->height != movie->video_height));
+    if (bad_size) {
+        lock(&movie->guard);
+        movie->failed = movie->video_done = true;
+        cond_broadcast(&movie->wake);
+        unlock(&movie->guard);
+        return;
+    }
+    double fps = 0.0;
+    if (movie->video_width == 0u) {
+        fps = plm_video_get_framerate(movie->decoder);
+        if (!isfinite(fps) || fps <= 0.0) {
+            lock(&movie->guard);
+            movie->failed = movie->video_done = true;
+            cond_broadcast(&movie->wake);
+            unlock(&movie->guard);
+            return;
+        }
+        movie->video_width = frame->width;
+        movie->video_height = frame->height;
     }
     if (slot->pixels == NULL) slot->pixels = malloc((size_t)frame->width * frame->height * 4u);
     if (slot->pixels == NULL) {
         lock(&movie->guard);
         movie->failed = movie->video_done = true;
+        cond_broadcast(&movie->wake);
         unlock(&movie->guard);
         return;
     }
@@ -168,13 +248,14 @@ static void decode_video(RecompSfdMovie *movie, Frame *slot)
     }
     lock(&movie->guard);
     if (movie->decoded == 0u) {
-        movie->fps = plm_video_get_framerate(movie->decoder);
+        movie->fps = fps;
+        movie->width = frame->width;
+        movie->height = frame->height;
         movie->cue_count = recomp_sfd_subtitles(movie->records, movie->records_size, movie->cues, CUES);
     }
-    movie->width = frame->width;
-    movie->height = frame->height;
     slot->index = movie->decoded++;
     slot->full = true;
+    cond_broadcast(&movie->wake);
     unlock(&movie->guard);
 }
 
@@ -198,6 +279,7 @@ static bool decode_audio(RecompSfdMovie *movie)
         if (movie->pcm == NULL) return false;
         lock(&movie->guard);
         movie->header = true;
+        cond_broadcast(&movie->wake);
         unlock(&movie->guard);
     }
     const uint32_t group = RECOMP_ADX_FRAME_BYTES * movie->adx.channels;
@@ -254,35 +336,57 @@ static void *run(void *user)
         lock(&movie->guard);
         Frame *slot = NULL;
         for (uint32_t i = 0u; i < FRAMES && !movie->video_done; ++i)
-            if (!movie->frames[i].full) slot = &movie->frames[i];
-        const bool stopping = movie->stopping, audio = movie->sound && !movie->audio_done;
+            if (!movie->frames[i].full) { slot = &movie->frames[i]; break; }
+        const bool stopping = movie->stopping;
+        const bool failed = movie->failed;
+        const bool need_video = slot != NULL && !failed;
+        const bool need_audio = movie->sound && !movie->audio_done && !failed &&
+            (movie->pcm == NULL || movie->pcm_frames - movie->pcm_count >= movie->adx.sample_rate / 10u);
         const bool started = movie->started;
         const uint64_t start_ms = movie->start_ms;
         const int32_t volume = movie->volume;
-        bool done = movie->failed;
-        unlock(&movie->guard);
-        if (stopping) break;
-        bool busy = false;
-        if (audio && !done && (movie->pcm == NULL ||
-                movie->pcm_frames - movie->pcm_count >= movie->adx.sample_rate / 10u)) {
-            if (!decode_audio(movie)) {
+        const bool was_ready = movie->ready;
+        movie->ready |= movie->decoded != 0u && (!movie->sound || movie->header);
+        if (movie->ready && !was_ready) cond_broadcast(&movie->wake);
+        if (stopping) {
+            unlock(&movie->guard);
+            break;
+        }
+        if (!need_video && !need_audio) {
+            if (started && movie->pcm != NULL && movie->pcm_count != 0u) {
+                unlock(&movie->guard);
+                submit_audio(movie, start_ms, volume);
                 lock(&movie->guard);
-                movie->audio_done = true;
-                movie->header = true; /* a broken or missing track leaves the movie silent */
+                bool can_work = movie->stopping;
+                if (!can_work && !movie->failed) {
+                    for (uint32_t i = 0u; i < FRAMES && !movie->video_done; ++i)
+                        if (!movie->frames[i].full) { can_work = true; break; }
+                    if (movie->sound && !movie->audio_done &&
+                        (movie->pcm == NULL || movie->pcm_frames - movie->pcm_count >= movie->adx.sample_rate / 10u))
+                        can_work = true;
+                }
+                if (!can_work) {
+                    if (movie->pcm_count != 0u) cond_wait_ms(&movie->wake, &movie->guard, 10u);
+                    else cond_wait(&movie->wake, &movie->guard);
+                }
+                unlock(&movie->guard);
+            } else {
+                cond_wait(&movie->wake, &movie->guard);
                 unlock(&movie->guard);
             }
-            busy = true;
+            continue;
         }
-        /* Feed audio before MPEG video decode so video bursts never starve audio. */
-        if (started && movie->pcm != NULL) submit_audio(movie, start_ms, volume);
-        if (slot != NULL && !done) {
-            decode_video(movie, slot);
-            busy = true;
-        }
-        lock(&movie->guard);
-        movie->ready |= movie->decoded != 0u && (!movie->sound || movie->header);
         unlock(&movie->guard);
-        if (!busy) pause_ms(2u);
+        /* Feed audio before MPEG video decode so video bursts never starve audio. */
+        if (need_audio && !decode_audio(movie)) {
+            lock(&movie->guard);
+            movie->audio_done = true;
+            movie->header = true; /* a broken or missing track leaves the movie silent */
+            cond_broadcast(&movie->wake);
+            unlock(&movie->guard);
+        }
+        if (started && movie->pcm != NULL) submit_audio(movie, start_ms, volume);
+        if (need_video) decode_video(movie, slot);
     }
 #ifdef _WIN32
     return 0u;
@@ -296,6 +400,7 @@ RecompSfdMovie *recomp_sfd_movie_open(const char *host_path, uint32_t audio_slot
     RecompSfdMovie *movie = calloc(1u, sizeof *movie);
     if (movie == NULL) return NULL;
     lock_init(&movie->guard);
+    cond_init(&movie->wake);
     movie->slot = audio_slot;
     movie->sound = audio;
     if (audio) {
@@ -313,6 +418,8 @@ RecompSfdMovie *recomp_sfd_movie_open(const char *host_path, uint32_t audio_slot
         if (movie->audio.file != NULL) fclose(movie->audio.file);
         if (movie->decoder != NULL) plm_video_destroy(movie->decoder);
         if (movie->stream != NULL) plm_buffer_destroy(movie->stream);
+        cond_destroy(&movie->wake);
+        lock_destroy(&movie->guard);
         free(movie);
         return NULL;
     }
@@ -333,6 +440,7 @@ void recomp_sfd_movie_close(RecompSfdMovie *movie)
     lock(&movie->guard);
     movie->stopping = true;
     const bool started = movie->started;
+    cond_broadcast(&movie->wake);
     unlock(&movie->guard);
     if (movie->running) {
 #ifdef _WIN32
@@ -354,6 +462,8 @@ void recomp_sfd_movie_close(RecompSfdMovie *movie)
     for (uint32_t i = 0u; i < FRAMES; ++i) free(movie->frames[i].pixels);
     free(movie->pcm);
     free(movie->current);
+    cond_destroy(&movie->wake);
+    lock_destroy(&movie->guard);
     free(movie);
 }
 
@@ -371,6 +481,7 @@ RecompSfdState recomp_sfd_movie_poll(RecompSfdMovie *movie, double now)
         movie->started = true;
         movie->start = now;
         movie->start_ms = host_ms();
+        cond_broadcast(&movie->wake);
         state = RECOMP_SFD_PLAYING;
     }
     unlock(&movie->guard);
@@ -401,8 +512,14 @@ bool recomp_sfd_movie_take_frame(RecompSfdMovie *movie, double now,
         }
         /* Frames the clock has passed are dropped, as Sofdec drops late frames. */
         const uint32_t index = chosen->index;
-        for (uint32_t i = 0u; i < FRAMES; ++i)
-            if (movie->frames[i].full && movie->frames[i].index <= index) movie->frames[i].full = false;
+        bool freed = false;
+        for (uint32_t i = 0u; i < FRAMES; ++i) {
+            if (movie->frames[i].full && movie->frames[i].index <= index) {
+                movie->frames[i].full = false;
+                freed = true;
+            }
+        }
+        if (freed) cond_broadcast(&movie->wake);
     }
     unlock(&movie->guard);
     if (taken) {
@@ -422,16 +539,17 @@ void recomp_sfd_movie_set_volume(RecompSfdMovie *movie, int32_t hundredth_db)
 
 void recomp_sfd_movie_settle(RecompSfdMovie *movie)
 {
+    lock(&movie->guard);
     for (;;) {
-        lock(&movie->guard);
         bool full = true;
         for (uint32_t i = 0u; i < FRAMES; ++i) full &= movie->frames[i].full;
-        const bool settled = movie->failed || ((full || movie->video_done) &&
-            (!movie->sound || movie->header) && (movie->ready || movie->decoded == 0u));
-        unlock(&movie->guard);
-        if (settled) return;
-        pause_ms(1u);
+        const bool settled = movie->failed || movie->stopping ||
+            ((full || movie->video_done) && (!movie->sound || movie->header) &&
+             (movie->ready || movie->decoded == 0u));
+        if (settled) break;
+        cond_wait(&movie->wake, &movie->guard);
     }
+    unlock(&movie->guard);
 }
 
 uint32_t recomp_sfd_movie_subtitle(RecompSfdMovie *movie, uint32_t channel, double now,

@@ -42,7 +42,7 @@
    a cache of them. */
 #define GUEST_F32_ZERO 0.0f
 #define GUEST_F32_HALF 0.5f
-#define GUEST_F32_ONE_HALF 1.5f
+#define GUEST_F32_THREE_HALVES 1.5f
 
 /* Guest vector layouts: the mesh and light data are plain float triples
    passed by pointer, and 0x283c60 moves a whole 16-byte slot. */
@@ -61,29 +61,12 @@ typedef struct RenderVec4 {
 
 static RenderVec3 *guest_vec3(uint32_t address)
 {
-    return (RenderVec3 *)(void *)recomp_memory(address, sizeof(RenderVec3));
+    return (RenderVec3 *)(void *)game_guest_memory(address, sizeof(RenderVec3));
 }
 
 static RenderVec4 *guest_vec4(uint32_t address)
 {
-    return (RenderVec4 *)(void *)recomp_memory(address, sizeof(RenderVec4));
-}
-
-static float guest_f32(uint32_t address)
-{
-    return *(const float *)(void *)recomp_memory(address, sizeof(float));
-}
-
-static uint32_t guest_u32(uint32_t address)
-{
-    return *recomp_memory_u32(address);
-}
-
-/* Writes a value the lifted body spills into its own frame, just below the
-   caller's stack pointer. */
-static void spill_f32(uint32_t address, float value)
-{
-    *(float *)(void *)recomp_memory(address, sizeof value) = value;
+    return (RenderVec4 *)(void *)game_guest_memory(address, sizeof(RenderVec4));
 }
 
 /* Pushes a value as the x87 ST(0) the original's `fld float` leaves; the
@@ -103,7 +86,7 @@ static float rsqrt_refined(float value)
     const float estimate = recomp_rsqrtss(value);
     const float cube = value * estimate * estimate * estimate;
     const float correction = cube * GUEST_F32_HALF;
-    const float scaled = estimate * GUEST_F32_ONE_HALF;
+    const float scaled = estimate * GUEST_F32_THREE_HALVES;
 
     return scaled - correction;
 }
@@ -115,12 +98,12 @@ static void render_fast_rsqrt(void)
        keeps its result in its frame, over the ECX it saved, and a caller can
        read that scrap back. */
     const uint32_t stack = recomp_runtime.registers.esp;
-    const float value = guest_f32(stack + 4u);
+    const float value = game_guest_read_f32(stack + 4u);
     const float result = value == GUEST_F32_ZERO ? GUEST_F32_ZERO
         : rsqrt_refined(value);
 
     *recomp_memory_u32(stack - 4u) = recomp_runtime.registers.ebp;
-    spill_f32(stack - 8u, result);
+    game_guest_write_f32(stack - 8u, result);
     push_st0((double)result);
     kernel_return_caller_cleanup(0u);
 }
@@ -131,13 +114,13 @@ static void render_fast_sqrt(void)
        float into its argument slot and reloads it for the x87 result, so the
        slot is written here too. */
     const uint32_t argument = recomp_runtime.registers.esp + 4u;
-    const float value = guest_f32(argument);
+    const float value = game_guest_read_f32(argument);
     const float rooted = value == GUEST_F32_ZERO ? GUEST_F32_ZERO
         : rsqrt_refined(value) * value;
 
     /* PUSH EBP of the original's frame. */
     *recomp_memory_u32(argument - 8u) = recomp_runtime.registers.ebp;
-    if (value != GUEST_F32_ZERO) spill_f32(argument, rooted);
+    if (value != GUEST_F32_ZERO) game_guest_write_f32(argument, rooted);
     push_st0((double)rooted);
     kernel_return_caller_cleanup(0u);
 }
@@ -156,20 +139,21 @@ static void render_vec3_normalize(void)
     const float length_squared = (xx + yy) + zz;
 
     /* PUSH ECX, PUSH ESI, then the length spill over the saved ECX. */
-    spill_f32(stack - 4u, length_squared);
+    game_guest_write_f32(stack - 4u, length_squared);
     *recomp_memory_u32(stack - 8u) = recomp_runtime.registers.esi;
     if (length_squared > GUEST_F32_ZERO) {
-        const double scale = (double)rsqrt_refined(length_squared);
-        const float x = (float)RECOMP_FP_PC(scale * (double)vector->x);
-        const float y = (float)RECOMP_FP_PC(scale * (double)vector->y);
-        const float z = (float)RECOMP_FP_PC(scale * (double)vector->z);
+        const float inv_length = rsqrt_refined(length_squared);
+        const double scale = (double)inv_length;
+        const float x = (float)game_x87_round(scale * (double)vector->x);
+        const float y = (float)game_x87_round(scale * (double)vector->y);
+        const float z = (float)game_x87_round(scale * (double)vector->z);
 
         /* The inlined call's frame: PUSH EAX, the return address, then the
            callee's PUSH EBP and its result spill. */
-        spill_f32(stack - 12u, length_squared);
+        game_guest_write_f32(stack - 12u, length_squared);
         *recomp_memory_u32(stack - 16u) = 0x00283885u;
         *recomp_memory_u32(stack - 20u) = recomp_runtime.registers.ebp;
-        spill_f32(stack - 24u, rsqrt_refined(length_squared));
+        game_guest_write_f32(stack - 24u, inv_length);
         vector->x = x;
         vector->y = y;
         vector->z = z;
@@ -181,14 +165,12 @@ static void render_vec3_dot(void)
 {
     /* 0x283aa0: dot product of the vectors in ECX and EDX, accumulated z, y, x
        and left on the x87 stack. */
-    const RenderVec3 *left = guest_vec3(recomp_runtime.registers.ecx);
-    const RenderVec3 *right = guest_vec3(recomp_runtime.registers.edx);
-    const double z = RECOMP_FP_PC((double)left->z * (double)right->z);
-    const double y = RECOMP_FP_PC((double)left->y * (double)right->y);
-    const double zy = RECOMP_FP_PC(z + y);
-    const double x = RECOMP_FP_PC((double)left->x * (double)right->x);
+    const float *left = (const float *)(const void *)game_guest_memory(
+        recomp_runtime.registers.ecx, 3u * sizeof(float));
+    const float *right = (const float *)(const void *)game_guest_memory(
+        recomp_runtime.registers.edx, 3u * sizeof(float));
 
-    push_st0(RECOMP_FP_PC(zy + x));
+    push_st0(game_dot3(left, right));
     kernel_return_caller_cleanup(0u);
 }
 
@@ -198,13 +180,14 @@ static void render_vec3_cross(void)
        out = left x right. Each lane is computed from memory, so an out vector
        that aliases an input behaves as the original does. */
     const uint32_t stack = recomp_runtime.registers.esp;
-    const RenderVec3 *left = guest_vec3(guest_u32(stack + 4u));
-    const RenderVec3 *right = guest_vec3(guest_u32(stack + 8u));
-    RenderVec3 *out = guest_vec3(guest_u32(stack + 12u));
+    const float *left = (const float *)(const void *)game_guest_memory(
+        game_guest_read_u32(stack + 4u), 3u * sizeof(float));
+    const float *right = (const float *)(const void *)game_guest_memory(
+        game_guest_read_u32(stack + 8u), 3u * sizeof(float));
+    float *out = (float *)(void *)game_guest_memory(
+        game_guest_read_u32(stack + 12u), 3u * sizeof(float));
 
-    out->x = right->z * left->y - right->y * left->z;
-    out->y = right->x * left->z - left->x * right->z;
-    out->z = left->x * right->y - right->x * left->y;
+    game_vec3_cross(left, right, out);
     kernel_return_caller_cleanup(0u);
 }
 
@@ -214,28 +197,29 @@ static void render_vec3_set_length(void)
        place to the given length. A zero or NaN squared length leaves it
        alone. The original spills that length over its first argument slot. */
     const uint32_t stack = recomp_runtime.registers.esp;
-    RenderVec3 *vector = guest_vec3(guest_u32(stack + 4u));
-    const float length = guest_f32(stack + 8u);
+    RenderVec3 *vector = guest_vec3(game_guest_read_u32(stack + 4u));
+    const float length = game_guest_read_f32(stack + 8u);
     const float xx = vector->x * vector->x;
     const float yy = vector->y * vector->y;
     const float zz = vector->z * vector->z;
     const float length_squared = (xx + yy) + zz;
 
-    spill_f32(stack + 4u, length_squared);
+    game_guest_write_f32(stack + 4u, length_squared);
     *recomp_memory_u32(stack - 4u) = recomp_runtime.registers.esi;
     if (length_squared > GUEST_F32_ZERO) {
-        const double scale = RECOMP_FP_PC(
-            (double)rsqrt_refined(length_squared) * (double)length);
-        const float x = (float)RECOMP_FP_PC(scale * (double)vector->x);
-        const float y = (float)RECOMP_FP_PC(scale * (double)vector->y);
-        const float z = (float)RECOMP_FP_PC(scale * (double)vector->z);
+        const float inv_length = rsqrt_refined(length_squared);
+        const double scale = game_x87_round(
+            (double)inv_length * (double)length);
+        const float x = (float)game_x87_round(scale * (double)vector->x);
+        const float y = (float)game_x87_round(scale * (double)vector->y);
+        const float z = (float)game_x87_round(scale * (double)vector->z);
 
         /* The inlined call's frame: PUSH EAX, the return address, then the
            callee's PUSH EBP and its result spill. */
-        spill_f32(stack - 8u, length_squared);
+        game_guest_write_f32(stack - 8u, length_squared);
         *recomp_memory_u32(stack - 12u) = 0x00283bc6u;
         *recomp_memory_u32(stack - 16u) = recomp_runtime.registers.ebp;
-        spill_f32(stack - 20u, rsqrt_refined(length_squared));
+        game_guest_write_f32(stack - 20u, inv_length);
         vector->x = x;
         vector->y = y;
         vector->z = z;
@@ -253,9 +237,9 @@ static void render_vec4_remove_axis(void)
        slot's fourth float held; the slot is rebuilt at the same guest address
        so the guest sees the same stack contents and the same out->w. */
     const uint32_t stack = recomp_runtime.registers.esp;
-    const uint32_t out_address = guest_u32(stack + 4u);
-    const uint32_t point_address = guest_u32(stack + 8u);
-    const uint32_t axis_address = guest_u32(stack + 12u);
+    const uint32_t out_address = game_guest_read_u32(stack + 4u);
+    const uint32_t point_address = game_guest_read_u32(stack + 8u);
+    const uint32_t axis_address = game_guest_read_u32(stack + 12u);
     const RenderVec4 point = *guest_vec4(point_address);
     const RenderVec4 axis = *guest_vec4(axis_address);
     const float axis_xx = axis.x * axis.x;
@@ -272,7 +256,7 @@ static void render_vec4_remove_axis(void)
         /* MOV EBP,ESP; AND ESP,-16; SUB ESP,16: the slot the original
            subtracts from point. */
         const uint32_t slot_address = ((stack - 4u) & 0xfffffff0u) - 16u;
-        float *slot = (float *)(void *)recomp_memory(slot_address, 16u);
+        float *slot = (float *)(void *)game_guest_memory(slot_address, 16u);
         RenderVec4 *out = guest_vec4(out_address);
         const float stale = slot[3];
 

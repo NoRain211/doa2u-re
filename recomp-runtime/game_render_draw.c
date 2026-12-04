@@ -86,8 +86,6 @@ enum {
     /* Pass 0's block-class table: [pass * 8 + block type] -> class 0..7. */
     RENDER_CLASS_TABLE_PASS0 = 0x007b0288u,
     RENDER_CLASS_TABLE_PASS_BYTES = 0x20u,
-    /* World matrix this renderer draws static blocks with (g_matrix_current). */
-    GUEST_MATRIX_CURRENT = 0x00ea6080u,
     /* Four 4x4 blend matrices, filled by the model setup. */
     RENDER_BLEND_MATRICES = 0x00ea6730u,
     RENDER_MATRIX_BYTES = 0x40u,
@@ -146,23 +144,23 @@ static struct {
     uint32_t address;
     RecompFunction target;
 } render_callees[CALLEE_COUNT] = {
-    {0x00286790u, NULL},
-    {0x00286c00u, NULL},
-    {0x00286d30u, NULL},
-    {0x00287000u, NULL},
-    {0x002871c0u, NULL},
-    {0x00287440u, NULL},
-    {0x00289500u, NULL},
-    {0x00286b70u, NULL},
-    {0x00288900u, NULL},
-    {0x00344210u, NULL},
-    {0x00344440u, NULL},
-    {0x00345490u, NULL},
-    {0x00345700u, NULL},
-    {0x00348f20u, NULL},
-    {0x00346240u, NULL},
-    {0x003466c0u, NULL},
-    {0x00346a60u, NULL}
+    [CALLEE_SPHERE_VISIBLE]    = {0x00286790u, NULL},
+    [CALLEE_APPLY_MATERIAL]    = {0x00286c00u, NULL},
+    [CALLEE_BIND_STAGES]       = {0x00286d30u, NULL},
+    [CALLEE_DRAW_RECORD]       = {0x00287000u, NULL},
+    [CALLEE_QUEUE_BLOCK]       = {0x002871c0u, NULL},
+    [CALLEE_QUEUE_DEFERRED]    = {0x00287440u, NULL},
+    [CALLEE_SORT_LIST]         = {0x00289500u, NULL},
+    [CALLEE_PROMOTE_NEAR]      = {0x00286b70u, NULL},
+    [CALLEE_SUBMIT_LIST]       = {0x00288900u, NULL},
+    [CALLEE_SET_TRANSFORM]     = {0x00344210u, NULL},
+    [CALLEE_KICK]              = {0x00344440u, NULL},
+    [CALLEE_SET_TEXTURE]       = {0x00345490u, NULL},
+    [CALLEE_SET_INDICES]       = {0x00345700u, NULL},
+    [CALLEE_SET_STREAM_SOURCE] = {0x00348f20u, NULL},
+    [CALLEE_SET_STATE]         = {0x00346240u, NULL},
+    [CALLEE_NORMALIZE_NORMALS] = {0x003466c0u, NULL},
+    [CALLEE_VERTEX_BLEND]      = {0x00346a60u, NULL},
 };
 
 static RecompFunction render_callee(unsigned callee)
@@ -341,23 +339,6 @@ static void render_hook(uint32_t return_address, unsigned index)
     recomp_runtime.registers.esp = saved_esp;
 }
 
-static float guest_float(uint32_t address)
-{
-    const uint32_t bits = *recomp_memory_u32(address);
-    float value;
-
-    memcpy(&value, &bits, sizeof value);
-    return value;
-}
-
-static void set_guest_float(uint32_t address, float value)
-{
-    uint32_t bits;
-
-    memcpy(&bits, &value, sizeof bits);
-    *recomp_memory_u32(address) = bits;
-}
-
 /* Return addresses of the immediate-draw CALLs in 0x288aa0 and 0x288e40. */
 static const uint32_t model_draw_returns[3] = {0x00288bb8u, 0x00288bc6u, 0x00288bd1u};
 static const uint32_t faded_draw_returns[3] = {0x00289028u, 0x00289036u, 0x00289041u};
@@ -444,13 +425,13 @@ static void render_draw_model(void)
     *recomp_memory_u32(RENDER_BLEND_SET) = *recomp_memory_u32(model + 4u);
     *recomp_memory_u32(RENDER_SORT_KEY) = 0u;
     *recomp_memory_u32(RENDER_CLASS_TABLE) = RENDER_CLASS_TABLE_PASS0;
-    *recomp_memory_u32(RENDER_MATRIX_SOURCE) = GUEST_MATRIX_CURRENT;
+    *recomp_memory_u32(RENDER_MATRIX_SOURCE) = RECOMP_GAME_MATRIX_CURRENT;
     *recomp_memory_u32(RENDER_MATRIX_COUNT) = 1u;
-    render_set_transform(0x00288b09u, D3D_TRANSFORM_WORLD, GUEST_MATRIX_CURRENT);
+    render_set_transform(0x00288b09u, D3D_TRANSFORM_WORLD, RECOMP_GAME_MATRIX_CURRENT);
 
     block = *recomp_memory_u32(RENDER_BLOCK_BASE) +
         (*recomp_memory_u32(model + 8u) << 5);
-    set_guest_float(RENDER_FADE, 1.0f);
+    game_guest_write_f32(RENDER_FADE, 1.0f);
     *recomp_memory_u32(RENDER_FLAGS) = 0u;
     *recomp_memory_u32(RENDER_SKIP) = 0u;
 
@@ -492,7 +473,7 @@ static void render_draw_model_faded(void)
     }
     const uint32_t model = recomp_runtime.registers.ecx;
     const uint32_t flags = recomp_runtime.registers.edx;
-    const float fade = guest_float(recomp_runtime.registers.esp + 4u);
+    const float fade = game_guest_read_f32(recomp_runtime.registers.esp + 4u);
     const uint32_t blend = flags & 1u;
     const uint32_t saved_ebx = recomp_runtime.registers.ebx;
     const uint32_t saved_esi = recomp_runtime.registers.esi;
@@ -536,9 +517,9 @@ static void render_draw_model_faded(void)
         }
         render_vertex_blend(0x00288f0au, *recomp_memory_u32(RENDER_VERTEX_BLEND_STATES + 4u * matrices));
     } else {
-        *recomp_memory_u32(RENDER_MATRIX_SOURCE) = GUEST_MATRIX_CURRENT;
+        *recomp_memory_u32(RENDER_MATRIX_SOURCE) = RECOMP_GAME_MATRIX_CURRENT;
         *recomp_memory_u32(RENDER_MATRIX_COUNT) = 1u;
-        render_set_transform(0x00288f2cu, D3D_TRANSFORM_WORLD, GUEST_MATRIX_CURRENT);
+        render_set_transform(0x00288f2cu, D3D_TRANSFORM_WORLD, RECOMP_GAME_MATRIX_CURRENT);
     }
 
     if ((flags & 2u) != 0u) {
@@ -556,7 +537,7 @@ static void render_draw_model_faded(void)
     block = *recomp_memory_u32(RENDER_BLOCK_BASE) +
         (*recomp_memory_u32(model + 8u) << 5);
     *recomp_memory_u32(RENDER_FLAGS) = flags;
-    set_guest_float(RENDER_FADE, fade);
+    game_guest_write_f32(RENDER_FADE, fade);
     *recomp_memory_u32(RENDER_SKIP) = 0u;
 
     for (uint32_t type = *recomp_memory_u32(block + BLOCK_FLAGS); type != 0u;

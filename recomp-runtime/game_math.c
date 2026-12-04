@@ -6,86 +6,15 @@
    (docs/bring-up.md), so they only match with the original call chain. */
 #include "game_decomp.h"
 #include "kernel_abi.h"
-#include "recomp_types.h"
 
 #include <string.h>
 
-/* recomp_types.h maps the guest register names onto the runtime and points
-   memcpy/memset at the guest-memory copies the generated code needs; this file
-   reads the registers through their runtime fields and copies host pointers,
-   so drop both sets of macros before the first definition. */
-#undef memcpy
-#undef memset
-#undef eax
-#undef ecx
-#undef edx
-#undef ebx
-#undef esi
-#undef edi
-#undef esp
-#undef ebp
-#undef g_esp
-#undef g_ebp
-#undef g_seh_ebp
-
 enum {
-    /* g_matrix_current: the four float4 rows composed by the matrix multiply at
-       0x2bffba. Rows 0-2 are the basis, row 3 the translation that positions
-       pick up and directions do not. */
-    GUEST_WORLD_MATRIX = 0x00ea6080,
     /* g_node_world_position / g_node_world_direction: the two float4 results of
        0x636d0, one 32-byte scratch block; the node list copies their xyz out. */
     GUEST_NODE_POSITION = 0x00854e30,
     GUEST_NODE_DIRECTION = 0x00854e40,
 };
-
-/* Host pointer to a guest RAM span. The generated code reaches RAM through a
-   flat mapping; translate the two RAM windows the same way and take the
-   runtime's inlined path, falling back to the checked one so write watches,
-   access logs and pending device writes still see the access when they are
-   on. */
-static uint8_t *guest_bytes(uint32_t address, size_t width)
-{
-    uint32_t physical;
-    uint8_t *ram;
-
-    if (width > RECOMP_XBOX_RAM_SIZE) return recomp_memory(address, width);
-    if (address < RECOMP_XBOX_RAM_SIZE) {
-        physical = address;
-    } else if (address >= RECOMP_XBOX_CACHED_ALIAS &&
-        address - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
-        physical = address - RECOMP_XBOX_CACHED_ALIAS;
-    } else {
-        return recomp_memory(address, width);
-    }
-    ram = recomp_memory_ram(physical, width);
-    return ram != NULL ? ram : recomp_memory(address, width);
-}
-
-/* Shared float4 projection: the world position picks up the translation row
-   (0x284260 and 0x636d0's position), the world direction does not. The guest
-   computes ((row0*x + row1*y) + (row2*z + row3)), so the grouping is kept. */
-static void matrix_project_point(
-    const float rows[4][4], float x, float y, float z, float out[4])
-{
-    unsigned lane;
-
-    for (lane = 0; lane < 4u; ++lane) {
-        out[lane] = (rows[0][lane] * x + rows[1][lane] * y) +
-            (rows[2][lane] * z + rows[3][lane]);
-    }
-}
-
-static void matrix_project_direction(
-    const float rows[4][4], float x, float y, float z, float out[4])
-{
-    unsigned lane;
-
-    for (lane = 0; lane < 4u; ++lane) {
-        out[lane] = (rows[0][lane] * x + rows[1][lane] * y) +
-            rows[2][lane] * z;
-    }
-}
 
 /* One entry of the node palette 0x63510 returns: the position the draw part
    wants at +0x00 and its direction at +0x10. The two spare dwords (+0x0c and
@@ -100,7 +29,7 @@ typedef struct NodeRecord {
 static void store_node_result(
     const float position[4], const float direction[4])
 {
-    uint8_t *store = guest_bytes(GUEST_NODE_POSITION, 2u * sizeof(float) * 4u);
+    uint8_t *store = game_guest_memory(GUEST_NODE_POSITION, 2u * sizeof(float) * 4u);
 
     memcpy(store, position, sizeof(float) * 4u);
     memcpy(store + sizeof(float) * 4u, direction, sizeof(float) * 4u);
@@ -110,20 +39,19 @@ static void store_node_result(
    the world position at 0x854e30 and the world direction at 0x854e40. */
 static void node_transform_apply(void)
 {
-    float rows[4][4];
+    float matrix[16];
     float position[4];
     float direction[4];
     NodeRecord node;
     unsigned lane;
 
-    memcpy(rows, guest_bytes(GUEST_WORLD_MATRIX, sizeof rows), sizeof rows);
-    memcpy(&node, guest_bytes(recomp_runtime.registers.eax, sizeof node),
+    memcpy(matrix, game_guest_memory(RECOMP_GAME_MATRIX_CURRENT, sizeof matrix),
+        sizeof matrix);
+    memcpy(&node, game_guest_memory(recomp_runtime.registers.eax, sizeof node),
         sizeof node);
 
-    matrix_project_point(rows,
-        node.position[0], node.position[1], node.position[2], position);
-    matrix_project_direction(rows,
-        node.direction[0], node.direction[1], node.direction[2], direction);
+    game_transform_point_m4(matrix, node.position, position);
+    game_transform_direction_m4(matrix, node.direction, direction);
     store_node_result(position, direction);
 
     /* The lifted body ends with the packed intermediates still in xmm0..xmm6:
@@ -134,12 +62,12 @@ static void node_transform_apply(void)
         recomp_runtime.xmm[0].f[lane] = direction[lane];
         recomp_runtime.xmm[1].f[lane] = node.direction[0];
         recomp_runtime.xmm[2].f[lane] =
-            rows[1][lane] * node.direction[1];
+            matrix[4u + lane] * node.direction[1];
         recomp_runtime.xmm[3].f[lane] =
-            rows[2][lane] * node.direction[2];
-        recomp_runtime.xmm[4].f[lane] = rows[3][lane];
+            matrix[8u + lane] * node.direction[2];
+        recomp_runtime.xmm[4].f[lane] = matrix[12u + lane];
         recomp_runtime.xmm[5].f[lane] =
-            rows[2][lane] * node.position[2] + rows[3][lane];
+            matrix[8u + lane] * node.position[2] + matrix[12u + lane];
         recomp_runtime.xmm[6].f[lane] = position[lane];
     }
 

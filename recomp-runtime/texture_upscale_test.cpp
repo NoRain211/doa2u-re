@@ -44,6 +44,8 @@ int main()
     std::vector<uint8_t> out;
     const uint8_t pixel[4] = {1, 2, 3, 4};
     expect("bad factor", !recomp_texture_upscale(pixel, 1u, 1u, 1u, out) && !recomp_texture_upscale(pixel, 1u, 1u, 7u, out));
+    expect("oversized output", !recomp_texture_upscale(pixel, 4096u, 4096u, 6u, out) &&
+        !recomp_texture_upscale(pixel, 2048u, 2048u, 4u, out));
 
     /* A flat colour stays that colour, clear stays clear, at 4x the size. */
     std::vector<uint8_t> flat(32u * 16u * 4u);
@@ -81,6 +83,8 @@ int main()
         const uint64_t first = upscaler.submit(noise, w, h, 3u);
         const uint64_t dropped = upscaler.submit(noise, w, h, 3u);
         const uint64_t failed = upscaler.submit(std::vector<uint8_t>(4u), 1u, 1u, 7u);
+        const uint64_t short_buf = upscaler.submit(std::vector<uint8_t>(4u), 4u, 4u, 2u);
+        const uint64_t empty_buf = upscaler.submit(std::vector<uint8_t>(), 2u, 2u, 2u);
         upscaler.cancel(dropped);
         upscaler.wait();
         std::vector<uint8_t> larger;
@@ -90,6 +94,8 @@ int main()
         expect("taken once", !upscaler.take(first, larger));
         expect("cancelled", !upscaler.take(dropped, larger));
         expect("failed job", upscaler.take(failed, larger) && larger.empty());
+        expect("short buffer", upscaler.take(short_buf, larger) && larger.empty());
+        expect("empty buffer", upscaler.take(empty_buf, larger) && larger.empty());
         upscaler.cancel(0u);
         upscaler.cancel(first);
         // Jobs still queued when the upscaler goes are dropped.

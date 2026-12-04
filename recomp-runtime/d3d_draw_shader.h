@@ -11,20 +11,29 @@
    SDL_GPU presenters. Both compile the same HLSL: D3D11 with D3DCompile, the
    SDL_GPU presenter through SPIR-V (d3d_shader_compiler.h). */
 
-/* WVP/blend transforms and draw flags (140 floats), vc[192], then lighting:
-   normal transforms, material/base, directions/colors/flags, world transforms,
-   point positions, attenuation/range and material-scaled ambient, then specular, view and stage (340 floats),
-   then post-filter flags, texel size and four constants (24 floats), the
-   stage-1 texture matrix (16), bump matrices, bump fog and fog color (16),
-   the extra reflection world-view/normal transforms (96), and the stage-2
-   texture matrix and flags (20), then scaled receiver depth bias (3) and the
-   per-pixel lighting flag (1), then the
-   projected stage 1-3 matrices, count and slots (56), then table fog (8),
-   then the 2D texcoord clamp (4: recomp_d3d_draw_uv_clamp), then the scene
-   jitter (4, last: d3d_motion.h). */
-constexpr uint32_t kRecompD3dDrawConstantFloats = 140u + 192u * 4u + 512u + 4u + 56u + 8u + 4u + 4u;
-constexpr uint32_t kRecompD3dDrawUvClamp = kRecompD3dDrawConstantFloats - 8u;
-constexpr uint32_t kRecompD3dDrawJitter = kRecompD3dDrawConstantFloats - 4u;
+/* Split into four constant buffers so 2D/unlit draws only upload the small
+   core block (656 B) and shader stages bind only what they read:
+     b0 Transform         (164 floats,  656 B): WVP/blend, draw/blend/tex/filter/bump/fog/clamp/jitter
+     b1 ProgramConstants  (768 floats, 3072 B): vertex program vc[192] (VS only)
+     b2 LightingConstants (332 floats, 1328 B): normal/world matrices & 8 lights (VS; PS if per-pixel)
+     b3 ExtraTransform    (232 floats,  928 B): reflection & projected matrices (VS/PS only when used) */
+constexpr uint32_t kRecompD3dDrawCoreFloats = 164u;
+constexpr uint32_t kRecompD3dDrawStyleOffset = 108u;
+constexpr uint32_t kRecompD3dDrawProgramFloats = 192u * 4u;
+constexpr uint32_t kRecompD3dDrawLightingFloats = 332u;
+constexpr uint32_t kRecompD3dDrawExtraFloats = 232u;
+
+struct RecompD3dDrawConstants {
+    float core[kRecompD3dDrawCoreFloats];
+    float program[kRecompD3dDrawProgramFloats];
+    float lighting[kRecompD3dDrawLightingFloats];
+    float extra[kRecompD3dDrawExtraFloats];
+    bool has_program;
+    bool has_lighting;
+    bool has_pixel_lighting;
+    bool has_extra_vs;
+    bool has_extra_ps;
+};
 
 /* One fixed-function shader compiled at boot. output is the SDL_GPU presenter's
    DrawOutput: 0 shaded, 1 an occlusion count. depth_bias is the scaled
@@ -58,6 +67,10 @@ struct RecompD3dDrawShaderKey {
     bool sample_depth_bias;
     /* Tina's ending lights; only these shaders carry the projected-stage loop. */
     bool projected_stages;
+    /* False omits every discard; only a draw recomp_d3d_draw_uses_discard rejects may use it. */
+    bool alpha_discard = true;
+    /* False leaves lit fixed-function color to the vertex stage; see recomp_d3d_draw_per_pixel_lighting. */
+    bool per_pixel_lighting = true;
 };
 
 /* Builds the HLSL for one FVF, plus its vertex program when it has one.
@@ -65,6 +78,9 @@ struct RecompD3dDrawShaderKey {
    program also has gs_main, which widens and antialiases the lines. */
 bool recomp_d3d_draw_shader_source(
     const RecompD3dDrawShaderKey &key, RecompD3dVertexLayout &layout, std::string &source);
+
+/* The live per-pixel lighting setting, for a key's per_pixel_lighting. */
+bool recomp_d3d_draw_per_pixel_lighting();
 
 /* The bound target when a draw is recorded. */
 struct RecompD3dDrawTargetState {
@@ -76,21 +92,29 @@ struct RecompD3dDrawTargetState {
     float jitter[2];
 };
 
-/* Fills the draw shader's constant buffer (kRecompD3dDrawConstantFloats).
-   Returns false when the draw's state cannot be expressed. */
-/* The last four draw constants: the box a 2D draw's texcoords stay inside, or off. */
+/* The 2D texcoord clamp box a 2D draw stays inside, or off. */
 void recomp_d3d_draw_uv_clamp(const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     bool texture_bound, float out[4]);
 
+/* Fills the draw shader's split constant buffers.
+   Returns false when the draw's state cannot be expressed. */
 bool recomp_d3d_draw_constants(
     const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     const RecompD3dDrawTargetState &target, bool texture_bound, bool scaled_depth_bias,
-    float *constants);
+    RecompD3dDrawConstants &constants);
 
 /* Whether a draw widens or antialiases an XYZ|DIFFUSE line list (gs_main). */
 inline bool recomp_d3d_draw_geometry_line(const RecompD3dPresenterDrawCommand &draw)
 {
     return draw.line_antialias || draw.line_width > 1.0f;
+}
+
+/* Whether ps_main can discard for this draw. A draw that cannot may use the
+   shader built with alpha_discard = false. */
+inline bool recomp_d3d_draw_uses_discard(const RecompD3dPresenterDrawCommand &draw)
+{
+    return draw.depth.alpha_test_enable || draw.alpha_kill || draw.reflection_alpha_kill ||
+        (draw.stage1_alpha_mask && (draw.stage1_alpha_kill || draw.stage1_kill_only));
 }
 
 #endif

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "combo_hud.h"
+#include "frame_data.h"
 #include "hit_voice.h"
 #include "kernel_abi.h"
 #include "runner_assets.h"
@@ -708,6 +709,40 @@ int main(void)
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();
     expect("frame data hooks off or online read no record", recomp_combo_hud_frame_data(0u)->valid == false);
+
+    /* Direct frame_data.h module entry points match combo_hud's forwarding. */
+    expect("frame data lookup exposes move_start and hit_pass",
+        recomp_frame_data_lookup_manual(MOVE_START) != NULL &&
+        recomp_frame_data_lookup_manual(HIT_PASS) != NULL &&
+        recomp_frame_data_lookup_manual(ATTACK_DAMAGE) == NULL &&
+        recomp_combo_hud_lookup_manual(MOVE_START) == recomp_frame_data_lookup_manual(MOVE_START) &&
+        recomp_combo_hud_lookup_manual(HIT_PASS) == recomp_frame_data_lookup_manual(HIT_PASS));
+    recomp_frame_data_install();
+    recomp_frame_data_set_enabled(true);
+    recomp_frame_data_set_online(false);
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x55u; s.state[0] = 3u;
+    s.record[0][0] = 12u; s.record[0][1] = 2u; s.record[0][2] = 19u;
+    recomp_frame_data_sample(&s);
+    expect("direct frame_data_move matches", recomp_frame_data_move(0u) != NULL &&
+        recomp_frame_data_move(0u)->valid && recomp_frame_data_move(0u)->move == 0x55u &&
+        recomp_frame_data_move(0u)->startup == 12u && recomp_frame_data_move(2u) == NULL);
+    recomp_frame_data_text(0u, &text);
+    expect("direct frame_data_text matches",
+        strcmp(text.frames, "P1  Startup 12  Active 2  Recovery 19") == 0);
+    recomp_frame_data_set_enabled(false);
+
+    /* Unified life bar colour table: names and RGB stay paired in one table. */
+    const RecompLifeBarColour *colours = recomp_life_bar_colours();
+    expect("life bar default entry", strcmp(colours[RECOMP_LIFE_BAR_DEFAULT].name, "default") == 0 &&
+        colours[RECOMP_LIFE_BAR_DEFAULT].rgb == 0u);
+    expect("life bar custom entry", strcmp(colours[RECOMP_LIFE_BAR_CUSTOM].name, "custom") == 0 &&
+        colours[RECOMP_LIFE_BAR_CUSTOM].rgb == 0u);
+    expect("life bar blue entry", strcmp(colours[10].name, "blue") == 0 && colours[10].rgb == 0x2e62ffu);
+    bool colours_ok = true;
+    for (unsigned i = 1u; i < RECOMP_LIFE_BAR_CUSTOM; ++i)
+        if (colours[i].name == NULL || colours[i].name[0] == '\0' || colours[i].rgb == 0u) colours_ok = false;
+    expect("life bar palette entries all have name and rgb", colours_ok);
 #undef CONTACT_AND_HIT
 #undef CONTACT
 #undef SAMPLE

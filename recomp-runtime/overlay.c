@@ -19,6 +19,8 @@ typedef struct OverlayQuad {
     uint32_t color;
 } OverlayQuad;
 
+/* Single-threaded: all overlay rect, text and submit calls run on the game
+   thread before present, so these scratch buffers need no lock. */
 static OverlayQuad quads[MAX_QUADS];
 static uint32_t quad_count;
 static OverlayVertex vertices[MAX_QUADS * 4u];

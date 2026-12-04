@@ -88,6 +88,10 @@ static uint32_t visibility_scale[VISIBILITY_TESTS];
 static uint32_t visibility_value[VISIBILITY_TESTS];
 static uint8_t visibility_pending_result[VISIBILITY_TESTS];
 static uint8_t visibility_valid[VISIBILITY_TESTS];
+/* Highest ended visibility index + 1; saves/restores/scans touch only [0, high_water). */
+static uint32_t visibility_high_water;
+static bool last_submitted_gamma_valid;
+static uint8_t last_submitted_gamma[3][256];
 /* InsertCallback callbacks wait for the second following Swap. The guest
    skips a test while its callback is pending, so the GPU may run a frame
    behind instead of every poll waiting for it (issue #118), and guest state
@@ -103,6 +107,7 @@ static uint32_t argument(uint32_t entry, uint32_t index)
 }
 
 static void flush(bool wait);
+static void load(void *destination, uint32_t address, size_t size);
 
 typedef struct D3d8State {
     RecompD3dDeviceState device;
@@ -112,6 +117,9 @@ typedef struct D3d8State {
     bool back_buffer_saved;
     bool display_mode_pending;
     bool visibility_open;
+    bool has_gamma;
+    uint8_t gamma[3][256];
+    uint32_t visibility_high_water;
     uint32_t visibility_scale[VISIBILITY_TESTS];
     uint32_t visibility_value[VISIBILITY_TESTS];
     uint8_t visibility_pending_result[VISIBILITY_TESTS];
@@ -134,7 +142,7 @@ static bool visibility_capture_pending(void)
 {
     bool pending = false;
     if (presenter == NULL) return false;
-    for (uint32_t index = 0u; index < VISIBILITY_TESTS; ++index) {
+    for (uint32_t index = 0u; index < visibility_high_water; ++index) {
         if (visibility_pending_result[index] == 0u) continue;
         bool complete = false;
         uint32_t pixels = 0u;
@@ -163,6 +171,7 @@ void recomp_d3d8_state_save(void *state)
         (void)visibility_capture_pending();
     }
     D3d8State *out = state;
+    memset(out, 0, sizeof *out);
     out->device = device_state;
     out->frame = frame_state;
     recomp_d3d8_render_state_save(&out->render);
@@ -170,11 +179,19 @@ void recomp_d3d8_state_save(void *state)
     out->back_buffer_saved = back_buffer_saved;
     out->display_mode_pending = display_mode_pending;
     out->visibility_open = visibility_open;
-    memcpy(out->visibility_scale, visibility_scale, sizeof out->visibility_scale);
-    memcpy(out->visibility_value, visibility_value, sizeof out->visibility_value);
-    memcpy(out->visibility_pending_result, visibility_pending_result,
-        sizeof out->visibility_pending_result);
-    memcpy(out->visibility_valid, visibility_valid, sizeof out->visibility_valid);
+    /* Snapshot the active guest gamma ramp while guest RAM matches this frame:
+       rollback calls restore before rewinding guest RAM. */
+    if (device_state.created && *recomp_memory_u32(DEVICE_GLOBAL) == DEVICE)
+        out->has_gamma = recomp_d3d8_state_read_gamma(out->gamma);
+    const uint32_t count = visibility_high_water;
+    out->visibility_high_water = count;
+    if (count != 0u) {
+        memcpy(out->visibility_scale, visibility_scale, count * sizeof visibility_scale[0]);
+        memcpy(out->visibility_value, visibility_value, count * sizeof visibility_value[0]);
+        memcpy(out->visibility_pending_result, visibility_pending_result,
+            count * sizeof visibility_pending_result[0]);
+        memcpy(out->visibility_valid, visibility_valid, count * sizeof visibility_valid[0]);
+    }
     memcpy(out->pending_callbacks, pending_callbacks, sizeof out->pending_callbacks);
     out->pending_callback_count = pending_callback_count;
 }
@@ -189,13 +206,47 @@ void recomp_d3d8_state_restore(const void *state)
     back_buffer_saved = in->back_buffer_saved;
     display_mode_pending = in->display_mode_pending;
     visibility_open = in->visibility_open;
-    memcpy(visibility_scale, in->visibility_scale, sizeof visibility_scale);
-    memcpy(visibility_value, in->visibility_value, sizeof visibility_value);
-    memcpy(visibility_pending_result, in->visibility_pending_result,
-        sizeof visibility_pending_result);
-    memcpy(visibility_valid, in->visibility_valid, sizeof visibility_valid);
+    const uint32_t previous_high_water = visibility_high_water;
+    const uint32_t restored_high_water = in->visibility_high_water <= VISIBILITY_TESTS
+        ? in->visibility_high_water : VISIBILITY_TESTS;
+    if (restored_high_water != 0u) {
+        memcpy(visibility_scale, in->visibility_scale,
+            restored_high_water * sizeof visibility_scale[0]);
+        memcpy(visibility_value, in->visibility_value,
+            restored_high_water * sizeof visibility_value[0]);
+        memcpy(visibility_pending_result, in->visibility_pending_result,
+            restored_high_water * sizeof visibility_pending_result[0]);
+        memcpy(visibility_valid, in->visibility_valid,
+            restored_high_water * sizeof visibility_valid[0]);
+    }
+    if (previous_high_water > restored_high_water) {
+        const uint32_t tail = previous_high_water - restored_high_water;
+        memset(visibility_scale + restored_high_water, 0, tail * sizeof visibility_scale[0]);
+        memset(visibility_value + restored_high_water, 0, tail * sizeof visibility_value[0]);
+        memset(visibility_pending_result + restored_high_water, 0,
+            tail * sizeof visibility_pending_result[0]);
+        memset(visibility_valid + restored_high_water, 0, tail * sizeof visibility_valid[0]);
+    }
+    visibility_high_water = restored_high_water;
     memcpy(pending_callbacks, in->pending_callbacks, sizeof pending_callbacks);
     pending_callback_count = in->pending_callback_count;
+    if (presenter != NULL &&
+        ((!in->has_gamma && last_submitted_gamma_valid) ||
+         (in->has_gamma &&
+          (!last_submitted_gamma_valid ||
+           memcmp(last_submitted_gamma, in->gamma, sizeof in->gamma) != 0)))) {
+        RecompD3dPresenterCommand command = {.type = RECOMP_D3D_PRESENTER_COMMAND_GAMMA};
+        if (in->has_gamma) {
+            memcpy(command.data.gamma, in->gamma, sizeof command.data.gamma);
+        } else {
+            for (uint32_t i = 0u; i < 256u; ++i) {
+                command.data.gamma[0][i] = (uint8_t)i;
+                command.data.gamma[1][i] = (uint8_t)i;
+                command.data.gamma[2][i] = (uint8_t)i;
+            }
+        }
+        recomp_d3d8_submit(&command);
+    }
 }
 
 static void load(void *destination, uint32_t address, size_t size)
@@ -252,6 +303,10 @@ void recomp_d3d8_submit(const RecompD3dPresenterCommand *command)
     if (error == RECOMP_D3D_PRESENTER_CLOSED) recomp_stop(0, "host-window-closed");
     if (error != RECOMP_D3D_PRESENTER_OK) {
         recomp_stop(2, "d3d8:presenter:%u", (unsigned)error);
+    }
+    if (command->type == RECOMP_D3D_PRESENTER_COMMAND_GAMMA) {
+        memcpy(last_submitted_gamma, command->data.gamma, sizeof last_submitted_gamma);
+        last_submitted_gamma_valid = true;
     }
     if (command->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && ++submitted_draws <= 4u) {
         fprintf(stderr, "recomp d3d8: Draw count=%u fvf=%08x vertices=%u texture=%u format=%02x\n",
@@ -318,7 +373,7 @@ void recomp_d3d8_fit_2d_layer(RecompD3dPresenterDrawCommand *draw)
    It keeps its size, as its projection already has the screen's shape, and
    the scissor fits like the panel's. Program draws carry the viewport in c58
    (scale) and c59 (offset). */
-void recomp_d3d8_fit_3d_viewport(RecompD3dPresenterDrawCommand *draw)
+void recomp_d3d8_fit_3d_viewport(RecompD3dPresenterDrawCommand *draw, RecompD3dVertexProgram *program)
 {
     const float aspect = recomp_d3d8_content_aspect();
     if (!content_widescreen || aspect == 16.0f / 9.0f || draw->target.offscreen || draw->viewport[2] <= 0.0f)
@@ -332,8 +387,8 @@ void recomp_d3d8_fit_3d_viewport(RecompD3dPresenterDrawCommand *draw)
         const float extent = draw->viewport[axis + 2u];
         const float shift = (draw->viewport[axis] + extent * 0.5f - center[axis]) * (scale[axis] - 1.0f);
         draw->viewport[axis] += shift;
-        if (draw->program_count != 0u && extent > 0.0f)
-            draw->program_constants[59][axis] += shift * 2.0f * fabsf(draw->program_constants[58][axis]) / extent;
+        if (draw->program_count != 0u && program != NULL && extent > 0.0f)
+            program->constants[59][axis] += shift * 2.0f * fabsf(program->constants[58][axis]) / extent;
     }
     fit_scissor(draw, center, scale);
 }
@@ -373,6 +428,10 @@ void recomp_d3d8_shutdown(void)
     memset(visibility_value, 0, sizeof visibility_value);
     memset(visibility_pending_result, 0, sizeof visibility_pending_result);
     memset(visibility_valid, 0, sizeof visibility_valid);
+    visibility_high_water = 0u;
+    content_widescreen = false;
+    content_aspect = 0.0f;
+    last_submitted_gamma_valid = false;
     memset(pending_callbacks, 0, sizeof pending_callbacks);
     pending_callback_count = 0u;
 }
@@ -413,9 +472,14 @@ static void target_surface(uint32_t surface, bool depth, RecompD3dTextureDesc *d
 static void resolve_target(uint32_t color, uint32_t depth, RecompD3dPresenterTarget *target)
 {
     *target = (RecompD3dPresenterTarget){0};
-    target_surface(color, false, &target->color);
     RecompD3dTextureDesc main_color, front_color;
-    target_surface(color_header(0u), false, &main_color);
+    if (color == color_header(0u)) {
+        target_surface(color_header(0u), false, &main_color);
+        target->color = main_color;
+    } else {
+        target_surface(color, false, &target->color);
+        target_surface(color_header(0u), false, &main_color);
+    }
     target_surface(color_header(1u), false, &front_color);
     if (target->color.data == front_color.data) recomp_stop(2, "d3d8:target-front-buffer-unbound");
     target->offscreen = target->color.data != main_color.data;
@@ -426,11 +490,16 @@ static void resolve_target(uint32_t color, uint32_t depth, RecompD3dPresenterTar
     }
     target->no_depth = depth == 0u;
     if (depth != 0u) {
-        target_surface(depth, true, &target->depth);
+        RecompD3dTextureDesc main_depth;
+        if (depth == DEVICE + DEPTH_HEADER) {
+            target_surface(DEVICE + DEPTH_HEADER, true, &main_depth);
+            target->depth = main_depth;
+        } else {
+            target_surface(depth, true, &target->depth);
+            target_surface(DEVICE + DEPTH_HEADER, true, &main_depth);
+        }
         if (target->depth.width != target->color.width || target->depth.height != target->color.height)
             recomp_stop(2, "d3d8:target-depth-size-unbound");
-        RecompD3dTextureDesc main_depth;
-        target_surface(DEVICE + DEPTH_HEADER, true, &main_depth);
         target->custom_depth = target->depth.data != main_depth.data;
         /* SetRenderTarget (0x3447d0) addresses depth only through its own header, so an
            offscreen color may test against the main depth, as the bloom source pass
@@ -532,8 +601,8 @@ static void write_initial_device(const RecompD3dPresentationParameters *presenta
 
 static void validate_storage(const RecompD3dSurfaceHeader *surface)
 {
-    const uint32_t pitch = ((surface->size >> 24u) + 1u) * 64u;
-    const uint32_t height = ((surface->size >> 12u) & 0xfffu) + 1u;
+    uint32_t height, pitch;
+    recomp_d3d_surface_decode_size(surface->size, NULL, &height, &pitch);
     (void)recomp_memory(surface->data, (size_t)pitch * height);
 }
 
@@ -1009,6 +1078,7 @@ static void end_visibility_test(void)
     /* The host counts logical pixels; a supersampled back buffer has more samples. */
     visibility_scale[index] = target.offscreen ? 1u : device_state.scale[0] * device_state.scale[1];
     visibility_pending_result[index] = 1u;
+    if (index >= visibility_high_water) visibility_high_water = index + 1u;
     recomp_runtime.registers.eax = RECOMP_D3D_OK;
     recomp_runtime.registers.esp = entry + 8u;
 }
@@ -1069,7 +1139,7 @@ static void persist_display(void)
            Read them back if the game ever displays this surface itself. */
         const RecompD3dSurfaceHeader header = {
             0x81050001u, (surface + 0x40u) & 0x0fffffffu, 0u, device_state.color[1].format,
-            ((pitch / 64u - 1u) << 24u) | ((device_state.height - 1u) << 12u) | (device_state.width - 1u), 0u,
+            recomp_d3d_surface_encode_size(device_state.width, device_state.height, pitch), 0u,
         };
         store(surface, &header, sizeof header);
         recomp_kernel_av_set_saved_data_address(surface);
@@ -1159,7 +1229,9 @@ static void reset_device(void)
     *recomp_memory_u32(0x35545cu) = request.presentation.full_screen_presentation_interval;
     write_frame_buffer_mode(&request.presentation);
     /* Reset rebinds the default depth buffer, whose pitch follows the mode. */
-    *recomp_memory_u32(DEVICE + 0x94cu) = ((candidate.depth.size >> 24u) + 1u) * 64u;
+    uint32_t depth_pitch;
+    recomp_d3d_surface_decode_size(candidate.depth.size, NULL, NULL, &depth_pitch);
+    *recomp_memory_u32(DEVICE + 0x94cu) = depth_pitch;
     /* InitializeFrameBuffers also selects D3DRS_MULTISAMPLEMODE (0 without the
        0x1000 multisample bit) and the linear swap filter (2). */
     *recomp_memory_u32(0x3554c8u) = 0u;

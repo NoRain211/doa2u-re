@@ -392,8 +392,9 @@ for 2 s and ends the session (`rollback:peer-left`); closing the joiner's
 window ended the host's session 2.1 s later. Scripted runs that reach their
 last frame send none.
 
-The presenter holds shown frames to 60 Hz, but the guest may run up to two
-frames ahead into its queue, and a sleep there only used up that slack. So
+The presenter holds shown frames to 60 Hz, and while it normally allows only
+one frame in flight, under the frame clock the guest may run up to two frames
+ahead into its queue, so a sleep there only used up that slack. So
 each new frame of a Live session starts on the runner's own 1/60 s grid, and
 a late frame may catch up by at most two frames. The local pad is read and
 any rewind taken when the frame's slot arrives, so pacing adds no input lag

@@ -1,5 +1,7 @@
 #include "d3d_presenter.h"
 #include "d3d_presenter_backend.h"
+#include "d3d_presenter_common.h"
+#include "d3d_shader_cache.h"
 #include "d3d_card_model.h"
 #include "d3d_draw_model.h"
 #include "xapi_time_adapter.h"
@@ -60,6 +62,7 @@ extern "C" uint32_t recomp_kernel_current_thread_id(void) { return 1u; }
 static const RecompD3dPresenterConfig config = {
     320u, 240u, RECOMP_D3D_PRESENTER_COLOR_FORMAT_BGRA8_UNORM,
     RECOMP_D3D_PRESENTER_DEPTH_FORMAT_D24S8};
+static unsigned skipped_tests = 0u;
 
 static bool expect(const char *label, RecompD3dPresenterError actual,
     RecompD3dPresenterError expected = RECOMP_D3D_PRESENTER_OK)
@@ -171,9 +174,13 @@ static bool testFullscreenKeys(bool start_fullscreen = false)
     if (passed) std::puts(start_fullscreen ? "PASS F11 leaves fullscreen centered" : "PASS F11 and Alt+Enter toggle fullscreen");
     return passed;
 }
+#endif
 
+#ifdef RECOMP_TEST_WORKER
 // Swap's guest wait ends only once the worker has run the last frame: the error
-// that frame's bad CLEAR raises is already visible when it does.
+// that frame's bad CLEAR raises is already visible when it does. Runs on both
+// threaded Windows presenters (D3D11 and SDL_GPU); the inline macOS/Linux
+// presenter submits synchronously with no worker queue.
 static bool testOneFrameInFlight()
 {
     RecompD3dPresenter *presenter = nullptr;
@@ -281,66 +288,137 @@ static bool testCapturedDraw()
     return passed;
 }
 
-/* A runner started without tools/run_game.py names a shader cache folder that
-   nobody made. It runs first: Direct3D 11 keeps compiled shaders for the process. */
-static bool testShaderCacheFolder()
+/* A cold RECOMP_SHADER_CACHE folder that nobody created yet: verifies directory
+   creation, atomic disk write, extension-scoped listing and disk read-back
+   without touching or deleting the warm shared cache used by other tests. */
+static bool testShaderCacheIsolation()
 {
     char temp[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, temp)) return false;
     const std::filesystem::path root =
         std::filesystem::path(temp) / ("recomp-shader-cache-" + std::to_string(GetCurrentProcessId()) + "-" +
             std::to_string(GetTickCount64()));
+    const char *previous = std::getenv("RECOMP_SHADER_CACHE");
+    const std::string saved_env = previous != nullptr ? previous : "";
+    struct CacheGuard {
+        std::string saved;
+        std::filesystem::path dir;
+        ~CacheGuard()
+        {
+            _putenv_s("RECOMP_SHADER_CACHE", saved.c_str());
+            std::error_code error;
+            std::filesystem::remove_all(dir, error);
+        }
+    } guard{saved_env, root};
+
     const std::filesystem::path folder = root / "cache";
     _putenv_s("RECOMP_SHADER_CACHE", folder.string().c_str());
-    RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create shader cache", d3d_backend_create(&config, &presenter));
-    if (passed) {
-        struct Vertex { float x, y, z, rhw; uint32_t diffuse; float u, v; };
-        const Vertex vertices[] = {{20, 20, 0.25f, 1, 0xffff8040u, 0, 0}, {200, 20, 0.25f, 1, 0xffff8040u, 1, 0},
-            {20, 200, 0.25f, 1, 0xffff8040u, 0, 1}, {200, 200, 0.25f, 1, 0xffff8040u, 1, 1}};
-        const uint16_t indices[] = {0, 1, 2, 3};
-        RecompD3dPresenterCommand command{};
-        command.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
-        auto &draw = command.data.draw;
-        draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
-        draw.index_count = draw.vertex_count = 4;
-        draw.triangle_count = 2;
-        draw.vertex_stride = sizeof(Vertex);
-        draw.fvf = 0x144u;
-        draw.vertex_bytes = vertices;
-        draw.index_bytes = indices;
-        draw.blend.color_write_mask = 15;
-        passed &= expect("shader cache draw", d3d_backend_submit(presenter, &command));
-        command = {};
-        command.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
-        command.data.present = {5, 1};
-        passed &= expect("shader cache present", d3d_backend_submit(presenter, &command));
-        passed &= expect("destroy shader cache", d3d_backend_destroy(&presenter));
-    }
-    _putenv_s("RECOMP_SHADER_CACHE", "");
-    std::error_code error;
-    if (!std::filesystem::is_directory(folder, error) || std::filesystem::is_empty(folder, error)) {
-        std::fprintf(stderr, "FAIL shader cache folder is missing or empty\n");
+    bool passed = recompD3dShaderCacheEnabled() && recompD3dShaderCacheDir() == folder;
+    const std::string key = recompD3dShaderCacheHexKey(0x123456789abcdef0ull);
+    std::vector<uint8_t> out = {0xaa, 0xbb};
+    if (recompD3dShaderCacheRead("spv", key.c_str(), out) || out.size() != 2u || out[0] != 0xaa) {
+        std::fprintf(stderr, "FAIL cold shader cache read should miss without modifying out\n");
         passed = false;
     }
-    std::filesystem::remove_all(root, error);
-    if (passed) std::puts("PASS the shader cache makes its folder");
+    const uint32_t payload[] = {0x07230203u, 0x44332211u};
+    recompD3dShaderCacheWrite("spv", key.c_str(), payload, sizeof payload);
+    std::error_code error;
+    if (!std::filesystem::is_directory(folder, error)) {
+        std::fprintf(stderr, "FAIL shader cache did not create its cold folder\n");
+        passed = false;
+    }
+    std::vector<uint8_t> read_back;
+    if (!recompD3dShaderCacheRead("spv", key.c_str(), read_back) ||
+        read_back.size() != sizeof payload ||
+        std::memcmp(read_back.data(), payload, sizeof payload) != 0) {
+        std::fprintf(stderr, "FAIL shader cache read-back mismatch\n");
+        passed = false;
+    }
+    const auto spv_keys = recompD3dShaderCacheList("spv");
+    const auto dxbc_keys = recompD3dShaderCacheList("dxbc");
+    if (spv_keys.size() != 1u || spv_keys[0] != key || !dxbc_keys.empty()) {
+        std::fprintf(stderr, "FAIL shader cache list mismatch spv=%zu dxbc=%zu\n",
+            spv_keys.size(), dxbc_keys.size());
+        passed = false;
+    }
+#ifndef RECOMP_TEST_D3D11
+    if (recomp_shader_compiler_available()) {
+        const std::filesystem::path compile_folder = root / "compile";
+        _putenv_s("RECOMP_SHADER_CACHE", compile_folder.string().c_str());
+#ifdef __APPLE__
+        const RecompShaderTarget target = RecompShaderTarget::Msl;
+        const char *ext = "msl";
+#else
+        const RecompShaderTarget target = RecompShaderTarget::Spirv;
+        const char *ext = "spv";
+#endif
+        const std::string tiny_vs =
+            "float4 vs_main(uint id : SV_VertexID) : SV_Position {\n"
+            "  return float4(float(id & 1u), float(id >> 1u), 0.0, 1.0);\n"
+            "}\n";
+        RecompCompiledShader first, second;
+        std::string compile_error;
+        if (!recomp_shader_compile(tiny_vs, "vs_main", true, target, {}, first, compile_error) ||
+            first.code.empty()) {
+            std::fprintf(stderr, "FAIL isolated shader compile 1: %s\n", compile_error.c_str());
+            passed = false;
+        }
+        const auto after_first = recompD3dShaderCacheList(ext);
+        if (!std::filesystem::is_directory(compile_folder, error) || after_first.size() != 1u) {
+            std::fprintf(stderr, "FAIL isolated shader compile wrote %zu entries\n", after_first.size());
+            passed = false;
+        }
+        if (!recomp_shader_compile(tiny_vs, "vs_main", true, target, {}, second, compile_error) ||
+            second.code != first.code) {
+            std::fprintf(stderr, "FAIL isolated shader cache hit mismatch: %s\n", compile_error.c_str());
+            passed = false;
+        }
+        const auto after_second = recompD3dShaderCacheList(ext);
+        if (after_second != after_first) {
+            std::fprintf(stderr, "FAIL isolated shader cache hit wrote extra entries\n");
+            passed = false;
+        }
+    }
+#endif
+    if (passed) std::puts("PASS isolated shader cache creates folder and round-trips entries");
     return passed;
 }
 
 /* The build's precompile pass fills the cache with every boot shader a launch
    may ask for, so the boot precompile that launch runs compiles nothing new.
    A scaled 4x MSAA run picks the depth-bias variants, and one synthetic guest
-   vertex program covers the program walk. */
+   vertex program covers the program walk. Runs into the active shared cache
+   so every subsequent presenter test reuses the warm shaders on disk. */
 static bool testPrecompileBootShaders()
 {
-    char temp[MAX_PATH];
-    if (!GetTempPathA(MAX_PATH, temp)) return false;
-    const std::filesystem::path root =
-        std::filesystem::path(temp) / ("recomp-precompile-" + std::to_string(GetCurrentProcessId()) + "-" +
-            std::to_string(GetTickCount64()));
-    const std::filesystem::path folder = root / "cache";
-    _putenv_s("RECOMP_SHADER_CACHE", folder.string().c_str());
+    std::filesystem::path fallback_root;
+    std::filesystem::path folder = recompD3dShaderCacheDir();
+    const bool owns_folder = folder.empty();
+    if (owns_folder) {
+        char temp[MAX_PATH];
+        if (!GetTempPathA(MAX_PATH, temp)) return false;
+        fallback_root = std::filesystem::path(temp) /
+            ("recomp-precompile-" + std::to_string(GetCurrentProcessId()) + "-" +
+                std::to_string(GetTickCount64()));
+        folder = fallback_root / "cache";
+        _putenv_s("RECOMP_SHADER_CACHE", folder.string().c_str());
+    }
+    struct EnvGuard {
+        bool clear_cache;
+        std::filesystem::path temp_dir;
+        ~EnvGuard()
+        {
+            if (clear_cache) _putenv_s("RECOMP_SHADER_CACHE", "");
+            _putenv_s("RECOMP_D3D_SCALE", "");
+            _putenv_s("RECOMP_D3D_MSAA", "");
+            _putenv_s("RECOMP_D3D_WIDESCREEN", "");
+            if (!temp_dir.empty()) {
+                std::error_code error;
+                std::filesystem::remove_all(temp_dir, error);
+            }
+        }
+    } env_guard{owns_folder, fallback_root};
+
     _putenv_s("RECOMP_D3D_SCALE", "2");
     _putenv_s("RECOMP_D3D_MSAA", "4");
     _putenv_s("RECOMP_D3D_WIDESCREEN", "0");
@@ -382,12 +460,6 @@ static bool testPrecompileBootShaders()
             static_cast<int>(after.size()) - static_cast<int>(before.size()));
         passed = false;
     }
-    _putenv_s("RECOMP_SHADER_CACHE", "");
-    _putenv_s("RECOMP_D3D_SCALE", "");
-    _putenv_s("RECOMP_D3D_MSAA", "");
-    _putenv_s("RECOMP_D3D_WIDESCREEN", "");
-    std::error_code error;
-    std::filesystem::remove_all(root, error);
     if (passed) std::puts("PASS the precompile fills the cache the boot precompile reads");
     return passed;
 }
@@ -1407,12 +1479,14 @@ static bool testScreenSpaceOffsetAndScissor()
                     draw.screen_space_offset[axis] = offsets[i][axis];
                 }
                 const float program_vertices[4][8]{};
+                RecompD3dVertexProgram program{};
+                program.tokens[0][3] = 1; // One synthetic terminating NOP.
+                program.constants[58][0] = program.constants[58][1] = program.constants[58][2] = 1;
                 draw.fvf = 0x112u;
                 draw.vertex_stride = sizeof program_vertices[0];
                 draw.vertex_bytes = program_vertices;
                 draw.program_count = 1;
-                draw.program[0][3] = 1; // One synthetic terminating NOP.
-                draw.program_constants[58][0] = draw.program_constants[58][1] = draw.program_constants[58][2] = 1;
+                draw.program = &program;
                 draw.screen_space_offset[0] = draw.screen_space_offset[1] = 0;
                 passed &= expect("zero program screen offset", d3d_backend_submit(presenter, &command));
                 draw.screen_space_offset[0] = 0.5f;
@@ -1939,17 +2013,19 @@ static bool testProgramMaxSlt()
         draw.texture_byte_count = sizeof texels;
         // a: mac, attribute, constant, A swizzle; b: A and B mux/register/swizzle; c: output.
         const uint32_t xyzw = 0x1bu;
-        draw.program_count = 2;
-        draw.program[0][1] = (10u << 21) | (1u << 13) | xyzw;
-        draw.program[0][2] = (2u << 26) | (3u << 11) | (xyzw << 17);
-        draw.program[0][3] = (15u << 12) | 2048u;
-        draw.program[1][1] = (11u << 21) | (2u << 9) | (2u << 13) | xyzw;
-        draw.program[1][2] = (2u << 26) | (3u << 11) | (xyzw << 17);
-        draw.program[1][3] = (15u << 12) | (9u << 3) | 2048u | 1u;
+        RecompD3dVertexProgram program{};
+        program.tokens[0][1] = (10u << 21) | (1u << 13) | xyzw;
+        program.tokens[0][2] = (2u << 26) | (3u << 11) | (xyzw << 17);
+        program.tokens[0][3] = (15u << 12) | 2048u;
+        program.tokens[1][1] = (11u << 21) | (2u << 9) | (2u << 13) | xyzw;
+        program.tokens[1][2] = (2u << 26) | (3u << 11) | (xyzw << 17);
+        program.tokens[1][3] = (15u << 12) | (9u << 3) | 2048u | 1u;
         const float c1[4] = {0, -2, 0.5f, 1}, c2[4] = {1, 1, 1, 2};
-        std::memcpy(draw.program_constants[1], c1, sizeof c1);
-        std::memcpy(draw.program_constants[2], c2, sizeof c2);
-        draw.program_constants[58][0] = draw.program_constants[58][1] = draw.program_constants[58][2] = 1;
+        std::memcpy(program.constants[1], c1, sizeof c1);
+        std::memcpy(program.constants[2], c2, sizeof c2);
+        program.constants[58][0] = program.constants[58][1] = program.constants[58][2] = 1;
+        draw.program_count = 2;
+        draw.program = &program;
         passed &= expect("max/slt program draw", d3d_backend_submit(presenter, &command));
         // Position/color/UV (FVF 0x142): oD0 = v3 feeds MODULATE(TEXTURE, oD0) color;
         // alpha is texture times the factor's 0.5, ignoring oD0's 0.5 alpha.
@@ -1975,12 +2051,15 @@ static bool testProgramMaxSlt()
         color.texture_factor = 0x80ffffffu;
         color.modulate_texture_factor_alpha = true;
         const uint32_t movs[3][2] = {{0u, 0u}, {3u, 3u}, {9u, 9u}};
-        color.program_count = 3;
+        RecompD3dVertexProgram color_program{};
         for (unsigned i = 0; i < 3; ++i) {
-            color.program[i][1] = (1u << 21) | (movs[i][0] << 9) | xyzw;
-            color.program[i][2] = 2u << 26;
-            color.program[i][3] = (15u << 12) | (movs[i][1] << 3) | 2048u | (i == 2 ? 1u : 0u);
+            color_program.tokens[i][1] = (1u << 21) | (movs[i][0] << 9) | xyzw;
+            color_program.tokens[i][2] = 2u << 26;
+            color_program.tokens[i][3] = (15u << 12) | (movs[i][1] << 3) | 2048u | (i == 2 ? 1u : 0u);
         }
+        color_program.constants[58][0] = color_program.constants[58][1] = color_program.constants[58][2] = 1;
+        color.program_count = 3;
+        color.program = &color_program;
         passed &= expect("color program draw", d3d_backend_submit(presenter, &second));
         // Clamp U and wrap V independently: (1.25, 1.25) selects top-right green.
         const Colored addressed[] = {{0, 1, 0.5f, white, 1.25f, 1.25f}, {1, 1, 0.5f, white, 1.25f, 1.25f},
@@ -2126,17 +2205,21 @@ static bool testBootProgramShaders(bool scaled)
         draw.texture_bytes = texels;
         draw.texture_byte_count = sizeof texels;
         draw.slope_scaled_depth_bias = scaled ? 1.0f / 16 : 0.0f;
+        RecompD3dVertexProgram program{};
+        setProgram(program.tokens);
+        program.constants[58][0] = program.constants[58][1] = program.constants[58][2] = 1;
         draw.program_count = 2u;
-        setProgram(draw.program);
-        draw.program_constants[58][0] = draw.program_constants[58][1] = draw.program_constants[58][2] = 1;
+        draw.program = &program;
         passed &= expect("boot program draw", d3d_backend_submit(presenter, &command));
         const unsigned after = d3d_backend_draw_shader_count(presenter);
         if (after != boot) std::fprintf(stderr, "FAIL boot program draw compiled %u shaders, had %u\n",
             after, boot);
         passed &= after == boot;
         // One output index away, so the tokens hash differently.
+        RecompD3dVertexProgram other_program = program;
+        other_program.tokens[1][3] = (15u << 12) | (10u << 3) | 2048u | 1u;
         RecompD3dPresenterCommand other = command;
-        other.data.draw.program[1][3] = (15u << 12) | (10u << 3) | 2048u | 1u;
+        other.data.draw.program = &other_program;
         passed &= expect("late program draw", d3d_backend_submit(presenter, &other));
         const unsigned late = d3d_backend_draw_shader_count(presenter);
         if (late != boot + 1u) std::fprintf(stderr, "FAIL late program compiled %u shaders, had %u\n",
@@ -2202,26 +2285,28 @@ static bool testProgramLitSge()
             draw.texture.data = 0x1000u;
             draw.texture_bytes = texels;
             draw.texture_byte_count = sizeof texels;
-            draw.program_count = 5;
+            RecompD3dVertexProgram program{};
             // oPos = v0; oD0 = v3; r0 = lit(v10); r2 = sge(v11, c3); oT0 = r0.zwxx * r2.yyyy.
-            draw.program[0][1] = (1u << 21) | xyzw;
-            draw.program[0][2] = 2u << 26;
-            draw.program[0][3] = (15u << 12) | 2048u;
-            draw.program[1][1] = (1u << 21) | (3u << 9) | xyzw;
-            draw.program[1][2] = 2u << 26;
-            draw.program[1][3] = (15u << 12) | (3u << 3) | 2048u;
-            draw.program[2][1] = (7u << 25) | (10u << 9);
-            draw.program[2][2] = xyzw << 2;
-            draw.program[2][3] = (2u << 28) | (15u << 16);
-            draw.program[3][1] = (12u << 21) | (11u << 9) | (3u << 13) | xyzw;
-            draw.program[3][2] = (2u << 26) | (3u << 11) | (xyzw << 17);
-            draw.program[3][3] = (2u << 20) | (15u << 24);
-            draw.program[4][1] = (2u << 21) | 0xb0u;
-            draw.program[4][2] = (1u << 26) | (1u << 11) | (2u << 13) | (0x55u << 17);
-            draw.program[4][3] = (15u << 12) | (9u << 3) | 2048u | 1u;
+            program.tokens[0][1] = (1u << 21) | xyzw;
+            program.tokens[0][2] = 2u << 26;
+            program.tokens[0][3] = (15u << 12) | 2048u;
+            program.tokens[1][1] = (1u << 21) | (3u << 9) | xyzw;
+            program.tokens[1][2] = 2u << 26;
+            program.tokens[1][3] = (15u << 12) | (3u << 3) | 2048u;
+            program.tokens[2][1] = (7u << 25) | (10u << 9);
+            program.tokens[2][2] = xyzw << 2;
+            program.tokens[2][3] = (2u << 28) | (15u << 16);
+            program.tokens[3][1] = (12u << 21) | (11u << 9) | (3u << 13) | xyzw;
+            program.tokens[3][2] = (2u << 26) | (3u << 11) | (xyzw << 17);
+            program.tokens[3][3] = (2u << 20) | (15u << 24);
+            program.tokens[4][1] = (2u << 21) | 0xb0u;
+            program.tokens[4][2] = (1u << 26) | (1u << 11) | (2u << 13) | (0x55u << 17);
+            program.tokens[4][3] = (15u << 12) | (9u << 3) | 2048u | 1u;
             const float c3[4] = {0.5f, 0.5f, 0.5f, 0.5f};
-            std::memcpy(draw.program_constants[3], c3, sizeof c3);
-            draw.program_constants[58][0] = draw.program_constants[58][1] = draw.program_constants[58][2] = 1;
+            std::memcpy(program.constants[3], c3, sizeof c3);
+            program.constants[58][0] = program.constants[58][1] = program.constants[58][2] = 1;
+            draw.program_count = 5;
+            draw.program = &program;
             passed &= expect("lit program draw", d3d_backend_submit(presenter, &command));
         }
         RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
@@ -2314,15 +2399,17 @@ static bool testStageBump()
             draw.fog_color = 0xff0000ffu;
             // oPos = v0, oD0 = v3, oT0 = v9, oT2 = v11, oT3 = v12, oFog = c5.
             const uint32_t moves[6][2] = {{0u, 0u}, {3u, 3u}, {9u, 9u}, {11u, 11u}, {12u, 12u}, {5u, 5u}};
-            draw.program_count = 6;
+            RecompD3dVertexProgram program{};
             for (unsigned i = 0; i < 6; ++i) {
                 const bool constant = i == 5;
-                draw.program[i][1] = (1u << 21) | (constant ? moves[i][0] << 13 : moves[i][0] << 9) | xyzw;
-                draw.program[i][2] = (constant ? 3u : 2u) << 26;
-                draw.program[i][3] = (15u << 12) | (moves[i][1] << 3) | 2048u | (constant ? 1u : 0u);
+                program.tokens[i][1] = (1u << 21) | (constant ? moves[i][0] << 13 : moves[i][0] << 9) | xyzw;
+                program.tokens[i][2] = (constant ? 3u : 2u) << 26;
+                program.tokens[i][3] = (15u << 12) | (moves[i][1] << 3) | 2048u | (constant ? 1u : 0u);
             }
-            draw.program_constants[5][0] = 0.25f;
-            draw.program_constants[58][0] = draw.program_constants[58][1] = draw.program_constants[58][2] = 1;
+            program.constants[5][0] = 0.25f;
+            program.constants[58][0] = program.constants[58][1] = program.constants[58][2] = 1;
+            draw.program_count = 6;
+            draw.program = &program;
             passed &= expect("bump draw", d3d_backend_submit(presenter, &command));
         }
         RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
@@ -2414,15 +2501,17 @@ static bool testStageWater(bool dark)
         draw.bump_matrices[0][0] = draw.bump_matrices[0][3] = 1.0f;
         // oPos = v0, oD0 = v3, oT0 = v9, oT1 = v10, oT3 = v12, oD1 = c6.
         const uint32_t moves[6][2] = {{0u, 0u}, {3u, 3u}, {9u, 9u}, {10u, 10u}, {12u, 12u}, {6u, 4u}};
-        draw.program_count = 6;
+        RecompD3dVertexProgram program{};
         for (unsigned i = 0; i < 6; ++i) {
             const bool constant = i == 5;
-            draw.program[i][1] = (1u << 21) | (constant ? moves[i][0] << 13 : moves[i][0] << 9) | xyzw;
-            draw.program[i][2] = (constant ? 3u : 2u) << 26;
-            draw.program[i][3] = (15u << 12) | (moves[i][1] << 3) | 2048u | (constant ? 1u : 0u);
+            program.tokens[i][1] = (1u << 21) | (constant ? moves[i][0] << 13 : moves[i][0] << 9) | xyzw;
+            program.tokens[i][2] = (constant ? 3u : 2u) << 26;
+            program.tokens[i][3] = (15u << 12) | (moves[i][1] << 3) | 2048u | (constant ? 1u : 0u);
         }
-        draw.program_constants[6][0] = 0.5f;
-        draw.program_constants[58][0] = draw.program_constants[58][1] = draw.program_constants[58][2] = 1;
+        program.constants[6][0] = 0.5f;
+        program.constants[58][0] = program.constants[58][1] = program.constants[58][2] = 1;
+        draw.program_count = 6;
+        draw.program = &program;
         passed &= expect("water draw", d3d_backend_submit(presenter, &command));
         RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
         present.data.present = {5, 1};
@@ -2952,6 +3041,7 @@ static bool testScaledMsaaDepthBias()
     /* Lavapipe (Linux CI) evaluates the position at each sample when a shader
        runs per sample, so this exact-edge test moves; Metal and RADV pass it. */
     if (std::getenv("RECOMP_TEST_SOFTWARE_VULKAN") != nullptr) {
+        ++skipped_tests;
         std::puts("SKIP scaled 4x MSAA bias on a software Vulkan rasterizer");
         return true;
     }
@@ -3564,14 +3654,48 @@ static unsigned framePixel(const std::vector<unsigned char> &pixels, unsigned x,
    a quality request turns it off by the third frame. */
 static bool testAmbientOcclusion(bool live)
 {
+    struct AoFixture {
+        bool turn_off_live;
+        bool check_extra_scenes;
+        unsigned on_frames;
+        const char *on_dump_count;
+        const char *dark_suffix;
+        const char *final_suffix;
+    };
+    const AoFixture fixture = live
+        ? AoFixture{true, false, 3u, "3", ".000.bmp", ".002.bmp"}
+        : AoFixture{false, true, 1u, "1", "", ""};
+
     char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], lit_path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "ao", 0, on_path) ||
         !GetTempFileNameA(folder, "ao", 0, off_path) ||
         !GetTempFileNameA(folder, "ao", 0, msaa_path) ||
         !GetTempFileNameA(folder, "ao", 0, lit_path)) return false;
-    bool lit = false;  // the floor and wall lit, as a character on its own: no scene
+
+    const std::string dark_path = std::string(on_path) + fixture.dark_suffix;
+    const std::string final_path = std::string(on_path) + fixture.final_suffix;
+    struct AoCleanup {
+        std::vector<std::string> files;
+        ~AoCleanup()
+        {
+            _putenv_s("RECOMP_D3D_AO", "");
+            _putenv_s("RECOMP_D3D_MSAA", "");
+            _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+            _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
+            _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
+            for (const std::string &file : files) DeleteFileA(file.c_str());
+        }
+    } cleanup{{on_path, off_path, msaa_path, lit_path}};
+    if (fixture.on_frames > 1u) {
+        for (unsigned i = 0u; i < fixture.on_frames; ++i) {
+            char burst[MAX_PATH + 16];
+            std::snprintf(burst, sizeof burst, "%s.%03u.bmp", on_path, i);
+            cleanup.files.emplace_back(burst);
+        }
+    }
+
     // A floor and a wall at a right angle, then a pretransformed white band.
-    const auto drawScene = [&lit](RecompD3dPresenter *presenter) {
+    const auto drawScene = [](RecompD3dPresenter *presenter, bool lit) {
         struct Vertex { float x, y, z; uint32_t color; };
         const Vertex floor[] = {{-4,-1,2,~0u}, {4,-1,2,~0u}, {4,-1,6,~0u}, {-4,-1,6,~0u}};
         const uint16_t floor_indices[] = {0,1,2, 0,2,3};
@@ -3646,16 +3770,18 @@ static bool testAmbientOcclusion(bool live)
         ok &= expect("ao band", d3d_backend_submit(presenter, &command));
         return ok;
     };
-    const auto run = [&](const char *path, const char *at, const char *ao, bool turnOff) {
+    const auto run = [&](const char *path, const char *ao, unsigned frames,
+                         const char *dump_count, bool turn_off, bool lit, const char *msaa) {
         _putenv_s("RECOMP_D3D_AO", ao);
+        _putenv_s("RECOMP_D3D_MSAA", msaa);
         _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
-        _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", at);
+        _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "1");
+        _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", dump_count);
         RecompD3dPresenter *presenter = nullptr;
         bool ok = expect("create ao", d3d_backend_create(&config, &presenter));
-        const unsigned frames = turnOff ? 3u : 1u;
         for (unsigned frame = 0u; ok && frame < frames; ++frame) {
-            if (turnOff && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
-            ok &= drawScene(presenter);
+            if (turn_off && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
+            ok &= drawScene(presenter, lit);
             RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
             present.data.present = {5, frame + 1u};
             ok &= expect("ao present", d3d_backend_submit(presenter, &present));
@@ -3663,61 +3789,63 @@ static bool testAmbientOcclusion(bool live)
         d3d_backend_destroy(&presenter);
         return ok;
     };
-    bool passed = run(off_path, "1", "0", false);
-    passed &= run(on_path, live ? "3" : "1", "1", live);
-    /* With MSAA on, the crease darkens the same way: Direct3D 11 reads sample 0
-       of its depth, SDL_GPU the resolved copy its draws wrote. */
-    if (!live) {
-        _putenv_s("RECOMP_D3D_MSAA", "4");
-        passed &= run(msaa_path, "1", "1", false);
-        _putenv_s("RECOMP_D3D_MSAA", "");
-        lit = true;
-        passed &= run(lit_path, "1", "1", false);
-        lit = false;
-    }
-    std::vector<unsigned char> off, on;
-    passed &= readFrame(off_path, off) && readFrame(on_path, on);
+
+    bool passed = run(off_path, "0", 1u, "1", false, false, "");
+    passed &= run(on_path, "1", fixture.on_frames, fixture.on_dump_count, fixture.turn_off_live, false, "");
+
+    std::vector<unsigned char> off, dark_frame, final_frame;
+    passed &= readFrame(off_path, off);
+    passed &= readFrame(final_path.c_str(), final_frame);
+    const std::vector<unsigned char> &dark_ref = fixture.turn_off_live
+        ? (passed &= readFrame(dark_path.c_str(), dark_frame), dark_frame)
+        : final_frame;
+
     const auto at = [](const std::vector<unsigned char> &pixels, unsigned x, unsigned y) {
         return pixels.empty() ? 0u : framePixel(pixels, x, y);
     };
-    const unsigned crease_off = at(off, 160, 157), crease_on = at(on, 160, 157);
-    const unsigned flat_off = at(off, 160, 120), flat_on = at(on, 160, 120);
-    const unsigned floor_off = at(off, 280, 175), floor_on = at(on, 280, 175);
-    const unsigned band_off = at(off, 160, 50), band_on = at(on, 160, 50);
-    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u;
     const auto close = [](unsigned a, unsigned b) { return a + 2u >= b && a <= b + 2u; };
-    if (live) {
-        // A quality request turns it off by the third frame: back to baseline.
-        passed &= close(crease_on, crease_off) && close(flat_on, flat_off) && close(floor_on, floor_off);
-        passed &= band_on == band_off;
-    } else {
-        passed &= crease_on + 8u < crease_off;  // the crease darkens
-        passed &= close(flat_on, flat_off) && close(floor_on, floor_off);  // open surfaces stay
+    const unsigned crease_off = at(off, 160, 157);
+    const unsigned crease_dark = at(dark_ref, 160, 157);
+    const unsigned crease_final = at(final_frame, 160, 157);
+    const unsigned flat_off = at(off, 160, 120), flat_final = at(final_frame, 160, 120);
+    const unsigned floor_off = at(off, 280, 175), floor_final = at(final_frame, 280, 175);
+    const unsigned band_off = at(off, 160, 50), band_final = at(final_frame, 160, 50);
+
+    // AO darkens the crease (frame 1 in live mode, only frame in static mode).
+    passed &= crease_dark + 8u < crease_off;
+    passed &= close(flat_final, flat_off) && close(floor_final, floor_off);
+    passed &= band_final == band_off && band_off > 200u;
+    if (fixture.turn_off_live) {
+        // Frame 3 returns to baseline after turning AO off live.
+        passed &= close(crease_final, crease_off);
+    }
+
+    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u;
+    if (fixture.check_extra_scenes) {
         // The fighter's foot on the floor, rows 143..150 at x 288, stays as drawn.
-        for (unsigned y = 143u; y <= 150u; ++y) passed &= close(at(on, 288, y), at(off, 288, y));
-        std::vector<unsigned char> lit_frame;
+        for (unsigned y = 143u; y <= 150u; ++y) passed &= close(at(final_frame, 288, y), at(off, 288, y));
+        /* With MSAA on, the crease darkens the same way: Direct3D 11 reads sample 0
+           of its depth, SDL_GPU the resolved copy its draws wrote. */
+        passed &= run(msaa_path, "1", 1u, "1", false, false, "4");
+        passed &= run(lit_path, "1", 1u, "1", false, true, "");
+        std::vector<unsigned char> lit_frame, msaa;
         passed &= readFrame(lit_path, lit_frame);
         crease_lit = at(lit_frame, 160, 157);
         passed &= close(crease_lit, crease_off);  // a lit scene alone takes none
-        passed &= band_on == band_off && band_off > 200u;  // the later 2D layer is untouched
-        std::vector<unsigned char> msaa;
         passed &= readFrame(msaa_path, msaa);
         // Direct3D 11 reads depth sample 0, off the pixel centre, so the crease may move a pixel.
-        crease_msaa = 255u, flat_msaa = at(msaa, 160, 120), floor_msaa = at(msaa, 280, 175);
+        crease_msaa = 255u;
+        flat_msaa = at(msaa, 160, 120);
+        floor_msaa = at(msaa, 280, 175);
         for (unsigned y = 153u; y <= 161u; ++y) if (at(msaa, 160, y) < crease_msaa) crease_msaa = at(msaa, 160, y);
         passed &= crease_msaa + 8u < crease_off && close(flat_msaa, flat_off) && close(floor_msaa, floor_off);
     }
-    _putenv_s("RECOMP_D3D_AO", "");
-    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
-    _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
-    DeleteFileA(on_path);
-    DeleteFileA(off_path);
-    DeleteFileA(msaa_path);
-    DeleteFileA(lit_path);
+
     std::fprintf(passed ? stdout : stderr,
-        "%s ambient occlusion live=%d crease %u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u lit %u\n",
-        passed ? "PASS" : "FAIL", live, crease_off, crease_on, flat_off, flat_on, floor_off, floor_on,
-        band_off, band_on, crease_msaa, flat_msaa, floor_msaa, crease_lit);
+        "%s ambient occlusion live=%d crease %u->%u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u lit %u\n",
+        passed ? "PASS" : "FAIL", fixture.turn_off_live ? 1 : 0,
+        crease_off, crease_dark, crease_final, flat_off, flat_final, floor_off, floor_final,
+        band_off, band_final, crease_msaa, flat_msaa, floor_msaa, crease_lit);
     return passed;
 }
 
@@ -3838,10 +3966,17 @@ static bool testMotionVectors(bool msaa)
     _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
     DeleteFileA(first_path);
     DeleteFileA(second_path);
-    std::fprintf(passed ? stdout : stderr,
-        "%s motion vectors msaa=%d first %.3f,%.3f still %.3f,%.3f moved %.3f,%.3f menu %.3f,%.3f edge %02x->%02x inside %02x/%02x\n",
-        passed ? "PASS" : "FAIL", msaa ? 1 : 0, first[0][0], first[0][1], first[1][0], first[1][1],
-        first[2][0], first[2][1], first[3][0], first[3][1], edge_one, edge_two, inside_one, inside_two);
+    if (msaa) {
+        std::fprintf(passed ? stdout : stderr,
+            "%s motion vectors msaa=1 first %.3f,%.3f still %.3f,%.3f moved %.3f,%.3f menu %.3f,%.3f edge n/a inside n/a\n",
+            passed ? "PASS" : "FAIL", first[0][0], first[0][1], first[1][0], first[1][1],
+            first[2][0], first[2][1], first[3][0], first[3][1]);
+    } else {
+        std::fprintf(passed ? stdout : stderr,
+            "%s motion vectors msaa=0 first %.3f,%.3f still %.3f,%.3f moved %.3f,%.3f menu %.3f,%.3f edge %02x->%02x inside %02x/%02x\n",
+            passed ? "PASS" : "FAIL", first[0][0], first[0][1], first[1][0], first[1][1],
+            first[2][0], first[2][1], first[3][0], first[3][1], edge_one, edge_two, inside_one, inside_two);
+    }
     return passed;
 }
 
@@ -3878,6 +4013,81 @@ static bool testQueuedDrawCoverage()
     return passed;
 }
 
+/* Odd- and even-length TRIANGLESTRIP draws with identical state merge into one draw.
+   Each join's degenerate triangles keep the appended strip's winding. Every triangle
+   is clockwise on screen, the front face COUNTER_CLOCKWISE culling keeps, so a triangle
+   that lost its winding would be culled and its centre would stay black. */
+static bool testStripMerge()
+{
+    char folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "stp", 0, path)) return false;
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create strip merge", d3d_backend_create(&config, &presenter));
+    if (passed) {
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff000000u;
+        passed &= expect("strip merge clear", d3d_backend_submit(presenter, &clear));
+        struct Vertex { float x, y, z, rhw; uint32_t color; };
+        // Three indices (one triangle), then four (two), then five (three): the joins see odd and even counts.
+        const Vertex odd[] = {{10, 10, 0.5f, 1, 0xff00ff00u}, {60, 10, 0.5f, 1, 0xff00ff00u}, {10, 60, 0.5f, 1, 0xff00ff00u}};
+        const Vertex even[] = {{100, 10, 0.5f, 1, 0xff00ff00u}, {160, 10, 0.5f, 1, 0xff00ff00u},
+            {100, 60, 0.5f, 1, 0xff00ff00u}, {160, 60, 0.5f, 1, 0xff00ff00u}};
+        const Vertex odd_five[] = {{200, 100, 0.5f, 1, 0xff00ff00u}, {260, 100, 0.5f, 1, 0xff00ff00u},
+            {200, 150, 0.5f, 1, 0xff00ff00u}, {260, 150, 0.5f, 1, 0xff00ff00u}, {230, 180, 0.5f, 1, 0xff00ff00u}};
+        const uint16_t odd_indices[] = {0, 1, 2};
+        const uint16_t even_indices[] = {0, 1, 2, 3};
+        const uint16_t odd_five_indices[] = {0, 1, 2, 3, 4};
+        const auto strip = [&](const Vertex *vertex_data, const uint16_t *index_data, uint32_t count) {
+            RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = command.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = count;
+            draw.triangle_count = count - 2u;
+            draw.vertex_stride = sizeof(Vertex);
+            draw.fvf = 0x44u;
+            draw.vertex_bytes = vertex_data;
+            draw.index_bytes = index_data;
+            draw.blend.color_write_mask = 15;
+            draw.cull_mode = RECOMP_D3D_CULL_COUNTER_CLOCKWISE;
+            return d3d_backend_submit(presenter, &command);
+        };
+        passed &= expect("strip odd", strip(odd, odd_indices, 3));
+        passed &= expect("strip even", strip(even, even_indices, 4));
+        passed &= expect("strip odd five", strip(odd_five, odd_five_indices, 5));
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5, 1};
+        passed &= expect("strip merge present", d3d_backend_submit(presenter, &present));
+        passed &= expect("destroy strip merge", d3d_backend_destroy(&presenter));
+        if (FILE *file = std::fopen(path, "rb")) {
+            // The centre of each triangle is green; points outside every strip stay black.
+            const unsigned lit[][2] = {{26, 26}, {120, 26}, {140, 43}, {220, 116}, {240, 133}, {230, 160}};
+            const unsigned dark[][2] = {{55, 55}, {161, 30}, {300, 200}};
+            const auto green = [file, &passed](unsigned x, unsigned y) {
+                unsigned char bgr[3]{};
+                std::fseek(file, 54 + (239 - y) * 960 + x * 3, SEEK_SET);
+                passed &= std::fread(bgr, 1, 3, file) == 3;
+                return static_cast<int>(bgr[1]);
+            };
+            for (const auto &p : lit) {
+                const int value = green(p[0], p[1]);
+                if (value < 250) std::fprintf(stderr, "FAIL strip merge (%u,%u) green=%d expected 255\n", p[0], p[1], value);
+                passed &= value >= 250;
+            }
+            for (const auto &p : dark) {
+                const int value = green(p[0], p[1]);
+                if (value > 5) std::fprintf(stderr, "FAIL strip merge (%u,%u) green=%d expected 0\n", p[0], p[1], value);
+                passed &= value <= 5;
+            }
+            std::fclose(file);
+        } else passed = false;
+    }
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    DeleteFileA(path);
+    if (passed) std::puts("PASS strip merge: odd- and even-length triangle strips keep their winding");
+    return passed;
+}
+
 /* A 4:3 high-resolution target into a smaller window exercises the present mips. */
 static bool testPresentDownscale()
 {
@@ -3909,6 +4119,7 @@ static bool testPresentDownscale()
             passed = false;
         } else if (static_cast<uint32_t>(rect.right) >= target_width &&
                 static_cast<uint32_t>(rect.bottom) >= target_height) {
+            ++skipped_tests;
             std::printf("SKIP downscale window %ldx%ld is not smaller than %ux%u\n",
                 rect.right, rect.bottom, target_width, target_height);
             skipped = true;
@@ -4003,12 +4214,14 @@ static bool testResampledMsaaTarget()
 static bool testDxilShaders()
 {
     if (!recomp_shader_dxil_available()) {
+        ++skipped_tests;
         std::puts("SKIP dxil shaders: no dxcompiler.dll and dxil.dll beside the test");
         return true;
     }
     SDL_GPUDevice *device = SDL_InitSubSystem(SDL_INIT_VIDEO)
         ? SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_DXIL, false, "direct3d12") : nullptr;
     if (device == nullptr) {
+        ++skipped_tests;
         std::printf("SKIP dxil shaders: no Direct3D 12 device: %s\n", SDL_GetError());
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         return true;
@@ -4043,9 +4256,13 @@ static bool testDxilShaders()
         return true;
     };
     unsigned draws = 0u;
-    for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders) {
+    // Every boot FVF with each discard and per-pixel lighting combination, as the presenter builds them.
+    for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders)
+    for (unsigned variant = 0u; variant < 4u; ++variant) {
         const uint32_t fvf = boot.fvf;
-        const RecompD3dDrawShaderKey key{fvf, 0u, nullptr, false, boot.depth_bias, false, boot.projected_stages};
+        RecompD3dDrawShaderKey key{fvf, 0u, nullptr, false, boot.depth_bias, false, boot.projected_stages};
+        key.alpha_discard = (variant & 1u) != 0u;
+        key.per_pixel_lighting = (variant & 2u) != 0u;
         RecompD3dVertexLayout layout{};
         std::string source;
         if (!recomp_d3d_draw_shader_source(key, layout, source)) {
@@ -4055,35 +4272,332 @@ static bool testDxilShaders()
         }
         source = recomp_shader_draw_bindings(source);
         source = recomp_shader_keep_interpolants(source);
-        const bool vertex = create(source, "vs_main", true, {}, 0u, 2u);
-        const bool fragment = create(source, "ps_main", false, {}, 4u, 1u);
+        const bool lit_fvf = !layout.pretransformed &&
+            layout.normal_offset != RECOMP_D3D_FVF_ABSENT && layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT;
+        const uint32_t vs_buffers = layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT ? 4u : lit_fvf ? 3u : 1u;
+        // The fragment shader reads the lighting buffer only for per-pixel lighting.
+        const uint32_t ps_buffers = boot.projected_stages ? 4u : lit_fvf && key.per_pixel_lighting ? 3u : 1u;
+        const bool vertex = create(source, "vs_main", true, {}, 0u, vs_buffers);
+        const bool fragment = create(source, "ps_main", false, {}, 4u, ps_buffers);
         if (vertex && fragment) ++draws;
     }
     std::string smaa;
     std::vector<std::string> smaa_defines;
     d3d_backend_smaa_source(1920u, 1080u, smaa, smaa_defines);
     static const char *const passes[3] = {"edges", "weights", "blend"};
-    for (const char *pass : passes) {
-        const std::string vertex = std::string("vs_") + pass;
-        const std::string fragment = std::string("ps_") + pass;
+    for (unsigned p = 0u; p < 3u; ++p) {
+        const std::string vertex = std::string("vs_") + passes[p];
+        const std::string fragment = std::string("ps_") + passes[p];
         passed &= create(smaa, vertex.c_str(), true, smaa_defines, 0u, 0u);
-        passed &= create(smaa, fragment.c_str(), false, smaa_defines, 5u, 0u);
+        passed &= create(smaa, fragment.c_str(), false, smaa_defines, 5u, p == 2u ? 1u : 0u);
     }
     SDL_DestroyGPUDevice(device);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     if (passed) {
-        std::printf("PASS dxil: %u boot draw shaders and SMAA's three passes\n", draws);
+        std::printf("PASS dxil: %u draw shaders (boot FVFs with discard and lighting variants) and SMAA's three passes\n", draws);
     }
     return passed;
 }
 #endif
 
+/* Regression: recompD3dEnvFlag parses boolean strings consistently across both
+   presenters and falls back to default_value for empty or unknown strings. */
+static bool testEnvFlag()
+{
+    static constexpr const char *kProbe = "RECOMP_TEST_ENV_FLAG_PROBE";
+    struct ProbeGuard {
+        ~ProbeGuard() { _putenv_s(kProbe, ""); }
+    } guard;
+    bool passed = true;
+    const auto check = [&](const char *value, bool expected_when_default_false, bool expected_when_default_true) {
+        _putenv_s(kProbe, value);
+        const bool a = recompD3dEnvFlag(kProbe, false);
+        const bool b = recompD3dEnvFlag(kProbe, true);
+        if (a != expected_when_default_false || b != expected_when_default_true) {
+            std::fprintf(stderr, "FAIL env_flag value='%s' got=(%d,%d) expected=(%d,%d)\n",
+                value, a ? 1 : 0, b ? 1 : 0,
+                expected_when_default_false ? 1 : 0, expected_when_default_true ? 1 : 0);
+            passed = false;
+        }
+    };
+    for (const char *falsy : {"0", "false", "FALSE", "False", "off", "OFF", "no", "NO"}) {
+        check(falsy, false, false);
+    }
+    for (const char *truthy : {"1", "true", "TRUE", "True", "on", "ON", "yes", "YES"}) {
+        check(truthy, true, true);
+    }
+    for (const char *fallback : {"", "maybe", "2", "yesno"}) {
+        check(fallback, false, true);
+    }
+    if (passed) std::puts("PASS recompD3dEnvFlag parses truthy, falsy, and fallback values");
+    return passed;
+}
+
+/* Regression: rewriting a linear_bgra texture at the same guest address between
+   two draws in the same frame (without an intervening present) must upload the
+   updated pixels for the second draw instead of serving stale cached pixels. */
+static bool testLinearBgraMidFrameUpdate()
+{
+    char folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "lbu", 0, path)) return false;
+    struct Cleanup {
+        const char *file;
+        ~Cleanup()
+        {
+            _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+            DeleteFileA(file);
+        }
+    } cleanup{path};
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create linear_bgra update", d3d_backend_create(&config, &presenter));
+    if (passed) {
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff000000u;
+        passed &= expect("linear_bgra clear", d3d_backend_submit(presenter, &clear));
+        struct Vertex { float x, y, z, rhw; uint32_t diffuse; float u, v; };
+        const uint16_t indices[] = {0, 1, 2, 3};
+        std::vector<uint32_t> small_tex(2u * 2u, 0xffff0000u);
+        std::vector<uint32_t> large_tex(32u * 32u, 0xff0000ffu);
+        const auto submitStripe = [&](float x0, float x1, uint32_t addr, uint32_t side,
+                                      std::vector<uint32_t> &tex, uint32_t color) {
+            std::fill(tex.begin(), tex.end(), color);
+            const Vertex quad[] = {
+                {x0, 0.0f, 0.25f, 1.0f, 0xffffffffu, 0.0f, 0.0f},
+                {x1, 0.0f, 0.25f, 1.0f, 0xffffffffu, 1.0f, 0.0f},
+                {x0, 240.0f, 0.25f, 1.0f, 0xffffffffu, 0.0f, 1.0f},
+                {x1, 240.0f, 0.25f, 1.0f, 0xffffffffu, 1.0f, 1.0f},
+            };
+            RecompD3dPresenterCommand cmd{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = cmd.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = 4u;
+            draw.triangle_count = 2u;
+            draw.vertex_stride = sizeof(Vertex);
+            draw.fvf = 0x144u;
+            draw.vertex_bytes = quad;
+            draw.index_bytes = indices;
+            draw.blend.color_write_mask = 15u;
+            draw.has_texture = true;
+            draw.address_u = draw.address_v = 3u;
+            draw.texture.format_byte = 0x12u;
+            draw.texture.linear = true;
+            draw.texture.bits_per_pixel = 32u;
+            draw.texture.width = draw.texture.height = side;
+            draw.texture.mip_levels = 1u;
+            draw.texture.pitch = side * 4u;
+            draw.texture.data = addr;
+            draw.texture_bytes = tex.data();
+            draw.texture_byte_count = static_cast<uint32_t>(tex.size() * sizeof(uint32_t));
+            return expect("linear_bgra mid-frame draw", d3d_backend_submit(presenter, &cmd));
+        };
+        // Same guest addresses rewritten mid-frame (no present between draws):
+        // small (<= 1024 B) red -> green, large (> 1024 B) blue -> yellow.
+        passed &= submitStripe(0.0f, 80.0f, 0x2000u, 2u, small_tex, 0xffff0000u);
+        passed &= submitStripe(80.0f, 160.0f, 0x2000u, 2u, small_tex, 0xff00ff00u);
+        passed &= submitStripe(160.0f, 240.0f, 0x4000u, 32u, large_tex, 0xff0000ffu);
+        passed &= submitStripe(240.0f, 320.0f, 0x4000u, 32u, large_tex, 0xffffff00u);
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5u, 1u};
+        passed &= expect("linear_bgra present", d3d_backend_submit(presenter, &present));
+        passed &= expect("destroy linear_bgra", d3d_backend_destroy(&presenter));
+        if (FILE *file = std::fopen(path, "rb")) {
+            const unsigned xs[] = {40u, 120u, 200u, 280u};
+            const int expected_bgr[4][3] = {
+                {0, 0, 255},     // red
+                {0, 255, 0},     // green
+                {255, 0, 0},     // blue
+                {0, 255, 255},   // yellow
+            };
+            for (unsigned i = 0u; i < 4u; ++i) {
+                unsigned char bgr[3]{};
+                std::fseek(file, 54 + (239 - 120) * 960 + xs[i] * 3, SEEK_SET);
+                passed &= std::fread(bgr, 1, 3, file) == 3;
+                const bool ok = std::abs(int(bgr[0]) - expected_bgr[i][0]) <= 3 &&
+                    std::abs(int(bgr[1]) - expected_bgr[i][1]) <= 3 &&
+                    std::abs(int(bgr[2]) - expected_bgr[i][2]) <= 3;
+                if (!ok) {
+                    std::fprintf(stderr, "FAIL linear_bgra stripe %u BGR=%u,%u,%u expected=%d,%d,%d\n",
+                        i, bgr[0], bgr[1], bgr[2],
+                        expected_bgr[i][0], expected_bgr[i][1], expected_bgr[i][2]);
+                }
+                passed &= ok;
+            }
+            std::fclose(file);
+        } else passed = false;
+    }
+    if (passed) std::puts("PASS mid-frame linear_bgra updates render both draws accurately");
+    return passed;
+}
+
+/* Regression: a draw inside an open visibility query that binds multiple
+   textures/samplers and forces sampler + texture retirement before queueDraw
+   must not dereference released GPU resources and must render + count cleanly. */
+static bool testVisibilityRetiredResources()
+{
+    char folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "vrr", 0, path)) return false;
+    struct Cleanup {
+        const char *file;
+        ~Cleanup()
+        {
+            _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+            DeleteFileA(file);
+        }
+    } cleanup{path};
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create visibility retired", d3d_backend_create(&config, &presenter));
+    if (passed) {
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff000000u;
+        passed &= expect("visibility retired clear", d3d_backend_submit(presenter, &clear));
+        struct Vertex { float x, y, z, nx, ny, nz, u, v; };
+        const uint16_t indices[] = {0, 1, 2, 3};
+        const auto makeDraw = [&](const Vertex (&verts)[4], const uint32_t &base,
+                                  const uint32_t &env, const uint32_t &stage2,
+                                  float bias0, float bias1, float bias2, bool depth_write) {
+            RecompD3dPresenterCommand cmd{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = cmd.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = 4u;
+            draw.triangle_count = 2u;
+            draw.vertex_stride = sizeof(Vertex);
+            draw.vertex_bytes = verts;
+            draw.index_bytes = indices;
+            draw.fvf = 0x112u;
+            draw.has_transform = true;
+            draw.transform[0] = draw.transform[5] = draw.transform[10] = draw.transform[15] = 1.0f;
+            draw.blend.color_write_mask = 15u;
+            draw.depth.depth_test_enable = true;
+            draw.depth.depth_write_enable = depth_write;
+            draw.depth.depth_func = RECOMP_D3D_COMPARE_LESS_EQUAL;
+            draw.has_texture = draw.has_reflection = draw.reflection_stage2 = true;
+            draw.reflection_mesh_uv = draw.reflection_stage2_mesh_uv = true;
+            draw.texture.data = 0x1000u;
+            draw.texture.format_byte = RECOMP_D3D_TEXTURE_FORMAT_A8R8G8B8;
+            draw.texture.bits_per_pixel = 32u;
+            draw.texture.width = draw.texture.height = draw.texture.mip_levels = 1u;
+            draw.texture_bytes = &base;
+            draw.texture_byte_count = sizeof base;
+            draw.mip_lod_bias = bias0;
+            draw.reflection_texture = draw.texture;
+            draw.reflection_texture.data = 0x2000u;
+            draw.reflection_bytes = &env;
+            draw.reflection_byte_count = sizeof env;
+            draw.reflection_mip_lod_bias = bias1;
+            draw.reflection_stage2_texture = draw.texture;
+            draw.reflection_stage2_texture.data = 0x3000u;
+            draw.reflection_stage2_bytes = &stage2;
+            draw.reflection_stage2_byte_count = sizeof stage2;
+            draw.reflection_stage2_mip_lod_bias = bias2;
+            draw.reflection_diffuse[0] = draw.reflection_diffuse[1] =
+                draw.reflection_diffuse[2] = draw.reflection_diffuse[3] = 1.0f;
+            draw.reflection_world_view[0] = draw.reflection_world_view[5] =
+                draw.reflection_world_view[10] = draw.reflection_world_view[15] = 1.0f;
+            std::memcpy(draw.reflection_normal, draw.reflection_world_view, sizeof draw.reflection_normal);
+            return cmd;
+        };
+        // Fill all 128 sampler slots and populate textures 0x1000..0x3000 so subsequent
+        // multi-sampler draws inside the visibility query force sampler + texture retirement.
+        const Vertex warmup_quad[4] = {
+            {-1.0f, 1.0f, 0.9f, 0, 0, 1, 0, 0}, {-0.99f, 1.0f, 0.9f, 0, 0, 1, 1, 0},
+            {-1.0f, 0.99f, 0.9f, 0, 0, 1, 0, 1}, {-0.99f, 0.99f, 0.9f, 0, 0, 1, 1, 1},
+        };
+        uint32_t base = 0xff0000ffu, env = 0x00000000u, stage2 = 0x00000000u;
+        for (unsigned i = 0u; i < 130u && passed; ++i) {
+            const float bias = -15.0f + static_cast<float>(i) * 0.125f;
+            auto cmd = makeDraw(warmup_quad, base, env, stage2, bias, bias, bias, false);
+            passed &= expect("visibility retired warmup", d3d_backend_submit(presenter, &cmd));
+        }
+
+        RecompD3dPresenterCommand begin{RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN};
+        RecompD3dPresenterCommand end{RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END};
+        end.data.visibility_index = 1u;
+        passed &= expect("visibility retired begin", d3d_backend_submit(presenter, &begin));
+
+        // Left half: pure red via stage 0 (0x1000u mutated -> retires old texture), 3 new biases -> retires samplers.
+        const Vertex left_quad[4] = {
+            {-1.0f, 1.0f, 0.5f, 0, 0, 1, 0, 0}, {0.0f, 1.0f, 0.5f, 0, 0, 1, 1, 0},
+            {-1.0f, -1.0f, 0.5f, 0, 0, 1, 0, 1}, {0.0f, -1.0f, 0.5f, 0, 0, 1, 1, 1},
+        };
+        base = 0xffff0000u;
+        env = 0x00000001u;
+        stage2 = 0x00000001u;
+        auto left_cmd = makeDraw(left_quad, base, env, stage2, 2.0f, 2.25f, 2.5f, true);
+        passed &= expect("visibility retired left", d3d_backend_submit(presenter, &left_cmd));
+
+        // Right half: pure green via stage 2 (all 3 textures mutated + 3 new biases + depth write flush).
+        const Vertex right_quad[4] = {
+            {0.0f, 1.0f, 0.5f, 0, 0, 1, 0, 0}, {1.0f, 1.0f, 0.5f, 0, 0, 1, 1, 0},
+            {0.0f, -1.0f, 0.5f, 0, 0, 1, 0, 1}, {1.0f, -1.0f, 0.5f, 0, 0, 1, 1, 1},
+        };
+        base = 0xff0000ffu;
+        env = 0x00000002u;
+        stage2 = 0xff00ff00u;
+        auto right_cmd = makeDraw(right_quad, base, env, stage2, 3.0f, 3.25f, 3.5f, true);
+        passed &= expect("visibility retired right", d3d_backend_submit(presenter, &right_cmd));
+
+        passed &= expect("visibility retired end", d3d_backend_submit(presenter, &end));
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5u, 1u};
+        passed &= expect("visibility retired present", d3d_backend_submit(presenter, &present));
+
+        uint32_t query_index = 0u, counted = 0u;
+        D3dBackendVisibilityPoll poll = D3D_BACKEND_VISIBILITY_PENDING;
+        const ULONGLONG deadline = GetTickCount64() + 5000u;
+        while (passed && poll == D3D_BACKEND_VISIBILITY_PENDING && GetTickCount64() < deadline) {
+            poll = d3d_backend_poll_visibility(presenter, &query_index, &counted);
+        }
+        if (poll != D3D_BACKEND_VISIBILITY_READY || query_index != 1u || counted != 320u * 240u) {
+            std::fprintf(stderr, "FAIL visibility retired poll=%d index=%u pixels=%u\n",
+                poll, query_index, counted);
+            passed = false;
+        }
+        passed &= expect("destroy visibility retired", d3d_backend_destroy(&presenter));
+        if (FILE *file = std::fopen(path, "rb")) {
+            unsigned char left_bgr[3]{}, right_bgr[3]{};
+            std::fseek(file, 54 + (239 - 120) * 960 + 80 * 3, SEEK_SET);
+            passed &= std::fread(left_bgr, 1, 3, file) == 3;
+            std::fseek(file, 54 + (239 - 120) * 960 + 240 * 3, SEEK_SET);
+            passed &= std::fread(right_bgr, 1, 3, file) == 3;
+            const bool left_ok = left_bgr[0] < 4 && left_bgr[1] < 4 && left_bgr[2] > 250;
+            const bool right_ok = right_bgr[0] < 4 && right_bgr[1] > 250 && right_bgr[2] < 4;
+            if (!left_ok || !right_ok) {
+                std::fprintf(stderr, "FAIL visibility retired left=%u,%u,%u right=%u,%u,%u\n",
+                    left_bgr[0], left_bgr[1], left_bgr[2], right_bgr[0], right_bgr[1], right_bgr[2]);
+            }
+            passed &= left_ok && right_ok;
+            std::fclose(file);
+        } else passed = false;
+    }
+    if (passed) std::puts("PASS visibility draw survives sampler and texture retirement");
+    return passed;
+}
+
 #ifndef RECOMP_TEST_D3D11
 #include "d3d_presenter_hdr_test.h"
 #endif
 
-int main()
+int main(int argc, char **argv)
 {
+    const char *filter = nullptr;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--filter") == 0) {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "Usage: %s [--filter <substr>]\n", argv[0]);
+                return 2;
+            }
+            filter = argv[++i];
+        } else if (std::strncmp(argv[i], "--filter=", 9) == 0) {
+            filter = argv[i] + 9;
+        } else {
+            std::fprintf(stderr, "Unknown option: %s\nUsage: %s [--filter <substr>]\n", argv[i], argv[0]);
+            return 2;
+        }
+    }
+    const bool strict_gpu = recompD3dEnvFlag("RECOMP_TEST_STRICT_GPU", false);
+
 #if defined(_WIN32) && !defined(RECOMP_TEST_D3D11)
     // Hosted Windows CI has no GPU driver; ctest counts this as a skip. A run
     // that asked for Direct3D 12 creates that device instead of Vulkan.
@@ -4091,50 +4605,177 @@ int main()
         ? SDL_CreateGPUDevice(recomp_shader_dxil_requested()
             ? SDL_GPU_SHADERFORMAT_DXIL : SDL_GPU_SHADERFORMAT_SPIRV, false, nullptr) : nullptr;
     if (gpu == nullptr) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        if (strict_gpu) {
+            std::fprintf(stderr, "FAIL no SDL_GPU device under RECOMP_TEST_STRICT_GPU: %s\n", SDL_GetError());
+            return 1;
+        }
         std::printf("SKIP no SDL_GPU device: %s\n", SDL_GetError());
         return 77;
     }
     std::printf("SDL_GPU driver: %s\n", SDL_GetGPUDeviceDriver(gpu));
     SDL_DestroyGPUDevice(gpu);
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    if (!testDxilShaders()) return 1;
 #endif
+
+    // Share one temporary shader cache across all non-cache subtests so shaders
+    // compile once per variant instead of repeating across 40+ presenter runs.
+    struct SharedShaderCache {
+        std::string original;
+        std::filesystem::path temp_root;
+        std::string shared_dir;
+        SharedShaderCache()
+        {
+            const char *existing = std::getenv("RECOMP_SHADER_CACHE");
+            if (existing != nullptr && existing[0] != '\0') {
+                original = existing;
+                shared_dir = existing;
+                return;
+            }
+            char temp[MAX_PATH];
+            if (GetTempPathA(MAX_PATH, temp)) {
+                temp_root = std::filesystem::path(temp) /
+                    ("recomp-test-shader-cache-" + std::to_string(GetCurrentProcessId()) + "-" +
+                        std::to_string(GetTickCount64()));
+                shared_dir = (temp_root / "cache").string();
+            }
+        }
+        void apply(bool isolated) const
+        {
+            _putenv_s("RECOMP_SHADER_CACHE", isolated ? "" : shared_dir.c_str());
+        }
+        ~SharedShaderCache()
+        {
+            _putenv_s("RECOMP_SHADER_CACHE", original.c_str());
+            if (!temp_root.empty()) {
+                std::error_code error;
+                std::filesystem::remove_all(temp_root, error);
+            }
+        }
+    } shader_cache;
+
     recomp_d3d_presenter_set_immediate_present(false);
-    if (!testShaderCacheFolder() || !testPrecompileBootShaders() || !testResampledMsaaTarget() ||
-        !testWidescreenAntialiasing(false, false) || !testWidescreenAntialiasing(true, false) ||
-        !testWidescreenAntialiasing(false, true) || !testWidescreenAntialiasing(true, true) ||
-        !testWidescreenAntialiasing(false, false, 1080u) || !testWidescreenAntialiasing(true, true, 1080u, 32u) ||
-        !testSharpen(false, false) || !testSharpen(true, false) ||
-        !testDrawCoverage() || !testDrawCoverage(true) || !testQueuedDrawCoverage() ||
+    struct TestCase {
+        const char *name;
+        bool (*fn)();
+        bool isolated_cache;
+    };
+    const TestCase tests[] = {
+        {"precompile_boot_shaders", [] { return testPrecompileBootShaders(); }, false},
+#if defined(_WIN32) && !defined(RECOMP_TEST_D3D11)
+        {"dxil_shaders", [] { return testDxilShaders(); }, false},
+#endif
+        {"shader_cache_isolation", [] { return testShaderCacheIsolation(); }, true},
+        {"env_flag", [] { return testEnvFlag(); }, false},
+        {"linear_bgra_mid_frame_update", [] { return testLinearBgraMidFrameUpdate(); }, false},
+        {"visibility_retired_resources", [] { return testVisibilityRetiredResources(); }, false},
+        {"resampled_msaa_target", [] { return testResampledMsaaTarget(); }, false},
+        {"widescreen_aa_off", [] { return testWidescreenAntialiasing(false, false); }, false},
+        {"widescreen_aa_msaa", [] { return testWidescreenAntialiasing(true, false); }, false},
+        {"widescreen_aa_smaa", [] { return testWidescreenAntialiasing(false, true); }, false},
+        {"widescreen_aa_msaa_smaa", [] { return testWidescreenAntialiasing(true, true); }, false},
+        {"widescreen_aa_1080p", [] { return testWidescreenAntialiasing(false, false, 1080u); }, false},
+        {"widescreen_aa_1080p_msaa32_smaa", [] { return testWidescreenAntialiasing(true, true, 1080u, 32u); }, false},
+        {"sharpen_off", [] { return testSharpen(false, false); }, false},
+        {"sharpen_on", [] { return testSharpen(true, false); }, false},
+        {"draw_coverage", [] { return testDrawCoverage(); }, false},
+        {"draw_coverage_depth", [] { return testDrawCoverage(true); }, false},
+        {"queued_draw_coverage", [] { return testQueuedDrawCoverage(); }, false},
+        {"strip_merge", [] { return testStripMerge(); }, false},
 #ifdef RECOMP_TEST_D3D11
-        !testFullscreenKeys() || !testFullscreenKeys(true) || !testOneFrameInFlight() ||
+        {"fullscreen_keys", [] { return testFullscreenKeys(); }, false},
+        {"fullscreen_keys_start_fs", [] { return testFullscreenKeys(true); }, false},
 #endif
-        !testTicks() || !testFrameClockPacing() ||
-        !testCapturedDraw() || !testMipSampler() || !testUncompressedMipChain() ||
-        !testTextureBurst() || !testUpscaleSwap() || !testPointMinMagFilter() ||
-        !testLines() || !testLighting() || !testPerPixelLighting() ||
-        !testReflectionStage2() || !testReflectionStage2(true) || !testReflectionStage2(false, true) ||
-        !testReflectionAddress(false) || !testReflectionAddress(true) || !testReflectionAddress(true, true) ||
-        !testReflectionAddress(false, false, true) || !testReflectionAddress(true, false, false, true) ||
-        !testReflectionAddress(false, false, false, false, -1.0f, true) ||
-        !testReflectionAddress(false, false, false, false, 0.0f) ||
-        !testReflectionAddress(false, false, false, false, 0.5f) ||
-        !testReflectionAddress(false, false, false, false, 1.0f) ||
-        !testScreenSpaceOffsetAndScissor() || !testBrightPass() || !testDistortion() || !testStageEffect() ||
-        !testVolume() || !testVolume(true) || !testFrameBufferBlend() || !testDepthBias() || !testDepthBias(true) ||
-        !testCard() ||
-        !testScaledMsaaDepthBias() || !testProgramMaxSlt() ||
+#ifdef RECOMP_TEST_WORKER
+        {"one_frame_in_flight", [] { return testOneFrameInFlight(); }, false},
+#endif
+        {"ticks", [] { return testTicks(); }, false},
+        {"frame_clock_pacing", [] { return testFrameClockPacing(); }, false},
+        {"captured_draw", [] { return testCapturedDraw(); }, false},
+        {"mip_sampler", [] { return testMipSampler(); }, false},
+        {"uncompressed_mip_chain", [] { return testUncompressedMipChain(); }, false},
+        {"texture_burst", [] { return testTextureBurst(); }, false},
+        {"upscale_swap", [] { return testUpscaleSwap(); }, false},
+        {"point_min_mag_filter", [] { return testPointMinMagFilter(); }, false},
+        {"lines", [] { return testLines(); }, false},
+        {"lighting", [] { return testLighting(); }, false},
+        {"per_pixel_lighting", [] { return testPerPixelLighting(); }, false},
+        {"reflection_stage2", [] { return testReflectionStage2(); }, false},
+        {"reflection_stage2_swap", [] { return testReflectionStage2(true); }, false},
+        {"reflection_stage2_skip", [] { return testReflectionStage2(false, true); }, false},
+        {"reflection_addr_default", [] { return testReflectionAddress(false); }, false},
+        {"reflection_addr_texgen", [] { return testReflectionAddress(true); }, false},
+        {"reflection_addr_texgen_uv", [] { return testReflectionAddress(true, true); }, false},
+        {"reflection_addr_skip_diffuse", [] { return testReflectionAddress(false, false, true); }, false},
+        {"reflection_addr_texgen_stage0", [] { return testReflectionAddress(true, false, false, true); }, false},
+        {"reflection_addr_clamp_neg", [] { return testReflectionAddress(false, false, false, false, -1.0f, true); }, false},
+        {"reflection_addr_clamp_0", [] { return testReflectionAddress(false, false, false, false, 0.0f); }, false},
+        {"reflection_addr_clamp_05", [] { return testReflectionAddress(false, false, false, false, 0.5f); }, false},
+        {"reflection_addr_clamp_1", [] { return testReflectionAddress(false, false, false, false, 1.0f); }, false},
+        {"screen_space_offset_scissor", [] { return testScreenSpaceOffsetAndScissor(); }, false},
+        {"bright_pass", [] { return testBrightPass(); }, false},
+        {"distortion", [] { return testDistortion(); }, false},
+        {"stage_effect", [] { return testStageEffect(); }, false},
+        {"volume", [] { return testVolume(); }, false},
+        {"volume_filtered", [] { return testVolume(true); }, false},
+        {"frame_buffer_blend", [] { return testFrameBufferBlend(); }, false},
+        {"depth_bias", [] { return testDepthBias(); }, false},
+        {"depth_bias_scaled", [] { return testDepthBias(true); }, false},
+        {"card", [] { return testCard(); }, false},
+        {"scaled_msaa_depth_bias", [] { return testScaledMsaaDepthBias(); }, false},
+        {"program_max_slt", [] { return testProgramMaxSlt(); }, false},
 #ifndef RECOMP_TEST_D3D11
-        !testBootProgramShaders(false) || !testBootProgramShaders(true) || !testHdrAllowed() ||
+        {"boot_program_shaders", [] { return testBootProgramShaders(false); }, false},
+        {"boot_program_shaders_msaa", [] { return testBootProgramShaders(true); }, false},
+        {"hdr_allowed", [] { return testHdrAllowed(); }, false},
 #endif
-        !testProgramLitSge() ||
-        !testStageBump() ||
-        !testStageWater(false) || !testStageWater(true) ||
-        !testVisibility() ||
-        !testClose(false) || !testClose(true) || !testPresentDownscale() ||
-        !testLiveQuality() || !testSharpen(false, true) ||
-        !testAmbientOcclusion(false) || !testAmbientOcclusion(true) ||
-        !testMotionVectors(false) || !testMotionVectors(true)) return 1;
-    std::puts("PASS presenter render thread");
+        {"program_lit_sge", [] { return testProgramLitSge(); }, false},
+        {"stage_bump", [] { return testStageBump(); }, false},
+        {"stage_water", [] { return testStageWater(false); }, false},
+        {"stage_water_alt", [] { return testStageWater(true); }, false},
+        {"visibility", [] { return testVisibility(); }, false},
+        {"close_unscaled", [] { return testClose(false); }, false},
+        {"close_scaled", [] { return testClose(true); }, false},
+        {"present_downscale", [] { return testPresentDownscale(); }, false},
+        {"live_quality", [] { return testLiveQuality(); }, false},
+        {"sharpen_live", [] { return testSharpen(false, true); }, false},
+        {"ambient_occlusion", [] { return testAmbientOcclusion(false); }, false},
+        {"ambient_occlusion_live", [] { return testAmbientOcclusion(true); }, false},
+        {"motion_vectors", [] { return testMotionVectors(false); }, false},
+        {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
+    };
+
+    unsigned ran = 0u;
+    std::vector<const char *> failed;
+    for (const TestCase &test : tests) {
+        if (filter != nullptr && std::strstr(test.name, filter) == nullptr) continue;
+        ++ran;
+        shader_cache.apply(test.isolated_cache);
+        const unsigned skips_before = skipped_tests;
+        const auto started = std::chrono::steady_clock::now();
+        const bool ok = test.fn();
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count();
+        const char *tag = !ok ? "FAIL" : (skipped_tests > skips_before ? "SKIP" : "PASS");
+        std::fprintf(ok ? stdout : stderr, "[%s] %s (%.1f ms)\n", tag, test.name, elapsed_ms);
+        if (!ok) failed.push_back(test.name);
+    }
+    if (ran == 0u) {
+        std::fprintf(stderr, "FAIL no presenter tests matched --filter '%s'\n", filter);
+        return 1;
+    }
+    if (!failed.empty()) {
+        std::fprintf(stderr, "FAIL presenter render thread: %zu/%u failed:", failed.size(), ran);
+        for (const char *name : failed) std::fprintf(stderr, " %s", name);
+        std::fputc('\n', stderr);
+        return 1;
+    }
+    if (skipped_tests != 0u && strict_gpu) {
+        std::fprintf(stderr,
+            "FAIL presenter render thread: %u test(s) skipped under RECOMP_TEST_STRICT_GPU\n",
+            skipped_tests);
+        return 1;
+    }
+    std::printf("PASS presenter render thread (%u ran, %u skipped)\n", ran, skipped_tests);
     return 0;
 }

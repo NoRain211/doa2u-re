@@ -5,56 +5,46 @@
 #include "imgui.h"
 #include "backends/imgui_impl_sdlgpu3.h"
 
-#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_error.h>
 
 #include <cstdio>
 
 namespace {
 
-bool ready;
-bool failed;
+RecompOverlayImgui overlay;
 SDL_GPUDevice *owner;
-Uint64 last_ticks;
-Uint32 styled_height;
 SDL_GPUTextureFormat started_format;
 
-bool start(SDL_GPUDevice *device, SDL_GPUTextureFormat format, Uint32 height)
-{
-    if (ready) return true;
-    if (failed) return false;
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    recomp_overlay_imgui_style(static_cast<float>(height));
-    styled_height = height;
-    started_format = format;
+struct SdlGpuInit {
+    SDL_GPUDevice *device;
+    SDL_GPUTextureFormat format;
+};
 
+bool initBackend(void *user)
+{
+    const auto *init = static_cast<const SdlGpuInit *>(user);
     ImGui_ImplSDLGPU3_InitInfo info{};
-    info.Device = device;
-    info.ColorTargetFormat = format;
+    info.Device = init->device;
+    info.ColorTargetFormat = init->format;
     info.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
     if (!ImGui_ImplSDLGPU3_Init(&info)) {
-        std::fprintf(stderr, "[overlay] ImGui SDL GPU backend failed to start\n");
-        ImGui::DestroyContext();
-        failed = true;
+        std::fprintf(stderr, "[overlay] ImGui SDL GPU backend failed to start (format=%d): %s\n",
+            static_cast<int>(init->format), SDL_GetError());
         return false;
     }
-    owner = device;
-    ready = true;
-    last_ticks = SDL_GetTicks();
+    owner = init->device;
+    started_format = init->format;
     return true;
 }
 
-// The window is resizable: size the panel for the new height. The style and
-// font start over so the scale is not applied twice; the backend rebuilds
-// the font texture on the next frame.
-void restyle(Uint32 height)
+void invalidateFonts(void *) { ImGui_ImplSDLGPU3_DestroyFontsTexture(); }
+void newFrame(void *) { ImGui_ImplSDLGPU3_NewFrame(); }
+
+void shutdownBackend(void *)
 {
-    if (height == styled_height) return;
-    styled_height = height;
-    ImGui::GetStyle() = ImGuiStyle();
-    ImGui::GetIO().Fonts->Clear();
-    recomp_overlay_imgui_style(static_cast<float>(height));
-    ImGui_ImplSDLGPU3_DestroyFontsTexture();
+    SDL_WaitForGPUIdle(owner);
+    ImGui_ImplSDLGPU3_Shutdown();
+    owner = nullptr;
 }
 
 }  // namespace
@@ -68,22 +58,12 @@ void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_GPUTextureFormat for
         return;
     }
     // ImGui's pipeline is built for one target format: start over when the window's changes.
-    if (ready && format != started_format) recomp_overlay_sdl_gpu_shutdown();
-    if (!start(device, format, height)) return;
-    restyle(height);
-
-    ImGuiIO &io = ImGui::GetIO();
-    io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
-    const Uint64 now = SDL_GetTicks();
-    io.DeltaTime = now > last_ticks ? static_cast<float>(now - last_ticks) / 1000.0f : 1.0f / 60.0f;
-    last_ticks = now;
-
-    ImGui_ImplSDLGPU3_NewFrame();
-    ImGui::NewFrame();
-    recomp_overlay_imgui_build(*text, io.DisplaySize.x, io.DisplaySize.y);
-    ImGui::Render();
-    ImDrawData *draw_data = ImGui::GetDrawData();
-    if (draw_data == nullptr || draw_data->CmdListsCount == 0) return;
+    if (overlay.ready && format != started_format) recomp_overlay_sdl_gpu_shutdown();
+    SdlGpuInit init{device, format};
+    if (!recomp_overlay_imgui_start(overlay, height, initBackend, &init)) return;
+    ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, *text,
+        invalidateFonts, newFrame, nullptr);
+    if (draw_data == nullptr) return;
 
     Imgui_ImplSDLGPU3_PrepareDrawData(draw_data, command_buffer);
     SDL_GPUColorTargetInfo color{};
@@ -98,9 +78,5 @@ void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_GPUTextureFormat for
 
 void recomp_overlay_sdl_gpu_shutdown(void)
 {
-    if (!ready) return;
-    SDL_WaitForGPUIdle(owner);
-    ImGui_ImplSDLGPU3_Shutdown();
-    ImGui::DestroyContext();
-    ready = false;
+    recomp_overlay_imgui_shutdown(overlay, shutdownBackend, nullptr);
 }

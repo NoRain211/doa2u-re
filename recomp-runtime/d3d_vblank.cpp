@@ -1,4 +1,5 @@
 #include "d3d_vblank.h"
+#include "d3d_env.h"
 #include "xapi_time_adapter.h"
 
 #ifdef _WIN32
@@ -11,7 +12,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -32,17 +32,22 @@ unsigned present_waits;
 Clock::time_point next_report;
 // RECOMP_PERF_COUNTER: this frame's waits, printed when its present misses a vblank.
 struct WaitEvent { uint32_t caller; Clock::time_point arrive, deadline, end; };
-WaitEvent frame_waits[8];
+constexpr unsigned kMaxFrameWaits = 8u;
+WaitEvent frame_waits[kMaxFrameWaits];
 unsigned frame_wait_count;
 uint32_t next_caller;
 #ifdef _WIN32
 // The guest and presenter threads both sleep, so each gets its own timer.
 thread_local std::unique_ptr<void, decltype(&CloseHandle)>
     high_resolution_timer(nullptr, &CloseHandle);
+// SetWaitableTimer due times use 100 ns intervals.
+constexpr long long kWin32TimerTickNs = 100;
 #endif
 // ponytail: the supported progressive NTSC mode; other video modes need their rate.
-constexpr auto interval = std::chrono::nanoseconds(1000000000 / 60);
-constexpr auto spin_window = std::chrono::microseconds(500);
+constexpr long long kRefreshIntervalNs = 1000000000LL / 60;
+constexpr auto kRefreshInterval = std::chrono::nanoseconds(kRefreshIntervalNs);
+// Wake from the OS sleep slightly early and spin for the final margin.
+constexpr auto kSpinWindow = std::chrono::microseconds(500);
 /* The refresh each guest thread last waited for. CRI's sound server waits
    every refresh and refills its streams once per wake; the Xbox preempts the
    game at each vblank to run it, but these cooperative threads run only when
@@ -50,9 +55,10 @@ constexpr auto spin_window = std::chrono::microseconds(500);
    rings ran dry and speech replayed stale audio (issue #145), so a late
    waiter is handed the refreshes it missed, a few at most. */
 struct VblankWaiter { uint32_t thread; Clock::time_point seen; };
-VblankWaiter waiters[16];
+constexpr size_t kMaxWaiters = 16u;
+VblankWaiter waiters[kMaxWaiters];
 static_assert(2u + 2u * std::size(waiters) == RECOMP_D3D_VBLANK_STATE_WORDS);
-constexpr int max_catch_up = 4;
+constexpr int kMaxCatchUpRefreshes = 4;
 
 Clock::time_point guest_now()
 {
@@ -62,7 +68,7 @@ Clock::time_point guest_now()
 // The first refresh on the last_vblank grid at or after now.
 Clock::time_point nextRefresh(Clock::time_point now)
 {
-    return last_vblank + interval * ((now - last_vblank + interval - Clock::duration(1)) / interval);
+    return last_vblank + kRefreshInterval * ((now - last_vblank + kRefreshInterval - Clock::duration(1)) / kRefreshInterval);
 }
 
 // Sleeps until deadline on the clock that now() reads. Guest time runs ahead
@@ -80,11 +86,11 @@ void sleepUntil(Clock::time_point deadline, Now now)
         std::this_thread::sleep_for(deadline - now());
         return;
     }
-    const auto timer_wait = deadline - spin_window - now();
+    const auto timer_wait = deadline - kSpinWindow - now();
     if (timer_wait > Clock::duration::zero()) {
         LARGE_INTEGER due{};
         due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(
-            timer_wait).count() / 100;
+            timer_wait).count() / kWin32TimerTickNs;
         if (due.QuadPart < 0 &&
             SetWaitableTimer(high_resolution_timer.get(), &due, 0, nullptr, nullptr, FALSE)) {
             WaitForSingleObject(high_resolution_timer.get(), INFINITE);
@@ -95,7 +101,7 @@ void sleepUntil(Clock::time_point deadline, Now now)
     }
     while (now() < deadline) YieldProcessor();
 #else
-    const auto sleep_wait = deadline - spin_window - now();
+    const auto sleep_wait = deadline - kSpinWindow - now();
     if (sleep_wait > Clock::duration::zero()) {
         std::this_thread::sleep_for(sleep_wait);
     }
@@ -169,10 +175,12 @@ static void waitVblank(bool catch_up)
                 // A thread that already woke for this refresh waits for the
                 // next: a deadline due within the frame would wake it again.
                 // There is no catch-up, which would depend on host timing.
-                if (deadline <= waiter->seen) deadline = waiter->seen + interval;
+                if (deadline <= waiter->seen) deadline = waiter->seen + kRefreshInterval;
             } else {
-                const auto missed = waiter->seen + interval;
-                if (missed < deadline && deadline - missed <= interval * max_catch_up) deadline = missed;
+                const auto missed = waiter->seen + kRefreshInterval;
+                if (missed < deadline && deadline - missed <= kRefreshInterval * kMaxCatchUpRefreshes) {
+                    deadline = missed;
+                }
             }
         }
         *waiter = {thread, deadline};
@@ -185,7 +193,7 @@ static void waitVblank(bool catch_up)
         // Deadlines are guest time, which runs ahead of host time after a skip.
         sleepUntil(deadline, guest_now);
     }
-    if (frame_wait_count < 8u) frame_waits[frame_wait_count++] = {next_caller, now, deadline, guest_now()};
+    if (frame_wait_count < kMaxFrameWaits) frame_waits[frame_wait_count++] = {next_caller, now, deadline, guest_now()};
     next_caller = 0u;
     recomp_d3d_vblank_wait_ms +=
         std::chrono::duration<double, std::milli>(Clock::now() - wait_start).count();
@@ -208,10 +216,10 @@ void recomp_d3d_wait_present(void)
     const auto now = guest_now();
     if (last_vblank < now) last_vblank = nextRefresh(now);
     const auto flip = last_vblank;
-    static const bool enabled = std::getenv("RECOMP_PERF_COUNTER") != nullptr;
+    static const bool enabled = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
     char breakdown[512] = "";
     if (enabled && recomp_d3d_frame_breakdown != nullptr) recomp_d3d_frame_breakdown(breakdown, sizeof breakdown);
-    if (enabled && flip - presented_vblank >= interval * 2) {
+    if (enabled && flip - presented_vblank >= kRefreshInterval * 2) {
         // Times are ms after the previous flip; caller 0 is Present's own wait.
         const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
         std::fprintf(stderr, "recomp vblank miss: gap_ms=%.1f", ms(flip - presented_vblank));
@@ -230,7 +238,7 @@ void recomp_d3d_wait_present(void)
 
 void recomp_d3d_note_block(uint32_t return_address)
 {
-    static const bool enabled = std::getenv("RECOMP_PERF_COUNTER") != nullptr;
+    static const bool enabled = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
     if (!enabled) return;
     next_caller = return_address;
     ++block_callers[return_address];
@@ -257,12 +265,12 @@ void recomp_d3d_pace_present(void (*flush)(RecompD3dPresenter *), RecompD3dPrese
         (recomp_xapi_fast_forward != nullptr && recomp_xapi_fast_forward())) return;
     const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now().time_since_epoch()).count();
-    present_slot_ns = (std::max)(present_slot_ns + 1000000000 / 60, now);
+    present_slot_ns = (std::max)(present_slot_ns + kRefreshIntervalNs, now);
     if (flush != nullptr && present_slot_ns > now) flush(presenter);
     recomp_d3d_sleep_until(present_slot_ns);
 }
 
 long long recomp_d3d_vrr_slot(long long previous_ns, long long now_ns)
 {
-    return (std::max)(previous_ns + 1000000000 / 60, now_ns);
+    return (std::max)(previous_ns + kRefreshIntervalNs, now_ns);
 }
