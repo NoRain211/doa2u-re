@@ -3107,13 +3107,12 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         shown = applyGamma(presenter, commands, shown);
         pending_output_pass = false;
     }
-    const uint32_t desired_fps = recomp_interp_current().target_fps;
+    const uint32_t desired_fps = present.pace_fps != 0u ? present.pace_fps : recomp_interp_current().target_fps;
     if (desired_fps != presenter->target_fps) {
         presenter->target_fps = desired_fps;
-        presenter->vrr_slot_ns = 0;
     }
     int64_t sleep_ns = 0, wait_ns = 0;
-    if (presenter->vrr || (presenter->target_fps > 60u &&
+    if (presenter->vrr || (recomp_interp_current().target_fps > 60u &&
             !immediate_present.load(std::memory_order_relaxed) && !recompD3dUnpacedRun() &&
             presentMode(presenter) == SDL_GPU_PRESENTMODE_MAILBOX)) {
         /* VRR shows a frame the moment it is presented, and MAILBOX does not block;

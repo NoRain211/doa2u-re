@@ -852,6 +852,156 @@ int main()
         CHECK(untouched.fvf == 0x42u);
     }
 
+    // 14. Adaptive subframe pacing: eliminates the 4.17-5.17 ms slow-motion trap,
+    //     ignores VRR sleep wake jitter, spaces shed ticks evenly, and recovers cleanly.
+    {
+        float id[16], view[16], proj[16], w0[16], w1[16];
+        identity4(id);
+        const float eye[3] = {0.0f, 1.0f, -5.0f};
+        makeLookAtView(eye, 0.0f, view);
+        makePerspective(kPi * 0.3f, 4.0f / 3.0f, 0.1f, 100.0f, proj);
+        makeRotYTrans(0.0f, 0.0f, 0.0f, 0.0f, w0);
+        makeRotYTrans(0.0f, 1.0f, 0.0f, 0.0f, w1);
+        const Vertex3D v[3] = {
+            {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f},
+            {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f},
+            {0.0f, 1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 1.0f},
+        };
+        const uint16_t idx[3] = {0u, 1u, 2u};
+        auto makePkt = [&](const float w[16]) {
+            D3dCapturePacket p;
+            p.add(make3dDraw(0x8888u, w, view, proj, v, 3u, idx, 3u));
+            RecompD3dPresenterCommand pres{};
+            pres.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+            p.add(pres);
+            p.seal();
+            return p;
+        };
+        const auto f0 = makePkt(w0);
+        const auto f1 = makePkt(w1);
+
+        struct SimHost {
+            int64_t clock_us = 1000000;
+            int64_t work_us = 3000;
+            int64_t sleep_us = 1400;
+            int64_t pending_sleep_us = 0;
+            std::vector<uint32_t> pace_rates;
+            std::vector<float> draw_tx;
+        } sim;
+
+        D3dInterpReplayHost host{};
+        host.context = &sim;
+        host.now_us = [](void *p) { return static_cast<SimHost *>(p)->clock_us; };
+        host.take_pace_sleep_us = [](void *p) {
+            auto &s = *static_cast<SimHost *>(p);
+            const int64_t v = s.pending_sleep_us;
+            s.pending_sleep_us = 0;
+            return v;
+        };
+        host.submit = [](void *p, const RecompD3dPresenterCommand *cmd) {
+            auto &s = *static_cast<SimHost *>(p);
+            if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW) {
+                s.draw_tx.push_back(cmd->data.draw.transform[12]);
+            } else if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) {
+                s.pace_rates.push_back(cmd->data.present.pace_fps);
+                s.clock_us += s.work_us + s.sleep_us;
+                s.pending_sleep_us += s.sleep_us;
+            }
+            return RECOMP_D3D_PRESENTER_OK;
+        };
+
+        recomp_d3d_presenter_set_fps(240u);
+        D3dInterpRunner runner;
+        runner.init();
+        // Prime previous frame.
+        CHECK(runner.executePacket(f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+
+        // (a) Locked 240 fps with VRR sleep jitter (3.0 ms work + 1.4 ms sleep = 4.4 ms/sub),
+        //     plus a one-off 45 ms shader compile hitch: must stay at 4 subframes (240 fps)
+        //     without entering a multi-second 120/180 fps penalty box.
+        for (int t = 0; t < 10; ++t) {
+            sim.pace_rates.clear();
+            CHECK(runner.executePacket((t & 1) ? f0 : f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(sim.pace_rates.size() == 4u && sim.pace_rates.back() == 240u);
+        }
+        sim.work_us = 45000;
+        sim.sleep_us = 0;
+        sim.pace_rates.clear();
+        CHECK(runner.executePacket(f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(sim.pace_rates.size() == 2u); // mid-tick shed protected the hitch tick
+        sim.work_us = 3000;
+        sim.sleep_us = 1200;
+        sim.pace_rates.clear();
+        CHECK(runner.executePacket(f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(sim.pace_rates.size() == 4u && sim.pace_rates.back() == 240u); // immediately back to 240
+
+        // (b) 5.0 ms GPU-bound (0 sleep): the old guard failed to shed here and ran at 50 Hz.
+        //     Mid-tick guard must shed to 3 subframes immediately (15 ms <= 16.67 ms), and
+        //     after 3 sustained ticks step persistently to even 180 fps (tx = 1/3, 2/3, 1.0).
+        sim.work_us = 5000;
+        sim.sleep_us = 0;
+        for (int t = 0; t < 3; ++t) {
+            sim.pace_rates.clear();
+            const int64_t t_before = sim.clock_us;
+            CHECK(runner.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(sim.pace_rates.size() == 3u);
+            CHECK(sim.clock_us - t_before == 15000);
+        }
+
+        float vp[16];
+        recomp_interp_mul4(view, proj, vp);
+        auto expectedTx = [&](float alpha) {
+            float mw[16], wvp[16];
+            makeRotYTrans(0.0f, alpha, 0.0f, 0.0f, mw);
+            recomp_interp_mul4(mw, vp, wvp);
+            return wvp[12];
+        };
+
+        sim.pace_rates.clear();
+        sim.draw_tx.clear();
+        CHECK(runner.executePacket(f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(sim.pace_rates.size() == 3u);
+        for (uint32_t rate : sim.pace_rates) CHECK(rate == 180u);
+        CHECK(sim.draw_tx.size() == 3u);
+        CHECK(approx(sim.draw_tx[0], expectedTx(1.0f / 3.0f), 1e-3f));
+        CHECK(approx(sim.draw_tx[1], expectedTx(2.0f / 3.0f), 1e-3f));
+        CHECK(approx(sim.draw_tx[2], expectedTx(1.0f), 1e-3f));
+
+        // (c) 6.5 ms GPU-bound (0 sleep): 3 sustained ticks drop 3 -> 2 (120 fps, tx = 0.5, 1.0).
+        sim.work_us = 6500;
+        sim.sleep_us = 0;
+        for (int t = 0; t < 3; ++t) {
+            sim.pace_rates.clear();
+            CHECK(runner.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(sim.pace_rates.size() <= 3u);
+        }
+        sim.pace_rates.clear();
+        sim.draw_tx.clear();
+        CHECK(runner.executePacket(f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(sim.pace_rates.size() == 2u && sim.pace_rates[0] == 120u && sim.pace_rates[1] == 120u);
+        CHECK(sim.draw_tx.size() == 2u && approx(sim.draw_tx[0], expectedTx(0.5f), 1e-3f) &&
+            approx(sim.draw_tx[1], expectedTx(1.0f), 1e-3f));
+
+        // (d) Load eases back to 2.5 ms + slot sleep: recovers cleanly 2 -> 3 -> 4 (240 fps).
+        sim.work_us = 2500;
+        sim.sleep_us = 1500;
+        for (int t = 0; t < 250; ++t) {
+            sim.pace_rates.clear();
+            CHECK(runner.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        }
+        CHECK(sim.pace_rates.size() == 4u && sim.pace_rates[0] == 240u);
+
+        // (e) Borderline 4.35 ms GPU-bound (0 sleep): 3 consecutive >17.3 ms ticks step 4 -> 3.
+        sim.work_us = 4350;
+        sim.sleep_us = 0;
+        for (int t = 0; t < 4; ++t) {
+            sim.pace_rates.clear();
+            CHECK(runner.executePacket((t & 1) ? f0 : f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        }
+        CHECK(sim.pace_rates.size() == 3u && sim.pace_rates[0] == 180u);
+        recomp_d3d_presenter_set_fps(0u);
+    }
+
     std::puts("PASS d3d frame interpolation");
     return 0;
 }

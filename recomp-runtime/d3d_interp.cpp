@@ -701,6 +701,8 @@ D3dInterpRunner::~D3dInterpRunner()
 void D3dInterpRunner::init()
 {
     settings_ = recomp_interp_current();
+    const char *unpaced_env = std::getenv("RECOMP_UNPACED");
+    unpaced_ = unpaced_env != nullptr && unpaced_env[0] != '\0' && unpaced_env[0] != '0';
     reset();
     if (settings_.subframes > 1u) {
         std::fprintf(stderr, "recomp d3d presenter: native interpolation %u fps (%ux)\n",
@@ -722,11 +724,21 @@ void D3dInterpRunner::syncMode()
     }
 }
 
+void D3dInterpRunner::resetAdaptive()
+{
+    active_subframes_ = (std::max)(1u, settings_.subframes);
+    hold_ticks_ = 0u;
+    probe_ticks_ = 0u;
+    backoff_ticks_ = kMinHoldTicks;
+    overrun_streak_ = 0u;
+}
+
 void D3dInterpRunner::reset()
 {
     interpolator_.reset();
     present_window_start_ = {};
     present_count_ = 0u;
+    resetAdaptive();
     recomp_interp_publish_output_fps(0u);
 }
 
@@ -753,8 +765,16 @@ void D3dInterpRunner::notePresent(bool interpolating)
     }
 }
 
+static int64_t runnerNowUs(const D3dInterpReplayHost &host)
+{
+    if (host.now_us != nullptr) return host.now_us(host.context);
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 RecompD3dPresenterError D3dInterpRunner::executePass(const D3dCapturePacket &packet, uint32_t sub,
-    bool final_sub, float alpha, size_t first_draw_index, const D3dInterpReplayHost &host)
+    bool final_sub, float alpha, uint32_t pace_fps, size_t first_draw_index,
+    const D3dInterpReplayHost &host)
 {
     RecompD3dPresenterCommand scratch_cmd{};
     for (size_t i = 0u; i < packet.count(); ++i) {
@@ -786,7 +806,8 @@ RecompD3dPresenterError D3dInterpRunner::executePass(const D3dCapturePacket &pac
                 } else if (command.type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) {
                     scratch_cmd = command;
                     scratch_cmd.data.present.intermediate = !final_sub;
-                    if (host.pace_present != nullptr) host.pace_present(host.context, settings_.target_fps);
+                    scratch_cmd.data.present.pace_fps = pace_fps;
+                    if (host.pace_present != nullptr) host.pace_present(host.context, pace_fps);
                     error = host.submit(host.context, &scratch_cmd);
                     if (error == RECOMP_D3D_PRESENTER_OK) notePresent(settings_.subframes > 1u);
                 } else {
@@ -830,8 +851,11 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
     bool allow_interp, bool immediate_present, const D3dInterpReplayHost &host)
 {
     if (!allow_interp || settings_.subframes <= 1u) {
-        const auto error = executePass(packet, 0u, true, 1.0f, SIZE_MAX, host);
-        if (settings_.subframes > 1u) interpolator_.reset();
+        const auto error = executePass(packet, 0u, true, 1.0f, 60u, SIZE_MAX, host);
+        if (settings_.subframes > 1u) {
+            interpolator_.reset();
+            resetAdaptive();
+        }
         return error;
     }
 
@@ -846,35 +870,84 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
         else if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && first_draw == SIZE_MAX) first_draw = i;
     }
     if (presents != 1u || has_coverage) {
-        const auto error = executePass(packet, 0u, true, 1.0f, SIZE_MAX, host);
+        const auto error = executePass(packet, 0u, true, 1.0f, 60u, SIZE_MAX, host);
         interpolator_.reset();
+        resetAdaptive();
         return error;
     }
 
     RecompD3dPresenterError error = RECOMP_D3D_PRESENTER_OK;
     if (interpolator_.hasPrevious()) {
         interpolator_.prepare(packet);
-        const uint32_t total = settings_.subframes;
-        const bool drop_guard = total > 2u && !immediate_present;
-        const int64_t slot_us = static_cast<int64_t>(16667u / total);
-        const auto tick_start = drop_guard ? std::chrono::steady_clock::now()
-            : std::chrono::steady_clock::time_point{};
-        for (uint32_t sub = 0u; sub < total; ++sub) {
+        const uint32_t max_sub = settings_.subframes;
+        const bool adaptive = max_sub > 1u && !immediate_present && !unpaced_;
+        uint32_t target_n = adaptive ? (std::max)(1u, (std::min)(active_subframes_, max_sub)) : max_sub;
+        const int64_t tick_start_us = adaptive ? runnerNowUs(host) : 0;
+        int64_t tick_sleep_us = 0;
+        bool shrank = false;
+        for (uint32_t sub = 0u; sub < target_n; ++sub) {
             if (host.should_stop != nullptr && host.should_stop(host.context)) break;
-            const bool final_sub = (sub + 1u == total);
-            const float alpha = final_sub ? 1.0f : static_cast<float>(sub + 1u) / static_cast<float>(total);
-            error = executePass(packet, sub, final_sub, alpha, first_draw, host);
+            if (adaptive && host.take_pace_sleep_us != nullptr) (void)host.take_pace_sleep_us(host.context);
+            const bool final_sub = (sub + 1u == target_n);
+            const float alpha = final_sub ? 1.0f : static_cast<float>(sub + 1u) / static_cast<float>(target_n);
+            const uint32_t active_fps = target_n * 60u;
+            error = executePass(packet, sub, final_sub, alpha, active_fps, first_draw, host);
             if (error != RECOMP_D3D_PRESENTER_OK) break;
-            if (drop_guard && sub + 1u < total - 1u) {
-                const int64_t elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now() - tick_start).count();
-                if (elapsed_us > static_cast<int64_t>(sub + 1u) * slot_us + 2000 || elapsed_us > 13500) {
-                    sub = total - 2u; // jump to final_sub (alpha=1.0) so 60 Hz guest never slows down
+            if (adaptive) {
+                const int64_t pass_end_us = runnerNowUs(host);
+                const int64_t sleep_us = host.take_pace_sleep_us != nullptr
+                    ? (std::max)(int64_t{0}, host.take_pace_sleep_us(host.context))
+                    : 0;
+                tick_sleep_us += sleep_us;
+                if (!final_sub) {
+                    const int64_t elapsed_us = (std::max)(int64_t{0}, pass_end_us - tick_start_us);
+                    const int64_t slot_us = static_cast<int64_t>(16667u / target_n);
+                    /* Project remaining subframes at the target slot cadence rather than
+                       multiplying a single subframe's jitter across the entire tick. */
+                    while (target_n > sub + 2u &&
+                           elapsed_us + static_cast<int64_t>(target_n - 1u - sub) * slot_us > 18000) {
+                        --target_n;
+                        shrank = true;
+                    }
+                }
+            }
+        }
+        if (adaptive && error == RECOMP_D3D_PRESENTER_OK &&
+            (host.should_stop == nullptr || !host.should_stop(host.context))) {
+            const int64_t tick_elapsed_us = (std::max)(int64_t{0}, runnerNowUs(host) - tick_start_us);
+            const bool overran = shrank || (tick_elapsed_us > 17300 && tick_sleep_us < 500);
+            if (overran) {
+                ++overrun_streak_;
+                /* Require sustained overrun (3 ticks, or 2 during probation) before stepping
+                   down a tier so one-off shader compiles or DWM jitter never trigger a
+                   multi-second 120/180 fps penalty box. */
+                const uint32_t needed = probe_ticks_ > 0u ? 2u : 3u;
+                if (overrun_streak_ >= needed) {
+                    if (active_subframes_ > 1u) --active_subframes_;
+                    if (probe_ticks_ > 0u) backoff_ticks_ = (std::min)(backoff_ticks_ * 2u, kMaxHoldTicks);
+                    hold_ticks_ = backoff_ticks_;
+                    probe_ticks_ = 0u;
+                    overrun_streak_ = 0u;
+                }
+            } else {
+                overrun_streak_ = 0u;
+                if (probe_ticks_ > 0u) {
+                    --probe_ticks_;
+                    if (probe_ticks_ == 0u) {
+                        backoff_ticks_ = kMinHoldTicks;
+                        if (active_subframes_ < max_sub) hold_ticks_ = backoff_ticks_;
+                    }
+                } else if (active_subframes_ < max_sub) {
+                    if (hold_ticks_ > 0u) --hold_ticks_;
+                    if (hold_ticks_ == 0u) {
+                        ++active_subframes_;
+                        probe_ticks_ = kProbeTicks;
+                    }
                 }
             }
         }
     } else {
-        error = executePass(packet, 0u, true, 1.0f, SIZE_MAX, host);
+        error = executePass(packet, 0u, true, 1.0f, 60u, SIZE_MAX, host);
     }
 
     if (error == RECOMP_D3D_PRESENTER_OK &&

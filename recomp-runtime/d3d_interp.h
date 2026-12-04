@@ -183,6 +183,8 @@ struct D3dInterpReplayHost {
     RecompD3dPresenterError (*release_memory)(void *ctx, uint32_t base, uint32_t size, bool release_heap) = nullptr;
     RecompD3dPresenterError (*draw_coverage)(void *ctx, const RecompD3dPresenterDrawCommand *draw) = nullptr;
     void (*pace_present)(void *ctx, uint32_t target_fps) = nullptr;
+    int64_t (*take_pace_sleep_us)(void *ctx) = nullptr;
+    int64_t (*now_us)(void *ctx) = nullptr;
     void (*report_textures)(void *ctx) = nullptr;
     bool (*should_stop)(void *ctx) = nullptr;
     void (*on_exception)(void *ctx, bool is_draw, const char *what) = nullptr;
@@ -211,13 +213,25 @@ public:
 
 private:
     RecompD3dPresenterError executePass(const D3dCapturePacket &packet, uint32_t sub,
-        bool final_sub, float alpha, size_t first_draw_index, const D3dInterpReplayHost &host);
+        bool final_sub, float alpha, uint32_t pace_fps, size_t first_draw_index,
+        const D3dInterpReplayHost &host);
     void notePresent(bool interpolating);
+    void resetAdaptive();
+
+    static constexpr uint32_t kMinHoldTicks = 90u;   // 1.5 s at 60 Hz before probing higher
+    static constexpr uint32_t kMaxHoldTicks = 360u;  // 6.0 s backoff cap when sustained GPU-bound
+    static constexpr uint32_t kProbeTicks = 12u;     // 0.2 s probation window after stepping up
 
     RecompInterpSettings settings_{};
     D3dFrameInterpolator interpolator_{};
     std::chrono::steady_clock::time_point present_window_start_{};
     uint32_t present_count_ = 0u;
+    bool unpaced_ = false;
+    uint32_t active_subframes_ = 1u;
+    uint32_t hold_ticks_ = 0u;
+    uint32_t probe_ticks_ = 0u;
+    uint32_t backoff_ticks_ = kMinHoldTicks;
+    uint32_t overrun_streak_ = 0u;
 };
 
 #endif

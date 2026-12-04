@@ -96,6 +96,10 @@ typedef struct RecompD3dPresenterPresentCommand {
     /* True on intermediate interpolated sub-frames (alpha < 1): skips
        front-buffer feedback copy and live pipeline/display reconfigurations. */
     bool intermediate;
+    /* Effective present rate for this sub-frame (0 = active target_fps).
+       Set by adaptive interpolation when stepping sub-frames down (e.g. 180 or
+       120 under a 240 fps target) so VRR spaces presents evenly. */
+    uint32_t pace_fps;
 } RecompD3dPresenterPresentCommand;
 
 /* Fixed-function vertex lighting: directional and point lights. DOA3 also

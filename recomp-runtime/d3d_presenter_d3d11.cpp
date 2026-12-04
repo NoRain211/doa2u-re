@@ -4874,11 +4874,10 @@ RecompD3dPresenterError submitPresent(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     const double present_start_ms = presenter->performance_counter ? clock_ms() : 0.0;
-    const uint32_t desired_fps = recomp_interp_current().target_fps;
+    const uint32_t desired_fps = present.pace_fps != 0u ? present.pace_fps : recomp_interp_current().target_fps;
     if (desired_fps != presenter->target_fps) {
         presenter->target_fps = desired_fps;
         presenter->next_refresh_check = {};
-        presenter->vrr_slot_ns = 0;
     }
     const bool immediate = immediatePresent(presenter);
     const UINT sync_interval = immediate || presenter->vrr ? 0u : syncInterval(presenter);

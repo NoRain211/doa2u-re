@@ -236,9 +236,25 @@ void recomp_d3d_note_block(uint32_t return_address)
     present_waits = 0u;
 }
 
+static thread_local int64_t thread_sleep_ns = 0;
+
 void recomp_d3d_sleep_until(long long steady_ns)
 {
-    sleepUntil(Clock::time_point(std::chrono::nanoseconds(steady_ns)), Clock::now);
+    const auto start = Clock::now();
+    const auto target = Clock::time_point(std::chrono::nanoseconds(steady_ns));
+    if (target <= start) return;
+    sleepUntil(target, Clock::now);
+    const auto end = Clock::now();
+    if (end > start) {
+        thread_sleep_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+    }
+}
+
+int64_t recomp_d3d_take_thread_sleep_us(void)
+{
+    const int64_t us = thread_sleep_ns / 1000;
+    thread_sleep_ns = 0;
+    return us;
 }
 
 void recomp_d3d_pace_present_rate(void (*flush)(RecompD3dPresenter *), RecompD3dPresenter *presenter, uint32_t fps)

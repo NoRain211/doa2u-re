@@ -95,6 +95,7 @@ RecompD3dPresenterError drainInlinePacket(InlinePresenter &state, bool allow_int
             recomp_d3d_pace_present_rate(d3d_backend_flush, backend, target_fps);
         }
     };
+    host.take_pace_sleep_us = [](void *) { return recomp_d3d_take_thread_sleep_us(); };
     host.report_textures = [](void *) { d3d_backend_report_draw_textures(); };
     const auto error = state.interp.executePacket(state.packet, allow_interp,
         immediate_present_flag.load(std::memory_order_relaxed), host);
