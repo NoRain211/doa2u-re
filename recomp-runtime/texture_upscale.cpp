@@ -24,12 +24,16 @@ uint32_t recomp_texture_upscale_factor(uint32_t width, uint32_t height)
 bool recomp_texture_upscale(const uint8_t *bgra, uint32_t width, uint32_t height, uint32_t factor,
     std::vector<uint8_t> &out, unsigned max_threads)
 {
+    constexpr uint64_t kMaxOutputBytes = 64ull * 1024u * 1024u;
     if (bgra == nullptr || factor < 2u || factor > 6u || width == 0u || height == 0u ||
         width > 4096u || height > 4096u) return false;
+    const uint64_t pixels = static_cast<uint64_t>(width) * height;
+    const uint64_t scaled_pixels = pixels * factor * factor;
+    if (scaled_pixels * 4u > kMaxOutputBytes) return false;
     /* Little-endian BGRA bytes are xBRZ's ARGB words. */
-    std::vector<uint32_t> source(static_cast<size_t>(width) * height);
+    std::vector<uint32_t> source(static_cast<size_t>(pixels));
     std::memcpy(source.data(), bgra, source.size() * 4u);
-    std::vector<uint32_t> target(source.size() * factor * factor);
+    std::vector<uint32_t> target(static_cast<size_t>(scaled_pixels));
     /* Slices of at least 16 rows, one per hardware thread (xBRZ allows any
        non-overlapping source rows per thread). */
     const unsigned threads =
@@ -67,14 +71,26 @@ RecompTextureUpscaler::~RecompTextureUpscaler()
 void RecompTextureUpscaler::finish(Job &job, unsigned threads)
 {
     std::vector<uint8_t> larger;
+    const uint64_t input_bytes = static_cast<uint64_t>(job.width) * job.height * 4u;
+    const uint64_t expected_bytes = input_bytes * job.factor * job.factor;
     try {
-        if (!recomp_texture_upscale(job.bgra.data(), job.width, job.height, job.factor, larger, threads) ||
-            larger.size() != job.bgra.size() * job.factor * job.factor) larger.clear();
+        if (job.width == 0u || job.height == 0u || job.bgra.size() < input_bytes ||
+            !recomp_texture_upscale(job.bgra.data(), job.width, job.height, job.factor, larger, threads) ||
+            larger.size() != expected_bytes) {
+            larger.clear();
+        }
     } catch (const std::exception &) {
         // Out of memory: the art stays at its own size, as for a failed redraw.
         larger.clear();
     }
-    if (hook_ != nullptr) hook_(hook_context_);
+    void (*hook)(void *) = nullptr;
+    void *hook_context = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(lock_);
+        hook = hook_;
+        hook_context = hook_context_;
+    }
+    if (hook != nullptr) hook(hook_context);
     std::lock_guard<std::mutex> guard(lock_);
     if (running_ == job.id) {
         try {
@@ -148,6 +164,7 @@ void RecompTextureUpscaler::wait()
 
 void RecompTextureUpscaler::setTestHook(void (*hook)(void *), void *context)
 {
+    std::lock_guard<std::mutex> guard(lock_);
     hook_ = hook;
     hook_context_ = context;
 }

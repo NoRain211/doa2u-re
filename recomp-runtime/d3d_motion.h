@@ -32,9 +32,10 @@
 #ifndef DOA2U_RECOMP_D3D_MOTION_H
 #define DOA2U_RECOMP_D3D_MOTION_H
 
+#include "d3d_ao.h"
+
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 
 struct RecompMotionSettings {
@@ -43,18 +44,13 @@ struct RecompMotionSettings {
     bool debug = false;
 };
 
-inline bool recomp_motion_env_flag(const char *name)
-{
-    const char *value = std::getenv(name);
-    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
-}
-
 inline RecompMotionSettings recomp_motion_env()
 {
     RecompMotionSettings settings;
-    settings.jitter = recomp_motion_env_flag("RECOMP_D3D_JITTER");
-    settings.debug = recomp_motion_env_flag("RECOMP_D3D_MOTION_DEBUG");
-    settings.vectors = settings.jitter || settings.debug || recomp_motion_env_flag("RECOMP_D3D_MOTION_VECTORS");
+    settings.jitter = recompD3dEnvFlag("RECOMP_D3D_JITTER", false);
+    settings.debug = recompD3dEnvFlag("RECOMP_D3D_MOTION_DEBUG", false);
+    settings.vectors = settings.jitter || settings.debug ||
+        recompD3dEnvFlag("RECOMP_D3D_MOTION_VECTORS", false);
     return settings;
 }
 
@@ -224,5 +220,60 @@ inline float recomp_motion_half(uint16_t half)
     " float3 hue = 0.5 + 0.5 * cos(angle + float3(0.0, 2.0944, 4.1888));\n" \
     " return float4(lerp(float3(0.5, 0.5, 0.5), hue, amount), 0.75);\n" \
     "}\n"
+
+/* A 3D draw into the main target and its depth, outside a visibility test:
+   the scene, including its blended effects, which an upscaler resolves too. */
+inline bool recompD3dMotionJitters(
+    bool jitter_enabled,
+    bool visibility_open,
+    const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout)
+{
+    return jitter_enabled && !visibility_open && !draw.target.offscreen &&
+        !draw.target.no_depth && !draw.target.custom_depth && !layout.pretransformed &&
+        (draw.has_transform || draw.program_count != 0u) && draw.depth.depth_test_enable;
+}
+
+template <typename RunMotionFn>
+inline void recompD3dMotionDrawBoundary(
+    bool vectors_enabled,
+    bool &motion_scene,
+    bool motion_done,
+    RecompMotionCamera &motion_camera,
+    const float motion_jitter[2],
+    uint32_t main_width,
+    uint32_t main_height,
+    uint32_t guest_width,
+    uint32_t guest_height,
+    const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout,
+    RunMotionFn &&run_motion)
+{
+    if (!vectors_enabled) return;
+    if (recompD3dAoSceneDraw(draw, layout)) {
+        motion_scene = true;
+        if (!draw.has_transform || draw.program_count != 0u) return;
+        /* The camera's viewport in host pixels of the main target, which may
+           not be bound yet, so its scale comes from its size. */
+        const float width = static_cast<float>(main_width);
+        const float height = static_cast<float>(main_height);
+        float viewport[6] = {0.0f, 0.0f, width, height, 0.0f, 1.0f};
+        if (draw.viewport[2] > 0.0f && guest_width != 0u && guest_height != 0u) {
+            const float scale_x = width / guest_width;
+            const float scale_y = height / guest_height;
+            viewport[0] = draw.viewport[0] * scale_x;
+            viewport[1] = draw.viewport[1] * scale_y;
+            viewport[2] = draw.viewport[2] * scale_x;
+            viewport[3] = draw.viewport[3] * scale_y;
+            viewport[4] = draw.viewport[4];
+            viewport[5] = draw.viewport[5];
+        }
+        recomp_motion_offer_camera(motion_camera, draw.view_projection, viewport,
+            motion_jitter, draw.index_count != 0u ? draw.index_count : draw.vertex_count);
+    } else if (motion_scene && !motion_done && !draw.target.offscreen &&
+        layout.pretransformed) {
+        run_motion();
+    }
+}
 
 #endif

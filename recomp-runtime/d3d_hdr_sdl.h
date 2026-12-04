@@ -14,12 +14,11 @@
 const char kHdrShader[] =
     "[[vk::binding(0, 2)]] Texture2D pixels : register(t0);\n"
     "[[vk::binding(0, 2)]] SamplerState pixel_sampler : register(s0);\n"
-    "[[vk::binding(0, RECOMP_UNIFORM_SET)]] cbuffer Hdr : register(b0) { float4 white; };\n"
-    "float4 vs_main(uint id : SV_VertexID) : SV_Position {\n"
-    " float2 p = float2((id << 1) & 2, id & 2);\n"
-    " return float4(p * float2(2,-2) + float2(-1,1), 0, 1); }\n"
+    "[[vk::binding(0, RECOMP_UNIFORM_SET)]] cbuffer Hdr : register(b0) { float4 white; float4 viewport; };\n"
+    RECOMP_FULLSCREEN_TRIANGLE_VS
     "float4 ps_main(float4 p : SV_Position) : SV_Target {\n"
-    " float3 c = pixels.Load(int3(int2(p.xy), 0)).rgb;\n"
+    " float2 uv = (p.xy - viewport.xy) * viewport.zw;\n"
+    " float3 c = pixels.SampleLevel(pixel_sampler, uv, white.y).rgb;\n"
     " float3 linear_c = lerp(pow((c + 0.055) / 1.055, 2.4), c / 12.92, (float3)(c <= 0.04045));\n"
     " return float4(linear_c * white.x, 1); }\n";
 
@@ -41,24 +40,11 @@ unsigned precompileHdr(const std::vector<RecompShaderTarget> &targets)
 
 bool createHdrPipeline(RecompD3dPresenter *presenter)
 {
-    SDL_GPUShader *vertex = createShader(presenter, kHdrShader, true, {}, 0u, 0u);
-    SDL_GPUShader *fragment = vertex ? createShader(presenter, kHdrShader, false, {}, 1u, 1u) : nullptr;
-    if (fragment != nullptr) {
-        SDL_GPUColorTargetDescription color{};
-        color.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-        SDL_GPUGraphicsPipelineCreateInfo info{};
-        info.vertex_shader = vertex;
-        info.fragment_shader = fragment;
-        info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        info.target_info.color_target_descriptions = &color;
-        info.target_info.num_color_targets = 1u;
-        presenter->hdr.pipeline = SDL_CreateGPUGraphicsPipeline(presenter->device, &info);
-    }
+    presenter->hdr.pipeline = createFullscreenPipeline(presenter, kHdrShader, 1u, 1u,
+        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT);
     if (presenter->hdr.pipeline == nullptr) {
         std::fprintf(stderr, "recomp d3d presenter: scRGB present unavailable: %s\n", SDL_GetError());
     }
-    if (vertex != nullptr) SDL_ReleaseGPUShader(presenter->device, vertex);
-    if (fragment != nullptr) SDL_ReleaseGPUShader(presenter->device, fragment);
     return presenter->hdr.pipeline != nullptr;
 }
 
@@ -75,12 +61,24 @@ void switchHdr(RecompD3dPresenter *presenter)
     const SDL_GPUSwapchainComposition composition = wanted ? SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR
         : SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
     if (composition == presenter->hdr.composition) return;
-    if (SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, composition, presentMode(presenter))) {
+    const bool immediate = immediate_present.load(std::memory_order_relaxed);
+    if (SDL_SetGPUSwapchainParameters(presenter->device, presenter->window, composition,
+            presentMode(presenter, immediate))) {
         presenter->hdr.composition = composition;
+        presenter->immediate_present_applied = immediate;
         std::fprintf(stderr, "recomp d3d presenter: %s present, SDR white %.2f\n",
             wanted ? "scRGB" : "SDR", presenter->hdr.white);
     } else {
         std::fprintf(stderr, "recomp d3d presenter: swapchain composition failed: %s\n", SDL_GetError());
+    }
+}
+
+void releaseHdrImage(RecompD3dPresenter *presenter)
+{
+    if (presenter->hdr.image != nullptr) {
+        SDL_ReleaseGPUTexture(presenter->device, presenter->hdr.image);
+        presenter->hdr.image = nullptr;
+        presenter->hdr.image_width = presenter->hdr.image_height = 0u;
     }
 }
 
@@ -91,21 +89,20 @@ void updateHdr(RecompD3dPresenter *presenter)
     presenter->hdr.changed = false;
     switchHdr(presenter);
     if (presenter->hdr.composition != SDL_GPU_SWAPCHAINCOMPOSITION_SDR) return;
+    // Release the 8-bit scRGB window image now that the swapchain is SDR again.
+    releaseHdrImage(presenter);
     // Another display's SDR swapchain may use another format; the window image and overlay follow it.
     const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(presenter->device, presenter->window);
     if (format == presenter->hdr.window_format) return;
-    if (presenter->hdr.image != nullptr) SDL_ReleaseGPUTexture(presenter->device, presenter->hdr.image);
-    presenter->hdr.image = nullptr;
     presenter->hdr.window_format = format;
 }
 
 // After the presenter's resources exist: the Vulkan driver is the only one that needs the scRGB present.
 void startHdr(RecompD3dPresenter *presenter)
 {
-    const char *off = std::getenv("RECOMP_D3D_HDR");
     presenter->hdr.window_format = SDL_GetGPUSwapchainTextureFormat(presenter->device, presenter->window);
     presenter->hdr.allowed = std::strcmp(SDL_GetGPUDeviceDriver(presenter->device), "vulkan") == 0 &&
-        !(off != nullptr && std::strcmp(off, "0") == 0);
+        recompD3dEnvFlag("RECOMP_D3D_HDR", true);
     updateHdr(presenter);
 }
 
@@ -140,21 +137,32 @@ SDL_GPUTexture *hdrImage(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *co
     return presenter->hdr.image;
 }
 
-// Draws the finished 8-bit window image onto the scRGB swapchain image.
+// Draws an 8-bit sRGB image (either the game picture directly or hdr.image with
+// overlay) onto the scRGB swapchain image inside (x, y, width, height).
 void hdrPresent(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, SDL_GPUTexture *image,
-    SDL_GPUTexture *swapchain)
+    SDL_GPUSampler *sampler, uint32_t mip_level, SDL_GPUTexture *swapchain,
+    int x, int y, int width, int height, Uint32 swap_width, Uint32 swap_height)
 {
+    if (width <= 0 || height <= 0) return;
+    const bool full = x == 0 && y == 0 &&
+        static_cast<Uint32>(width) == swap_width && static_cast<Uint32>(height) == swap_height;
     SDL_GPUColorTargetInfo target{};
     target.texture = swapchain;
-    target.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    target.load_op = full ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_CLEAR;
+    target.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
     target.store_op = SDL_GPU_STOREOP_STORE;
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
     if (pass == nullptr) return;
+    const SDL_GPUViewport vp{static_cast<float>(x), static_cast<float>(y),
+        static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    SDL_SetGPUViewport(pass, &vp);
     SDL_BindGPUGraphicsPipeline(pass, presenter->hdr.pipeline);
-    const SDL_GPUTextureSamplerBinding pixels{image, presenter->point_sampler};
+    const SDL_GPUTextureSamplerBinding pixels{image, sampler};
     SDL_BindGPUFragmentSamplers(pass, 0u, &pixels, 1u);
-    const float white[4] = {presenter->hdr.white, 0.0f, 0.0f, 0.0f};
-    SDL_PushGPUFragmentUniformData(commands, 0u, white, sizeof white);
+    const float constants[8] = {
+        presenter->hdr.white, static_cast<float>(mip_level), 0.0f, 0.0f,
+        static_cast<float>(x), static_cast<float>(y), 1.0f / width, 1.0f / height};
+    SDL_PushGPUFragmentUniformData(commands, 0u, constants, sizeof constants);
     SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
     SDL_EndGPURenderPass(pass);
 }

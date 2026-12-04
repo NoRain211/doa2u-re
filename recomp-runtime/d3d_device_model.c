@@ -125,22 +125,25 @@ static RecompD3dDeviceError validate_surface(
     uint32_t format)
 {
     RecompD3dDeviceError error = validate_resource(surface);
+    uint32_t surface_width;
+    uint32_t surface_height;
     uint32_t pitch;
     uint32_t span;
 
     if (error != RECOMP_D3D_DEVICE_OK) {
         return error;
     }
+    recomp_d3d_surface_decode_size(
+        surface->size, &surface_width, &surface_height, &pitch);
     if ((surface->common & RECOMP_D3D_SURFACE_RETAIN_MASK) != 0u ||
         (surface->common & RECOMP_D3D_SURFACE_REFERENCE_MASK) == 0u ||
         surface->data == 0u || (surface->data & 3u) != 0u ||
         surface->lock != 0u ||
         surface->format != (0x00010029u | (format << 8u)) ||
-        (surface->size & 0xfffu) + 1u != width ||
-        ((surface->size >> 12u) & 0xfffu) + 1u != height) {
+        surface_width != width ||
+        surface_height != height) {
         return RECOMP_D3D_DEVICE_INVALID_SURFACE;
     }
-    pitch = ((surface->size >> 24u) + 1u) * 64u;
     span = (height - 1u) * pitch + width * 4u;
     if (pitch < width * 4u || surface->data > UINT32_MAX - (span - 1u)) {
         return RECOMP_D3D_DEVICE_INVALID_SURFACE;

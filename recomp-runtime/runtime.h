@@ -1,6 +1,7 @@
 #ifndef DOAXBV_RECOMP_RUNTIME_H
 #define DOAXBV_RECOMP_RUNTIME_H
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -233,6 +234,23 @@ void recomp_runtime_state_restore(const void *state);
 bool recomp_runtime_state_equal(const void *left, const void *right, size_t size);
 
 extern uint32_t recomp_last_dispatch_address;
+
+/* x87 precision control (control word bits 8-9). PC=0 (24-bit precision)
+   rounds every arithmetic result to float precision while keeping the double
+   exponent range. Shared by generated code (recomp_types.h) and hand-decompiled
+   game routines (game_decomp.h). */
+static inline double recomp_fp_round24(double x)
+{
+    double ax = fabs(x);
+    int e;
+
+    if ((ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38) ||
+        ax == 0.0 || x != x || ax == INFINITY) {
+        return (double)(float)x;
+    }
+    x = frexp(x, &e);
+    return ldexp((double)(float)x, e);
+}
 
 #ifdef __cplusplus
 }

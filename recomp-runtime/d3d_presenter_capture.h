@@ -89,6 +89,7 @@ private:
         CapturedCommand() {} // Skip zeroing: add() writes every field it uses.
         alignas(8) RecompD3dPresenterCommand value;
         size_t offsets[8];
+        size_t program_offset;
         // Which offsets name resident bytes rather than this fill's payload.
         uint8_t resident_mask;
     };
@@ -103,10 +104,13 @@ private:
     struct Resident { uint64_t key; uint32_t address; uint32_t size; size_t offset; bool live; };
     // Per packet, so three fills hold at most this much standing texture data.
     static constexpr size_t kResidentByteLimit = 32u * 1024u * 1024u;
+    // Reset at 7/8 of the arena between fills so large textures never stall at the cap.
+    static constexpr size_t kResidentResetWords = (kResidentByteLimit / sizeof(uint64_t)) * 7u / 8u;
     // Bounds the map and the arena; past it a span goes to the per-fill payload.
     static constexpr size_t kResidentSpanLimit = 4096u;
 
     RecompD3dPresenterError addRecord(Kind kind, uint32_t base, uint32_t size);
+    size_t capturePayload(const void *source, size_t size);
     void insertSpan(uint64_t key, size_t size, size_t offset);
     void clearSpans();
     uint64_t residentKey(uint32_t address, const void *bytes, size_t size) const;

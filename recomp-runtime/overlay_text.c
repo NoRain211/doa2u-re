@@ -7,6 +7,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <sched.h>
 #include <stdatomic.h>
 #endif
 
@@ -52,15 +53,16 @@ bool recomp_overlay_empty(const RecompOverlayText *text)
 }
 
 static RecompOverlayText published[RECOMP_OVERLAY_SOURCES];
-/* The copy is a few hundred bytes, so a spin lock held only for it is
-   enough between the game thread and a render thread. MSVC's C has no
-   <stdatomic.h> by default, so Windows uses its interlocked calls. */
+/* The copy is ~1.2 KB, so a spin lock held only for it is enough between the
+   game thread and a render thread. MSVC's C has no <stdatomic.h> by default,
+   so Windows uses its interlocked calls. */
 #ifdef _WIN32
 static volatile LONG published_lock;
 
 static void lock(void)
 {
     while (InterlockedExchange(&published_lock, 1) != 0) {
+        YieldProcessor();
     }
 }
 
@@ -74,6 +76,13 @@ static atomic_flag published_lock = ATOMIC_FLAG_INIT;
 static void lock(void)
 {
     while (atomic_flag_test_and_set_explicit(&published_lock, memory_order_acquire)) {
+#if defined(__x86_64__) || defined(__i386__)
+        __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__)
+        __asm__ volatile("yield" ::: "memory");
+#else
+        sched_yield();
+#endif
     }
 }
 

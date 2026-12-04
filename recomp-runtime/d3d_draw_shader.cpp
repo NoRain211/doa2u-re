@@ -40,44 +40,50 @@ constexpr char kDrawShaderPrologue[] =
     "    float4 texture_factor;\n"
     "    float4 lighting_flags;\n"
     "    float4 texture_flags;\n"
-    "    row_major float4x4 reflection_world_view;\n"
-    "    row_major float4x4 reflection_normal;\n"
-    "    row_major float4x4 reflection_transform;\n"
     "    float4 reflection_diffuse;\n"
     "    float4 reflection_flags;\n"
+    "    float4 directional_flags;\n"
+    "    float4 light_stage;\n"
+    "    float4 filter_flags;\n"
+    "    float4 filter_texel;\n"
+    "    float4 filter_constants[4];\n"
+    "    float4 bump_matrix[2];\n"
+    "    float4 bump_fog;\n"
+    "    float4 fog_color;\n"
+    "    float4 reflection_stage2_flags;\n"
+    "    float4 raster_bias;\n"
+    "    float4 table_fog;\n"
+    "    float4 table_fog_color;\n"
+    "    float4 uv_clamp;\n"
+    "    float4 taa_jitter;\n"
+    "}\n"
+    "cbuffer ProgramConstants : register(b1) {\n"
     "    float4 vc[192];\n"
+    "}\n"
+    "cbuffer LightingConstants : register(b2) {\n"
     "    row_major float4x4 directional_normals[4];\n"
+    "    row_major float4x4 light_world[4];\n"
     "    float4 directional_base;\n"
     "    float4 directional_material;\n"
     "    float4 directional_directions[8];\n"
     "    float4 directional_colors[8];\n"
-    "    float4 directional_flags;\n"
-    "    row_major float4x4 light_world[4];\n"
     "    float4 light_positions[8];\n"
     "    float4 light_attenuation[8];\n"
     "    float4 light_ambient[8];\n"
     "    float4 light_specular[8];\n"
     "    float4 light_view;\n"
-    "    float4 light_stage;\n"
-    "    float4 filter_flags;\n"
-    "    float4 filter_texel;\n"
-    "    float4 filter_constants[4];\n"
+    "}\n"
+    "cbuffer ExtraTransform : register(b3) {\n"
+    "    row_major float4x4 reflection_world_view;\n"
+    "    row_major float4x4 reflection_normal;\n"
+    "    row_major float4x4 reflection_transform;\n"
     "    row_major float4x4 reflection_transform1;\n"
-    "    float4 bump_matrix[2];\n"
-    "    float4 bump_fog;\n"
-    "    float4 fog_color;\n"
     "    row_major float4x4 reflection_blend_world_view[3];\n"
     "    row_major float4x4 reflection_blend_normal[3];\n"
     "    row_major float4x4 reflection_transform2;\n"
-    "    float4 reflection_stage2_flags;\n"
-    "    float4 raster_bias;\n"
     "    row_major float4x4 projected_transform[3];\n"
     "    float4 projected_stages;\n"
     "    float4 projected_slots;\n"
-    "    float4 table_fog;\n"
-    "    float4 table_fog_color;\n"
-    "    float4 uv_clamp;\n"
-    "    float4 taa_jitter;\n"
     "}\n"
     "Texture2D guest_texture : register(t0);\n"
     "Texture3D guest_volume : register(t3);\n"
@@ -95,7 +101,8 @@ constexpr char kDrawShaderPrologue[] =
 int buildDrawShaderSource(
     const RecompD3dVertexLayout &layout,
     char *out,
-    size_t out_size, bool coverage_only)
+    size_t out_size, bool coverage_only, bool alpha_discard,
+    bool has_program, bool projected_stages)
 {
     const bool has_normal =
         layout.normal_offset != RECOMP_D3D_FVF_ABSENT;
@@ -103,6 +110,10 @@ int buildDrawShaderSource(
         layout.diffuse_offset != RECOMP_D3D_FVF_ABSENT;
     const bool has_texcoord =
         layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT;
+    const bool has_lit = !has_program && has_normal && !layout.pretransformed && !has_diffuse;
+    const bool has_texgen = has_texcoord && !layout.pretransformed && !has_program;
+    const bool has_refl = has_texcoord || has_program;
+    const bool has_table_fog = !has_program;
     const bool four_coords = layout.texcoord_count == 4u;
     const char *extra_coords = four_coords
         ? "    float2 texcoord1 : TEXCOORD1;\n"
@@ -151,13 +162,7 @@ int buildDrawShaderSource(
         "    float4 position : SV_POSITION;\n"
         "    float4 color : COLOR0;\n"
         "    float2 texcoord : TEXCOORD0;\n"
-        "    float volume_coord : TEXCOORD11;\n"
-        "    float2 reflection_coord : TEXCOORD4;\n"
-        "    float3 lit_specular : TEXCOORD6;\n"
-        "    float projected_q : TEXCOORD7;\n"
-        "    float2 reflection_coord2 : TEXCOORD10;\n"
-        "    float3 projected_eye : TEXCOORD12;\n"
-        "    float table_fog : TEXCOORD13;\n"
+        "%s%s%s%s%s%s%s"
         "%s"
         "};\n"
         "VSOut vs_main(VSIn input) {\n"
@@ -166,32 +171,32 @@ int buildDrawShaderSource(
         "%s"
         "%s"
         "%s"
-        "    output.reflection_coord = float2(0, 0);\n"
+        "%s"
         "%s"
         "%s"
         /* Planar eye depth for table fog, from clip w. */
-        "    output.table_fog = output.position.w * table_fog.w + table_fog_color.w;\n"
+        "%s"
         "    return output;\n"
         "}\n"
         "float4 ps_main(VSOut input) : SV_TARGET {\n"
         /* Projective texgen divides after interpolation, as NV2A does. */
-        "    if (filter_texel.z > 2.5f) input.texcoord /= input.projected_q;\n"
+        "%s"
         "    float4 shaded = input.color;\n"
         "    if (reflection_flags.x > 0.5f) {\n"
         "        float4 diffuse = %s;\n"
         "        if (directional_flags.x > 0.5f) diffuse.rgb = input.color.rgb;\n"
         "        float4 base = guest_texture.Sample(guest_sampler, input.texcoord);\n"
-        "        if (filter_flags.w > 0.5f && base.a == 0.0f) discard;\n"
+        "%s"
         "        base.a *= diffuse.a;\n"
-        "        float4 env = alpha_mask.Sample(mask_sampler, input.reflection_coord);\n"
-        "        if (reflection_stage2_flags.y > 0.5f && env.a == 0.0f) discard;\n"
+        "        float4 env = alpha_mask.Sample(mask_sampler, %s);\n"
+        "%s"
         /* w: bit 0 premultiplied blend, bit 1 stage-2 pass-through (no diffuse),
            bit 2 color-only blend (stage-1 alpha keeps CURRENT). */
         "        shaded = (fmod(reflection_flags.w, 2.0f) > 0.5f\n"
         "            ? saturate(env + base * (1.0f - env.a)) : lerp(base, env, env.a));\n"
         "        if (reflection_flags.w > 3.5f) shaded.a = base.a;\n"
         "        if (reflection_stage2_flags.x > 0.5f) {\n"
-        "            float4 third = bump_map.Sample(bump_sampler, input.reflection_coord2);\n"
+        "            float4 third = bump_map.Sample(bump_sampler, %s);\n"
         "            shaded = lerp(shaded, third, third.a);\n"
         "        }\n"
         "        shaded *= fmod(reflection_flags.w, 4.0f) > 1.5f ? 1.0f : diffuse;\n"
@@ -201,9 +206,9 @@ int buildDrawShaderSource(
         "        shaded = texture_factor;\n"
         "    } else if (draw_flags.x > 0.5f) {\n"
         "        float4 sampled = reflection_stage2_flags.z > 0.5f\n"
-        "            ? guest_volume.Sample(guest_sampler, float3(input.texcoord, input.volume_coord))\n"
+        "            ? guest_volume.Sample(guest_sampler, float3(input.texcoord, %s))\n"
         "            : guest_texture.Sample(guest_sampler, clamp_uv(input.texcoord * texture_flags.xy));\n"
-        "        if (filter_flags.w > 0.5f && sampled.a == 0.0f) discard;\n"
+        "%s"
         "        if (lighting_flags.y > 0.5f) sampled.rgb = 1.0f;\n"
         "        shaded %s sampled;\n"
         "        if (directional_flags.w > 0.5f) {\n"
@@ -223,52 +228,21 @@ int buildDrawShaderSource(
         "        else if (blend_flags.y > 1.5f) shaded *= texture_factor;\n"
         "    }\n"
         /* Projected ADD stages (0x257ee0) precede the final combiner's specular. */
-        "#ifdef RECOMP_PROJECTED_STAGES\n"
-        "    if (projected_stages.x > 0.5f) {\n"
-        "        [unroll] for (uint i = 0; i < 3; ++i) {\n"
-        "            float slot = projected_slots[i];\n"
-        "            if (i >= (uint)projected_stages.x || slot < -0.5f) continue;\n"
-        "            float3 g = mul(float4(input.projected_eye, 1), projected_transform[i]).xyz;\n"
-        "            float2 uv = g.xy / g.z;\n"
-        "            float4 t;\n"
-        "            if (slot < 0.5f) t = guest_texture.Sample(guest_sampler, uv);\n"
-        "            else if (slot < 1.5f) t = alpha_mask.Sample(mask_sampler, uv);\n"
-        "            else t = bump_map.Sample(bump_sampler, uv);\n"
-        "            shaded.rgb = saturate(shaded.rgb + t.rgb);\n"
-        "        }\n"
-        "    }\n"
-        "#endif\n"
+        "%s"
         /* Fixed function adds specular after the texture stages, textured or not. */
-        "    if (directional_flags.w > 0.5f) shaded.rgb += input.lit_specular;\n"
+        "%s"
         /* A stage-1 mask; z 2 adds its ALPHAKILL, z 3 only kills, and z 4
            multiplies at transformed UV0. */
         "    if (reflection_flags.z > 0.5f) {\n"
-        "        float mask = alpha_mask.SampleBias(mask_sampler, input.reflection_coord, reflection_flags.w).a;\n"
-        "        if (reflection_flags.z > 1.5f && reflection_flags.z < 3.5f && mask == 0.0f) discard;\n"
+        "        float mask = alpha_mask.SampleBias(mask_sampler, %s, reflection_flags.w).a;\n"
+        "%s"
         "        if (reflection_flags.z < 2.5f || reflection_flags.z > 3.5f) shaded.a *= mask;\n"
         "    }\n"
         /* Table fog per pixel: x 1 linear, 2 exp, 3 exp2; y end or density, z 1/(end - start). */
-        "    if (table_fog.x > 0.5f) {\n"
-        "        float d = max(input.table_fog, 0.0f);\n"
-        "        float f = table_fog.x < 1.5f ? (table_fog.y - d) * table_fog.z\n"
-        "            : table_fog.x < 2.5f ? exp(-d * table_fog.y) : exp(-d * d * table_fog.y * table_fog.y);\n"
-        "        shaded.rgb = lerp(table_fog_color.rgb, shaded.rgb, saturate(f));\n"
-        "    }\n"
+        "%s"
         /* NV2A compares rounded 8-bit alpha. Function values follow
            RecompD3dCompareFunc, from NEVER (0) to ALWAYS (7). */
-        "    if (draw_flags.y > 0.5f) {\n"
-        "        float alpha = round(saturate(shaded.a) * 255.0f);\n"
-        "        float ref = draw_flags.w;\n"
-        "        int func = (int)draw_flags.z;\n"
-        "        bool alpha_pass = func == 7 ||\n"
-        "            (func == 1 && alpha < ref) ||\n"
-        "            (func == 2 && alpha == ref) ||\n"
-        "            (func == 3 && alpha <= ref) ||\n"
-        "            (func == 4 && alpha > ref) ||\n"
-        "            (func == 5 && alpha != ref) ||\n"
-        "            (func == 6 && alpha >= ref);\n"
-        "        if (!alpha_pass) discard;\n"
-        "    }\n"
+        "%s"
         "    return shaded;\n"
         "}\n",
         kDrawShaderPrologue,
@@ -278,6 +252,13 @@ int buildDrawShaderSource(
         has_diffuse ? "    float4 diffuse : COLOR0;\n" : "",
         has_texcoord ? "    float2 texcoord : TEXCOORD0;\n" : "",
         extra_coords,
+        has_texgen ? "    float volume_coord : TEXCOORD11;\n" : "",
+        has_refl ? "    float2 reflection_coord : TEXCOORD4;\n" : "",
+        has_lit ? "    float3 lit_specular : TEXCOORD6;\n" : "",
+        has_texgen ? "    float projected_q : TEXCOORD7;\n" : "",
+        has_texgen ? "    float2 reflection_coord2 : TEXCOORD10;\n" : "",
+        projected_stages ? "    float3 projected_eye : TEXCOORD12;\n" : "",
+        has_table_fog ? "    float table_fog : TEXCOORD13;\n" : "",
         extra_coords,
         position,
         /* Guest vertex color when the stream has one; otherwise the normal
@@ -296,6 +277,7 @@ int buildDrawShaderSource(
               "    output.texcoord2 = input.texcoord2;\n"
               "    output.texcoord3 = input.texcoord3;\n"
             : layout.texcoord_count == 2u ? "    output.texcoord1 = input.texcoord1;\n" : "",
+        has_refl ? "    output.reflection_coord = float2(0, 0);\n" : "",
         /* z 3: a kill-only stage-1 mask reads UV0; z 4 reads UV0 through TEXTURE1 (COUNT2). */
         layout.texcoord_count == 2u
             ? "    if (reflection_flags.z > 0.5f) output.reflection_coord = reflection_flags.z > 3.5f\n"
@@ -303,63 +285,119 @@ int buildDrawShaderSource(
               "        : reflection_flags.z > 2.5f ? input.texcoord : input.texcoord1;\n"
             : has_texcoord ? "    if (reflection_flags.z > 2.5f) output.reflection_coord = reflection_flags.z > 3.5f\n"
                              "        ? mul(float4(input.texcoord, 1, 0), reflection_transform1).xy : input.texcoord;\n" : "",
-        has_texcoord && !layout.pretransformed
+        has_texgen
             ? (has_normal
                 /* Mesh-UV reflections (x == 2) may pair with stage-0 texgen. */
-                ? "    if (reflection_flags.x > 1.5f) output.reflection_coord = input.texcoord;\n"
-                  "    if (reflection_stage2_flags.w > 0.5f) output.reflection_coord2 = input.texcoord;\n"
-                  "    if (abs(filter_texel.z - 2.0f) < 0.5f) {\n"
-                  "        float3 uv = mul(float4(input.texcoord, 1, 0), reflection_transform).xyz;\n"
-                  "        output.texcoord = uv.xy; output.volume_coord = uv.z;\n"
-                  "    }\n"
-                  "    if (filter_texel.z > 2.5f) {\n"
-                  "        float3 g = mul(mul(float4(input.position, 1), reflection_world_view), reflection_transform).xyz;\n"
-                  "        output.texcoord = g.xy;\n"
-                  "        output.volume_coord = g.z;\n"
-                  "        output.projected_q = reflection_stage2_flags.z > 0.5f ? 1.0f : g.z;\n"
-                  "        output.projected_eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
-                  "    }\n"
-                  "    if (abs(reflection_flags.x - 1.0f) < 0.5f || abs(filter_texel.z - 1.0f) < 0.5f ||\n"
-                  "        (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)) {\n"
-                  "        float3 eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
-                  "        float3 n = mul(float4(input.normal, 0), reflection_normal).xyz;\n"
-                  "        if (reflection_flags.y > 0.5f) n = normalize(n);\n"
-                  "        float3 r = reflect(normalize(eye), n);\n"
-                  "        float2 generated = mul(float4(r, 1), reflection_transform).xy;\n"
-                  "        if (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)\n"
-                  "            output.reflection_coord2 = mul(float4(r, 1), reflection_transform2).xy;\n"
-                  "        if (filter_texel.z > 0.5f) output.texcoord = generated;\n"
-                  "        if (abs(reflection_flags.x - 1.0f) < 0.5f) output.reflection_coord = filter_texel.z > 0.5f\n"
-                  "            ? mul(float4(r, 1), reflection_transform1).xy : generated;\n"
-                  "    }\n"
+                ? (projected_stages
+                    ? "    if (reflection_flags.x > 1.5f) output.reflection_coord = input.texcoord;\n"
+                      "    if (reflection_stage2_flags.w > 0.5f) output.reflection_coord2 = input.texcoord;\n"
+                      "    if (abs(filter_texel.z - 2.0f) < 0.5f) {\n"
+                      "        float3 uv = mul(float4(input.texcoord, 1, 0), reflection_transform).xyz;\n"
+                      "        output.texcoord = uv.xy; output.volume_coord = uv.z;\n"
+                      "    }\n"
+                      "    if (filter_texel.z > 2.5f) {\n"
+                      "        float3 g = mul(mul(float4(input.position, 1), reflection_world_view), reflection_transform).xyz;\n"
+                      "        output.texcoord = g.xy;\n"
+                      "        output.volume_coord = g.z;\n"
+                      "        output.projected_q = reflection_stage2_flags.z > 0.5f ? 1.0f : g.z;\n"
+                      "        output.projected_eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
+                      "    }\n"
+                      "    if (abs(reflection_flags.x - 1.0f) < 0.5f || abs(filter_texel.z - 1.0f) < 0.5f ||\n"
+                      "        (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)) {\n"
+                      "        float3 eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
+                      "        float3 n = mul(float4(input.normal, 0), reflection_normal).xyz;\n"
+                      "        if (reflection_flags.y > 0.5f) n = normalize(n);\n"
+                      "        float3 r = reflect(normalize(eye), n);\n"
+                      "        float2 generated = mul(float4(r, 1), reflection_transform).xy;\n"
+                      "        if (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)\n"
+                      "            output.reflection_coord2 = mul(float4(r, 1), reflection_transform2).xy;\n"
+                      "        if (filter_texel.z > 0.5f) output.texcoord = generated;\n"
+                      "        if (abs(reflection_flags.x - 1.0f) < 0.5f) output.reflection_coord = filter_texel.z > 0.5f\n"
+                      "            ? mul(float4(r, 1), reflection_transform1).xy : generated;\n"
+                      "    }\n"
+                    : "    if (reflection_flags.x > 1.5f) output.reflection_coord = input.texcoord;\n"
+                      "    if (reflection_stage2_flags.w > 0.5f) output.reflection_coord2 = input.texcoord;\n"
+                      "    if (abs(filter_texel.z - 2.0f) < 0.5f) {\n"
+                      "        float3 uv = mul(float4(input.texcoord, 1, 0), reflection_transform).xyz;\n"
+                      "        output.texcoord = uv.xy; output.volume_coord = uv.z;\n"
+                      "    }\n"
+                      "    if (filter_texel.z > 2.5f) {\n"
+                      "        float3 g = mul(mul(float4(input.position, 1), reflection_world_view), reflection_transform).xyz;\n"
+                      "        output.texcoord = g.xy;\n"
+                      "        output.volume_coord = g.z;\n"
+                      "        output.projected_q = reflection_stage2_flags.z > 0.5f ? 1.0f : g.z;\n"
+                      "    }\n"
+                      "    if (abs(reflection_flags.x - 1.0f) < 0.5f || abs(filter_texel.z - 1.0f) < 0.5f ||\n"
+                      "        (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)) {\n"
+                      "        float3 eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
+                      "        float3 n = mul(float4(input.normal, 0), reflection_normal).xyz;\n"
+                      "        if (reflection_flags.y > 0.5f) n = normalize(n);\n"
+                      "        float3 r = reflect(normalize(eye), n);\n"
+                      "        float2 generated = mul(float4(r, 1), reflection_transform).xy;\n"
+                      "        if (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)\n"
+                      "            output.reflection_coord2 = mul(float4(r, 1), reflection_transform2).xy;\n"
+                      "        if (filter_texel.z > 0.5f) output.texcoord = generated;\n"
+                      "        if (abs(reflection_flags.x - 1.0f) < 0.5f) output.reflection_coord = filter_texel.z > 0.5f\n"
+                      "            ? mul(float4(r, 1), reflection_transform1).xy : generated;\n"
+                      "    }\n")
                 /* shortcut: without a normal stream NV2A reads a zero inline normal, so
                    r is the eye direction; check the inline register if env maps look wrong. */
-                : "    if (reflection_flags.x > 1.5f) output.reflection_coord = input.texcoord;\n"
-                  "    if (reflection_stage2_flags.w > 0.5f) output.reflection_coord2 = input.texcoord;\n"
-                  "    if (abs(filter_texel.z - 2.0f) < 0.5f) {\n"
-                  "        float3 uv = mul(float4(input.texcoord, 1, 0), reflection_transform).xyz;\n"
-                  "        output.texcoord = uv.xy; output.volume_coord = uv.z;\n"
-                  "    }\n"
-                  "    if (filter_texel.z > 2.5f) {\n"
-                  "        float3 g = mul(mul(float4(input.position, 1), reflection_world_view), reflection_transform).xyz;\n"
-                  "        output.texcoord = g.xy;\n"
-                  "        output.volume_coord = g.z;\n"
-                  "        output.projected_q = reflection_stage2_flags.z > 0.5f ? 1.0f : g.z;\n"
-                  "        output.projected_eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
-                  "    }\n"
-                  "    if (abs(reflection_flags.x - 1.0f) < 0.5f || abs(filter_texel.z - 1.0f) < 0.5f ||\n"
-                  "        (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)) {\n"
-                  "        float3 eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
-                  "        float3 r = normalize(eye);\n"
-                  "        float2 generated = mul(float4(r, 1), reflection_transform).xy;\n"
-                  "        if (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)\n"
-                  "            output.reflection_coord2 = mul(float4(r, 1), reflection_transform2).xy;\n"
-                  "        if (filter_texel.z > 0.5f) output.texcoord = generated;\n"
-                  "        if (abs(reflection_flags.x - 1.0f) < 0.5f) output.reflection_coord = filter_texel.z > 0.5f\n"
-                  "            ? mul(float4(r, 1), reflection_transform1).xy : generated;\n"
-                  "    }\n")
+                : (projected_stages
+                    ? "    if (reflection_flags.x > 1.5f) output.reflection_coord = input.texcoord;\n"
+                      "    if (reflection_stage2_flags.w > 0.5f) output.reflection_coord2 = input.texcoord;\n"
+                      "    if (abs(filter_texel.z - 2.0f) < 0.5f) {\n"
+                      "        float3 uv = mul(float4(input.texcoord, 1, 0), reflection_transform).xyz;\n"
+                      "        output.texcoord = uv.xy; output.volume_coord = uv.z;\n"
+                      "    }\n"
+                      "    if (filter_texel.z > 2.5f) {\n"
+                      "        float3 g = mul(mul(float4(input.position, 1), reflection_world_view), reflection_transform).xyz;\n"
+                      "        output.texcoord = g.xy;\n"
+                      "        output.volume_coord = g.z;\n"
+                      "        output.projected_q = reflection_stage2_flags.z > 0.5f ? 1.0f : g.z;\n"
+                      "        output.projected_eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
+                      "    }\n"
+                      "    if (abs(reflection_flags.x - 1.0f) < 0.5f || abs(filter_texel.z - 1.0f) < 0.5f ||\n"
+                      "        (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)) {\n"
+                      "        float3 eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
+                      "        float3 r = normalize(eye);\n"
+                      "        float2 generated = mul(float4(r, 1), reflection_transform).xy;\n"
+                      "        if (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)\n"
+                      "            output.reflection_coord2 = mul(float4(r, 1), reflection_transform2).xy;\n"
+                      "        if (filter_texel.z > 0.5f) output.texcoord = generated;\n"
+                      "        if (abs(reflection_flags.x - 1.0f) < 0.5f) output.reflection_coord = filter_texel.z > 0.5f\n"
+                      "            ? mul(float4(r, 1), reflection_transform1).xy : generated;\n"
+                      "    }\n"
+                    : "    if (reflection_flags.x > 1.5f) output.reflection_coord = input.texcoord;\n"
+                      "    if (reflection_stage2_flags.w > 0.5f) output.reflection_coord2 = input.texcoord;\n"
+                      "    if (abs(filter_texel.z - 2.0f) < 0.5f) {\n"
+                      "        float3 uv = mul(float4(input.texcoord, 1, 0), reflection_transform).xyz;\n"
+                      "        output.texcoord = uv.xy; output.volume_coord = uv.z;\n"
+                      "    }\n"
+                      "    if (filter_texel.z > 2.5f) {\n"
+                      "        float3 g = mul(mul(float4(input.position, 1), reflection_world_view), reflection_transform).xyz;\n"
+                      "        output.texcoord = g.xy;\n"
+                      "        output.volume_coord = g.z;\n"
+                      "        output.projected_q = reflection_stage2_flags.z > 0.5f ? 1.0f : g.z;\n"
+                      "    }\n"
+                      "    if (abs(reflection_flags.x - 1.0f) < 0.5f || abs(filter_texel.z - 1.0f) < 0.5f ||\n"
+                      "        (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)) {\n"
+                      "        float3 eye = mul(float4(input.position, 1), reflection_world_view).xyz;\n"
+                      "        float3 r = normalize(eye);\n"
+                      "        float2 generated = mul(float4(r, 1), reflection_transform).xy;\n"
+                      "        if (reflection_stage2_flags.x > 0.5f && reflection_stage2_flags.w < 0.5f)\n"
+                      "            output.reflection_coord2 = mul(float4(r, 1), reflection_transform2).xy;\n"
+                      "        if (filter_texel.z > 0.5f) output.texcoord = generated;\n"
+                      "        if (abs(reflection_flags.x - 1.0f) < 0.5f) output.reflection_coord = filter_texel.z > 0.5f\n"
+                      "            ? mul(float4(r, 1), reflection_transform1).xy : generated;\n"
+                      "    }\n"))
             : "",
+        has_table_fog ? "    output.table_fog = output.position.w * table_fog.w + table_fog_color.w;\n" : "",
+        has_texgen ? "    if (filter_texel.z > 2.5f) input.texcoord /= input.projected_q;\n" : "",
         has_diffuse ? "input.color" : "reflection_diffuse",
+        alpha_discard ? "        if (filter_flags.w > 0.5f && base.a == 0.0f) discard;\n" : "",
+        has_refl ? "input.reflection_coord" : "float2(0, 0)",
+        alpha_discard ? "        if (reflection_stage2_flags.y > 0.5f && env.a == 0.0f) discard;\n" : "",
+        has_texgen ? "input.reflection_coord2" : "float2(0, 0)",
         four_coords
             /* MINUS1_TO_1_D3D maps a texel byte b to (b - 128) / 127. */
             ? "    if (filter_texel.w > 0.5f) {\n"
@@ -383,18 +421,24 @@ int buildDrawShaderSource(
               "        shaded = input.color * float4(rgb, alpha);\n"
               "    } else\n"
             : has_texcoord
-            /* NV2A Gaussian-cubic: nine level-0 taps at one guest texel, 1-2-1 weights.
-               A scaled back buffer has n host texels per guest texel; each tap box-averages
-               them so thin highlights match the guest image instead of aliasing into halos. */
+            /* NV2A Gaussian-cubic: nine taps at one guest texel, 1-2-1 weights.
+               When the scaled back buffer carries a mip chain, sample the matching
+               box-averaged mip level (~9 taps at 4K instead of 270); fall back to
+               explicit level-0 box averaging on single-level textures. */
             ? "    if (filter_flags.x > 1.5f) {\n"
               "        float l = dot(guest_texture.Sample(guest_sampler, input.texcoord * texture_flags.xy).rgb,\n"
               "            filter_constants[0].rgb);\n"
               "        shaded = saturate(filter_constants[1] * clamp(l, -1.0f, 1.0f));\n"
               "    } else if (filter_flags.x > 0.5f) {\n"
               "        float2 uv = input.texcoord * texture_flags.xy;\n"
-              "        float tw, th;\n"
-              "        guest_texture.GetDimensions(tw, th);\n"
-              "        int2 n = clamp(int2(ceil(float2(tw, th) * filter_texel.xy - 0.01f)), 1, 8);\n"
+              "        float tw, th, levels;\n"
+              "        guest_texture.GetDimensions(0, tw, th, levels);\n"
+              "        float2 ratio = float2(tw, th) * filter_texel.xy;\n"
+              "        float mip = levels > 1.5f ? clamp(floor(log2(max(min(ratio.x, ratio.y), 1.0f))), 0.0f, levels - 1.0f) : 0.0f;\n"
+              "        float2 rem = ratio * exp2(-mip);\n"
+              "        int2 n = levels > 1.5f\n"
+              "            ? clamp(int2(round(rem)), 1, 8)\n"
+              "            : clamp(int2(ceil(ratio - 0.01f)), 1, 8);\n"
               "        float4 t0 = 0.0f;\n"
               "        [unroll] for (int y = -1; y <= 1; ++y)\n"
               "            [unroll] for (int x = -1; x <= 1; ++x)\n"
@@ -402,12 +446,55 @@ int buildDrawShaderSource(
               "                    [loop] for (int i = 0; i < n.x; ++i)\n"
               "                        t0 += (2 - abs(x)) * (2 - abs(y)) / (16.0f * n.x * n.y) *\n"
               "                            guest_texture.SampleLevel(guest_sampler, uv + (float2(x, y) +\n"
-              "                                (float2(i, j) + 0.5f) / float2(n) - 0.5f) * filter_texel.xy, 0);\n"
+              "                                (float2(i, j) + 0.5f) / float2(n) - 0.5f) * filter_texel.xy, mip);\n"
               "        shaded = saturate(2.0f * (t0 - filter_constants[0]) - 1.0f);\n"
               "    } else\n" : "",
+        has_texgen ? "input.volume_coord" : "0.0f",
+        alpha_discard ? "        if (filter_flags.w > 0.5f && sampled.a == 0.0f) discard;\n" : "",
         /* The fixed-function diffuse default is white. Preserve texture alpha
            before the shared alpha test and SRC_ALPHA blending. */
-        has_diffuse ? "*=" : "=");
+        has_diffuse ? "*=" : "=",
+        projected_stages
+            ? "    if (projected_stages.x > 0.5f) {\n"
+              "        [unroll] for (uint i = 0; i < 3; ++i) {\n"
+              "            float slot = projected_slots[i];\n"
+              "            if (i >= (uint)projected_stages.x || slot < -0.5f) continue;\n"
+              "            float3 g = mul(float4(input.projected_eye, 1), projected_transform[i]).xyz;\n"
+              "            float2 uv = g.xy / g.z;\n"
+              "            float4 t;\n"
+              "            if (slot < 0.5f) t = guest_texture.Sample(guest_sampler, uv);\n"
+              "            else if (slot < 1.5f) t = alpha_mask.Sample(mask_sampler, uv);\n"
+              "            else t = bump_map.Sample(bump_sampler, uv);\n"
+              "            shaded.rgb = saturate(shaded.rgb + t.rgb);\n"
+              "        }\n"
+              "    }\n"
+            : "",
+        has_lit ? "    if (directional_flags.w > 0.5f) shaded.rgb += input.lit_specular;\n" : "",
+        has_refl ? "input.reflection_coord" : "float2(0, 0)",
+        alpha_discard ? "        if (reflection_flags.z > 1.5f && reflection_flags.z < 3.5f && mask == 0.0f) discard;\n" : "",
+        has_table_fog
+            ? "    if (table_fog.x > 0.5f) {\n"
+              "        float d = max(input.table_fog, 0.0f);\n"
+              "        float f = table_fog.x < 1.5f ? (table_fog.y - d) * table_fog.z\n"
+              "            : table_fog.x < 2.5f ? exp(-d * table_fog.y) : exp(-d * d * table_fog.y * table_fog.y);\n"
+              "        shaded.rgb = lerp(table_fog_color.rgb, shaded.rgb, saturate(f));\n"
+              "    }\n"
+            : "",
+        alpha_discard
+            ? "    if (draw_flags.y > 0.5f) {\n"
+              "        float alpha = round(saturate(shaded.a) * 255.0f);\n"
+              "        float ref = draw_flags.w;\n"
+              "        int func = (int)draw_flags.z;\n"
+              "        bool alpha_pass = func == 7 ||\n"
+              "            (func == 1 && alpha < ref) ||\n"
+              "            (func == 2 && alpha == ref) ||\n"
+              "            (func == 3 && alpha <= ref) ||\n"
+              "            (func == 4 && alpha > ref) ||\n"
+              "            (func == 5 && alpha != ref) ||\n"
+              "            (func == 6 && alpha >= ref);\n"
+              "        if (!alpha_pass) discard;\n"
+              "    }\n"
+            : "");
 }
 
 } // namespace
@@ -422,15 +509,17 @@ bool recomp_d3d_draw_shader_source(
         return false;
     }
 
-    const int source_size = buildDrawShaderSource(layout, nullptr, 0u, pipeline.coverage_only);
+    const bool has_program = pipeline.program_count != 0u;
+    const int source_size = buildDrawShaderSource(layout, nullptr, 0u, pipeline.coverage_only,
+        pipeline.alpha_discard, has_program, pipeline.projected_stages);
     if (source_size < 0) return false;
     compiled_source.resize(static_cast<size_t>(source_size) + 1u);
     if (buildDrawShaderSource(layout, compiled_source.data(), compiled_source.size(),
-            pipeline.coverage_only) != source_size) return false;
+            pipeline.coverage_only, pipeline.alpha_discard, has_program, pipeline.projected_stages) != source_size)
+        return false;
     compiled_source.resize(static_cast<size_t>(source_size));
-    if (pipeline.projected_stages) compiled_source.insert(0, "#define RECOMP_PROJECTED_STAGES\n");
     if (pipeline.coverage_only) return true;
-    if (layout.blend_weight_count != 0u && !layout.pretransformed &&
+    if (!has_program && layout.blend_weight_count != 0u && !layout.pretransformed &&
         layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT) {
         std::string reflection = "        if (blend_flags.x > 0.5f) {\n"
             "            eye *= input.weights[0];\n";
@@ -450,8 +539,8 @@ bool recomp_d3d_draw_shader_source(
         if (point == std::string::npos) return false;
         compiled_source.insert(point, reflection);
     }
-    if (layout.normal_offset != RECOMP_D3D_FVF_ABSENT && !layout.pretransformed &&
-        layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT) {
+    if (pipeline.program_count == 0u && layout.normal_offset != RECOMP_D3D_FVF_ABSENT &&
+        !layout.pretransformed && layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT) {
         std::string lighting = "    if (directional_flags.x > 0.5f) {\n"
             "        float3 n = mul(float4(input.normal,0),directional_normals[0]).xyz;\n"
             "        float3 world_pos = mul(float4(input.position,1),light_world[0]).xyz;\n";
@@ -468,10 +557,12 @@ bool recomp_d3d_draw_shader_source(
                 "world_pos += remainder * mul(float4(input.position,1),light_world["+
                 std::to_string(layout.blend_weight_count)+"]).xyz; }\n";
         }
-        lighting += "        if (directional_flags.y > 0.5f && dot(n,n)>0) n *= rsqrt(dot(n,n));\n"
-            "        output.pixel_normal = float4(n, length(n));\n"
-            "        output.pixel_world = world_pos;\n"
-            "        float3 rgb, spec;\n"
+        lighting += "        if (directional_flags.y > 0.5f && dot(n,n)>0) n *= rsqrt(dot(n,n));\n";
+        if (pipeline.per_pixel_lighting) {
+            lighting += "        output.pixel_normal = float4(n, length(n));\n"
+                "        output.pixel_world = world_pos;\n";
+        }
+        lighting += "        float3 rgb, spec;\n"
             "        fixed_lights(n, world_pos, rgb, spec);\n"
             "        output.color.rgb=saturate(rgb);\n"
             "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n"
@@ -501,23 +592,26 @@ bool recomp_d3d_draw_shader_source(
         const auto vs = compiled_source.find("VSOut vs_main(");
         if (vs == std::string::npos) return false;
         compiled_source.insert(vs, lights);
-        const std::string declaration = "struct VSOut {";
-        const auto fields = compiled_source.find(declaration);
-        if (fields == std::string::npos) return false;
-        compiled_source.insert(fields + declaration.size(),
-            "\n    float4 pixel_normal : TEXCOORD14;\n    float3 pixel_world : TEXCOORD15;\n");
-        const std::string pixel = "float4 ps_main(VSOut input) : SV_TARGET {";
-        const auto ps = compiled_source.find(pixel);
-        if (ps == std::string::npos) return false;
-        compiled_source.insert(ps + pixel.size(),
-            "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
-            "        float3 rgb, spec;\n"
-            "        fixed_lights(normalize(input.pixel_normal.xyz) * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
-            "        input.color.rgb = saturate(rgb);\n"
-            "        input.lit_specular = saturate(spec);\n"
-            "    }\n");
+        if (pipeline.per_pixel_lighting) {
+            const std::string declaration = "struct VSOut {";
+            const auto fields = compiled_source.find(declaration);
+            if (fields == std::string::npos) return false;
+            compiled_source.insert(fields + declaration.size(),
+                "\n    float4 pixel_normal : TEXCOORD14;\n    float3 pixel_world : TEXCOORD15;\n");
+            const std::string pixel = "float4 ps_main(VSOut input) : SV_TARGET {";
+            const auto ps = compiled_source.find(pixel);
+            if (ps == std::string::npos) return false;
+            compiled_source.insert(ps + pixel.size(),
+                "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
+                "        float3 rgb, spec;\n"
+                "        fixed_lights(normalize(input.pixel_normal.xyz) * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
+                "        input.color.rgb = saturate(rgb);\n"
+                "        input.lit_specular = saturate(spec);\n"
+                "    }\n");
+        }
     }
-    if (pipeline.program_count) {
+    if (pipeline.program_count != 0u) {
+        if (pipeline.program == nullptr || pipeline.program_count > RECOMP_D3D_BOOT_PROGRAM_TOKENS) return false;
         if (fvf != 0x112u && fvf != 0x012u && fvf != 0x142u && fvf != 0x442u) return false;
         std::string body;
         if (!recomp_d3d_vertex_program_source(pipeline.program, pipeline.program_count, fvf, body)) {
@@ -664,31 +758,43 @@ void recomp_d3d_presenter_set_per_pixel_lighting(bool enabled)
     per_pixel_lighting.store(enabled ? 1 : 0, std::memory_order_relaxed);
 }
 
+bool recomp_d3d_draw_per_pixel_lighting()
+{
+    return perPixelLighting();
+}
+
 bool recomp_d3d_draw_constants(
     const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     const RecompD3dDrawTargetState &target, bool texture_bound, bool scaled_depth_bias,
-    float *constants_out)
+    RecompD3dDrawConstants &out)
 {
     const bool screen_offset = draw.screen_space_offset[0] != 0.0f || draw.screen_space_offset[1] != 0.0f;
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
     const bool sub_viewport = draw.has_transform && !draw.program_count && draw.viewport[2] > 0.0f;
-    std::fill(constants_out, constants_out + kRecompD3dDrawConstantFloats, 0.0f);
+    float *const core = out.core;
+    std::fill(core, core + kRecompD3dDrawCoreFloats, 0.0f);
+    out.has_program = false;
+    out.has_lighting = false;
+    out.has_pixel_lighting = false;
+    out.has_extra_vs = false;
+    out.has_extra_ps = false;
+
     /* Restore depth slope per guest pixel after anisotropic host scaling.
        Constant bias stays in the native D24 rasterizer, after clipping. */
     if (scaled_depth_bias) {
-        constants_out[1420] = target.scale_x;
-        constants_out[1421] = target.scale_y;
-        constants_out[1422] = draw.slope_scaled_depth_bias;
+        core[144] = target.scale_x;
+        core[145] = target.scale_y;
+        core[146] = draw.slope_scaled_depth_bias;
     }
     if (draw.texture.volume_depth != 0u) {
         if (draw.fvf != 0x142u || draw.program_count || draw.has_reflection || draw.has_alpha_mask ||
             draw.stage1_alpha_mask || draw.bump_env || draw.distortion || draw.four_tap_filter ||
             draw.bright_pass || draw.texgen_reflection)
             return false;
-        constants_out[140 + 192 * 4 + 510] = 1.0f;
+        core[142] = 1.0f;
     }
-    std::memcpy(constants_out, draw.transform, sizeof draw.transform);
-    std::memcpy(constants_out + 16, draw.blend_transforms, sizeof draw.blend_transforms);
+    std::memcpy(core, draw.transform, sizeof draw.transform);
+    std::memcpy(core + 16, draw.blend_transforms, sizeof draw.blend_transforms);
     if (layout.pretransformed || draw.program_count || screen_offset) {
         Viewport viewport = hostViewport(target);
         /* Guest pixel coordinates stay in guest units on a scaled target. */
@@ -703,19 +809,19 @@ bool recomp_d3d_draw_constants(
         if (layout.pretransformed || draw.program_count) {
             /* Undo the bound viewport; legacy pixel centers are integers, while
                D3D11 centers are half integers. The shader restores clip W from RHW. */
-            std::memset(constants_out, 0, sizeof draw.transform);
-            constants_out[0] = 2.0f / viewport.Width;
-            constants_out[5] = -2.0f / viewport.Height;
-            constants_out[10] = 1.0f / (viewport.MaxDepth - viewport.MinDepth);
-            constants_out[12] = -1.0f + (0.5f - viewport.TopLeftX) * constants_out[0];
-            constants_out[13] = 1.0f + (0.5f - viewport.TopLeftY) * constants_out[5];
-            constants_out[14] = -viewport.MinDepth * constants_out[10];
-            constants_out[15] = 1.0f;
+            std::memset(core, 0, sizeof draw.transform);
+            core[0] = 2.0f / viewport.Width;
+            core[5] = -2.0f / viewport.Height;
+            core[10] = 1.0f / (viewport.MaxDepth - viewport.MinDepth);
+            core[12] = -1.0f + (0.5f - viewport.TopLeftX) * core[0];
+            core[13] = 1.0f + (0.5f - viewport.TopLeftY) * core[5];
+            core[14] = -viewport.MinDepth * core[10];
+            core[15] = 1.0f;
             // The 2D layer's fit to the screen shape scales clip X and Y about the viewport center.
             for (unsigned axis = 0; axis < 2; ++axis) {
                 const float scale = draw.layer_scale[axis];
                 if (!layout.pretransformed || scale <= 0.0f) continue;
-                for (unsigned row = 0; row < 16; row += 4) constants_out[row + axis] *= scale;
+                for (unsigned row = 0; row < 16; row += 4) core[row + axis] *= scale;
             }
         }
         if (screen_offset) {
@@ -727,89 +833,93 @@ bool recomp_d3d_draw_constants(
                 return false;
             // Post-compose every WVP so the displacement survives perspective division and blending.
             for (unsigned row = 0; row < 64; row += 4) {
-                constants_out[row] += dx * constants_out[row + 3];
-                constants_out[row + 1] += dy * constants_out[row + 3];
+                core[row] += dx * core[row + 3];
+                core[row + 1] += dy * core[row + 3];
             }
         }
     }
-    if (draw.program_count) {
-        std::memcpy(constants_out + 140, draw.program_constants, sizeof draw.program_constants);
+    if (draw.program_count != 0u) {
+        if (draw.program == nullptr || draw.program_count > RECOMP_D3D_BOOT_PROGRAM_TOKENS) return false;
+        std::memcpy(out.program, draw.program->constants, sizeof draw.program->constants);
+        out.has_program = true;
         /* Undo the guest sample grid, which may differ from the host target. */
         for (unsigned axis = 0; axis < 2; ++axis) {
-            const float scale = draw.program_constants[58][axis];
+            const float scale = draw.program->constants[58][axis];
             if (!std::isfinite(scale) || scale == 0) return false;
-            constants_out[axis * 5] = 1.0f / scale;
-            constants_out[12 + axis] = -draw.program_constants[59][axis] / scale;
+            core[axis * 5] = 1.0f / scale;
+            core[12 + axis] = -draw.program->constants[59][axis] / scale;
         }
-        const float depth_scale = draw.program_constants[58][2];
+        const float depth_scale = draw.program->constants[58][2];
         if (!std::isfinite(depth_scale) || depth_scale <= 0) return false;
-        constants_out[10] = 1.0f / depth_scale;
-        constants_out[14] = -draw.program_constants[59][2] / depth_scale;
-        constants_out[138] = draw.program_alpha_mask ? 1.0f : 0.0f;
-        constants_out[139] = draw.program_mask_lod_bias;
+        core[10] = 1.0f / depth_scale;
+        core[14] = -draw.program->constants[59][2] / depth_scale;
+        core[90] = draw.program_alpha_mask ? 1.0f : 0.0f;
+        core[91] = draw.program_mask_lod_bias;
     }
     if (draw.directional.enabled && !draw.program_count) {
         const auto &light = draw.directional;
         if (light.count > 8u) return false;
-        float *constants = constants_out + 140 + 192 * 4;
-        std::memcpy(constants, light.normal_transforms, sizeof light.normal_transforms);
-        std::memcpy(constants+64, light.ambient_emissive, sizeof light.ambient_emissive);
-        std::memcpy(constants+68, light.material_diffuse, sizeof light.material_diffuse);
-        std::memcpy(constants+72, light.directions, sizeof light.directions);
-        std::memcpy(constants+104, light.colors, sizeof light.colors);
-        constants[136]=1;
-        constants[137]=light.normalize ? 1.0f:0.0f;
-        constants[138]=static_cast<float>(light.count);
-        constants[139]=light.stage_mode ? 1.0f:0.0f;
-        constants_out[1423] = perPixelLighting() ? 1.0f : 0.0f;
-        std::memcpy(constants+140, light.world_transforms, sizeof light.world_transforms);
-        std::memcpy(constants+204, light.positions, sizeof light.positions);
-        std::memcpy(constants+236, light.attenuation, sizeof light.attenuation);
-        std::memcpy(constants+268, light.ambient, sizeof light.ambient);
-        std::memcpy(constants+300, light.specular, sizeof light.specular);
-        std::memcpy(constants+332, light.view, sizeof light.view);
-        std::memcpy(constants+336, light.stage, sizeof light.stage);
+        const bool ppl = perPixelLighting();
+        out.has_lighting = true;
+        out.has_pixel_lighting = ppl;
+        core[92] = 1.0f;
+        core[93] = light.normalize ? 1.0f : 0.0f;
+        core[94] = static_cast<float>(light.count);
+        core[95] = light.stage_mode ? 1.0f : 0.0f;
+        std::memcpy(core + 96, light.stage, sizeof light.stage);
+        core[147] = ppl ? 1.0f : 0.0f;
+        float *const dst = out.lighting;
+        std::memcpy(dst + 0, light.normal_transforms, sizeof light.normal_transforms);
+        std::memcpy(dst + 64, light.world_transforms, sizeof light.world_transforms);
+        std::memcpy(dst + 128, light.ambient_emissive, sizeof light.ambient_emissive);
+        std::memcpy(dst + 132, light.material_diffuse, sizeof light.material_diffuse);
+        std::memcpy(dst + 136, light.directions, sizeof light.directions);
+        std::memcpy(dst + 168, light.colors, sizeof light.colors);
+        std::memcpy(dst + 200, light.positions, sizeof light.positions);
+        std::memcpy(dst + 232, light.attenuation, sizeof light.attenuation);
+        std::memcpy(dst + 264, light.ambient, sizeof light.ambient);
+        std::memcpy(dst + 296, light.specular, sizeof light.specular);
+        std::memcpy(dst + 328, light.view, sizeof light.view);
     } else if (draw.directional.stage_mode) {
         // Unlit stage-0 selection: input.color is the vertex diffuse or a program's oD0.
-        float *constants = constants_out + 140 + 192 * 4;
-        constants[139] = 1.0f;
-        std::memcpy(constants + 336, draw.directional.stage, sizeof draw.directional.stage);
+        core[95] = 1.0f;
+        std::memcpy(core + 96, draw.directional.stage, sizeof draw.directional.stage);
     }
-    constants_out[64] = texture_bound ? 1.0f : 0.0f;
-    constants_out[65] = draw.depth.alpha_test_enable ? 1.0f : 0.0f;
-    constants_out[66] = static_cast<float>(draw.depth.alpha_func);
-    constants_out[67] = static_cast<float>(draw.depth.alpha_ref);
-    constants_out[68] = draw.blend_weight_count != 0u ? 1.0f : 0.0f;
-    constants_out[69] = draw.use_texture_factor ? 1.0f : draw.texture_factor_modulate ? 5.0f
+    core[64] = texture_bound ? 1.0f : 0.0f;
+    core[65] = draw.depth.alpha_test_enable ? 1.0f : 0.0f;
+    core[66] = static_cast<float>(draw.depth.alpha_func);
+    core[67] = static_cast<float>(draw.depth.alpha_ref);
+    core[68] = draw.blend_weight_count != 0u ? 1.0f : 0.0f;
+    core[69] = draw.use_texture_factor ? 1.0f : draw.texture_factor_modulate ? 5.0f
         : draw.modulate_texture_factor_alpha ? 4.0f
         : draw.modulate_texture_factor ? 2.0f : draw.texture_factor_color_scale == 4u ? 6.0f
         : draw.texture_factor_color_scale == 2u ? 3.0f : 0.0f;
-    constants_out[70] = draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_NONE
+    core[70] = draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_NONE
         ? 1.0f : draw.material_alpha;
-    constants_out[71] = draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE
+    core[71] = draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE
         ? 3.0f : draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_TEXTURE
         ? 2.0f : draw.material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_DIFFUSE
         ? 1.0f : 0.0f;
-    constants_out[72] = ((draw.texture_factor >> 16u) & 0xffu) / 255.0f;
-    constants_out[73] = ((draw.texture_factor >> 8u) & 0xffu) / 255.0f;
-    constants_out[74] = (draw.texture_factor & 0xffu) / 255.0f;
-    constants_out[75] = ((draw.texture_factor >> 24u) & 0xffu) / 255.0f;
-    constants_out[76] = draw.zero_diffuse_rgb ? 1.0f : 0.0f;
+    core[72] = ((draw.texture_factor >> 16u) & 0xffu) / 255.0f;
+    core[73] = ((draw.texture_factor >> 8u) & 0xffu) / 255.0f;
+    core[74] = (draw.texture_factor & 0xffu) / 255.0f;
+    core[75] = ((draw.texture_factor >> 24u) & 0xffu) / 255.0f;
+    core[76] = draw.zero_diffuse_rgb ? 1.0f : 0.0f;
     /* NV2A A8 supplies white RGB; DXGI A8 supplies only alpha. */
-    constants_out[77] = draw.texture.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8 ||
+    core[77] = draw.texture.format_byte == RECOMP_D3D_TEXTURE_FORMAT_A8 ||
         draw.texture_alpha_only ? 1.0f : 0.0f;
-    constants_out[80] = draw.texture.linear && draw.texture.width != 0u
-        ? 1.0f / draw.texture.width : 1.0f;
-    constants_out[81] = draw.texture.linear && draw.texture.height != 0u
-        ? 1.0f / draw.texture.height : 1.0f;
-    constants_out[82] = draw.four_tap_filter ? 1.0f : 0.0f;
-    constants_out[78] = draw.alpha_mask.linear && draw.alpha_mask.width
+    core[78] = draw.alpha_mask.linear && draw.alpha_mask.width
         ? 1.0f / draw.alpha_mask.width : 1.0f;
-    constants_out[79] = draw.alpha_mask.linear && draw.alpha_mask.height
+    core[79] = draw.alpha_mask.linear && draw.alpha_mask.height
         ? 1.0f / draw.alpha_mask.height : 1.0f;
-    constants_out[83] = draw.has_alpha_mask ? 1.0f : 0.0f;
+    core[80] = draw.texture.linear && draw.texture.width != 0u
+        ? 1.0f / draw.texture.width : 1.0f;
+    core[81] = draw.texture.linear && draw.texture.height != 0u
+        ? 1.0f / draw.texture.height : 1.0f;
+    core[82] = draw.four_tap_filter ? 1.0f : 0.0f;
+    core[83] = draw.has_alpha_mask ? 1.0f : 0.0f;
     {
-        float *filter = constants_out + 140 + 192 * 4 + 340;
+        float *const filter = core + 100;
         const auto unpack = [](uint32_t argb, float *rgba) {
             rgba[0] = ((argb >> 16u) & 0xffu) / 255.0f;
             rgba[1] = ((argb >> 8u) & 0xffu) / 255.0f;
@@ -837,38 +947,45 @@ bool recomp_d3d_draw_constants(
             for (unsigned i = 0u; i < 4u; ++i) unpack(draw.four_tap_factors[i], filter + 8 + i * 4);
         }
     }
+    const bool need_extra_vs = draw.has_reflection || draw.texgen_reflection || draw.texture_transform_uv ||
+        draw.texgen_projected || draw.reflection_stage2 || draw.stage1_mask_transform;
+    const bool need_extra_ps = draw.projected_stage_count != 0u;
+    if (need_extra_vs || need_extra_ps) {
+        std::fill(out.extra, out.extra + kRecompD3dDrawExtraFloats, 0.0f);
+        out.has_extra_vs = need_extra_vs;
+        out.has_extra_ps = need_extra_ps;
+    }
     if (draw.has_reflection || draw.texgen_reflection || draw.texture_transform_uv || draw.texgen_projected) {
-        std::memcpy(constants_out + 84, draw.reflection_world_view, 64u);
-        std::memcpy(constants_out + 100, draw.reflection_normal, 64u);
-        std::memcpy(constants_out + 116, draw.reflection_transform, 64u);
-        constants_out[137] = draw.reflection_normalize ? 1.0f : 0.0f;
-        std::memcpy(constants_out + 140 + 192 * 4 + 396, draw.reflection_blend_world_view,
+        std::memcpy(out.extra + 0, draw.reflection_world_view, 64u);
+        std::memcpy(out.extra + 16, draw.reflection_normal, 64u);
+        std::memcpy(out.extra + 32, draw.reflection_transform, 64u);
+        core[89] = draw.reflection_normalize ? 1.0f : 0.0f;
+        std::memcpy(out.extra + 64, draw.reflection_blend_world_view,
             sizeof draw.reflection_blend_world_view);
-        std::memcpy(constants_out + 140 + 192 * 4 + 444, draw.reflection_blend_normal,
+        std::memcpy(out.extra + 112, draw.reflection_blend_normal,
             sizeof draw.reflection_blend_normal);
     }
     if (draw.has_reflection) {
-        constants_out[140 + 192 * 4 + 509] = draw.reflection_alpha_kill ? 1.0f : 0.0f;
-        std::memcpy(constants_out + 132, draw.reflection_diffuse, 16u);
-        constants_out[136] = draw.reflection_mesh_uv ? 2.0f : 1.0f;
-        constants_out[139] = (draw.reflection_premultiplied ? 1.0f : 0.0f) +
+        core[141] = draw.reflection_alpha_kill ? 1.0f : 0.0f;
+        std::memcpy(core + 84, draw.reflection_diffuse, 16u);
+        core[88] = draw.reflection_mesh_uv ? 2.0f : 1.0f;
+        core[91] = (draw.reflection_premultiplied ? 1.0f : 0.0f) +
             (draw.reflection_skip_diffuse ? 2.0f : 0.0f) + (draw.reflection_color_only ? 4.0f : 0.0f);
         if (draw.texgen_reflection && !draw.reflection_mesh_uv)
-            std::memcpy(constants_out + 140 + 192 * 4 + 364, draw.reflection_stage1_transform, 64u);
+            std::memcpy(out.extra + 48, draw.reflection_stage1_transform, 64u);
     }
     if (draw.reflection_stage2) {
-        std::memcpy(constants_out + 140 + 192 * 4 + 492, draw.reflection_stage2_transform, 64u);
-        constants_out[140 + 192 * 4 + 508] = 1.0f;
-        constants_out[140 + 192 * 4 + 511] = draw.reflection_stage2_mesh_uv ? 1.0f : 0.0f;
+        std::memcpy(out.extra + 160, draw.reflection_stage2_transform, 64u);
+        core[140] = 1.0f;
+        core[143] = draw.reflection_stage2_mesh_uv ? 1.0f : 0.0f;
     }
-    if (draw.projected_stage_count != 0u) {
-        float *projected = constants_out + 140 + 192 * 4 + 516;
-        std::memcpy(projected, draw.projected_transforms, sizeof draw.projected_transforms);
-        projected[48] = static_cast<float>(draw.projected_stage_count);
-        for (unsigned i = 0u; i < 3u; ++i) projected[52 + i] = static_cast<float>(draw.projected_slots[i]);
+    if (need_extra_ps) {
+        std::memcpy(out.extra + 176, draw.projected_transforms, sizeof draw.projected_transforms);
+        out.extra[224] = static_cast<float>(draw.projected_stage_count);
+        for (unsigned i = 0u; i < 3u; ++i) out.extra[228 + i] = static_cast<float>(draw.projected_slots[i]);
     }
     if (draw.fog_mode != 0u && !draw.program_count) {
-        float *fog = constants_out + 140 + 192 * 4 + 512 + 4 + 56;
+        float *const fog = core + 148;
         fog[0] = static_cast<float>(draw.fog_mode);
         fog[1] = draw.fog_mode == 1u ? draw.fog_end : draw.fog_density;
         fog[2] = draw.fog_mode == 1u ? 1.0f / (draw.fog_end - draw.fog_start) : 0.0f;
@@ -879,12 +996,12 @@ bool recomp_d3d_draw_constants(
         fog[7] = draw.fog_depth[1];
     }
     if (draw.stage1_alpha_mask)
-        constants_out[138] = draw.stage1_mask_transform ? 4.0f
+        core[90] = draw.stage1_mask_transform ? 4.0f
             : draw.stage1_kill_only ? 3.0f : draw.stage1_alpha_kill ? 2.0f : 1.0f;
     if (draw.stage1_mask_transform)
-        std::memcpy(constants_out + 140 + 192 * 4 + 364, draw.reflection_stage1_transform, 64u);
+        std::memcpy(out.extra + 48, draw.reflection_stage1_transform, 64u);
     if (draw.bump_env) {
-        float *bump = constants_out + 140 + 192 * 4 + 380;
+        float *const bump = core + 124;
         std::memcpy(bump, draw.bump_matrices, sizeof draw.bump_matrices);
         std::memcpy(bump + 8, draw.bump_fog, sizeof draw.bump_fog);
         bump[11] = draw.bump_water ? 2.0f : 1.0f;
@@ -897,7 +1014,7 @@ bool recomp_d3d_draw_constants(
         const Viewport viewport = hostViewport(target);
         if (viewport.Width <= 0 || viewport.Height <= 0)
             return false;
-        float *style = constants_out + 140 + 192 * 4 + 340 + 8;
+        float *const style = core + kRecompD3dDrawStyleOffset;
         style[0] = draw.line_width;
         style[1] = draw.line_antialias ? 1.0f : 0.0f;
         style[2] = sub_viewport ? 2.0f / draw.viewport[2]
@@ -905,13 +1022,13 @@ bool recomp_d3d_draw_constants(
         style[3] = sub_viewport ? -2.0f / draw.viewport[3]
             : -2.0f * target.scale_y / viewport.Height;
     }
-    recomp_d3d_draw_uv_clamp(draw, layout, texture_bound, constants_out + kRecompD3dDrawUvClamp);
+    recomp_d3d_draw_uv_clamp(draw, layout, texture_bound, core + 156);
     if (target.jitter[0] != 0.0f || target.jitter[1] != 0.0f) {
         // Host pixels to clip space over the viewport the draw rasterizes with.
         const float width = sub_viewport ? draw.viewport[2] * target.scale_x : target.viewport[2];
         const float height = sub_viewport ? draw.viewport[3] * target.scale_y : target.viewport[3];
         if (width > 0.0f && height > 0.0f) {
-            float *jitter = constants_out + kRecompD3dDrawJitter;
+            float *const jitter = core + 160;
             jitter[0] = 2.0f * target.jitter[0] / width;
             jitter[1] = -2.0f * target.jitter[1] / height;
             jitter[2] = 1.0f;

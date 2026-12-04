@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "texture_pack.h"
 
+#include <SDL3/SDL_error.h>
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -153,6 +156,77 @@ int main()
     expect("PNG replacement", recomp_texture_pack_find(png_key, image) &&
         image.format == RECOMP_TEXTURE_PACK_BGRA8 && image.generate_mips &&
         image.width == 2u && image.levels.size() == 1u && image.levels[0].bytes == png_pixels);
+
+    /* Oversized PNG IHDR headers are rejected before SDL_LoadPNG decodes them.
+       SDL_GetError stays empty only when the pre-decode IHDR cap rejects the
+       file; falling through to SDL_LoadPNG on a 24-byte header sets an SDL error. */
+    {
+        const auto writeHeader = [](const fs::path &path, uint32_t w, uint32_t h) {
+            auto putBe32 = [](uint8_t *p, uint32_t v) {
+                p[0] = static_cast<uint8_t>(v >> 24); p[1] = static_cast<uint8_t>(v >> 16);
+                p[2] = static_cast<uint8_t>(v >> 8); p[3] = static_cast<uint8_t>(v);
+            };
+            uint8_t bytes[24]{};
+            std::memcpy(bytes, "\x89PNG\r\n\x1a\n", 8u);
+            putBe32(bytes + 8u, 13u);
+            std::memcpy(bytes + 12u, "IHDR", 4u);
+            putBe32(bytes + 16u, w);
+            putBe32(bytes + 20u, h);
+            std::ofstream out(path, std::ios::binary);
+            if (!out) return false;
+            out.write(reinterpret_cast<const char *>(bytes), sizeof bytes);
+            return static_cast<bool>(out);
+        };
+        const fs::path bomb_bytes = root / "bomb_bytes.png";
+        const fs::path bomb_side = root / "bomb_side.png";
+        expect("write oversized PNG byte header", writeHeader(bomb_bytes, 8192u, 8192u));   // 256 MiB > 64 MiB cap
+        expect("write oversized PNG side header", writeHeader(bomb_side, 20000u, 1u));      // > 16384 side cap
+        SDL_ClearError();
+        expect("reject oversized PNG byte budget before SDL_LoadPNG",
+            !recomp_texture_pack_read_png(bomb_bytes.u8string(), image) && SDL_GetError()[0] == '\0');
+        SDL_ClearError();
+        expect("reject oversized PNG side before SDL_LoadPNG",
+            !recomp_texture_pack_read_png(bomb_side.u8string(), image) && SDL_GetError()[0] == '\0');
+    }
+
+    /* Uncompressed 32-bit X8R8G8B8 DDS (dwABitMask == 0, no DDPF_ALPHAPIXELS)
+       loads and forces opaque alpha. */
+    {
+        auto put32 = [](uint8_t *p, uint32_t v) { std::memcpy(p, &v, 4u); };
+        std::vector<uint8_t> xrgb_dds(128u + 2u * 2u * 4u, 0u);
+        std::memcpy(xrgb_dds.data(), "DDS ", 4u);
+        put32(xrgb_dds.data() + 4u, 124u);       // dwSize
+        put32(xrgb_dds.data() + 8u, 0x100fu);    // caps | height | width | pitch | pixelformat
+        put32(xrgb_dds.data() + 12u, 2u);        // height
+        put32(xrgb_dds.data() + 16u, 2u);        // width
+        put32(xrgb_dds.data() + 20u, 8u);        // pitch
+        put32(xrgb_dds.data() + 76u, 32u);       // ddspf.dwSize
+        put32(xrgb_dds.data() + 80u, 0x40u);     // DDPF_RGB (no DDPF_ALPHAPIXELS)
+        put32(xrgb_dds.data() + 88u, 32u);       // dwRGBBitCount
+        put32(xrgb_dds.data() + 92u, 0x00ff0000u);
+        put32(xrgb_dds.data() + 96u, 0x0000ff00u);
+        put32(xrgb_dds.data() + 100u, 0x000000ffu);
+        put32(xrgb_dds.data() + 104u, 0u);       // dwABitMask == 0
+        put32(xrgb_dds.data() + 108u, 0x1000u);  // DDSCAPS_TEXTURE
+        const uint32_t src_words[4] = {0x00302010u, 0x11605040u, 0x22908070u, 0x00c0b0a0u};
+        uint8_t src_pixels[16];
+        std::memcpy(src_pixels, src_words, sizeof src_pixels);
+        std::memcpy(xrgb_dds.data() + 128u, src_pixels, sizeof src_pixels);
+        const uint64_t xrgb_key = 0x1122334455667788ull;
+        const fs::path xrgb_path = root / "textures" / "replacement" /
+            recomp_texture_pack_file_name(0x06u, 2u, 2u, xrgb_key, "dds");
+        {
+            std::ofstream out(xrgb_path, std::ios::binary);
+            out.write(reinterpret_cast<const char *>(xrgb_dds.data()),
+                static_cast<std::streamsize>(xrgb_dds.size()));
+        }
+        recomp_texture_pack_configure((root / "textures").u8string());
+        std::vector<uint8_t> expected(src_pixels, src_pixels + sizeof src_pixels);
+        for (size_t i = 3u; i < expected.size(); i += 4u) expected[i] = 0xffu;
+        expect("X8R8G8B8 DDS replacement", recomp_texture_pack_find(xrgb_key, image) &&
+            image.format == RECOMP_TEXTURE_PACK_BGRA8 && image.width == 2u && image.height == 2u &&
+            image.levels.size() == 1u && image.levels[0].bytes == expected);
+    }
 
     setDump("");
     fs::remove_all(root, error);

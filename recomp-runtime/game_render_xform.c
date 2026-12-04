@@ -14,23 +14,6 @@
 
 #include <string.h>
 
-/* The guest stores its floats as little-endian x86 bytes; copy a cell in and
-   out of the block instead of aliasing it through a float pointer. */
-static float guest_float_load(const uint8_t *block, int index)
-{
-    float value;
-
-    memcpy(&value, block + index * sizeof value, sizeof value);
-    return value;
-}
-
-static void guest_float_store(uint8_t *block, int index, float value)
-{
-    memcpy(block + index * sizeof value, &value, sizeof value);
-}
-
-/* Guest 0x00ea6080: the current 4x4 transform. */
-#define MATRIX_CURRENT 0x00ea6080u
 /* Guest 0x00ea5f70: the working copy matrix_stack_invert permutes in place. */
 #define MATRIX_SCRATCH 0x00ea5f70u
 /* One past the last cell of the current transform. */
@@ -51,7 +34,7 @@ static float render_abs(float value)
 /* Loads the 4x4 at guest `address` into a host copy. */
 static void load_matrix(uint32_t address, float matrix[16])
 {
-    memcpy(matrix, recomp_memory(address, 16u * sizeof(float)),
+    memcpy(matrix, game_guest_memory(address, 16u * sizeof(float)),
         16u * sizeof(float));
 }
 
@@ -61,7 +44,7 @@ static void matrix_stack_load(void)
     float matrix[16];
 
     load_matrix(recomp_runtime.registers.ecx, matrix);
-    memcpy(recomp_memory(MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
+    memcpy(game_guest_memory(RECOMP_GAME_MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
     kernel_return_caller_cleanup(MATRIX_TRANSLATION_ROW);
 }
 
@@ -77,9 +60,9 @@ static void matrix_stack_translate_local(void)
     float moved[4];
     float matrix[16];
 
-    memcpy(offset, recomp_memory(stack_pointer + 4u, sizeof offset),
+    memcpy(offset, game_guest_memory(stack_pointer + 4u, sizeof offset),
         sizeof offset);
-    load_matrix(MATRIX_CURRENT, matrix);
+    load_matrix(RECOMP_GAME_MATRIX_CURRENT, matrix);
     for (int lane = 0; lane < 4; ++lane) {
         float value = matrix[lane] * offset[0];
 
@@ -87,19 +70,19 @@ static void matrix_stack_translate_local(void)
         moved[lane] = value + matrix[8 + lane] * offset[2];
         matrix[12 + lane] = matrix[12 + lane] + moved[lane];
     }
-    memcpy(recomp_memory(MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
+    memcpy(game_guest_memory(RECOMP_GAME_MATRIX_CURRENT, sizeof matrix), matrix, sizeof matrix);
 
     /* Frame layout: the saved frame pointer sits just above the block, the
        broadcast offset at +0x0c and the row sum at +0x10. */
     {
         const uint32_t frame =
             ((stack_pointer - 4u) & 0xfffffff0u) - 0x20u;
-        uint8_t *const slots = recomp_memory(frame, 0x20u);
+        uint8_t *const slots = game_guest_memory(frame, 0x20u);
 
         *recomp_memory_u32(stack_pointer - 4u) = recomp_runtime.registers.ebp;
-        guest_float_store(slots, 3, offset[2]);
+        game_guest_float_store(slots, 3u, offset[2]);
         for (int lane = 0; lane < 4; ++lane) {
-            guest_float_store(slots, 4 + lane, moved[lane]);
+            game_guest_float_store(slots, (size_t)(4 + lane), moved[lane]);
         }
     }
     kernel_return_caller_cleanup(MATRIX_TRANSLATION_ROW);
@@ -119,25 +102,16 @@ static void transform_point(
     float result[4];
 
     load_matrix(matrix_address, matrix);
-    memcpy(point, recomp_memory(point_in, sizeof point), sizeof point);
-    for (int lane = 0; lane < 4; ++lane) {
-        float translated = matrix[8 + lane] * point[2];
-        float result_lane = matrix[lane] * point[0];
-
-        /* The original accumulates left to right into the first product, and
-           moves the translation row in before the row sums meet. */
-        translated = translated + matrix[12 + lane];
-        result_lane = result_lane + matrix[4 + lane] * point[1];
-        result[lane] = result_lane + translated;
-    }
-    memcpy(recomp_memory(point_out, sizeof result), result, sizeof result);
+    memcpy(point, game_guest_memory(point_in, sizeof point), sizeof point);
+    game_transform_point_m4(matrix, point, result);
+    memcpy(game_guest_memory(point_out, sizeof result), result, sizeof result);
 }
 
 /* Guest 0x002842c0(ECX = point in, EDX = point out): transforms a point by the
    current transform. */
 static void matrix_stack_transform_point(void)
 {
-    transform_point(MATRIX_CURRENT, recomp_runtime.registers.ecx,
+    transform_point(RECOMP_GAME_MATRIX_CURRENT, recomp_runtime.registers.ecx,
         recomp_runtime.registers.edx);
     kernel_return_caller_cleanup(MATRIX_ROW1);
 }
@@ -147,7 +121,7 @@ static void matrix_stack_transform_point_in_place(void)
 {
     const uint32_t point = recomp_runtime.registers.ecx;
 
-    transform_point(MATRIX_CURRENT, point, point);
+    transform_point(RECOMP_GAME_MATRIX_CURRENT, point, point);
     kernel_return_caller_cleanup(MATRIX_ROW1);
 }
 
@@ -170,24 +144,20 @@ static void matrix_transform_point(void)
 static void matrix_transform_direction(void)
 {
     const uint32_t direction_in = recomp_runtime.registers.edx;
-    const uint8_t *matrix;
+    float matrix[12];
     float direction[3];
     float result[4];
     uint32_t direction_out;
 
-    matrix = recomp_memory(recomp_runtime.registers.ecx, 12u * sizeof(float));
-    memcpy(direction, recomp_memory(direction_in, sizeof direction),
+    memcpy(matrix, game_guest_memory(recomp_runtime.registers.ecx, sizeof matrix),
+        sizeof matrix);
+    memcpy(direction, game_guest_memory(direction_in, sizeof direction),
         sizeof direction);
-    for (int lane = 0; lane < 4; ++lane) {
-        float value = guest_float_load(matrix, lane) * direction[0];
-
-        value = value + guest_float_load(matrix, 4 + lane) * direction[1];
-        result[lane] = value + guest_float_load(matrix, 8 + lane) * direction[2];
-    }
+    game_transform_direction_m4(matrix, direction, result);
     memcpy(&direction_out,
-        recomp_memory(recomp_runtime.registers.esp + 4u, sizeof direction_out),
+        game_guest_memory(recomp_runtime.registers.esp + 4u, sizeof direction_out),
         sizeof direction_out);
-    memcpy(recomp_memory(direction_out, sizeof result), result, sizeof result);
+    memcpy(game_guest_memory(direction_out, sizeof result), result, sizeof result);
     kernel_return(1u, direction_out);
 }
 
@@ -238,7 +208,7 @@ static void write_invert_frame(
 {
     const uint32_t base = ((stack_pointer - 4u) & 0xfffffff0u) -
         kInvertFrameWords * 4u;
-    uint8_t *const block = recomp_memory(base, kInvertFrameWords * 4u);
+    uint8_t *const block = game_guest_memory(base, kInvertFrameWords * 4u);
     uint32_t *const words = (uint32_t *)block;
 
     words[kInvertFrameEdi] = recomp_runtime.registers.edi;
@@ -251,7 +221,8 @@ static void write_invert_frame(
 
     for (int column = 0; column < columns; ++column) {
         words[kInvertFramePermutation + column] = (uint32_t)perm[column];
-        guest_float_store(block, kInvertFrameScale + column, scale[column]);
+        game_guest_float_store(block, (size_t)(kInvertFrameScale + column),
+            scale[column]);
     }
     if (path == INVERT_PATH_COLUMNS) return;
 
@@ -304,7 +275,7 @@ static void matrix_stack_invert(void)
     bool inverted = true;
 
     load_matrix(recomp_runtime.registers.ecx, work);
-    memcpy(recomp_memory(MATRIX_SCRATCH, sizeof work), work, sizeof work);
+    memcpy(game_guest_memory(MATRIX_SCRATCH, sizeof work), work, sizeof work);
 
     for (int column = 0; column < 4; ++column) {
         float largest = 0.0f;
@@ -327,14 +298,14 @@ static void matrix_stack_invert(void)
 
     /* The cells of the output's identity the inverse pass never revisits: the
        original stores exactly these before it starts eliminating. */
-    current = recomp_memory(MATRIX_CURRENT, 16u * sizeof(float));
-    guest_float_store(current, 3, 0.0f);
-    guest_float_store(current, 7, 0.0f);
-    guest_float_store(current, 11, 0.0f);
-    guest_float_store(current, 12, 0.0f);
-    guest_float_store(current, 13, 0.0f);
-    guest_float_store(current, 14, 0.0f);
-    guest_float_store(current, 15, 1.0f);
+    current = game_guest_memory(RECOMP_GAME_MATRIX_CURRENT, 16u * sizeof(float));
+    game_guest_float_store(current, 3u, 0.0f);
+    game_guest_float_store(current, 7u, 0.0f);
+    game_guest_float_store(current, 11u, 0.0f);
+    game_guest_float_store(current, 12u, 0.0f);
+    game_guest_float_store(current, 13u, 0.0f);
+    game_guest_float_store(current, 14u, 0.0f);
+    game_guest_float_store(current, 15u, 1.0f);
 
     for (step = 0; step < 4; ++step) {
         float best_value = -1.0f;
@@ -388,31 +359,35 @@ static void matrix_stack_invert(void)
 
                 for (int i = 0; i < column; ++i) {
                     const float product =
-                        guest_float_load(current, row * 4 + i) * work[i * 4 + source];
+                        game_guest_float_load(current, (size_t)(row * 4 + i)) *
+                        work[i * 4 + source];
 
                     value = value - product;
                 }
-                guest_float_store(current, row * 4 + column, value);
+                game_guest_float_store(current, (size_t)(row * 4 + column),
+                    value);
             }
             /* Back substitution for the columns the elimination transformed. */
             for (int column = 3; column >= 0; --column) {
                 const int source = perm[column];
-                float value = guest_float_load(current, row * 4 + column);
+                float value =
+                    game_guest_float_load(current, (size_t)(row * 4 + column));
 
                 for (int i = column + 1; i < 4; ++i) {
                     const float product =
-                        guest_float_load(current, row * 4 + i) * work[i * 4 + source];
+                        game_guest_float_load(current, (size_t)(row * 4 + i)) *
+                        work[i * 4 + source];
 
                     value = value - product;
                 }
-                guest_float_store(current, row * 4 + column,
+                game_guest_float_store(current, (size_t)(row * 4 + column),
                     value / work[column * 4 + source]);
             }
         }
     }
 
     /* The eliminated matrix stays in memory; only the host copy is new. */
-    memcpy(recomp_memory(MATRIX_SCRATCH, sizeof work), work, sizeof work);
+    memcpy(game_guest_memory(MATRIX_SCRATCH, sizeof work), work, sizeof work);
     write_invert_frame(stack_pointer,
         inverted ? INVERT_PATH_DONE : INVERT_PATH_PIVOT, perm, scale, columns,
         step, pivot_column);

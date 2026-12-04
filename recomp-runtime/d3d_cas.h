@@ -12,14 +12,22 @@
 #include <cstdint>
 #include <cstdlib>
 
-/* HLSL for float4 outputPixel(float4 position). It needs Texture2D pixels and
-   the cbuffer RECOMP_OUTPUT_PASS_FIELDS lays out as RecompOutputPass. */
+/* HLSL for float4 outputPixel(float4 position) and applyGammaRamp(float4 c).
+   Needs cbuffer RECOMP_OUTPUT_PASS_FIELDS laid out as RecompOutputPass. */
 #define RECOMP_OUTPUT_PASS_FIELDS "uint4 ramp[64]; float4 output_pass;"
-#define RECOMP_OUTPUT_PASS_HLSL \
-    "float3 casLoad(int2 p, int2 offset, int2 last) {\n" \
-    " return pixels.Load(int3(clamp(p + offset, int2(0, 0), last), 0)).rgb; }\n" \
+#define RECOMP_GAMMA_RAMP_HLSL \
     "float rampValue(uint index, uint shift) {\n" \
     " return float((ramp[index >> 2][index & 3u] >> shift) & 255u) / 255.0; }\n" \
+    "float4 applyGammaRamp(float4 c) {\n" \
+    " if (output_pass.y != 0.0) {\n" \
+    "  uint3 index = (uint3)(saturate(c.rgb) * 255 + 0.5);\n" \
+    "  c.rgb = float3(rampValue(index.r, 0u), rampValue(index.g, 8u), rampValue(index.b, 16u));\n" \
+    " }\n" \
+    " return c; }\n"
+#define RECOMP_OUTPUT_PASS_HLSL \
+    RECOMP_GAMMA_RAMP_HLSL \
+    "float3 casLoad(int2 p, int2 offset, int2 last) {\n" \
+    " return pixels.Load(int3(clamp(p + offset, int2(0, 0), last), 0)).rgb; }\n" \
     "float4 outputPixel(float4 position) {\n" \
     " int2 p = int2(position.xy);\n" \
     " float4 c = pixels.Load(int3(p, 0));\n" \
@@ -37,11 +45,7 @@
     "  float3 weight = amp * output_pass.x;\n" \
     "  c.rgb = saturate(((b + d + f + hh) * weight + c.rgb) / (1.0 + 4.0 * weight));\n" \
     " }\n" \
-    " if (output_pass.y != 0.0) {\n" \
-    "  uint3 index = (uint3)(saturate(c.rgb) * 255 + 0.5);\n" \
-    "  c.rgb = float3(rampValue(index.r, 0u), rampValue(index.g, 8u), rampValue(index.b, 16u));\n" \
-    " }\n" \
-    " return c; }\n"
+    " return applyGammaRamp(c); }\n"
 
 /* The output pass's constants. The ramp packs one 0x00BBGGRR word per entry:
    SDL_GPU's Vulkan backend binds only 4 KiB of a uniform buffer. pass holds

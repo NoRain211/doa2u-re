@@ -9,7 +9,12 @@
 void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
 {
     std::vector<uint8_t> larger;
-    if (!presenter->upscaler.take(entry.upscale_job, larger)) return;
+    try {
+        if (!presenter->upscaler.take(entry.upscale_job, larger)) return;
+    } catch (const std::bad_alloc &) {
+        entry.upscale_job = 0u;
+        return;
+    }
     entry.upscale_job = 0u;
     const uint32_t width = entry.width * entry.scale, height = entry.height * entry.scale;
     SDL_GPUTexture *texture = larger.empty() ? nullptr : createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
@@ -21,7 +26,7 @@ void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
         return;
     }
     SDL_GenerateMipmapsForGPUTexture(commandBuffer(presenter), texture);
-    retireTexture(presenter, entry.texture);  // queued draws still sample the plain one
+    retireTexture(presenter, entry.texture);  // deferred by RetireGuard while submitDraw/queued draws still sample it
     entry.texture = texture;
 }
 

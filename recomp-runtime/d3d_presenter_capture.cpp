@@ -1,4 +1,6 @@
 #include "d3d_presenter_capture.h"
+#include "d3d_presenter_common.h"
+#include "runtime.h"
 
 #include <algorithm>
 #include <cassert>
@@ -6,6 +8,7 @@
 #include <cstring>
 #include <new>
 #include <stdexcept>
+#include <type_traits>
 
 namespace {
 
@@ -16,7 +19,7 @@ constexpr const void *Draw::*pointer_fields[] = {
     &Draw::alpha_mask_palette, &Draw::reflection_bytes, &Draw::reflection_stage2_bytes,
 };
 // No readable guest span can exceed the runner's entire 64 MiB RAM region.
-constexpr uint64_t max_span_bytes = 64u * 1024u * 1024u;
+constexpr uint64_t max_span_bytes = RECOMP_XBOX_RAM_SIZE;
 constexpr size_t null_offset = SIZE_MAX;
 
 // One pointer reused for thousands of small draws (rain) made a pointer-only key quadratic.
@@ -38,8 +41,10 @@ size_t spanSlot(uint64_t key, size_t mask)
     return static_cast<size_t>(key ^ (key >> 32)) & mask;
 }
 
-// Resident texture samples, as d3d_presenter.h's textureFingerprint.
-constexpr uint32_t kResidentSamples = 128u;
+static_assert(std::is_trivially_copyable_v<RecompD3dVertexProgram>,
+    "RecompD3dVertexProgram must be trivially copyable for payload capture");
+static_assert(alignof(RecompD3dVertexProgram) <= alignof(uint64_t),
+    "payload word alignment must satisfy RecompD3dVertexProgram");
 
 void copyRange(Draw &to, const Draw &from, size_t begin, size_t end)
 {
@@ -47,27 +52,60 @@ void copyRange(Draw &to, const Draw &from, size_t begin, size_t end)
 }
 
 /* Fixed-function draws copy only the sections the presenter reads under their
-   flags; skipped bytes stay uninitialized. Keep in step with d3d_presenter.h. */
+   flags; skipped bytes stay uninitialized. Static asserts guard every skipped
+   slice boundary so new fields in d3d_presenter.h cannot fall into a gap. */
 void copyCommand(RecompD3dPresenterCommand &to, const RecompD3dPresenterCommand &from)
 {
+    using Lighting = RecompD3dDirectionalLighting;
+    constexpr size_t kLightingOffset = offsetof(Draw, directional);
+    constexpr size_t kSkippedLightingBytes =
+        sizeof(Lighting::normal_transforms) + sizeof(Lighting::ambient_emissive) +
+        sizeof(Lighting::material_diffuse) + sizeof(Lighting::directions) +
+        sizeof(Lighting::colors) + sizeof(Lighting::world_transforms) +
+        sizeof(Lighting::positions) + sizeof(Lighting::attenuation) +
+        sizeof(Lighting::ambient) + sizeof(Lighting::specular) + sizeof(Lighting::view);
+    static_assert(offsetof(Lighting, enabled) < offsetof(Lighting, normal_transforms) &&
+        offsetof(Lighting, normalize) < offsetof(Lighting, normal_transforms) &&
+        offsetof(Lighting, stage_mode) < offsetof(Lighting, normal_transforms) &&
+        offsetof(Lighting, count) < offsetof(Lighting, normal_transforms),
+        "RecompD3dDirectionalLighting header fields must precede normal_transforms");
+    static_assert(offsetof(Lighting, stage) - offsetof(Lighting, normal_transforms) == kSkippedLightingBytes,
+        "unaccounted field in skipped RecompD3dDirectionalLighting slice");
+    static_assert(offsetof(Lighting, stage) + sizeof(Lighting::stage) == sizeof(Lighting),
+        "unaccounted field after RecompD3dDirectionalLighting::stage");
+
+    constexpr size_t kSkippedReflectionBytes =
+        sizeof(Draw::reflection_world_view) + sizeof(Draw::reflection_normal) +
+        sizeof(Draw::reflection_blend_world_view) + sizeof(Draw::reflection_blend_normal) +
+        sizeof(Draw::reflection_transform) + sizeof(Draw::reflection_stage1_transform) +
+        sizeof(Draw::reflection_diffuse);
+    static_assert(offsetof(Draw, reflection_diffuse) + sizeof(Draw::reflection_diffuse) ==
+        offsetof(Draw, reflection_stage2),
+        "unaccounted field between reflection_diffuse and reflection_stage2");
+    static_assert(offsetof(Draw, reflection_stage2) - offsetof(Draw, reflection_world_view) ==
+        kSkippedReflectionBytes,
+        "unaccounted field in skipped reflection slice");
+    static_assert(kLightingOffset + sizeof(Lighting) <= offsetof(Draw, reflection_world_view) &&
+        offsetof(Draw, reflection_stage2) <= sizeof(Draw),
+        "draw command slices must remain ordered");
+
     if ((from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW &&
          from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE) || from.data.draw.program_count != 0u) {
         to = from;
         return;
     }
-    using Lighting = RecompD3dDirectionalLighting;
     const Draw &draw = from.data.draw;
     Draw &out = to.data.draw;
     to.type = from.type;
-    constexpr size_t lighting = offsetof(Draw, directional);
-    copyRange(out, draw, 0u, offsetof(Draw, program));
-    copyRange(out, draw, offsetof(Draw, program_alpha_mask), lighting + (draw.directional.enabled
+    copyRange(out, draw, 0u, kLightingOffset + (draw.directional.enabled
         ? sizeof(Lighting) : offsetof(Lighting, normal_transforms)));
     // Unlit stage_mode draws still read the stage selection.
     if (!draw.directional.enabled) std::memcpy(out.directional.stage, draw.directional.stage, sizeof draw.directional.stage);
-    copyRange(out, draw, lighting + sizeof(Lighting), offsetof(Draw, reflection_world_view));
-    if (draw.has_reflection || draw.texgen_reflection || draw.texture_transform_uv || draw.texgen_projected)
+    copyRange(out, draw, kLightingOffset + sizeof(Lighting), offsetof(Draw, reflection_world_view));
+    if (draw.has_reflection || draw.texgen_reflection || draw.texture_transform_uv ||
+        draw.texgen_projected || draw.stage1_mask_transform) {
         copyRange(out, draw, offsetof(Draw, reflection_world_view), offsetof(Draw, reflection_stage2));
+    }
     copyRange(out, draw, offsetof(Draw, reflection_stage2), sizeof(Draw));
 }
 
@@ -111,7 +149,7 @@ RecompD3dPresenterError D3dCapturePacket::add(
 
     // A fill that opens after a present may replace standing texture data; a
     // fill in progress must keep every byte its queued draws already name.
-    if (commands_.empty() && (resident_bytes_.size() > kResidentByteLimit / 8u ||
+    if (commands_.empty() && (resident_bytes_.size() >= kResidentResetWords ||
             resident_live_ >= kResidentSpanLimit ||
             resident_.size() > resident_live_ * 2u + 64u)) {
         clearResident();
@@ -145,30 +183,14 @@ RecompD3dPresenterError D3dCapturePacket::add(
                         continue;
                     }
                 }
-                const uint64_t key = spanKey(source, size);
-                if (!spans_.empty()) {
-                    const size_t mask = spans_.size() - 1u;
-                    for (size_t slot = spanSlot(key, mask); spans_[slot].offset != null_offset; slot = (slot + 1u) & mask) {
-                        const Span &span = spans_[slot];
-                        if (span.key == key && span.size == size && (size == 0u ||
-                            std::memcmp(source, payload_.data() + span.offset, size) == 0)) {
-                            captured.offsets[i] = span.offset;
-                            break;
-                        }
-                    }
-                }
-                if (captured.offsets[i] != null_offset) continue;
-
-                const size_t offset = payload_.size();
-                // Preserve non-null empty spans without reading their source.
-                const size_t words = size == 0u ? 1u : (size + 7u) / 8u;
-                if (words > payload_.max_size() - offset) throw std::length_error("capture payload");
-                payload_.resize(offset + words);
-                // The allocator leaves new words uninitialized; define the tail before it can be relocated.
-                payload_[offset + words - 1u] = 0u;
-                if (size != 0u) std::memcpy(payload_.data() + offset, source, size);
-                insertSpan(key, size, offset);
-                captured.offsets[i] = offset;
+                captured.offsets[i] = capturePayload(source, size);
+            }
+            captured.value.data.draw.program = nullptr;
+            captured.program_offset = null_offset;
+            if (command.type == RECOMP_D3D_PRESENTER_COMMAND_DRAW &&
+                command.data.draw.program_count != 0u && command.data.draw.program != nullptr) {
+                captured.program_offset = capturePayload(
+                    command.data.draw.program, sizeof(RecompD3dVertexProgram));
             }
         }
         entries_.push_back({{COMMAND, 0u, 0u}, old_command_count});
@@ -182,6 +204,31 @@ RecompD3dPresenterError D3dCapturePacket::add(
     commands_.resize(old_command_count);
     payload_.resize(old_payload_size);
     return RECOMP_D3D_PRESENTER_OUT_OF_MEMORY;
+}
+
+size_t D3dCapturePacket::capturePayload(const void *source, size_t size)
+{
+    const uint64_t key = spanKey(source, size);
+    if (!spans_.empty()) {
+        const size_t mask = spans_.size() - 1u;
+        for (size_t slot = spanSlot(key, mask); spans_[slot].offset != null_offset; slot = (slot + 1u) & mask) {
+            const Span &span = spans_[slot];
+            if (span.key == key && span.size == size && (size == 0u ||
+                std::memcmp(source, payload_.data() + span.offset, size) == 0)) {
+                return span.offset;
+            }
+        }
+    }
+    const size_t offset = payload_.size();
+    // Preserve non-null empty spans without reading their source.
+    const size_t words = size == 0u ? 1u : (size + 7u) / 8u;
+    if (words > payload_.max_size() - offset) throw std::length_error("capture payload");
+    payload_.resize(offset + words);
+    // The allocator leaves new words uninitialized; define the tail before it can be relocated.
+    payload_[offset + words - 1u] = 0u;
+    if (size != 0u) std::memcpy(payload_.data() + offset, source, size);
+    insertSpan(key, size, offset);
+    return offset;
 }
 
 void D3dCapturePacket::insertSpan(uint64_t key, size_t size, size_t offset)
@@ -216,18 +263,8 @@ void D3dCapturePacket::clearSpans()
    texture fingerprint takes; lock and Register wrappers normally invalidate it. */
 uint64_t D3dCapturePacket::residentKey(uint32_t address, const void *bytes, size_t size) const
 {
-    const auto *data = static_cast<const uint8_t *>(bytes);
-    uint64_t hash = 0xcbf29ce484222325ull ^ (static_cast<uint64_t>(address) << 32) ^ size;
-    if (size <= 1024u) {
-        for (size_t i = 0u; i < size; ++i) hash = (hash ^ data[i]) * 0x100000001b3ull;
-        return hash;
-    }
-    for (uint32_t i = 0u; i < kResidentSamples; ++i) {
-        uint64_t word;
-        std::memcpy(&word, data + static_cast<uint64_t>(size - 8u) * i / (kResidentSamples - 1u), 8u);
-        hash = (hash ^ word) * 0x100000001b3ull;
-    }
-    return hash;
+    return (recompD3dTextureFingerprint(bytes, size) ^
+        (static_cast<uint64_t>(address) * 0x9e3779b97f4a7c15ull)) * 0x100000001b3ull;
 }
 
 // Returns the standing copy's word offset, storing it first when it is new.
@@ -273,7 +310,9 @@ size_t D3dCapturePacket::residentReuse(uint64_t key, uint32_t address, const voi
 void D3dCapturePacket::dropResident(uint32_t base, uint32_t size)
 {
     // A release may name the cached alias the presenter folds in d3d_backend_release_memory.
-    if (base >= 0x80000000u && base < 0x84000000u) base -= 0x80000000u;
+    if (base >= RECOMP_XBOX_CACHED_ALIAS && base < RECOMP_XBOX_CACHED_ALIAS + RECOMP_XBOX_RAM_SIZE) {
+        base -= RECOMP_XBOX_CACHED_ALIAS;
+    }
     const uint64_t first = base, last = uint64_t(base) + size;
     for (size_t i = 0u; i < resident_.size(); ++i) {
         Resident &entry = resident_[i];
@@ -339,6 +378,9 @@ void D3dCapturePacket::seal()
             captured.value.data.draw.*pointer_fields[i] = captured.offsets[i] == null_offset
                 ? nullptr : words + captured.offsets[i];
         }
+        captured.value.data.draw.program = captured.program_offset == null_offset
+            ? nullptr
+            : reinterpret_cast<const RecompD3dVertexProgram *>(payload_.data() + captured.program_offset);
     }
     sealed_ = true;
 }

@@ -33,6 +33,13 @@ bool expect_off(const char *label, const float out[4])
     return false;
 }
 
+bool expect_flag(const char *label, bool got, bool want)
+{
+    if (got == want) return true;
+    std::fprintf(stderr, "FAIL %s: expected %s\n", label, want ? "true" : "false");
+    return false;
+}
+
 } // namespace
 
 int main()
@@ -150,7 +157,63 @@ int main()
     ok &= expect("address-mirroronce", out, 0.25f + 0.5f / 64.0f, 0.5f + 0.5f / 32.0f,
         0.5f - 0.5f / 64.0f, 0.75f - 0.5f / 32.0f);
 
+    /* Only these draws can discard; the rest take the opaque shader. */
+    reset();
+    ok &= expect_flag("discard-none", recomp_d3d_draw_uses_discard(draw), false);
+    reset();
+    draw.depth.alpha_test_enable = true;
+    ok &= expect_flag("discard-alpha-test", recomp_d3d_draw_uses_discard(draw), true);
+    reset();
+    draw.alpha_kill = true;
+    ok &= expect_flag("discard-alpha-kill", recomp_d3d_draw_uses_discard(draw), true);
+    reset();
+    draw.reflection_alpha_kill = true;
+    ok &= expect_flag("discard-reflection-kill", recomp_d3d_draw_uses_discard(draw), true);
+    reset();
+    draw.stage1_alpha_mask = true;
+    ok &= expect_flag("discard-stage1-mask", recomp_d3d_draw_uses_discard(draw), false);
+    draw.stage1_kill_only = true;
+    ok &= expect_flag("discard-stage1-kill-only", recomp_d3d_draw_uses_discard(draw), true);
+    reset();
+    draw.stage1_alpha_kill = true;
+    ok &= expect_flag("discard-stage1-kill-no-mask", recomp_d3d_draw_uses_discard(draw), false);
+
+    /* The opaque shader has no discard; the default keeps every one. */
+    RecompD3dDrawShaderKey key{0x142u, 0u, nullptr, false, false, false, false};
+    RecompD3dVertexLayout shader_layout = {};
+    std::string source;
+    ok &= expect_flag("shader-default", recomp_d3d_draw_shader_source(key, shader_layout, source), true);
+    ok &= expect_flag("shader-discard-kept", source.find("discard;") != std::string::npos, true);
+    key.alpha_discard = false;
+    ok &= expect_flag("shader-opaque", recomp_d3d_draw_shader_source(key, shader_layout, source), true);
+    ok &= expect_flag("shader-discard-omitted", source.find("discard") == std::string::npos, true);
+
+    /* Vertex lighting always runs in VS; per-pixel lighting adds the normal interpolant and the PS relight. */
+    RecompD3dDrawShaderKey lit{0x012u, 0u, nullptr, false, false, false, false};
+    ok &= expect_flag("lit-per-pixel", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
+    ok &= expect_flag("lit-per-pixel-relight", source.find("fixed_lights(normalize(input.pixel_normal") != std::string::npos, true);
+    lit.per_pixel_lighting = false;
+    ok &= expect_flag("lit-vertex", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
+    ok &= expect_flag("lit-vertex-no-normal", source.find("pixel_normal") == std::string::npos, true);
+    ok &= expect_flag("lit-vertex-lights", source.find("fixed_lights(n, world_pos, rgb, spec);") != std::string::npos, true);
+    const size_t ps_at = source.find("float4 ps_main(");
+    ok &= expect_flag("lit-vertex-ps-no-lights", ps_at != std::string::npos && source.find("fixed_lights", ps_at) == std::string::npos, true);
+    ok &= expect_flag("no-projected-eye-default", source.find("projected_eye") == std::string::npos, true);
+
+    /* Pretransformed 2D FVFs trim unused 3D texgen/lit interpolants and keep VSOut directive-free. */
+    RecompD3dDrawShaderKey hud{0x144u, 0u, nullptr, false, false, false, false};
+    ok &= expect_flag("hud-shader", recomp_d3d_draw_shader_source(hud, shader_layout, source), true);
+    ok &= expect_flag("hud-no-volume", source.find("volume_coord") == std::string::npos, true);
+    ok &= expect_flag("hud-no-projected-q", source.find("projected_q") == std::string::npos, true);
+    ok &= expect_flag("hud-no-lit-specular", source.find("lit_specular") == std::string::npos, true);
+    ok &= expect_flag("hud-no-ifdef", source.find("#ifdef") == std::string::npos, true);
+
+    RecompD3dDrawShaderKey proj{0x142u, 0u, nullptr, false, false, false, true};
+    ok &= expect_flag("proj-shader", recomp_d3d_draw_shader_source(proj, shader_layout, source), true);
+    ok &= expect_flag("proj-has-eye", source.find("projected_eye") != std::string::npos, true);
+    ok &= expect_flag("proj-no-ifdef", source.find("#ifdef") == std::string::npos, true);
+
     if (!ok) return 1;
-    std::puts("PASS 2D texcoord clamp");
+    std::puts("PASS 2D texcoord clamp and draw shader variants");
     return 0;
 }

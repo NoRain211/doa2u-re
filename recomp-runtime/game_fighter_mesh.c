@@ -64,9 +64,6 @@
 
 /* Guest addresses this group works with. */
 enum {
-    /* g_matrix_current: the 4x4 float matrix the 0x282e/0x284xx helpers
-       multiply by. 0x283ea0 copies a bone matrix into it. */
-    GUEST_MATRIX_CURRENT = 0x00ea6080u,
     /* Bone matrices, 0x40 bytes each. The segment axes are rotated by the
        forward pair (g_bone_matrices_low and, from index 0x80 up, the shared
        g_bone_matrices_direct); the root publish uses the inverse pair. */
@@ -77,10 +74,6 @@ enum {
     /* Pointer to the active fighter's D3D object table; a vertex buffer
        handle sits at object+0x24. */
     GUEST_FIGHTER_OBJECTS = 0x0080b7a4u,
-    /* Stage ground-height query table. */
-    GUEST_GROUND_TABLE = 0x00e0d690u,
-    /* Three floats added to every simulated strand vertex this frame. */
-    GUEST_VERTEX_OFFSET = 0x008504f4u,
     /* g_fighter_alt_matrix_draw. */
     GUEST_ALT_MATRIX_DRAW = 0x008503e4u,
     /* g_game_tasks_suspended: non-zero skips the strand simulation. */
@@ -104,83 +97,6 @@ enum {
    a cache of them. */
 #define GUEST_F32_ONE 1.0f
 #define GUEST_F32_STRAND_END 999.0f
-
-/* One 0x68-byte strand of a fighter's render list. Only the fields these
-   routines touch are named; a slot neither reads keeps its offset. */
-typedef struct FighterStrand {
-    uint8_t segment_count;    /* +0x00 segments in the chain, 0 skips the strand */
-    uint8_t matrix_index;     /* +0x01 bone matrix; 0x80 selects the shared table */
-    uint8_t kind;             /* +0x02 how the drawing pass poses the segments */
-    uint8_t reserved_03;      /* +0x03 */
-    float segment_length;     /* +0x04 length each segment is scaled to */
-    float gravity;            /* +0x08 taken off the vertical displacement */
-    float bend;               /* +0x0c how far the rest pose bends the chain */
-    float chain_scale;        /* +0x10 scale of the running displacement */
-    float root[3];            /* +0x14 root position, also a matrix translation */
-    float reserved_20;        /* +0x20 */
-    float axis[3];            /* +0x24 rest direction of the chain */
-    float reserved_30;        /* +0x30 */
-    float axis_scale;         /* +0x34 shrink applied to the axis per segment */
-    float tip_softness;       /* +0x38 pull of a segment towards the axis */
-    float offset_scale;       /* +0x3c scale of this frame's world offset */
-    float max_segment;        /* +0x40 longest a segment may get */
-    uint32_t root_vertex;     /* +0x44 byte offset of the root vertex, 0 = none */
-    uint32_t segments;        /* +0x48 0x40-byte segment records */
-    uint32_t constraints;     /* +0x4c attachment chain 0x4bfe0 walks */
-    uint32_t id_list;         /* +0x50 {int16 root id; int16 object slot; ...} */
-    uint32_t positions;       /* +0x54 one vec4 per segment, 999.0 ends it */
-    uint32_t indices;         /* +0x58 vertex indices the skinning pass walks */
-    uint32_t reserved_5c;     /* +0x5c */
-    uint32_t chain;           /* +0x60 chain descriptor for 0x4fd00, 0 = none */
-    uint32_t alternate_ids;   /* +0x64 second id set, drawn right after the first */
-} FighterStrand;
-
-/* One 0x40-byte segment: the rest position it is pulled towards, the direction
-   the drawing pass reads, and the displacement and previous position the
-   simulation carries between frames. */
-typedef struct FighterStrandSegment {
-    float source[4];      /* +0x00 rest position the segment is pulled from */
-    float direction[4];   /* +0x10 direction the drawing pass reads */
-    float offset[3];      /* +0x20 displacement added to the running position */
-    float reserved_2c;    /* +0x2c */
-    float previous[3];    /* +0x30 position the segment had last frame */
-    float reserved_3c;    /* +0x3c */
-} FighterStrandSegment;
-
-/* The chain descriptor 0x4fd00 walks: a bone-slot count, then one pointer per
-   pass. Each pointer holds the pass's records: the first is the slot's vertex
-   index, and the rest are runs of vertex indices for the segment. */
-typedef struct FighterMeshChain {
-    uint16_t slot_count;   /* +0x00 bone slots; 16 bytes each in both tables */
-    uint16_t reserved_02;  /* +0x02 */
-    uint32_t index_list;   /* +0x04 u32 vertex indices of the position pass */
-    uint32_t rest_list;    /* +0x08 {int16 slot; float xyz;} 0x14 each, -1 ends */
-    uint32_t run_list;     /* +0x0c {(u32 count, u32 slot, u32 a, u32 b,
-                                     u32 items[count]) ...} 0 ends */
-    uint32_t group_list;   /* +0x10 {u32 count; u32 indices[count];}... */
-    uint32_t normal_list;  /* +0x14 {u32 count; u32 indices[count];}... */
-} FighterMeshChain;
-
-static uint32_t guest_u32(uint32_t address)
-{
-    return *recomp_memory_u32(address);
-}
-
-static uint16_t guest_u16(uint32_t address)
-{
-    return *(const uint16_t *)(const void *)recomp_memory(
-        address, sizeof(uint16_t));
-}
-
-static uint8_t guest_u8(uint32_t address)
-{
-    return *recomp_memory(address, sizeof(uint8_t));
-}
-
-static float guest_f32(uint32_t address)
-{
-    return *(const float *)(const void *)recomp_memory(address, sizeof(float));
-}
 
 /* A slot of a rebuilt guest frame. Every access has the width the original
    used, so whatever reads the leftover frame sees the same bytes. */
@@ -212,7 +128,7 @@ static float frame_f32(const uint8_t *frame, uint32_t offset)
 
 static void store_vec3(uint32_t address, const void *source)
 {
-    memcpy(recomp_memory(address, 3u * sizeof(float)), source,
+    memcpy(game_guest_memory(address, 3u * sizeof(float)), source,
         3u * sizeof(float));
 }
 
@@ -220,13 +136,13 @@ static void store_vec3(uint32_t address, const void *source)
    a list element, so the destination is not always inside its own frame. */
 static void store_vec4(uint32_t address, const float value[4])
 {
-    memcpy(recomp_memory(address, 4u * sizeof(float)), value,
+    memcpy(game_guest_memory(address, 4u * sizeof(float)), value,
         4u * sizeof(float));
 }
 
 static void load_vec4(uint32_t address, float value[4])
 {
-    memcpy(value, recomp_memory(address, 4u * sizeof(float)),
+    memcpy(value, game_guest_memory(address, 4u * sizeof(float)),
         4u * sizeof(float));
 }
 
@@ -255,10 +171,10 @@ static uint32_t call_guest_from(uint32_t return_address, uint32_t stack,
    palette 0x80b7a0 points at, or the table shared from 0x80 up. */
 static uint32_t strand_axis_matrix(uint32_t strand)
 {
-    const uint32_t index = guest_u8(strand + 1u);
+    const uint32_t index = game_guest_read_u8(strand + 1u);
 
     if (index < 0x80u) {
-        return guest_u32(GUEST_FIGHTER_AXIS_MATRICES) + (index << 6);
+        return game_guest_read_u32(GUEST_FIGHTER_AXIS_MATRICES) + (index << 6);
     }
     return ((index - 0x80u) << 6) + GUEST_SHARED_AXIS_MATRICES;
 }
@@ -267,10 +183,10 @@ static uint32_t strand_axis_matrix(uint32_t strand)
    fighter's own inverse palette or, from 0x80 up, the shared inverse table. */
 static uint32_t strand_bone_matrix(uint32_t strand)
 {
-    const uint32_t index = guest_u8(strand + 1u);
+    const uint32_t index = game_guest_read_u8(strand + 1u);
 
     if (index < 0x80u) {
-        return guest_u32(GUEST_FIGHTER_MATRICES) + (index << 6);
+        return game_guest_read_u32(GUEST_FIGHTER_MATRICES) + (index << 6);
     }
     return ((index - 0x80u) << 6) + GUEST_SHARED_MATRICES;
 }
@@ -279,7 +195,8 @@ static uint32_t strand_bone_matrix(uint32_t strand)
    object table, and each object's vertex buffer handle sits at +0x24. */
 static uint32_t strand_object(uint32_t slot)
 {
-    return guest_u32(guest_u32(GUEST_FIGHTER_OBJECTS) + (slot << 2));
+    return game_guest_read_u32(
+        game_guest_read_u32(GUEST_FIGHTER_OBJECTS) + (slot << 2));
 }
 
 /* Frame slots of 0x4fd00's 0x54-byte frame. */
@@ -313,9 +230,9 @@ static void fighter_vertex_chain_constrain(void)
 {
     const uint32_t entry = recomp_runtime.registers.esp;
     const uint32_t object_slot = entry + 4u;
-    const uint32_t chain = guest_u32(entry + 8u);
+    const uint32_t chain = game_guest_read_u32(entry + 8u);
     const uint32_t frame_address = ((entry - 4u) & 0xfffffff0u) - 0x54u;
-    uint8_t *frame = recomp_memory(frame_address, 0x54u);
+    uint8_t *frame = game_guest_memory(frame_address, 0x54u);
     uint32_t count;
     uint32_t vertex_buffer;
 
@@ -328,13 +245,13 @@ static void fighter_vertex_chain_constrain(void)
 
     /* Bit 15 of the fighter's render options turns the whole pass off; the
        matrix stack pointer above is reset either way. */
-    if ((guest_u32(GUEST_FIGHTER_RENDER_OPTIONS) & 0x8000u) != 0u ||
+    if ((game_guest_read_u32(GUEST_FIGHTER_RENDER_OPTIONS) & 0x8000u) != 0u ||
         chain == 0u) {
         kernel_return_caller_cleanup(0u);
         return;
     }
     frame_set_u32(frame, CHAIN_RING, 0u);
-    count = guest_u16(chain);
+    count = game_guest_read_u16(chain);
     if (count == 0u) {
         kernel_return_caller_cleanup(0u);
         return;
@@ -344,13 +261,13 @@ static void fighter_vertex_chain_constrain(void)
        each record is a slot word and a float triple, 0x14 bytes, ending at
        slot 0xffff. */
     {
-        uint32_t rest = guest_u32(chain + 8u);
+        uint32_t rest = game_guest_read_u32(chain + 8u);
 
-        memset(recomp_memory(GUEST_SKIN_REST, (size_t)count << 4), 0,
+        memset(game_guest_memory(GUEST_SKIN_REST, (size_t)count << 4), 0,
             (size_t)count << 4);
-        while (rest != 0u && guest_u16(rest) != 0xffffu) {
-            store_vec3(GUEST_SKIN_REST + ((uint32_t)guest_u16(rest) << 4),
-                recomp_memory(rest + 4u, 12u));
+        while (rest != 0u && game_guest_read_u16(rest) != 0xffffu) {
+            store_vec3(GUEST_SKIN_REST + ((uint32_t)game_guest_read_u16(rest) << 4),
+                game_guest_memory(rest + 4u, 12u));
             rest += 0x14u;
         }
     }
@@ -359,11 +276,11 @@ static void fighter_vertex_chain_constrain(void)
        listed slot back out of it. */
     {
         const uint32_t arguments[2] = {
-            guest_u32(guest_u32(object_slot) + 0x24u), 0x80u
+            game_guest_read_u32(game_guest_read_u32(object_slot) + 0x24u), 0x80u
         };
 
         frame_set_u32(frame, CHAIN_VERTEX_BUFFER, arguments[0]);
-        frame_set_u32(frame, CHAIN_INDEX_LIST, guest_u32(chain + 4u));
+        frame_set_u32(frame, CHAIN_INDEX_LIST, game_guest_read_u32(chain + 4u));
         vertex_buffer = call_guest_from(0x0004fdd2u, frame_address - 0x0cu, 0x00346190u,
             0u, 0u, arguments, 2u);
     }
@@ -372,11 +289,11 @@ static void fighter_vertex_chain_constrain(void)
     if ((int32_t)count > 0) {
         for (uint32_t slot = 0; slot < count; ++slot) {
             const uint32_t cursor = frame_u32(frame, CHAIN_INDEX_LIST);
-            const uint32_t index = guest_u32(cursor);
+            const uint32_t index = game_guest_read_u32(cursor);
 
             if (index != 0u) {
                 store_vec3(GUEST_SKIN_POSITIONS + (slot << 4),
-                    recomp_memory(vertex_buffer + index, 12u));
+                    game_guest_memory(vertex_buffer + index, 12u));
             }
             frame_set_u32(frame, CHAIN_INDEX_LIST, cursor + 4u);
         }
@@ -388,8 +305,8 @@ static void fighter_vertex_chain_constrain(void)
        another segment whose direction is the difference against the ring's
        previous entry. A -1 element repeats the ring's newest entry. */
     {
-        uint32_t cursor = guest_u32(chain + 0x0cu);
-        uint32_t run = guest_u32(cursor);
+        uint32_t cursor = game_guest_read_u32(chain + 0x0cu);
+        uint32_t run = game_guest_read_u32(cursor);
         uint32_t toggle = 0u;
         uint32_t ring = 1u;
 
@@ -400,7 +317,7 @@ static void fighter_vertex_chain_constrain(void)
             float previous[4];
             uint32_t store_offset;
 
-            if (guest_u32(cursor) == 0xffffffffu) {
+            if (game_guest_read_u32(cursor) == 0xffffffffu) {
                 const uint32_t index = frame_u32(frame, CHAIN_RING);
                 const uint32_t positions =
                     frame_u32(frame, CHAIN_POSITION_TABLE + (index << 2));
@@ -418,9 +335,9 @@ static void fighter_vertex_chain_constrain(void)
                 store_offset = toggle << 4;
                 toggle ^= 1u;
             } else {
-                const uint32_t slot = guest_u32(cursor);
-                const uint32_t start = guest_u32(cursor + 4u);
-                const uint32_t end = guest_u32(cursor + 8u);
+                const uint32_t slot = game_guest_read_u32(cursor);
+                const uint32_t start = game_guest_read_u32(cursor + 4u);
+                const uint32_t end = game_guest_read_u32(cursor + 8u);
                 const uint32_t start_address = GUEST_SKIN_POSITIONS +
                     (start << 4);
                 const uint32_t end_address = GUEST_SKIN_POSITIONS +
@@ -451,7 +368,7 @@ static void fighter_vertex_chain_constrain(void)
 
             frame_set_u32(frame, CHAIN_INDEX_LIST, run);
             for (;;) {
-                const uint32_t index = guest_u32(cursor);
+                const uint32_t index = game_guest_read_u32(cursor);
                 const uint32_t positions =
                     GUEST_SKIN_POSITIONS + (index << 4);
                 const uint32_t old_ring = ring;
@@ -485,14 +402,18 @@ static void fighter_vertex_chain_constrain(void)
                 (void)call_guest_from(0x0004ff50u, frame_address - 0x0cu, 0x00283840u,
                     frame_address + CHAIN_CROSS, 0u, NULL, 0u);
                 for (uint32_t slot = 0; slot < 3u; ++slot) {
-                    float *target = (float *)(void *)recomp_memory(
+                    uint8_t *target = game_guest_memory(
                         frame_u32(frame, CHAIN_REST_TABLE + (slot << 2)), 12u);
 
-                    target[0] = target[0] + frame_f32(frame, CHAIN_CROSS);
-                    target[1] = target[1] +
-                        frame_f32(frame, CHAIN_CROSS + 4u);
-                    target[2] = target[2] +
-                        frame_f32(frame, CHAIN_CROSS + 8u);
+                    game_guest_float_store(target, 0u,
+                        game_guest_float_load(target, 0u) +
+                            frame_f32(frame, CHAIN_CROSS));
+                    game_guest_float_store(target, 1u,
+                        game_guest_float_load(target, 1u) +
+                            frame_f32(frame, CHAIN_CROSS + 4u));
+                    game_guest_float_store(target, 2u,
+                        game_guest_float_load(target, 2u) +
+                            frame_f32(frame, CHAIN_CROSS + 8u));
                 }
                 left = frame_u32(frame, CHAIN_INDEX_LIST) - 1u;
                 frame_set_u32(frame, CHAIN_INDEX_LIST, left);
@@ -502,7 +423,7 @@ static void fighter_vertex_chain_constrain(void)
             }
 
         next_run:
-            run = guest_u32(cursor);
+            run = game_guest_read_u32(cursor);
             cursor += 4u;
             frame_set_u32(frame, CHAIN_INDEX_LIST, run);
         }
@@ -520,20 +441,20 @@ static void fighter_vertex_chain_constrain(void)
     }
     *recomp_memory_u32(object_slot) = vertex_buffer;
     if ((int32_t)count > 0) {
-        uint32_t groups = guest_u32(chain + 0x10u);
+        uint32_t groups = game_guest_read_u32(chain + 0x10u);
         uint32_t slot_address = GUEST_SKIN_REST;
         uint32_t left = count;
 
         for (;;) {
-            const uint32_t repeats = guest_u32(groups);
+            const uint32_t repeats = game_guest_read_u32(groups);
 
             groups += 4u;
             if (repeats != 0u) {
                 (void)call_guest_from(0x00050036u, frame_address - 0x0cu, 0x00283840u,
                     slot_address, 0u, NULL, 0u);
                 for (int32_t repeat = 0; repeat < (int32_t)repeats; ++repeat) {
-                    store_vec3(vertex_buffer + guest_u32(groups),
-                        recomp_memory(slot_address, 12u));
+                    store_vec3(vertex_buffer + game_guest_read_u32(groups),
+                        game_guest_memory(slot_address, 12u));
                     groups += 4u;
                 }
             }
@@ -549,7 +470,7 @@ static void fighter_vertex_chain_constrain(void)
 
     /* Last pass: the same rest positions, negated, written per listed slot. */
     {
-        uint32_t groups = guest_u32(chain + 0x14u);
+        uint32_t groups = game_guest_read_u32(chain + 0x14u);
         uint32_t left = count;
         uint32_t slot_address = GUEST_SKIN_REST;
 
@@ -559,8 +480,8 @@ static void fighter_vertex_chain_constrain(void)
         }
         frame_set_u32(frame, CHAIN_INDEX_LIST, left);
         while (left != 0u) {
-            const uint32_t repeats = guest_u32(groups);
-            float *source = (float *)(void *)recomp_memory(slot_address, 12u);
+            const uint32_t repeats = game_guest_read_u32(groups);
+            float *source = (float *)(void *)game_guest_memory(slot_address, 12u);
 
             groups += 4u;
             if (repeats != 0u) {
@@ -568,8 +489,8 @@ static void fighter_vertex_chain_constrain(void)
                 source[1] = 0.0f - source[1];
                 source[2] = 0.0f - source[2];
                 for (int32_t repeat = 0; repeat < (int32_t)repeats; ++repeat) {
-                    store_vec3(vertex_buffer + guest_u32(groups),
-                        recomp_memory(slot_address, 12u));
+                    store_vec3(vertex_buffer + game_guest_read_u32(groups),
+                        game_guest_memory(slot_address, 12u));
                     groups += 4u;
                 }
             }
@@ -587,10 +508,10 @@ static void fighter_vertex_chain_constrain(void)
 static void fighter_strand_skin_chain(void)
 {
     const uint32_t entry = recomp_runtime.registers.esp;
-    const uint32_t strand = guest_u32(entry + 4u);
+    const uint32_t strand = game_guest_read_u32(entry + 4u);
     const uint32_t frame_address = entry - 0x15cu;
     const uint32_t stack = frame_address - 0x10u;
-    uint8_t *frame = recomp_memory(frame_address, 0x15cu);
+    uint8_t *frame = game_guest_memory(frame_address, 0x15cu);
     uint32_t id_list;
     uint32_t object;
     uint32_t vertex_buffer;
@@ -598,7 +519,7 @@ static void fighter_strand_skin_chain(void)
 
     /* Bit 15 of the fighter's render options returns before the original
        pushes anything. */
-    if ((guest_u32(GUEST_FIGHTER_RENDER_OPTIONS) & 0x8000u) != 0u) {
+    if ((game_guest_read_u32(GUEST_FIGHTER_RENDER_OPTIONS) & 0x8000u) != 0u) {
         kernel_return_caller_cleanup(0u);
         return;
     }
@@ -607,14 +528,14 @@ static void fighter_strand_skin_chain(void)
 
     /* {int16 root id; int16 object slot; ...}: the slot picks the fighter's
        D3D object, whose +0x24 is the vertex buffer of this part. */
-    id_list = guest_u32(strand + 0x50u);
-    frame_set_u32(frame, STRAND_OBJECT_SLOT, guest_u16(id_list + 2u));
+    id_list = game_guest_read_u32(strand + 0x50u);
+    frame_set_u32(frame, STRAND_OBJECT_SLOT, game_guest_read_u16(id_list + 2u));
 
     object = strand_object(frame_u32(frame, STRAND_OBJECT_SLOT));
-    vertex_buffer = guest_u32(object + 0x24u);
-    segments = guest_u8(strand);
+    vertex_buffer = game_guest_read_u32(object + 0x24u);
+    segments = game_guest_read_u8(strand);
 
-    if (guest_u8(GUEST_TASKS_SUSPENDED) == 0u) {
+    if (game_guest_read_u8(GUEST_TASKS_SUSPENDED) == 0u) {
         /* Publish the strand's bone matrix and rotate every segment's rest
            axis by it, 16 bytes per rotated axis. */
         uint32_t source;
@@ -624,7 +545,7 @@ static void fighter_strand_skin_chain(void)
         *recomp_memory_u32(frame_address - 0x10u) = recomp_runtime.registers.edi;
         (void)call_guest_from(0x00050575u, stack, 0x00283ea0u, strand_axis_matrix(strand),
             0u, NULL, 0u);
-        source = guest_u32(strand + 0x48u) + 0x10u;
+        source = game_guest_read_u32(strand + 0x48u) + 0x10u;
         target = frame_address + STRAND_ROTATED_AXES;
         for (int32_t segment = segments; segment > 0; --segment) {
             (void)call_guest_from(0x00050599u, stack, 0x00284370u, source, target, NULL, 0u);
@@ -634,12 +555,13 @@ static void fighter_strand_skin_chain(void)
 
         /* The leading id -2 starts the chain at the root position; any other
            id starts it at the origin. */
-        if (guest_u16(id_list) == 0xfffeu) {
-            frame_set_f32(frame, STRAND_POSITION, guest_f32(strand + 0x14u));
+        if (game_guest_read_u16(id_list) == 0xfffeu) {
+            frame_set_f32(frame, STRAND_POSITION,
+                game_guest_read_f32(strand + 0x14u));
             frame_set_f32(frame, STRAND_POSITION + 4u,
-                guest_f32(strand + 0x18u));
+                game_guest_read_f32(strand + 0x18u));
             frame_set_f32(frame, STRAND_POSITION + 8u,
-                guest_f32(strand + 0x1cu));
+                game_guest_read_f32(strand + 0x1cu));
         } else {
             frame_set_f32(frame, STRAND_POSITION, 0.0f);
             frame_set_f32(frame, STRAND_POSITION + 4u, 0.0f);
@@ -657,8 +579,8 @@ static void fighter_strand_skin_chain(void)
         }
         frame_set_u32(frame, STRAND_COUNT, (uint32_t)segments);
         if (segments > 0) {
-            uint32_t positions = guest_u32(strand + 0x54u);
-            uint32_t indices = guest_u32(strand + 0x58u);
+            uint32_t positions = game_guest_read_u32(strand + 0x54u);
+            uint32_t indices = game_guest_read_u32(strand + 0x58u);
             int32_t remaining = segments;
 
             frame_set_f32(frame, STRAND_ROW0 + 0x0cu, 0.0f);
@@ -669,28 +591,28 @@ static void fighter_strand_skin_chain(void)
 
                 /* The running position takes this segment's rest axis. */
                 frame_set_f32(frame, STRAND_POSITION,
-                    guest_f32(axis_address) +
+                    game_guest_read_f32(axis_address) +
                         frame_f32(frame, STRAND_POSITION));
                 frame_set_f32(frame, STRAND_POSITION + 4u,
-                    guest_f32(axis_address + 4u) +
+                    game_guest_read_f32(axis_address + 4u) +
                         frame_f32(frame, STRAND_POSITION + 4u));
                 frame_set_f32(frame, STRAND_POSITION + 8u,
-                    guest_f32(axis_address + 8u) +
+                    game_guest_read_f32(axis_address + 8u) +
                         frame_f32(frame, STRAND_POSITION + 8u));
 
                 /* The segment direction is the next rest axis minus this one,
                    except on the last segment, which uses its own axis. */
-                direction[0] = guest_f32(axis_address);
+                direction[0] = game_guest_read_f32(axis_address);
                 if (remaining == 1) {
-                    direction[1] = guest_f32(axis_address + 4u);
-                    direction[2] = guest_f32(axis_address + 8u);
+                    direction[1] = game_guest_read_f32(axis_address + 4u);
+                    direction[2] = game_guest_read_f32(axis_address + 8u);
                 } else {
                     direction[0] = direction[0] +
-                        guest_f32(axis_address + 0x10u);
-                    direction[1] = guest_f32(axis_address + 4u) +
-                        guest_f32(axis_address + 0x14u);
-                    direction[2] = guest_f32(axis_address + 8u) +
-                        guest_f32(axis_address + 0x18u);
+                        game_guest_read_f32(axis_address + 0x10u);
+                    direction[1] = game_guest_read_f32(axis_address + 4u) +
+                        game_guest_read_f32(axis_address + 0x14u);
+                    direction[2] = game_guest_read_f32(axis_address + 8u) +
+                        game_guest_read_f32(axis_address + 0x18u);
                     frame_set_u32(frame, STRAND_AXES, axis_address + 0x10u);
                 }
                 direction[3] = 0.0f;
@@ -743,8 +665,8 @@ static void fighter_strand_skin_chain(void)
                 /* Publish the basis; row 3 is the running position with a
                    constant 1 in the last lane. */
                 {
-                    float *matrix = (float *)(void *)recomp_memory(
-                        GUEST_MATRIX_CURRENT, 16u * sizeof(float));
+                    float *matrix = (float *)(void *)game_guest_memory(
+                        RECOMP_GAME_MATRIX_CURRENT, 16u * sizeof(float));
 
                     memcpy(matrix, frame + STRAND_ROW0, 16u);
                     memcpy(matrix + 4, frame + STRAND_DIRECTION, 16u);
@@ -760,9 +682,9 @@ static void fighter_strand_skin_chain(void)
                    reaches its 999.0 terminator. An index with bit 0 set is
                    written at index & ~1 and the run continues; a -1 index
                    writes nothing. */
-                if (guest_f32(positions) != GUEST_F32_STRAND_END) {
+                if (game_guest_read_f32(positions) != GUEST_F32_STRAND_END) {
                     for (;;) {
-                        uint32_t index = guest_u32(indices);
+                        uint32_t index = game_guest_read_u32(indices);
 
                         indices += 4u;
                         if (index != 0xffffffffu) {
@@ -773,7 +695,7 @@ static void fighter_strand_skin_chain(void)
                                 do {
                                     store_vec3(vertex_buffer + (index & ~1u),
                                         frame + STRAND_POINT);
-                                    index = guest_u32(indices);
+                                    index = game_guest_read_u32(indices);
                                     indices += 4u;
                                 } while ((index & 1u) != 0u);
                             }
@@ -781,7 +703,7 @@ static void fighter_strand_skin_chain(void)
                                 frame + STRAND_POINT);
                         }
                         positions += 0x10u;
-                        if (guest_f32(positions) == GUEST_F32_STRAND_END) {
+                        if (game_guest_read_f32(positions) == GUEST_F32_STRAND_END) {
                             break;
                         }
                     }
@@ -795,7 +717,7 @@ static void fighter_strand_skin_chain(void)
 
     /* A secondary chain of the strand, constrained into the same buffer. */
     {
-        const uint32_t chain = guest_u32(strand + 0x60u);
+        const uint32_t chain = game_guest_read_u32(strand + 0x60u);
 
         if (chain != 0u) {
             const uint32_t arguments[2] = { object, chain };
@@ -807,7 +729,7 @@ static void fighter_strand_skin_chain(void)
 
     /* A leading id of -1 publishes the root matrix, moves it by the root
        position and lets the object update itself. */
-    if (guest_u16(guest_u32(strand + 0x50u)) == 0xffffu) {
+    if (game_guest_read_u16(game_guest_read_u32(strand + 0x50u)) == 0xffffu) {
         (void)call_guest_from(0x0005091bu, frame_address - 0x08u, 0x00283ea0u,
             strand_bone_matrix(strand), 0u, NULL, 0u);
         (void)call_guest_from(0x00050923u, frame_address - 0x08u, 0x00284070u,
