@@ -108,14 +108,19 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         }
         const bool is_visibility_end =
             command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END;
-        InlinePresenter::Visibility *visibility_entry = nullptr;
+        decltype(active->visibility)::iterator visibility_it = active->visibility.end();
+        bool visibility_inserted = false;
         if (is_visibility_end) {
-            visibility_entry = &active->visibility[command->data.visibility_index];
-            ++visibility_entry->pending;
+            auto [it, inserted] = active->visibility.emplace(command->data.visibility_index,
+                InlinePresenter::Visibility{});
+            visibility_it = it;
+            visibility_inserted = inserted;
+            ++visibility_it->second.pending;
         }
         error = d3d_backend_submit(active->backend, command);
-        if (error != RECOMP_D3D_PRESENTER_OK && visibility_entry != nullptr) {
-            --visibility_entry->pending;
+        if (error != RECOMP_D3D_PRESENTER_OK && visibility_it != active->visibility.end()) {
+            --visibility_it->second.pending;
+            if (visibility_inserted) active->visibility.erase(visibility_it);
         }
         return error;
     });
