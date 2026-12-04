@@ -3724,11 +3724,14 @@ static bool testAmbientOcclusion(bool live)
         ? AoFixture{true, false, 3u, "3", ".000.bmp", ".002.bmp"}
         : AoFixture{false, true, 1u, "1", "", ""};
 
-    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], lit_path[MAX_PATH];
+    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], lit_path[MAX_PATH],
+        fog_path[MAX_PATH], full_fog_path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "ao", 0, on_path) ||
         !GetTempFileNameA(folder, "ao", 0, off_path) ||
         !GetTempFileNameA(folder, "ao", 0, msaa_path) ||
-        !GetTempFileNameA(folder, "ao", 0, lit_path)) return false;
+        !GetTempFileNameA(folder, "ao", 0, lit_path) ||
+        !GetTempFileNameA(folder, "ao", 0, fog_path) ||
+        !GetTempFileNameA(folder, "ao", 0, full_fog_path)) return false;
 
     const std::string dark_path = std::string(on_path) + fixture.dark_suffix;
     const std::string final_path = std::string(on_path) + fixture.final_suffix;
@@ -3743,7 +3746,7 @@ static bool testAmbientOcclusion(bool live)
             _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
             for (const std::string &file : files) DeleteFileA(file.c_str());
         }
-    } cleanup{{on_path, off_path, msaa_path, lit_path}};
+    } cleanup{{on_path, off_path, msaa_path, lit_path, fog_path, full_fog_path}};
     if (fixture.on_frames > 1u) {
         for (unsigned i = 0u; i < fixture.on_frames; ++i) {
             char burst[MAX_PATH + 16];
@@ -3753,7 +3756,8 @@ static bool testAmbientOcclusion(bool live)
     }
 
     // A floor and a wall at a right angle, then a pretransformed white band.
-    const auto drawScene = [](RecompD3dPresenter *presenter, bool lit) {
+    const auto drawScene = [](RecompD3dPresenter *presenter, bool lit,
+        uint32_t fog_mode = 0u, float fog_start = 0.0f, float fog_end = 0.0f) {
         struct Vertex { float x, y, z; uint32_t color; };
         const Vertex floor[] = {{-4,-1,2,~0u}, {4,-1,2,~0u}, {4,-1,6,~0u}, {-4,-1,6,~0u}};
         const uint16_t floor_indices[] = {0,1,2, 0,2,3};
@@ -3797,6 +3801,12 @@ static bool testAmbientOcclusion(bool live)
             const float white[] = {1, 1, 1, 0}, material[] = {1, 1, 1, 1};
             std::memcpy(draw->directional.ambient_emissive, white, sizeof white);
             std::memcpy(draw->directional.material_diffuse, material, sizeof material);
+            draw->fog_mode = fog_mode;
+            draw->fog_start = fog_start;
+            draw->fog_end = fog_end;
+            draw->fog_depth[0] = 1.0f;
+            draw->fog_depth[1] = 0.0f;
+            draw->fog_color = 0xffffffffu;
         }
         ok &= expect("ao floor", d3d_backend_submit(presenter, &floorDraw));
         ok &= expect("ao wall", d3d_backend_submit(presenter, &wallDraw));
@@ -3829,7 +3839,8 @@ static bool testAmbientOcclusion(bool live)
         return ok;
     };
     const auto run = [&](const char *path, const char *ao, unsigned frames,
-                         const char *dump_count, bool turn_off, bool lit, const char *msaa) {
+                         const char *dump_count, bool turn_off, bool lit, const char *msaa,
+                         uint32_t fog_mode = 0u, float fog_start = 0.0f, float fog_end = 0.0f) {
         _putenv_s("RECOMP_D3D_AO", ao);
         _putenv_s("RECOMP_D3D_MSAA", msaa);
         _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
@@ -3839,7 +3850,7 @@ static bool testAmbientOcclusion(bool live)
         bool ok = expect("create ao", d3d_backend_create(&config, &presenter));
         for (unsigned frame = 0u; ok && frame < frames; ++frame) {
             if (turn_off && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
-            ok &= drawScene(presenter, lit);
+            ok &= drawScene(presenter, lit, fog_mode, fog_start, fog_end);
             RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
             present.data.present = {5, frame + 1u};
             ok &= expect("ao present", d3d_backend_submit(presenter, &present));
@@ -3878,7 +3889,8 @@ static bool testAmbientOcclusion(bool live)
         passed &= close(crease_final, crease_off);
     }
 
-    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u;
+    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u,
+        crease_fog = 0u, crease_full_fog = 0u;
     if (fixture.check_extra_scenes) {
         // The fighter's foot on the floor, rows 143..150 at x 288, stays as drawn.
         for (unsigned y = 143u; y <= 150u; ++y) passed &= close(at(final_frame, 288, y), at(off, 288, y));
@@ -3886,10 +3898,21 @@ static bool testAmbientOcclusion(bool live)
            of its depth, SDL_GPU the resolved copy its draws wrote. */
         passed &= run(msaa_path, "1", 1u, "1", false, false, "4");
         passed &= run(lit_path, "1", 1u, "1", false, true, "");
-        std::vector<unsigned char> lit_frame, msaa;
+        /* Table fog attenuates AO at the pixel's view depth: at z=3, linear fog
+           from -3 to 5 leaves visibility 0.25 (so darkening weakens clearly),
+           and fog ending at 2 leaves visibility 0 (no darkening of pure fog). */
+        passed &= run(fog_path, "1", 1u, "1", false, false, "", 1u, -3.0f, 5.0f);
+        passed &= run(full_fog_path, "1", 1u, "1", false, false, "", 1u, 0.0f, 2.0f);
+        std::vector<unsigned char> lit_frame, msaa, fog_frame, full_fog_frame;
         passed &= readFrame(lit_path, lit_frame);
         crease_lit = at(lit_frame, 160, 157);
         passed &= close(crease_lit, crease_off);  // a lit scene alone takes none
+        passed &= readFrame(fog_path, fog_frame);
+        passed &= readFrame(full_fog_path, full_fog_frame);
+        crease_fog = at(fog_frame, 160, 157);
+        crease_full_fog = at(full_fog_frame, 160, 157);
+        passed &= crease_fog > crease_dark + 4u && crease_fog <= crease_off;
+        passed &= close(crease_full_fog, crease_off);
         passed &= readFrame(msaa_path, msaa);
         // Direct3D 11 reads depth sample 0, off the pixel centre, so the crease may move a pixel.
         crease_msaa = 255u;
@@ -3900,10 +3923,10 @@ static bool testAmbientOcclusion(bool live)
     }
 
     std::fprintf(passed ? stdout : stderr,
-        "%s ambient occlusion live=%d crease %u->%u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u lit %u\n",
+        "%s ambient occlusion live=%d crease %u->%u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u lit %u fog %u/%u\n",
         passed ? "PASS" : "FAIL", fixture.turn_off_live ? 1 : 0,
         crease_off, crease_dark, crease_final, flat_off, flat_final, floor_off, floor_final,
-        band_off, band_final, crease_msaa, flat_msaa, floor_msaa, crease_lit);
+        band_off, band_final, crease_msaa, flat_msaa, floor_msaa, crease_lit, crease_fog, crease_full_fog);
     return passed;
 }
 

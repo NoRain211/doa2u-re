@@ -213,7 +213,9 @@ character select portrait, gets no occlusion. The HUD, menus, fonts, movies, the
 full-screen effects and blended 3D effects drawn afterwards keep their pixels;
 depth-written 3D drawn after that point is not occluded. It reconstructs view space from the main depth buffer and
 the projection the adapter attached to the scene's draws (`d3d_ao.h`), at half
-resolution with a depth-aware blur. Direct3D 11 reads sample 0 of its
+resolution with discontinuity-aware normals, attenuation by the scene's
+table fog (so heavy fog like Miyama's winter snowstorm is not darkened into grey
+halos), and a depth-aware blur. Direct3D 11 reads sample 0 of its
 multisampled depth; at feature level 10.0 it cannot, and AO stays off with MSAA. SDL_GPU can neither sample nor resolve a multisampled
 depth, so with MSAA the main target's draws also write their depth to an
 `R32_FLOAT` color target whenever AO or motion vectors are enabled, which those

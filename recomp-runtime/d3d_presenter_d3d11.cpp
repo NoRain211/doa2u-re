@@ -353,6 +353,7 @@ struct RecompD3dPresenter {
     bool ao_scene = false;   // this frame drew depth-tested geometry into the main target
     bool ao_done = false;    // the frame's occlusion has been baked into the main target
     float ao_projection[16]{};  // the last scene draw's projection
+    RecompAoFog ao_fog{};       // table fog captured from the scene's draws
     ID3D11ShaderResourceView *depth_sample = nullptr;  // main depth, sampleable
     ID3D11VertexShader *ao_vertex_shader = nullptr;
     ID3D11PixelShader *ao_occlusion_pixel = nullptr;
@@ -1918,6 +1919,7 @@ RecompD3dPresenterError submitClear(
     // A main-target clear starts the frame's scene again.
     if (clear.clear_color && !clear.target.offscreen) {
         presenter->ao_scene = presenter->ao_done = false;
+        presenter->ao_fog = {};
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
     }
@@ -3629,7 +3631,7 @@ RecompD3dPresenterError submitDraw(
     // A coverage probe writes nothing and runs inside an occlusion query.
     if (!coverage_only) {
         recompD3dAoDrawBoundary(presenter->ao, presenter->ao_scene, presenter->ao_done,
-            presenter->ao_projection, draw, layout, [presenter] { runAo(presenter); });
+            presenter->ao_projection, presenter->ao_fog, draw, layout, [presenter] { runAo(presenter); });
         recompD3dMotionDrawBoundary(presenter->motion.vectors, presenter->motion_scene,
             presenter->motion_done, presenter->motion_camera, presenter->motion_jitter,
             mainWidth(presenter), mainHeight(presenter), presenter->config.width,
@@ -4104,7 +4106,7 @@ bool runAo(RecompD3dPresenter *presenter)
     }
     auto *context = presenter->context;
     RecompAoConstants constants = recomp_ao_constants(presenter->ao_projection,
-        mainWidth(presenter), mainHeight(presenter), presenter->ao_width, presenter->ao_height);
+        mainWidth(presenter), mainHeight(presenter), presenter->ao_width, presenter->ao_height, presenter->ao_fog);
     context->UpdateSubresource(presenter->ao_buffer, 0u, nullptr, &constants, 0u, 0u);
     const D3D11_VIEWPORT half = {
         0.0f, 0.0f, static_cast<float>(presenter->ao_width), static_cast<float>(presenter->ao_height),
@@ -4810,6 +4812,7 @@ RecompD3dPresenterError submitPresent(
        before the output reads the picture. */
     if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
     presenter->ao_scene = presenter->ao_done = false;
+    presenter->ao_fog = {};
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;

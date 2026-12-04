@@ -7,9 +7,10 @@
    own shading. A lit draw (the directional light the fighters use) does not
    start the scene, so a frame of only lit 3D gets no occlusion. The occlusion pass reconstructs view
    space from the main depth buffer and the projection the scene drew with,
-   sums a normal-oriented hemisphere over a rotated 12-tap disk, and the blur
-   pass keeps it to surfaces at the same depth. The result multiplies the main
-   target's RGB. */
+   sums a normal-oriented hemisphere over a rotated 12-tap disk, attenuates the
+   result by the scene's table fog so atmospheric fog is not darkened, and the
+   blur pass keeps it to surfaces at the same depth. The result multiplies the
+   main target's RGB. */
 #ifndef DOA2U_RECOMP_D3D_AO_H
 #define DOA2U_RECOMP_D3D_AO_H
 
@@ -24,7 +25,8 @@
    and ao_value (the half-resolution R16G16_FLOAT (ao, linear_z) target);
    recompAoDepthAt and recompAoSampleAt load a texel of each. Depth is loaded
    with sample 0 under RECOMP_AO_MSAA. */
-#define RECOMP_AO_FIELDS "float4 ao_proj; float4 ao_params; float4 ao_screen; float4 ao_blur_step;"
+#define RECOMP_AO_FIELDS \
+    "float4 ao_proj; float4 ao_params; float4 ao_screen; float4 ao_blur_step; float4 ao_fog; float4 ao_fog_depth;"
 
 #define RECOMP_AO_DEPTH_HLSL \
     "float recompAoDepthAt(int2 p) {\n" \
@@ -67,6 +69,13 @@
     " float2 uv = (float2(p) + 0.5) / ao_screen.xy;\n" \
     " return float3((uv.x * 2.0 - 1.0) * z * ao_proj.x, (1.0 - uv.y * 2.0) * z * ao_proj.y, z);\n" \
     "}\n" \
+    "float recompAoFogFactor(float z) {\n" \
+    " if (ao_fog.x < 0.5) return 1.0;\n" \
+    " float d = max(z * ao_fog.w + ao_fog_depth.x, 0.0);\n" \
+    " float f = ao_fog.x < 1.5 ? (ao_fog.y - d) * ao_fog.z\n" \
+    "  : ao_fog.x < 2.5 ? exp(-d * ao_fog.y) : exp(-d * d * ao_fog.y * ao_fog.y);\n" \
+    " return saturate(f);\n" \
+    "}\n" \
     "float4 recompAoHalfOcclusion(float4 position) {\n" \
     " int2 c = int2(position.xy);\n" \
     " int2 half_size = int2(ao_screen.zw);\n" \
@@ -74,19 +83,26 @@
     " if (zc <= 0.0) return float4(1.0, 0.0, 0.0, 1.0);\n" \
     " float sky_z = 1.0 / max((1.0 - ao_proj.z) * ao_proj.w, 1.0e-6);\n" \
     " float3 P = recompAoHalfPosition(c, zc);\n" \
-    " int2 xq = clamp(c + int2(1, 0), int2(0, 0), half_size - 1);\n" \
-    " int2 yq = clamp(c + int2(0, 1), int2(0, 0), half_size - 1);\n" \
-    " float zx = recompAoLinearZAt(xq);\n" \
-    " float zy = recompAoLinearZAt(yq);\n" \
-    " float3 dx = recompAoHalfPosition(xq, zx > 0.0 ? zx : sky_z) - P;\n" \
-    " float3 dy = recompAoHalfPosition(yq, zy > 0.0 ? zy : sky_z) - P;\n" \
+    " float world = clamp(P.z * ao_params.x, 0.03, 2.0);\n" \
+    " int2 xl = clamp(c - int2(1, 0), int2(0, 0), half_size - 1);\n" \
+    " int2 xr = clamp(c + int2(1, 0), int2(0, 0), half_size - 1);\n" \
+    " int2 yu = clamp(c - int2(0, 1), int2(0, 0), half_size - 1);\n" \
+    " int2 yd = clamp(c + int2(0, 1), int2(0, 0), half_size - 1);\n" \
+    " float zxl = recompAoLinearZAt(xl), zxr = recompAoLinearZAt(xr);\n" \
+    " float zyu = recompAoLinearZAt(yu), zyd = recompAoLinearZAt(yd);\n" \
+    " float3 dxl = P - recompAoHalfPosition(xl, zxl > 0.0 ? zxl : sky_z);\n" \
+    " float3 dxr = recompAoHalfPosition(xr, zxr > 0.0 ? zxr : sky_z) - P;\n" \
+    " float3 dyu = P - recompAoHalfPosition(yu, zyu > 0.0 ? zyu : sky_z);\n" \
+    " float3 dyd = recompAoHalfPosition(yd, zyd > 0.0 ? zyd : sky_z) - P;\n" \
+    " float jump = P.z * 0.25;\n" \
+    " float3 dx = (c.x > 0 && (c.x == half_size.x - 1 || ((zxr <= 0.0 || abs(dxr.z) > jump) && abs(dxl.z) < abs(dxr.z)))) ? dxl : dxr;\n" \
+    " float3 dy = (c.y > 0 && (c.y == half_size.y - 1 || ((zyd <= 0.0 || abs(dyd.z) > jump) && abs(dyu.z) < abs(dyd.z)))) ? dyu : dyd;\n" \
     " float3 n = cross(dx, dy);\n" \
     " float len = length(n);\n" \
     " float ao = 1.0;\n" \
     " if (len > 1.0e-7) {\n" \
     "  n /= len;\n" \
     "  if (dot(n, P) > 0.0) n = -n;\n" \
-    "  float world = clamp(P.z * ao_params.x, 0.03, 2.0);\n" \
     "  float pixels = clamp(world * (ao_screen.y * 0.5) / (ao_proj.y * max(P.z, 1.0e-3)), 2.0, 64.0);\n" \
     "  float radius = pixels * 0.5;\n" \
     "  float angle = frac(sin(dot(float2(c), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n" \
@@ -104,6 +120,7 @@
     "    occ += saturate((dot(n, v) * rsqrt(d2) - ao_params.z) / (1.0 - ao_params.z)) * (1.0 - d2 / (world * world));\n" \
     "  }\n" \
     "  ao = saturate(1.0 - ao_params.y * occ * (1.0 / 12.0));\n" \
+    "  ao = lerp(1.0, ao, recompAoFogFactor(zc));\n" \
     " }\n" \
     " return float4(ao, zc, 0.0, 1.0); }\n"
 
@@ -135,6 +152,16 @@
     " float ao = ao_value.Sample(ao_sampler, uv).r;\n" \
     " return float4(ao, ao, ao, 1.0); }\n"
 
+/* Table fog captured from the scene's fixed-function draws so AO fades with
+   atmospheric fog instead of darkening fogged bright surfaces (issue #433). */
+struct RecompAoFog {
+    uint32_t mode = 0u;
+    float start = 0.0f;
+    float end = 0.0f;
+    float density = 0.0f;
+    float depth[2]{1.0f, 0.0f};
+};
+
 /* The passes' constants. SDL_GPU's Vulkan backend binds only 4 KiB of a
    uniform buffer, and this stays far below that. */
 struct RecompAoConstants {
@@ -146,6 +173,11 @@ struct RecompAoConstants {
     float screen[4];
     /* 1D blur direction in half-res texels: (1, 0) horizontal, (0, 1) vertical. */
     float blur_step[4];
+    /* Scene table fog (d3d_draw_shader.cpp): x mode (0 off, 1 linear, 2 exp,
+       3 exp2), y end or density, z 1/(end - start), w fog_depth[0]. */
+    float fog[4];
+    /* x fog_depth[1]; yzw unused. */
+    float fog_depth[4];
 };
 
 /* False when the projection cannot reconstruct view space: a matrix that
@@ -162,7 +194,8 @@ inline bool recomp_ao_projection(const float projection[16])
 }
 
 inline RecompAoConstants recomp_ao_constants(const float projection[16],
-    uint32_t width, uint32_t height, uint32_t occlusion_width, uint32_t occlusion_height)
+    uint32_t width, uint32_t height, uint32_t occlusion_width, uint32_t occlusion_height,
+    const RecompAoFog &fog = {})
 {
     RecompAoConstants constants{};
     constants.depth[0] = 1.0f / projection[0];
@@ -181,6 +214,20 @@ inline RecompAoConstants recomp_ao_constants(const float projection[16],
     constants.screen[1] = static_cast<float>(height);
     constants.screen[2] = static_cast<float>(occlusion_width);
     constants.screen[3] = static_cast<float>(occlusion_height);
+    if (fog.mode == 1u && std::isfinite(fog.start) && std::isfinite(fog.end) &&
+        fog.end != fog.start && std::isfinite(fog.depth[0]) && std::isfinite(fog.depth[1])) {
+        constants.fog[0] = 1.0f;
+        constants.fog[1] = fog.end;
+        constants.fog[2] = 1.0f / (fog.end - fog.start);
+        constants.fog[3] = fog.depth[0];
+        constants.fog_depth[0] = fog.depth[1];
+    } else if ((fog.mode == 2u || fog.mode == 3u) && std::isfinite(fog.density) &&
+        fog.density >= 0.0f && std::isfinite(fog.depth[0]) && std::isfinite(fog.depth[1])) {
+        constants.fog[0] = static_cast<float>(fog.mode);
+        constants.fog[1] = fog.density;
+        constants.fog[3] = fog.depth[0];
+        constants.fog_depth[0] = fog.depth[1];
+    }
     return constants;
 }
 
@@ -210,6 +257,7 @@ inline void recompD3dAoDrawBoundary(
     bool &ao_scene,
     bool ao_done,
     float ao_projection[16],
+    RecompAoFog &ao_fog,
     const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout,
     RunAoFn &&run_ao)
@@ -221,6 +269,14 @@ inline void recompD3dAoDrawBoundary(
         if (draw.directional.enabled) return;
         ao_scene = true;
         std::memcpy(ao_projection, draw.projection, 16u * sizeof(float));
+        if (!ao_done && draw.fog_mode != 0u && draw.program_count == 0u) {
+            ao_fog.mode = draw.fog_mode;
+            ao_fog.start = draw.fog_start;
+            ao_fog.end = draw.fog_end;
+            ao_fog.density = draw.fog_density;
+            ao_fog.depth[0] = draw.fog_depth[0];
+            ao_fog.depth[1] = draw.fog_depth[1];
+        }
     } else if (ao_scene && !ao_done && !draw.target.offscreen) {
         run_ao();
     }
