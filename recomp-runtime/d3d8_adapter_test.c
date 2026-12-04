@@ -515,8 +515,8 @@ static int state_save_restore_tests(void)
         memset(b, 0x55, size);
         recomp_d3d8_state_save(a);
         recomp_d3d8_state_save(b);
-        passed &= expect("state_save zeroes stale tail and padding bytes deterministically",
-            memcmp(a, b, size) == 0);
+        passed &= expect("state_save zeroes stale header and padding bytes deterministically",
+            recomp_d3d8_state_equal(a, b, size));
         /* Restore must not nuke cached GPU textures and only submits gamma on change. */
         const unsigned invalidations_before = invalidate_textures_count;
         uint32_t submits_before = submit_count;
@@ -1257,6 +1257,8 @@ int main(void)
         unsigned char *visibility_state = malloc(recomp_d3d8_state_size());
         passed &= expect("visibility snapshot allocated", visibility_state != NULL);
         if (visibility_state != NULL) {
+            /* Like SyncTest's blocks, start with padding no save writes. */
+            memset(visibility_state, 0, recomp_d3d8_state_size());
             passed &= call(0x3457c0u, arguments, 0u, NULL);
             passed &= call(0x345860u, arguments, 1u, NULL);
             visibility_complete = false;
@@ -1285,6 +1287,16 @@ int main(void)
             passed &= expect("live visibility value advances",
                 recomp_runtime.registers.eax == 0u && *recomp_memory_u32(OUTPUT) == 608u);
             recomp_d3d8_state_restore(visibility_state);
+            /* The packed visibility arrays leave the rest of the block stale. */
+            unsigned char *again = malloc(recomp_d3d8_state_size());
+            passed &= expect("visibility state copy buffer allocated", again != NULL);
+            if (again != NULL) {
+                memset(again, 0xaa, recomp_d3d8_state_size());
+                recomp_d3d8_state_save(again);
+                passed &= expect("restored state saves back equal",
+                    recomp_d3d8_state_equal(visibility_state, again, recomp_d3d8_state_size()));
+                free(again);
+            }
             visibility_queried = 0u;
             *recomp_memory_u32(OUTPUT) = EAX_SENTINEL;
             passed &= call(0x344450u, arguments, 3u, NULL);

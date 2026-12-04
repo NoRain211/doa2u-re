@@ -1053,15 +1053,40 @@ static void bridge_obf_dereference_object(void)
     kernel_return_caller_cleanup(0u);
 }
 
+/* The snapshot packs the slots in use: the thread records, then the events, then
+   the armed timers, each up to its last nonzero slot. The bytes past that are
+   stale, so compare with _equal. */
 typedef struct KernelThreadState {
-    GuestThread threads[MAX_THREADS];
-    unsigned current_thread;
-    bool scheduler_started;
     uint64_t poll_slice;
-    SyntheticEvent events[MAX_EVENTS];
+    uint32_t current_thread;
+    uint32_t scheduler_started;
     uint32_t next_event_handle;
-    uint32_t armed_timers[MAX_EVENTS];
+    uint32_t thread_count, event_count, timer_count;
+    uint8_t data[MAX_THREADS * sizeof(GuestThread) + MAX_EVENTS * (sizeof(SyntheticEvent) + sizeof(uint32_t))];
 } KernelThreadState;
+
+/* Threads are never released and take the lowest free slot, so the used ones
+   lead the table; events and timers free in the middle and trim the tail. */
+static unsigned used_threads(void)
+{
+    unsigned count = MAX_THREADS;
+    while (count != 0u && threads[count - 1u].handle == 0u) --count;
+    return count;
+}
+
+static unsigned used_events(void)
+{
+    unsigned count = MAX_EVENTS;
+    while (count != 0u && events[count - 1u].handle == 0u) --count;
+    return count;
+}
+
+static unsigned used_timers(void)
+{
+    unsigned count = MAX_EVENTS;
+    while (count != 0u && armed_timers[count - 1u] == 0u) --count;
+    return count;
+}
 
 /* Between switches each guest thread parks on its own native stack. That
    continuation is host state the guest cannot rebuild, so a rewind puts it
@@ -1132,25 +1157,44 @@ size_t recomp_kernel_thread_state_size(void)
 void recomp_kernel_thread_state_save(void *state)
 {
     KernelThreadState *out = state;
-    memcpy(out->threads, threads, sizeof out->threads);
+    out->thread_count = used_threads();
+    out->event_count = used_events();
+    out->timer_count = used_timers();
     out->current_thread = current_thread;
     out->scheduler_started = scheduler_started;
     out->poll_slice = poll_slice;
-    memcpy(out->events, events, sizeof out->events);
     out->next_event_handle = next_event_handle;
-    memcpy(out->armed_timers, armed_timers, sizeof out->armed_timers);
+    uint8_t *at = out->data;
+    memcpy(at, threads, out->thread_count * sizeof *threads), at += out->thread_count * sizeof *threads;
+    memcpy(at, events, out->event_count * sizeof *events), at += out->event_count * sizeof *events;
+    memcpy(at, armed_timers, out->timer_count * sizeof *armed_timers);
+}
+
+bool recomp_kernel_thread_state_equal(const void *left, const void *right, size_t size)
+{
+    const KernelThreadState *a = left;
+    (void)size;
+    return memcmp(left, right, offsetof(KernelThreadState, data) +
+        a->thread_count * sizeof(GuestThread) + a->event_count * sizeof(SyntheticEvent) +
+        a->timer_count * sizeof(uint32_t)) == 0;
 }
 
 void recomp_kernel_thread_state_restore(const void *state)
 {
     const KernelThreadState *in = state;
-    memcpy(threads, in->threads, sizeof threads);
+    const unsigned live = used_threads();
+    const uint8_t *at = in->data;
+    if (in->thread_count < live)
+        memset(threads + in->thread_count, 0, (live - in->thread_count) * sizeof *threads);
+    memcpy(threads, at, in->thread_count * sizeof *threads), at += in->thread_count * sizeof *threads;
+    memset(events, 0, sizeof events);
+    memcpy(events, at, in->event_count * sizeof *events), at += in->event_count * sizeof *events;
+    memset(armed_timers, 0, sizeof armed_timers);
+    memcpy(armed_timers, at, in->timer_count * sizeof *armed_timers);
     current_thread = in->current_thread;
-    scheduler_started = in->scheduler_started;
+    scheduler_started = in->scheduler_started != 0u;
     poll_slice = in->poll_slice;
-    memcpy(events, in->events, sizeof events);
     next_event_handle = in->next_event_handle;
-    memcpy(armed_timers, in->armed_timers, sizeof armed_timers);
 }
 
 bool recomp_kernel_thread_state_restorable(const void *state)
@@ -1166,7 +1210,12 @@ bool recomp_kernel_thread_state_restorable(const void *state)
     /* The restore would drop a fiber created since the save, or name one
        that was replaced. */
     for (unsigned i = 0u; i < MAX_THREADS; ++i) {
-        if (in->threads[i].native_fiber != threads[i].native_fiber) {
+        void *saved_fiber = NULL;
+        if (i < in->thread_count)
+            memcpy(&saved_fiber,
+                in->data + i * sizeof(GuestThread) + offsetof(GuestThread, native_fiber),
+                sizeof saved_fiber);
+        if (saved_fiber != threads[i].native_fiber) {
             fprintf(stderr, "recomp thread: thread %u fiber changed since the save\n", i);
             return false;
         }

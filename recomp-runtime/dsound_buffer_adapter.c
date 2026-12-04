@@ -96,18 +96,69 @@ static uint64_t game_pump_ms;
 
 /* Rollback copies every buffer, and muting covers a re-simulated frame; both
    take the output lock so the pump thread never sees half a restore. */
-size_t recomp_dsound_buffer_state_size(void) { return sizeof buffers; }
+/* The snapshot packs the live buffers: a header, then per buffer its slot, whether
+   its HRTF voice follows, the Buffer bytes before the voice, the voice (only when
+   not all zero, as in a 2D buffer) and the bytes after it. Dead slots are zero. */
+typedef struct BufferHead { uint32_t count, used; } BufferHead;
+enum {
+    VOICE_OFFSET = offsetof(Buffer, hrtf),
+    AFTER_VOICE = VOICE_OFFSET + sizeof(RecompHrtfVoice),
+    RECORD_HEAD = 2 * sizeof(uint32_t),
+};
+size_t recomp_dsound_buffer_state_size(void)
+{
+    return sizeof(BufferHead) + BUFFER_COUNT * (RECORD_HEAD + sizeof(Buffer));
+}
 void recomp_dsound_buffer_state_save(void *state)
 {
+    static const RecompHrtfVoice silent;
+    uint8_t *out = state, *at = out + sizeof(BufferHead);
+    uint32_t count = 0u;
     recomp_dsound_output_lock();
-    memcpy(state, buffers, sizeof buffers);
+    for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot) {
+        const Buffer *buffer = &buffers[slot];
+        if (!buffer->root) continue;
+        const uint32_t record[2] = {slot, memcmp(&buffer->hrtf, &silent, sizeof silent) != 0};
+        memcpy(at, record, sizeof record), at += sizeof record;
+        memcpy(at, buffer, VOICE_OFFSET), at += VOICE_OFFSET;
+        if (record[1]) memcpy(at, &buffer->hrtf, sizeof buffer->hrtf), at += sizeof buffer->hrtf;
+        memcpy(at, (const uint8_t *)buffer + AFTER_VOICE, sizeof *buffer - AFTER_VOICE);
+        at += sizeof *buffer - AFTER_VOICE;
+        ++count;
+    }
     recomp_dsound_output_unlock();
+    const BufferHead head = {count, (uint32_t)(at - out - sizeof head)};
+    memcpy(out, &head, sizeof head);
 }
 void recomp_dsound_buffer_state_restore(const void *state)
 {
+    const uint8_t *at = (const uint8_t *)state + sizeof(BufferHead);
+    BufferHead head;
+    bool saved[BUFFER_COUNT] = {false};
+    memcpy(&head, state, sizeof head);
     recomp_dsound_output_lock();
-    memcpy(buffers, state, sizeof buffers);
+    for (uint32_t i = 0u; i < head.count; ++i) {
+        uint32_t record[2];
+        memcpy(record, at, sizeof record), at += sizeof record;
+        Buffer *buffer = &buffers[record[0]];
+        saved[record[0]] = true;
+        memcpy(buffer, at, VOICE_OFFSET), at += VOICE_OFFSET;
+        if (record[1]) memcpy(&buffer->hrtf, at, sizeof buffer->hrtf), at += sizeof buffer->hrtf;
+        else memset(&buffer->hrtf, 0, sizeof buffer->hrtf);
+        memcpy((uint8_t *)buffer + AFTER_VOICE, at, sizeof *buffer - AFTER_VOICE);
+        at += sizeof *buffer - AFTER_VOICE;
+    }
+    for (uint32_t slot = 0u; slot < BUFFER_COUNT; ++slot)
+        if (!saved[slot] && buffers[slot].root) memset(&buffers[slot], 0, sizeof buffers[slot]);
     recomp_dsound_output_unlock();
+}
+/* SyncTest: bytes past the packed part are stale. */
+bool recomp_dsound_buffer_state_equal(const void *left, const void *right, size_t size)
+{
+    BufferHead head;
+    (void)size;
+    memcpy(&head, left, sizeof head);
+    return memcmp(left, right, sizeof head + head.used) == 0;
 }
 
 static bool output_suppressed; /* read and written only under the output lock */

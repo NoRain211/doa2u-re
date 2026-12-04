@@ -220,19 +220,22 @@ void recomp_kernel_file_set_synchronous_reads(bool enabled)
 
 /* The position is guest-visible through NtQueryInformationFile and cursor
    reads, so a rewind puts it back; otherwise a replayed frame reads from
-   where the abandoned timeline stopped. */
+   where the abandoned timeline stopped. The snapshot packs one record per open
+   handle, each followed by its search pattern without the trailing zeros, so the
+   bytes past `used` are stale; compare with _equal. */
 typedef struct FilePosition {
-    uint32_t guest_handle;
-    uint32_t active;
     uint64_t cursor;
+    uint32_t guest_handle;
     uint32_t directory_cursor;
     uint32_t directory_queried;
-    char directory_pattern[RECOMP_DIRECTORY_NAME_SIZE];
+    uint32_t pattern_size;
 } FilePosition;
 
 typedef struct FilePositionState {
     uint32_t next_guest_handle;
-    FilePosition entries[MAX_FILE_HANDLES];
+    uint32_t count;
+    uint32_t used;
+    uint8_t records[MAX_FILE_HANDLES * (sizeof(FilePosition) + RECOMP_DIRECTORY_NAME_SIZE)];
 } FilePositionState;
 
 size_t recomp_kernel_file_state_size(void)
@@ -243,21 +246,57 @@ size_t recomp_kernel_file_state_size(void)
 void recomp_kernel_file_state_save(void *state)
 {
     FilePositionState *out = state;
-    memset(out, 0, sizeof *out);
+    uint8_t *at = out->records;
     out->next_guest_handle = next_guest_handle;
+    out->count = 0u;
     for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
-        if (!file_handles[i].active) continue;
-        out->entries[i].active = 1u;
-        out->entries[i].guest_handle = file_handles[i].guest_handle;
-        out->entries[i].cursor = file_handles[i].cursor;
-        out->entries[i].directory_cursor = (uint32_t)file_handles[i].directory.cursor;
-        out->entries[i].directory_queried = (uint32_t)file_handles[i].directory_queried;
-        memcpy(out->entries[i].directory_pattern, file_handles[i].directory_pattern,
-            sizeof out->entries[i].directory_pattern);
+        const FileHandleEntry *entry = &file_handles[i];
+        if (!entry->active) continue;
+        size_t length = sizeof entry->directory_pattern;
+        while (length != 0u && entry->directory_pattern[length - 1u] == '\0') --length;
+        const FilePosition record = {
+            .cursor = entry->cursor,
+            .guest_handle = entry->guest_handle,
+            .directory_cursor = (uint32_t)entry->directory.cursor,
+            .directory_queried = (uint32_t)entry->directory_queried,
+            .pattern_size = (uint32_t)length,
+        };
+        memcpy(at, &record, sizeof record), at += sizeof record;
+        memcpy(at, entry->directory_pattern, length), at += length;
+        ++out->count;
     }
+    out->used = (uint32_t)(at - out->records);
+}
+
+bool recomp_kernel_file_state_equal(const void *left, const void *right, size_t size)
+{
+    const FilePositionState *a = left, *b = right;
+    (void)size;
+    return memcmp(a, b, offsetof(FilePositionState, records) + a->used) == 0;
+}
+
+/* Reads the record at *at and moves past it; the pattern follows the record. */
+static const uint8_t *read_position(const uint8_t **at, FilePosition *record)
+{
+    memcpy(record, *at, sizeof *record);
+    const uint8_t *pattern = *at + sizeof *record;
+    *at = pattern + record->pattern_size;
+    return pattern;
+}
+
+static bool saved_handle(const FilePositionState *in, uint32_t guest_handle)
+{
+    const uint8_t *at = in->records;
+    for (uint32_t i = 0u; i < in->count; ++i) {
+        FilePosition record;
+        read_position(&at, &record);
+        if (record.guest_handle == guest_handle) return true;
+    }
+    return false;
 }
 
 static bool file_restore_lost;
+static FileHandleEntry *find_file_handle(uint32_t guest_handle);
 
 bool recomp_kernel_file_state_lost(void)
 {
@@ -274,50 +313,38 @@ void recomp_kernel_file_state_restore(const void *state)
        also shifts every later guest handle number. */
     for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
         FileHandleEntry *entry = &file_handles[i];
-        size_t slot;
-        if (!entry->active) continue;
-        for (slot = 0; slot < MAX_FILE_HANDLES; ++slot) {
-            if (in->entries[slot].active &&
-                in->entries[slot].guest_handle == entry->guest_handle) {
-                break;
-            }
-        }
-        if (slot != MAX_FILE_HANDLES) continue;
+        if (!entry->active || saved_handle(in, entry->guest_handle)) continue;
         if (entry->host_handle != INVALID_HANDLE_VALUE) CloseHandle(entry->host_handle);
         memset(entry, 0, sizeof *entry);
         entry->host_handle = INVALID_HANDLE_VALUE;
     }
-    for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
-        size_t slot;
-        if (!in->entries[i].active) continue;
-        for (slot = 0; slot < MAX_FILE_HANDLES; ++slot) {
-            if (file_handles[slot].active &&
-                file_handles[slot].guest_handle == in->entries[i].guest_handle) {
-                break;
-            }
-        }
+    const uint8_t *at = in->records;
+    for (uint32_t i = 0u; i < in->count; ++i) {
+        FilePosition record;
+        const uint8_t *pattern = read_position(&at, &record);
+        FileHandleEntry *entry = find_file_handle(record.guest_handle);
         /* The game closed this handle after the save; guest RAM still holds it. */
-        if (slot == MAX_FILE_HANDLES) {
+        if (entry == NULL) {
             file_restore_lost = true;
             continue;
         }
-        file_handles[slot].cursor = in->entries[i].cursor;
-        file_handles[slot].directory.cursor = in->entries[i].directory_cursor;
-        file_handles[slot].directory_queried = (int)in->entries[i].directory_queried;
-        memcpy(file_handles[slot].directory_pattern, in->entries[i].directory_pattern,
-            sizeof file_handles[slot].directory_pattern);
+        entry->cursor = record.cursor;
+        entry->directory.cursor = record.directory_cursor;
+        entry->directory_queried = (int)record.directory_queried;
+        memset(entry->directory_pattern, 0, sizeof entry->directory_pattern);
+        memcpy(entry->directory_pattern, pattern, record.pattern_size);
     }
     next_guest_handle = in->next_guest_handle;
 }
 
-static FileHandleEntry *find_file_handle(uint32_t guest_handle);
-
 bool recomp_kernel_file_state_restorable(const void *state)
 {
     const FilePositionState *in = state;
-    for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
-        if (in->entries[i].active && find_file_handle(in->entries[i].guest_handle) == NULL)
-            return false;
+    const uint8_t *at = in->records;
+    for (uint32_t i = 0u; i < in->count; ++i) {
+        FilePosition record;
+        read_position(&at, &record);
+        if (find_file_handle(record.guest_handle) == NULL) return false;
     }
     return true;
 }

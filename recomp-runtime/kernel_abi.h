@@ -134,6 +134,8 @@ void recomp_kernel_thread_times(char *out, size_t size);
 size_t recomp_kernel_thread_state_size(void);
 void recomp_kernel_thread_state_save(void *state);
 void recomp_kernel_thread_state_restore(const void *state);
+/* The snapshot packs the used slots; the equal functions skip the stale rest. */
+bool recomp_kernel_thread_state_equal(const void *left, const void *right, size_t size);
 /* False when the frame boundary runs on another guest thread, or a thread's
    native fiber changed since the save. */
 bool recomp_kernel_thread_state_restorable(const void *state);
@@ -146,6 +148,7 @@ bool recomp_kernel_thread_fiber_state_restorable(const void *state);
 size_t recomp_kernel_file_state_size(void);
 void recomp_kernel_file_state_save(void *state);
 void recomp_kernel_file_state_restore(const void *state);
+bool recomp_kernel_file_state_equal(const void *left, const void *right, size_t size);
 /* True once after a restore found a saved handle the host had closed since. */
 bool recomp_kernel_file_state_lost(void);
 /* False when a saved handle has been closed since, so a restore would lose it. */
@@ -164,6 +167,7 @@ void recomp_kernel_video_reset(void);
 size_t recomp_kernel_memory_state_size(void);
 void recomp_kernel_memory_state_save(void *state);
 void recomp_kernel_memory_state_restore(const void *state);
+bool recomp_kernel_memory_state_equal(const void *left, const void *right, size_t size);
 /* Guest stacks owned by live kernel threads; stack contents are scratch. */
 typedef struct RecompGuestStackRange {
     uint32_t base;

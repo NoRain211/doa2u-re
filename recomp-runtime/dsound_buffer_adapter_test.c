@@ -298,15 +298,25 @@ static void test_hidden_frames(void)
     const size_t size = recomp_dsound_buffer_state_size();
     uint8_t *start = malloc(size), *first = malloc(size), *again = malloc(size);
     CHECK(start && first && again);
+    /* The snapshot packs the live buffers: stale bytes past it must not matter. */
+    memset(start, 0xaa, size); memset(first, 0x55, size); memset(again, 0xaa, size);
     const uint32_t mark = cursor, marked = allocated;
     recomp_dsound_buffer_state_save(start);
     (void)create();
     recomp_dsound_buffer_state_save(first);
+    CHECK(!recomp_dsound_buffer_state_equal(start, first, size));
     recomp_dsound_buffer_state_restore(start);
     cursor = mark; allocated = marked; owners = 1u; /* rewind the stubbed guest heap too */
     handle = create();
     recomp_dsound_buffer_state_save(again);
-    CHECK(memcmp(first, again, size) == 0);
+    CHECK(recomp_dsound_buffer_state_equal(first, again, size));
+    /* Restoring the one-buffer state, then the empty one, leaves no buffer behind. */
+    recomp_dsound_buffer_state_restore(first);
+    recomp_dsound_buffer_state_restore(start);
+    memset(again, 0x55, size);
+    recomp_dsound_buffer_state_save(again);
+    CHECK(recomp_dsound_buffer_state_equal(start, again, size));
+    recomp_dsound_buffer_state_restore(first);
     CHECK(CALL(0x363641, handle) == 0);
     free(start); free(first); free(again);
 }

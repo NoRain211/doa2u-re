@@ -75,7 +75,10 @@ static bool back_buffer_displayed, back_buffer_saved;
    programs the mode and frees the persisted front-buffer copy (0x34a600). */
 static bool display_mode_pending;
 /* Device teardown (0x34ca1f) frees 64 report pages of 256 visibility slots. */
-enum { VISIBILITY_TESTS = 64u * 256u, D3DERR_TESTINCOMPLETE = 0x88760828u };
+enum {
+    VISIBILITY_TESTS = 64u * 256u, D3DERR_TESTINCOMPLETE = 0x88760828u,
+    VISIBILITY_BYTES = 2u * sizeof(uint32_t) + 2u, /* scale, value, pending, valid */
+};
 static bool visibility_open;
 /* Guest return address of the last Present. The frame loop and the display
    mode change both present, and a rewind cannot move the native return path. */
@@ -88,8 +91,9 @@ static uint32_t visibility_scale[VISIBILITY_TESTS];
 static uint32_t visibility_value[VISIBILITY_TESTS];
 static uint8_t visibility_pending_result[VISIBILITY_TESTS];
 static uint8_t visibility_valid[VISIBILITY_TESTS];
-/* Highest ended visibility index + 1; saves/restores/scans touch only [0, high_water). */
-static uint32_t visibility_high_water;
+/* Every entry at or past visibility_high_water is zero, so saves and scans stop
+   there. The count is of entries with a result still pending. */
+static uint32_t visibility_high_water, visibility_pending_count;
 static bool last_submitted_gamma_valid;
 static uint8_t last_submitted_gamma[3][256];
 /* InsertCallback callbacks wait for the second following Swap. The guest
@@ -119,13 +123,11 @@ typedef struct D3d8State {
     bool visibility_open;
     bool has_gamma;
     uint8_t gamma[3][256];
-    uint32_t visibility_high_water;
-    uint32_t visibility_scale[VISIBILITY_TESTS];
-    uint32_t visibility_value[VISIBILITY_TESTS];
-    uint8_t visibility_pending_result[VISIBILITY_TESTS];
-    uint8_t visibility_valid[VISIBILITY_TESTS];
     PendingCallback pending_callbacks[PENDING_CALLBACKS];
     uint32_t pending_callback_count;
+    uint32_t visibility_high_water, visibility_pending_count;
+    /* The four visibility arrays, packed end to end up to the high-water mark. */
+    uint8_t visibility[VISIBILITY_TESTS * VISIBILITY_BYTES];
 } D3d8State;
 
 size_t recomp_d3d8_state_size(void)
@@ -138,10 +140,19 @@ uint32_t recomp_d3d8_swap_caller(void)
     return swap_caller;
 }
 
+static void visibility_resolve(uint32_t index, uint32_t pixels)
+{
+    if (index >= visibility_high_water) visibility_high_water = index + 1u;
+    visibility_value[index] = pixels * visibility_scale[index];
+    visibility_valid[index] = 1u;
+    if (visibility_pending_result[index] != 0u) --visibility_pending_count;
+    visibility_pending_result[index] = 0u;
+}
+
 static bool visibility_capture_pending(void)
 {
     bool pending = false;
-    if (presenter == NULL) return false;
+    if (presenter == NULL || visibility_pending_count == 0u) return false;
     for (uint32_t index = 0u; index < visibility_high_water; ++index) {
         if (visibility_pending_result[index] == 0u) continue;
         bool complete = false;
@@ -153,9 +164,7 @@ static bool visibility_capture_pending(void)
             pending = true;
             continue;
         }
-        visibility_value[index] = pixels * visibility_scale[index];
-        visibility_valid[index] = 1u;
-        visibility_pending_result[index] = 0u;
+        visibility_resolve(index, pixels);
     }
     return pending;
 }
@@ -171,7 +180,8 @@ void recomp_d3d8_state_save(void *state)
         (void)visibility_capture_pending();
     }
     D3d8State *out = state;
-    memset(out, 0, sizeof *out);
+    /* Zero padding bytes in the fixed header so SyncTest compares stay clean on unzeroed buffers. */
+    memset(out, 0, offsetof(D3d8State, visibility));
     out->device = device_state;
     out->frame = frame_state;
     recomp_d3d8_render_state_save(&out->render);
@@ -183,17 +193,24 @@ void recomp_d3d8_state_save(void *state)
        rollback calls restore before rewinding guest RAM. */
     if (device_state.created && *recomp_memory_u32(DEVICE_GLOBAL) == DEVICE)
         out->has_gamma = recomp_d3d8_state_read_gamma(out->gamma);
-    const uint32_t count = visibility_high_water;
-    out->visibility_high_water = count;
-    if (count != 0u) {
-        memcpy(out->visibility_scale, visibility_scale, count * sizeof visibility_scale[0]);
-        memcpy(out->visibility_value, visibility_value, count * sizeof visibility_value[0]);
-        memcpy(out->visibility_pending_result, visibility_pending_result,
-            count * sizeof visibility_pending_result[0]);
-        memcpy(out->visibility_valid, visibility_valid, count * sizeof visibility_valid[0]);
-    }
     memcpy(out->pending_callbacks, pending_callbacks, sizeof out->pending_callbacks);
     out->pending_callback_count = pending_callback_count;
+    out->visibility_high_water = visibility_high_water;
+    out->visibility_pending_count = visibility_pending_count;
+    const size_t words = visibility_high_water * sizeof(uint32_t);
+    uint8_t *at = out->visibility;
+    memcpy(at, visibility_scale, words), at += words;
+    memcpy(at, visibility_value, words), at += words;
+    memcpy(at, visibility_pending_result, visibility_high_water), at += visibility_high_water;
+    memcpy(at, visibility_valid, visibility_high_water);
+}
+
+bool recomp_d3d8_state_equal(const void *left, const void *right, size_t size)
+{
+    const D3d8State *a = left, *b = right;
+    (void)size;
+    return memcmp(a, b, offsetof(D3d8State, visibility)) == 0 &&
+        memcmp(a->visibility, b->visibility, a->visibility_high_water * VISIBILITY_BYTES) == 0;
 }
 
 void recomp_d3d8_state_restore(const void *state)
@@ -206,30 +223,26 @@ void recomp_d3d8_state_restore(const void *state)
     back_buffer_saved = in->back_buffer_saved;
     display_mode_pending = in->display_mode_pending;
     visibility_open = in->visibility_open;
-    const uint32_t previous_high_water = visibility_high_water;
-    const uint32_t restored_high_water = in->visibility_high_water <= VISIBILITY_TESTS
-        ? in->visibility_high_water : VISIBILITY_TESTS;
-    if (restored_high_water != 0u) {
-        memcpy(visibility_scale, in->visibility_scale,
-            restored_high_water * sizeof visibility_scale[0]);
-        memcpy(visibility_value, in->visibility_value,
-            restored_high_water * sizeof visibility_value[0]);
-        memcpy(visibility_pending_result, in->visibility_pending_result,
-            restored_high_water * sizeof visibility_pending_result[0]);
-        memcpy(visibility_valid, in->visibility_valid,
-            restored_high_water * sizeof visibility_valid[0]);
-    }
-    if (previous_high_water > restored_high_water) {
-        const uint32_t tail = previous_high_water - restored_high_water;
-        memset(visibility_scale + restored_high_water, 0, tail * sizeof visibility_scale[0]);
-        memset(visibility_value + restored_high_water, 0, tail * sizeof visibility_value[0]);
-        memset(visibility_pending_result + restored_high_water, 0,
-            tail * sizeof visibility_pending_result[0]);
-        memset(visibility_valid + restored_high_water, 0, tail * sizeof visibility_valid[0]);
-    }
-    visibility_high_water = restored_high_water;
     memcpy(pending_callbacks, in->pending_callbacks, sizeof pending_callbacks);
     pending_callback_count = in->pending_callback_count;
+    /* Entries the live run touched past the saved mark go back to zero. */
+    const uint32_t saved = in->visibility_high_water <= VISIBILITY_TESTS
+        ? in->visibility_high_water : VISIBILITY_TESTS;
+    if (saved < visibility_high_water) {
+        const uint32_t extra = visibility_high_water - saved;
+        memset(visibility_scale + saved, 0, extra * sizeof(uint32_t));
+        memset(visibility_value + saved, 0, extra * sizeof(uint32_t));
+        memset(visibility_pending_result + saved, 0, extra);
+        memset(visibility_valid + saved, 0, extra);
+    }
+    visibility_high_water = saved;
+    visibility_pending_count = in->visibility_pending_count;
+    const size_t words = saved * sizeof(uint32_t);
+    const uint8_t *at = in->visibility;
+    memcpy(visibility_scale, at, words), at += words;
+    memcpy(visibility_value, at, words), at += words;
+    memcpy(visibility_pending_result, at, saved), at += saved;
+    memcpy(visibility_valid, at, saved);
     if (presenter != NULL &&
         ((!in->has_gamma && last_submitted_gamma_valid) ||
          (in->has_gamma &&
@@ -428,7 +441,7 @@ void recomp_d3d8_shutdown(void)
     memset(visibility_value, 0, sizeof visibility_value);
     memset(visibility_pending_result, 0, sizeof visibility_pending_result);
     memset(visibility_valid, 0, sizeof visibility_valid);
-    visibility_high_water = 0u;
+    visibility_high_water = visibility_pending_count = 0u;
     content_widescreen = false;
     content_aspect = 0.0f;
     last_submitted_gamma_valid = false;
@@ -1077,6 +1090,7 @@ static void end_visibility_test(void)
     visibility_open = false;
     /* The host counts logical pixels; a supersampled back buffer has more samples. */
     visibility_scale[index] = target.offscreen ? 1u : device_state.scale[0] * device_state.scale[1];
+    if (visibility_pending_result[index] == 0u) ++visibility_pending_count;
     visibility_pending_result[index] = 1u;
     if (index >= visibility_high_water) visibility_high_water = index + 1u;
     recomp_runtime.registers.eax = RECOMP_D3D_OK;
@@ -1112,9 +1126,7 @@ static void get_visibility_test_result(void)
     if (error == RECOMP_D3D_PRESENTER_CLOSED) recomp_stop(0, "host-window-closed");
     if (error != RECOMP_D3D_PRESENTER_OK) recomp_stop(2, "d3d8:visibility-result:%u", (unsigned)error);
     if (complete) {
-        visibility_value[index] = pixels * visibility_scale[index];
-        visibility_valid[index] = 1u;
-        visibility_pending_result[index] = 0u;
+        visibility_resolve(index, pixels);
         *recomp_memory_u32(result) = visibility_value[index];
         recomp_runtime.registers.eax = RECOMP_D3D_OK;
     } else {

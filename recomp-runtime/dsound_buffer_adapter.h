@@ -21,6 +21,7 @@ int recomp_dsound_buffer_addref_root(uint32_t root, uint32_t *references);
 size_t recomp_dsound_buffer_state_size(void);
 void recomp_dsound_buffer_state_save(void *state);
 void recomp_dsound_buffer_state_restore(const void *state);
+bool recomp_dsound_buffer_state_equal(const void *left, const void *right, size_t size);
 /* Hidden run-ahead frames advance the buffers without output. */
 void recomp_dsound_buffer_set_output_suppressed(bool suppressed);
 /* Muted voices keep playing at zero volume (the Jukebox over the game). */

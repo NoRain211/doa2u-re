@@ -73,6 +73,8 @@ size_t recomp_d3d8_state_size(void);
 uint32_t recomp_d3d8_swap_caller(void);
 void recomp_d3d8_state_save(void *state);
 void recomp_d3d8_state_restore(const void *state);
+/* The snapshot packs its visibility arrays; bytes past the packed part are stale. */
+bool recomp_d3d8_state_equal(const void *left, const void *right, size_t size);
 
 #ifdef __cplusplus
 }
