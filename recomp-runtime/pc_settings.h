@@ -43,16 +43,22 @@ enum RecompPcSetting {
     RECOMP_PC_FRAME_DATA,    /* Off, On (combo_hud.h): Sparring's frame data panel */
     RECOMP_PC_HOLD_FEEDBACK, /* Off, On (hold_feedback.h), Sparring only */
     RECOMP_PC_JUKEBOX_TOAST, /* Off, On: name a Jukebox track as it starts (jukebox_toast.h) */
+    RECOMP_PC_FPS,           /* 60, 120, 180, 240: native frame interpolation (d3d_interp.h) */
     RECOMP_PC_SETTING_COUNT
 };
 
-/* The launcher's values behind the Resolution, MSAA, Sharpening and Screen
-   choices, in the rows' order. 21:9 (NULL) saves the monitor's own shape.
-   Sharpening is AMD FidelityFX CAS sharpness, 0 being off. */
+/* The launcher's values behind the Resolution, MSAA, Sharpening, Screen and
+   Frame Rate choices, in the rows' order. 21:9 (NULL) saves the monitor's own
+   shape. Sharpening is AMD FidelityFX CAS sharpness, 0 being off. */
 static const uint16_t RECOMP_PC_HEIGHTS[] = {480u, 720u, 1080u, 1440u, 2160u};
 static const uint8_t RECOMP_PC_SAMPLES[] = {1u, 2u, 4u, 8u};
 static const float RECOMP_PC_SHARPNESS[] = {0.0f, 0.3f, 0.6f, 1.0f};
 static const char *const RECOMP_PC_SCREENS[] = {"4:3", "16:9", "16:10", NULL, "32:9"};
+static const uint16_t RECOMP_PC_FPS_VALUES[] = {60u, 120u, 180u, 240u};
+static inline uint8_t recomp_pc_fps_choice(long fps)
+{
+    return fps >= 210 ? 3u : fps >= 150 ? 2u : fps >= 90 ? 1u : 0u;
+}
 enum { RECOMP_PC_ULTRAWIDE = 3 };
 
 /* The number of choices a setting has. */

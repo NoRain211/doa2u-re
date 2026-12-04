@@ -23,18 +23,25 @@ bool recomp_d3d_for_each_boot_shader(const RecompD3dPresenterConfig *config, boo
         if (boot.depth_bias && !scaled) continue;
         RecompD3dDrawShaderKey key{boot.fvf, 0u, nullptr, false, boot.depth_bias,
             boot.depth_bias && samples > 1u, boot.projected_stages};
-        key.per_pixel_lighting = per_pixel;
+        key.per_pixel_lighting = false;
         if (!build(key, boot.output)) return false;
         /* Also boot the opaque shader for every pass; most draws never discard. */
         key.alpha_discard = false;
         if (!build(key, boot.output)) return false;
+        if (per_pixel && boot.output == 0u && recomp_d3d_draw_fvf_supports_lighting(boot.fvf)) {
+            key.per_pixel_lighting = true;
+            key.alpha_discard = true;
+            if (!build(key, boot.output)) return false;
+            key.alpha_discard = false;
+            if (!build(key, boot.output)) return false;
+        }
     }
     for (uint32_t i = 0u; i < config->program_count; ++i) {
         const RecompD3dBootProgram &program = config->programs[i];
         const bool bias = program.depth_bias && scaled;
         RecompD3dDrawShaderKey key{program.fvf, program.count, program.tokens, false, bias,
             bias && samples > 1u, false};
-        key.per_pixel_lighting = per_pixel;
+        key.per_pixel_lighting = false;
         if (!build(key, 0u)) return false;
         key.alpha_discard = false;
         if (!build(key, 0u)) return false;

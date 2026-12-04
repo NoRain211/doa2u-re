@@ -58,7 +58,8 @@ int main()
         c[RECOMP_PC_EFFECTS_VOLUME] == 0u && c[RECOMP_PC_VOICE_VOLUME] == 0u &&
         c[RECOMP_PC_NETPLAY_STATS] == 0u &&
         c[RECOMP_PC_FRAME_DATA] == 0u &&
-        c[RECOMP_PC_JUKEBOX_TOAST] == 1u);
+        c[RECOMP_PC_JUKEBOX_TOAST] == 1u &&
+        c[RECOMP_PC_FPS] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -167,6 +168,16 @@ int main()
     recomp_pc_settings_write(path, store, again);
     expect("toast saved", read(path).find("\"jukeboxToast\":true") != std::string::npos);
     expect("toast read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_JUKEBOX_TOAST] == 1u);
+
+    // Frame rate defaults to 60 and round trips 60, 120, 180 and 240.
+    write(path, "{\"fps\":120}");
+    expect("fps 120 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 1u);
+    again[RECOMP_PC_FPS] = 3u;
+    recomp_pc_settings_write(path, store, again);
+    expect("fps 240 saved", read(path).find("\"fps\":240") != std::string::npos);
+    expect("fps 240 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 3u);
+    write(path, "{\"fps\":\"fast\"}");
+    expect("unknown fps is 60", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 0u);
 
     // 32:9, then 21:9 again: the monitor's own shape.
     c[RECOMP_PC_SCREEN] = 4u;

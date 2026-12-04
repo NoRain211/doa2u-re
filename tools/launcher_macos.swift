@@ -18,6 +18,7 @@ let samples = [1, 2, 4, 8]
 let screens = ["4:3", "16:9", "16:10", "21:9", "32:9"]
 let sharpens = ["off", "low", "medium", "high"]
 let dumps = ["off", "png", "dds"]
+let fpsValues = [60, 120, 180, 240]
 
 var settings: [String: Any] = [:]
 if let data = try? Data(contentsOf: settingsURL),
@@ -126,6 +127,9 @@ final class LauncherView: NSView {
                        ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0)
     let screen = Row("Screen", "Widescreen widens the game's own camera; its 16:9 menus keep their shape", screens,
                      screens.firstIndex(of: screenSetting()) ?? 3)
+    let fps = Row("Frame Rate", "Native presenter frame interpolation (60 keeps original pacing; safe for netplay)",
+                  fpsValues.map { "\($0) fps" },
+                  intSetting("fps", 60) >= 210 ? 3 : intSetting("fps", 60) >= 150 ? 2 : intSetting("fps", 60) >= 90 ? 1 : 0)
     let surround = Row("Output", "5.1 plays the game's own surround mix", ["Stereo", "5.1"], boolSetting("surround", false) ? 1 : 0)
     let intro = Row("Intro Movies", "Skip goes straight to the title screen at boot", ["Play", "Skip"],
                     boolSetting("skipIntro", false) ? 1 : 0)
@@ -148,8 +152,8 @@ final class LauncherView: NSView {
     // No JUKEBOX page: this launcher has no jukebox rows.
     lazy var pages = [
         Page(name: "GAME", info: "Starts the game, or builds it from your own Disc 2 ISO", rows: [playRow, chooseGame, buildRow]),
-        Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape and the intro movies",
-             rows: [resolution, msaa, smaa, sharpen, ao, lighting, screen, intro]),
+        Page(name: "VIDEO", info: "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape, frame rate and the intro movies",
+             rows: [resolution, msaa, smaa, sharpen, ao, lighting, screen, fps, intro]),
         Page(name: "AUDIO", info: "Chooses stereo or the game's own 5.1 surround mix", rows: [surround]),
         Page(name: "GAMEPLAY", info: "Chooses the unlocks, CPU costumes, free camera, dedication card and texture dumping",
              rows: [unlock, cpuCostumes, freeCamera, dedication, textureDump]),
@@ -209,6 +213,7 @@ final class LauncherView: NSView {
             "lighting": lighting.index == 1 ? "per-pixel" : "original",
             "widescreen": screen.index != 0,
             "screen": screen.index == 3 ? ultrawideShape() : screens[screen.index],
+            "fps": fpsValues[fps.index],
             "skipIntro": intro.index == 1,
             "surround": surround.index == 1,
             "checkUpdates": checkAtStart.index == 1,

@@ -328,6 +328,7 @@ class LauncherForm : Form
     static readonly string[] Screens = { "4:3", "16:9", "16:10", "21:9", "32:9" };
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
     static readonly string[] Dumps = { "off", "png", "dds" };
+    static readonly int[] FpsValues = { 60, 120, 180, 240 };
     const int GamePage = 0, AudioPage = 2, JukeboxPage = 4, UpdatePage = 5;
     const string DiscordUrl = "https://discord.gg/56TGGxZnE3";
     // The Discord mark in a 24-unit box: one outline of cubic Bezier segments, the eyes cut out below.
@@ -345,7 +346,7 @@ class LauncherForm : Form
     const int W = 960, H = 540, TopH = 44, Side = 30, FadeY = 334;
     const int PanelW = 480, Inset = 20, TabY = TopH + 12, TabH = 26, ListY = TabY + TabH + 18, RowH = 36, InfoY = H - 64;
 
-    readonly Row resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, chooseGame, updateRow, checkAtStart;
+    readonly Row resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, chooseGame, updateRow, checkAtStart;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a row on it; focus is on that row, or on the tabs when not inPage.
     int menu, row;
@@ -468,6 +469,10 @@ class LauncherForm : Form
             Names = new[] { "D3D 11", "Vulkan", "D3D 12" }, Default = 0,
             Index = !Game.Bool(settings, "vulkan", false) ? 0 : Game.Bool(settings, "d3d12", false) ? 2 : 1 };
         vrr = Choice("VRR", "For G-SYNC and FreeSync displays; a fixed-refresh display tears", new[] { "Off", "On" }, Game.Bool(settings, "vrr", false), 0);
+        int savedFps = Game.Int(settings, "fps", 60);
+        fps = new Row { Label = "Frame Rate", Info = "Native presenter frame interpolation (60 keeps original pacing; safe for netplay)",
+            Names = new[] { "60 fps", "120 fps", "180 fps", "240 fps" }, Default = 0,
+            Index = savedFps >= 210 ? 3 : savedFps >= 150 ? 2 : savedFps >= 90 ? 1 : 0 };
         surround = Choice("Output", "5.1 plays the game's own surround mix", new[] { "Stereo", "5.1" }, Game.Bool(settings, "surround", false), 0);
         intro = Choice("Intro Movies", "Skip goes straight to the title screen at boot", new[] { "Play", "Skip" }, Game.Bool(settings, "skipIntro", false), 0);
         unlock = Choice("Unlocks", "Earn offers only what the profile has earned; Everything is never saved to it", new[] { "Everything", "Earn" }, !Game.Bool(settings, "unlockAll", true), 0);
@@ -499,7 +504,7 @@ class LauncherForm : Form
         importRow = new Row { Label = "Import Disc", Info = "Choose or drop your Dead or Alive 3, 4 or Xtreme Beach Volleyball ISO to add its music; DOA4 adds the hit voices too", Action = "import" };
         pages = new[] {
             new Page { Name = "GAME", Info = BuildStatus(), Rows = new[] { new Row { Label = "Start Game", Info = "Saves these settings and starts the game", Action = "play" }, chooseGame, buildRow } },
-            new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, lighting, screen shape, renderer, VRR and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, intro) },
+            new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, lighting, screen shape, renderer, VRR, frame rate and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, intro) },
             new Page { Name = "AUDIO", Info = "Choose the output, import DOA4 hit voices from your ISO, or edit your clips",
                 Rows = PageRows(surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; your existing clip selections are kept", Action = "voices" },
@@ -612,7 +617,7 @@ class LauncherForm : Form
             { "sharpen", Sharpens[sharpen.Index] },
             { "ambientOcclusion", ao.Index == 1 }, { "lighting", lighting.Index == 1 ? "per-pixel" : "original" },
             { "widescreen", screen.Index != 0 }, { "screen", screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index] },
-            { "vulkan", renderer.Index != 0 }, { "d3d12", renderer.Index == 2 }, { "vrr", vrr.Index == 1 }, { "skipIntro", intro.Index == 1 }, { "surround", surround.Index == 1 }, { "unlockAll", unlock.Index == 0 },
+            { "vulkan", renderer.Index != 0 }, { "d3d12", renderer.Index == 2 }, { "vrr", vrr.Index == 1 }, { "fps", FpsValues[fps.Index] }, { "skipIntro", intro.Index == 1 }, { "surround", surround.Index == 1 }, { "unlockAll", unlock.Index == 0 },
             { "freeCamera", freeCamera.Index == 1 }, { "randomCpuCostumes", cpuCostumes.Index == 1 }, { "dedicationCard", dedication.Index == 0 }, { "textureDump", Dumps[textureDump.Index] },
             { "checkUpdates", checkAtStart.Index == 1 }, { "game_source", gameSource },
             { "lifeBarColour", lifeBarColour }, { "lifeBarCustom", lifeBarCustom }, { "hitVoices", voiceSetting.Index != 0 },
@@ -849,14 +854,15 @@ class LauncherForm : Form
         Page page = pages[menu];
         Row[] rows = page.Rows;
         values = new RectangleF[rows.Length];
+        int step = RowStep(rows.Length);
         const float valueRight = PanelW - Inset - 12;
         for (int i = 0; i < rows.Length; i++)
         {
             Row r = rows[i];
-            float y = ListY + i * RowH, cy = y + RowH / 2f;
+            float y = ListY + i * step, cy = y + step / 2f;
             bool selected = inPage && i == row;
-            if (selected) g.FillRectangle(new SolidBrush(Rgb(232, 191, 138, 45)), Inset, y, PanelW - 2 * Inset, RowH);
-            g.DrawString(r.Label.ToUpperInvariant(), itemFont, new SolidBrush(selected ? Color.White : Rgb(198, 182, 166)), new RectangleF(Inset + 12, y, PanelW - 2 * Inset - 24, RowH), near);
+            if (selected) g.FillRectangle(new SolidBrush(Rgb(232, 191, 138, 45)), Inset, y, PanelW - 2 * Inset, step);
+            g.DrawString(r.Label.ToUpperInvariant(), itemFont, new SolidBrush(selected ? Color.White : Rgb(198, 182, 166)), new RectangleF(Inset + 12, y, PanelW - 2 * Inset - 24, step), near);
             if (r.Names == null)
             {
                 string verb = Verb(r.Action);
@@ -871,8 +877,8 @@ class LauncherForm : Form
             Color arrow = selected ? sand : Rgb(241, 197, 143, 130);
             if (r.Index > 0) Arrow(g, textLeft - 6, cy, -1, 0, arrow);
             if (r.Index < r.Names.Length - 1) Arrow(g, valueRight - 7, cy, 1, 0, arrow);
-            g.DrawString(value, menuFont, new SolidBrush(selected ? Color.White : Rgb(232, 222, 212)), new RectangleF(textLeft, y, textRight - textLeft, RowH), near);
-            values[i] = new RectangleF(textLeft - 17, y, valueRight - textLeft + 17, RowH);
+            g.DrawString(value, menuFont, new SolidBrush(selected ? Color.White : Rgb(232, 222, 212)), new RectangleF(textLeft, y, textRight - textLeft, step), near);
+            values[i] = new RectangleF(textLeft - 17, y, valueRight - textLeft + 17, step);
         }
 
         // The focused row's information, the page's while the tabs have focus, or a notice: two lines at most.
@@ -1260,10 +1266,11 @@ class LauncherForm : Form
         for (int m = 0; m < tabs.Length; m++) if (tabs[m].Contains(x, y)) return m;
         return -1;
     }
+    static int RowStep(int count) { return count > 0 ? Math.Min(RowH, (InfoY - 8 - ListY) / count) : RowH; }
     int HitRow(int x, int y)
     {
         if (y < ListY || x < Inset || x >= PanelW - Inset) return -1;
-        int i = (y - ListY) / RowH;
+        int i = (y - ListY) / RowStep(Rows.Length);
         return i < Rows.Length ? i : -1;
     }
 

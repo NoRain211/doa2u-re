@@ -91,7 +91,7 @@ bool drawShaderSource(const RecompD3dDrawShaderKey &draw_key, uint8_t output, ui
    not retried every draw. In-flight keys are deduplicated across the render
    and precompile threads so the same key is never compiled twice. */
 ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShaderKey &draw_key,
-    uint8_t output, uint32_t samples)
+    uint8_t output, uint32_t samples, bool use_owner_cache = true)
 {
     ShaderKey key;
     std::memset(static_cast<void *>(&key), 0, sizeof key);  // hashed and compared as bytes, padding included
@@ -105,11 +105,25 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
     key.alpha_discard = draw_key.alpha_discard;
     key.per_pixel_lighting = draw_key.per_pixel_lighting;
     key.samples = draw_key.sample_depth_bias ? samples : 0u;
+    const bool cacheable = use_owner_cache && output < 5u;
+    if (cacheable && presenter->last_shader_valid[output] &&
+        std::memcmp(&key, &presenter->last_shader_key[output], sizeof key) == 0) {
+        return presenter->last_shader_pair[output];
+    }
     {
         std::unique_lock<std::mutex> lock(presenter->shader_lock);
         for (;;) {
             const auto found = presenter->shaders.find(key);
-            if (found != presenter->shaders.end()) return found->second;
+            if (found != presenter->shaders.end()) {
+                const ShaderPair hit = found->second;
+                lock.unlock();
+                if (cacheable) {
+                    presenter->last_shader_valid[output] = true;
+                    presenter->last_shader_key[output] = key;
+                    presenter->last_shader_pair[output] = hit;
+                }
+                return hit;
+            }
             if (presenter->shaders_in_flight.find(key) == presenter->shaders_in_flight.end()) {
                 presenter->shaders_in_flight.insert(key);
                 break;
@@ -153,16 +167,25 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
         pair.vertex != nullptr ? "" : " failed",
         static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start).count()));
-    std::lock_guard<std::mutex> lock(presenter->shader_lock);
-    presenter->shaders_in_flight.erase(key);
-    guard.active = false;
-    const auto inserted = presenter->shaders.emplace(key, pair);
-    if (!inserted.second) {
-        if (pair.vertex) SDL_ReleaseGPUShader(presenter->device, pair.vertex);
-        if (pair.fragment) SDL_ReleaseGPUShader(presenter->device, pair.fragment);
+    ShaderPair result;
+    {
+        std::lock_guard<std::mutex> lock(presenter->shader_lock);
+        presenter->shaders_in_flight.erase(key);
+        guard.active = false;
+        const auto inserted = presenter->shaders.emplace(key, pair);
+        if (!inserted.second) {
+            if (pair.vertex) SDL_ReleaseGPUShader(presenter->device, pair.vertex);
+            if (pair.fragment) SDL_ReleaseGPUShader(presenter->device, pair.fragment);
+        }
+        result = inserted.first->second;
+        presenter->shader_ready.notify_all();
     }
-    presenter->shader_ready.notify_all();
-    return inserted.first->second;
+    if (cacheable) {
+        presenter->last_shader_valid[output] = true;
+        presenter->last_shader_key[output] = key;
+        presenter->last_shader_pair[output] = result;
+    }
+    return result;
 }
 
 /* ponytail: unlisted FVFs still compile on first use.
@@ -177,10 +200,10 @@ void precompileDrawShaders(RecompD3dPresenter *presenter, bool scaled, uint32_t 
     recomp_d3d_for_each_boot_shader(&presenter->config, scaled, samples,
         [&](const RecompD3dDrawShaderKey &key, uint8_t output) {
             if (presenter->precompile_stop.load()) return false;
-            compiled += lookupShaders(presenter, key, output, samples).vertex != nullptr;
+            compiled += lookupShaders(presenter, key, output, samples, false).vertex != nullptr;
             if (depth_copy && output == kOutputShaded) {
-                compiled += (replay ? lookupShaders(presenter, depthOnlyKey(key), kOutputDepthOnly, 1u)
-                    : lookupShaders(presenter, key, copy_output, samples)).vertex != nullptr;
+                compiled += (replay ? lookupShaders(presenter, depthOnlyKey(key), kOutputDepthOnly, 1u, false)
+                    : lookupShaders(presenter, key, copy_output, samples, false)).vertex != nullptr;
             }
             return true;
         });
@@ -274,8 +297,18 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
             key.blend_op = static_cast<uint8_t>(draw.blend.op);
         }
     }
+    const unsigned cache_slot = state.count_pass ? 1u : state.depth_only ? 2u : 0u;
+    if (presenter->last_pipeline_valid[cache_slot] &&
+        std::memcmp(&key, &presenter->last_pipeline_key[cache_slot], sizeof key) == 0) {
+        return presenter->last_pipeline[cache_slot];
+    }
     const auto found = presenter->pipelines.find(key);
-    if (found != presenter->pipelines.end()) return found->second;
+    if (found != presenter->pipelines.end()) {
+        presenter->last_pipeline_valid[cache_slot] = true;
+        presenter->last_pipeline_key[cache_slot] = key;
+        presenter->last_pipeline[cache_slot] = found->second;
+        return found->second;
+    }
 
     SDL_GPUGraphicsPipelineCreateInfo info{};
     info.vertex_shader = state.shaders.vertex;
@@ -366,6 +399,9 @@ SDL_GPUGraphicsPipeline *lookupPipeline(RecompD3dPresenter *presenter, const Pip
     }
     // Like the D3D11 backend, a failed state is not retried every draw.
     presenter->pipelines.emplace(key, pipeline);
+    presenter->last_pipeline_valid[cache_slot] = true;
+    presenter->last_pipeline_key[cache_slot] = key;
+    presenter->last_pipeline[cache_slot] = pipeline;
     return pipeline;
 }
 

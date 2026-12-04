@@ -34,10 +34,11 @@ const int kSamples[] = {1, 2, 4, 8};
 const char *const kScreens[] = {"4:3", "16:9", "16:10", "21:9", "32:9"};
 const char *const kSharpens[] = {"off", "low", "medium", "high"};
 const char *const kDumps[] = {"off", "png", "dds"};
+const int kFpsValues[] = {60, 120, 180, 240};
 const char *const kSharpenLabels[] = {"OFF", "LOW", "MEDIUM", "HIGH"};
 const char *const kDumpLabels[] = {"OFF", "PNG", "DDS"};
 
-enum Item { RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, SURROUND, SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, UPDATE, CHECK_UPDATES, CHOOSE_ISO, BUILD, PLAY, ITEM_COUNT };
+enum Item { RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS, SURROUND, SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, UPDATE, CHECK_UPDATES, CHOOSE_ISO, BUILD, PLAY, ITEM_COUNT };
 // One row per Item, in Item order: its label, how many values it steps through and what it does.
 struct Row { const char *label; int count; const char *info; };
 const Row kRows[] = {
@@ -48,6 +49,7 @@ const Row kRows[] = {
     {"AMBIENT OCCLUSION", 2, "Darkens creases and contact areas; off leaves the picture as the game drew it"},
     {"LIGHTING", 2, "Lights characters and stages per pixel; changes the original look"},
     {"SCREEN", static_cast<int>(std::size(kScreens)), "Widescreen widens the game's camera; its 16:9 menus keep their shape"},
+    {"FRAME RATE", static_cast<int>(std::size(kFpsValues)), "Native presenter frame interpolation (60 keeps original pacing; safe for netplay)"},
     {"OUTPUT", 2, "5.1 plays the game's own surround mix"},
     {"INTRO MOVIES", 2, "Skip goes straight to the title screen at boot"},
     {"UNLOCKS", 2, "Earn offers only what the profile earned; Everything is never saved"},
@@ -67,8 +69,8 @@ struct Page { const char *name, *info; std::vector<int> rows; };
 // Tab names are short: all five must fit the 320-pixel panel.
 const Page kPages[] = {
     {"GAME", "Starts the game, or builds it from your own Disc 2 ISO", {PLAY, CHOOSE_ISO, BUILD}},
-    {"VIDEO", "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape and the intro movies",
-        {RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, SKIP_INTRO}},
+    {"VIDEO", "Sets resolution, anti-aliasing, sharpening, occlusion, lighting, screen shape, frame rate and the intro movies",
+        {RESOLUTION, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS, SKIP_INTRO}},
     {"AUDIO", "Chooses stereo or the game's own 5.1 surround mix", {SURROUND}},
     {"GAMEPLAY", "Chooses unlocks, CPU costumes, free camera, dedication and texture dumps", {UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP}},
     {"UPDATE", "Checks GitHub for a newer release and installs it", {UPDATE, CHECK_UPDATES}},
@@ -86,6 +88,7 @@ struct Settings {
     bool ao = false;
     bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
+    int fps = 60; // 60, 120, 180 or 240
     bool surround = false;
     bool skip_intro = false;
     bool check_updates = true;
@@ -184,6 +187,7 @@ Settings loadSettings(const std::string &path)
     // Settings saved before 16:10 hold only a widescreen flag.
     if (jsonValue(text, "widescreen", value)) settings.screen = value == "true" ? "16:9" : "4:3";
     if (jsonValue(text, "screen", value) && value.size() > 2) settings.screen = value.substr(1, value.size() - 2);
+    if (jsonValue(text, "fps", value)) settings.fps = std::atoi(value.c_str());
     if (jsonValue(text, "surround", value)) settings.surround = value == "true";
     if (jsonValue(text, "skipIntro", value)) settings.skip_intro = value == "true";
     if (jsonValue(text, "checkUpdates", value)) settings.check_updates = value == "true";
@@ -289,6 +293,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("lighting", settings.per_pixel_lighting ? "\"per-pixel\"" : "\"original\"");
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
     put("screen", std::string("\"") + settings.screen + "\"");
+    put("fps", std::to_string(settings.fps));
     put("skipIntro", settings.skip_intro ? "true" : "false");
     put("checkUpdates", settings.check_updates ? "true" : "false");
     put("unlockAll", settings.unlock_all ? "true" : "false");
@@ -416,6 +421,7 @@ struct Launcher {
         case AO: return choice[item] ? "ON" : "OFF";
         case LIGHTING: return choice[item] ? "PER-PIXEL" : "ORIGINAL";
         case WIDESCREEN: return kScreens[choice[item]];
+        case FPS: return std::to_string(kFpsValues[choice[item]]) + " FPS";
         case SURROUND: return choice[item] ? "5.1" : "STEREO";
         case SKIP_INTRO: return choice[item] ? "SKIP" : "PLAY";
         case UPDATE: return update != nullptr ? "WORKING" : pending.empty() ? "CHECK" : "INSTALL";
@@ -949,6 +955,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < static_cast<int>(std::size(kScreens)); ++i) {
         if (settings.screen == kScreens[i]) launcher.choice[WIDESCREEN] = i;
     }
+    launcher.choice[FPS] = settings.fps >= 210 ? 3 : settings.fps >= 150 ? 2 : settings.fps >= 90 ? 1 : 0;
     launcher.choice[SURROUND] = settings.surround ? 1 : 0;
     launcher.choice[SKIP_INTRO] = settings.skip_intro ? 1 : 0;
     launcher.choice[CHECK_UPDATES] = settings.check_updates ? 1 : 0;
@@ -1092,6 +1099,7 @@ int main(int argc, char **argv)
                 ? std::to_string(mode->w) + ":" + std::to_string(mode->h) : "64:27";
         }
         settings.surround = launcher.choice[SURROUND] != 0;
+        settings.fps = kFpsValues[launcher.choice[FPS]];
         settings.skip_intro = launcher.choice[SKIP_INTRO] != 0;
         settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;
         settings.unlock_all = launcher.choice[UNLOCKS] == 0;

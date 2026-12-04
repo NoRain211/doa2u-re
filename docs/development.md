@@ -120,7 +120,11 @@ MSAA at 8x, the most NVIDIA and AMD GPUs offer. Set on the runner itself,
 it, until a graphics row changes in PC SETTINGS. A count the GPU lacks falls
 back to the highest it supports. **Display Mode** in the game's **PC SETTINGS**
 page chooses a window, borderless fullscreen over its monitor, or exclusive
-fullscreen at the monitor's mode, and applies at once. Options passed to
+fullscreen at the monitor's mode, and applies at once. **Frame Rate**
+(`--fps 60|120|180|240`, `RECOMP_D3D_FPS=120|180|240`, or PC SETTINGS >
+**Display** > **Frame Rate**) runs opt-in native presenter frame interpolation
+(keeping the game simulation untouched at 60 Hz, safe for rollback netplay) and
+applies at once; `60` leaves interpolation off. Options passed to
 `run_game.py` bypass the settings window. The build fetches pinned, hash-verified copies of SDL3,
 [upstream SMAA](https://github.com/iryoku/smaa) and
 [Dear ImGui](https://github.com/ocornut/imgui), which draws the free camera's panel.

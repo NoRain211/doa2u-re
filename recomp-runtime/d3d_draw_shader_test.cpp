@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "d3d_ao.h"
 #include "d3d_draw_shader.h"
+#include "d3d_ao.h"
 
 #include <cmath>
 #include <cstdio>
@@ -229,6 +229,20 @@ int main()
     ok &= expect_flag("native-slope-4k", near(recomp_d3d_native_slope_bias(-0.25f, 4.0f, 4.5f), -1.125f), true);
     ok &= expect_flag("native-slope-wide", near(recomp_d3d_native_slope_bias(0.5f, 3.0f, 2.0f), 1.5f), true);
 
+    /* Only lit fixed-function draws with normals bind the per-pixel lighting variant. */
+    recomp_d3d_presenter_set_per_pixel_lighting(true);
+    reset();
+    draw.fvf = 0x112u;
+    draw.directional.enabled = false;
+    ok &= expect_flag("ppl-unlit-stage", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
+    draw.directional.enabled = true;
+    ok &= expect_flag("ppl-lit-fighter", recomp_d3d_draw_uses_per_pixel_lighting(draw), true);
+    draw.fvf = 0x142u;
+    ok &= expect_flag("ppl-diffuse-fvf", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
+    draw.fvf = 0x112u;
+    recomp_d3d_presenter_set_per_pixel_lighting(false);
+    ok &= expect_flag("ppl-disabled", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
+
     /* AO stays half-res up to 1440p and steps to quarter-res at 4K. */
     uint32_t ao_w = 0u, ao_h = 0u;
     recomp_ao_target_size(1440u, 1080u, ao_w, ao_h);
@@ -237,6 +251,7 @@ int main()
     ok &= expect_flag("ao-1440p", ao_w == 960u && ao_h == 720u, true);
     recomp_ao_target_size(2880u, 2160u, ao_w, ao_h);
     ok &= expect_flag("ao-4k", ao_w == 720u && ao_h == 540u, true);
+
     if (!ok) return 1;
     std::puts("PASS 2D texcoord clamp and draw shader variants");
     return 0;

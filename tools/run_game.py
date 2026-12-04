@@ -102,6 +102,8 @@ def saved_settings():
         options["sharpen"] = saved["sharpen"]
     if saved.get("lighting") in ("original", "per-pixel"):
         options["lighting"] = saved["lighting"]
+    if saved.get("fps") in (60, 120, 180, 240):
+        options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
         options["dump_textures"] = saved["textureDump"]
     for key, option in (("ambientOcclusion", "ao"), ("smaa", "smaa"), ("widescreen", "widescreen"),
@@ -181,7 +183,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None):
+        dump_textures=None, lighting=None, fps=None):
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
     if msaa is not None and msaa not in (1, 2, 4, 8):
@@ -190,6 +192,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("Sharpen must be off, low, medium or high")
     if lighting is not None and lighting not in ("original", "per-pixel"):
         raise ValueError("Lighting must be original or per-pixel")
+    if fps is not None and fps not in (60, 120, 180, 240):
+        raise ValueError("FPS must be 60, 120, 180 or 240")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
     env = os.environ.copy()
@@ -208,6 +212,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         env["RECOMP_D3D_SHARPEN"] = {"off": "0", "low": "0.3", "medium": "0.6", "high": "1.0"}[sharpen]
     if lighting is not None:
         env["RECOMP_D3D_LIGHTING"] = lighting
+    if fps is not None:
+        env["RECOMP_D3D_FPS"] = str(fps)
     if resolution is not None:
         env["RECOMP_D3D_SCALE"] = str(resolution / 480)
     # The game's Rebind screen (Options, Controller) saves both files here.
@@ -346,6 +352,8 @@ if __name__ == "__main__":
                         help="Output 5.1 through the game's own surround mix")
     parser.add_argument("--vrr", action=argparse.BooleanOptionalAction, default=None,
                         help="Present for a G-SYNC or FreeSync display")
+    parser.add_argument("--fps", type=int, choices=(60, 120, 180, 240),
+                        help="Target display frame rate via native presenter interpolation (60 disables)")
     parser.add_argument("--random-cpu-costumes", action=argparse.BooleanOptionalAction, default=None,
                         help="Dress CPU opponents in random unlocked costumes (offline)")
     parser.add_argument("--vulkan", action=argparse.BooleanOptionalAction, default=None,
@@ -401,7 +409,8 @@ if __name__ == "__main__":
                              pick("random_cpu_costumes", args.random_cpu_costumes),
                              args.no_dedication_card,
                              pick("dump_textures", args.dump_textures),
-                             lighting=pick("lighting", args.lighting)))
+                             lighting=pick("lighting", args.lighting),
+                             fps=pick("fps", args.fps)))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         raise SystemExit(1)

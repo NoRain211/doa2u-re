@@ -135,4 +135,21 @@ inline bool recomp_d3d_draw_uses_discard(const RecompD3dPresenterDrawCommand &dr
         (draw.stage1_alpha_mask && (draw.stage1_alpha_kill || draw.stage1_kill_only));
 }
 
+/* Whether a fixed-function FVF can carry directional lighting (untransformed,
+   has normal, no vertex diffuse). */
+inline bool recomp_d3d_draw_fvf_supports_lighting(uint32_t fvf)
+{
+    return (fvf & 0x0eu) != 4u && (fvf & 0x10u) != 0u && (fvf & 0x40u) == 0u;
+}
+
+/* Whether a draw should bind the per-pixel lighting shader variant. Unlit
+   draws keep the leaner vertex-lit shader so stage geometry does not pay the
+   per-pixel lighting register/VGPR cost when directional.enabled is false. */
+inline bool recomp_d3d_draw_uses_per_pixel_lighting(const RecompD3dPresenterDrawCommand &draw)
+{
+    return draw.program_count == 0u && draw.directional.enabled &&
+        recomp_d3d_draw_fvf_supports_lighting(draw.fvf) &&
+        recomp_d3d_draw_per_pixel_lighting();
+}
+
 #endif

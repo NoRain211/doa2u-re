@@ -136,4 +136,11 @@ private:
     bool sealed_ = false;
 };
 
+/* Copies only the active slices of a draw command under its flags (matching
+   D3dCapturePacket::add), skipping uninitialized lighting/reflection/interp
+   payload on fixed-function draws. */
+void recompD3dCopyDrawCommand(
+    RecompD3dPresenterDrawCommand &out,
+    const RecompD3dPresenterDrawCommand &draw);
+
 #endif

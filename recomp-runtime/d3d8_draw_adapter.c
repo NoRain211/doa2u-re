@@ -1801,6 +1801,34 @@ static void submit_pieces(const RecompD3dPresenterCommand *command, bool screen_
 /* Shared identity indices for non-indexed draws (count is at most 65536). */
 static uint16_t draw_indices[65536u];
 
+static uint64_t fnv_mix_u64(uint64_t hash, uint64_t value)
+{
+    for (unsigned i = 0u; i < 8u; ++i) {
+        hash = (hash ^ ((value >> (i * 8u)) & 0xffu)) * 0x100000001b3ull;
+    }
+    return hash;
+}
+
+static uint64_t draw_interp_key(const RecompD3dPresenterDrawCommand *draw,
+    uint32_t vertex_address, uint32_t index_address)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    /* Main backbuffer swaps between two Xbox surface addresses each frame;
+       key all non-offscreen draws under logical target 0 so even/odd frames match. */
+    h = fnv_mix_u64(h, draw->target.offscreen ? draw->target.color.data : 0u);
+    h = fnv_mix_u64(h, draw->target.offscreen ? 1u : 0u);
+    h = fnv_mix_u64(h, vertex_address);
+    h = fnv_mix_u64(h, index_address);
+    h = fnv_mix_u64(h, draw->has_texture ? draw->texture.data : 0u);
+    h = fnv_mix_u64(h, draw->fvf);
+    h = fnv_mix_u64(h, draw->primitive_type);
+    h = fnv_mix_u64(h, draw->vertex_count);
+    h = fnv_mix_u64(h, draw->index_count);
+    h = fnv_mix_u64(h, draw->vertex_stride);
+    h = fnv_mix_u64(h, draw->blend_weight_count);
+    return h == 0u ? 1u : h;
+}
+
 uint32_t recomp_d3d8_draw_submitted(void)
 {
     return draw_submitted;
@@ -1902,7 +1930,23 @@ static bool attach_draw_transforms(uint32_t device, bool program,
         for (uint32_t i = 0u; i < 16u; ++i) projection_nonfinite += !isfinite(draw->projection[i]);
         if (projection_nonfinite != 0u) memset(draw->projection, 0, sizeof draw->projection);
     }
-    if (layout->pretransformed || program) return true;
+    if (layout->pretransformed) return true;
+    if (program) {
+        if (projection_nonfinite == 0u) {
+            float view[16];
+            recomp_guest_load(view, device + 0xc60u, sizeof view);
+            uint32_t view_nonfinite = 0u;
+            for (uint32_t i = 0u; i < 16u; ++i) view_nonfinite += !isfinite(view[i]);
+            if (view_nonfinite == 0u) {
+                draw->has_interp_transforms = true;
+                memcpy(draw->interp_view, view, sizeof draw->interp_view);
+                memset(draw->interp_world[0], 0, sizeof draw->interp_world[0]);
+                draw->interp_world[0][0] = draw->interp_world[0][5] =
+                    draw->interp_world[0][10] = draw->interp_world[0][15] = 1.0f;
+            }
+        }
+        return true;
+    }
     float view[16], world[16], vp[16], blend[3][16];
     recomp_guest_load(view, device + 0xc60u, sizeof view);
     recomp_guest_load(world, device + 0xde0u, sizeof world);
@@ -1934,6 +1978,13 @@ static bool attach_draw_transforms(uint32_t device, bool program,
         recomp_stop(2, "d3d8:draw-vertex-blend");
     for (uint32_t i = 0u; i < layout->blend_weight_count; ++i)
         multiply(blend[i], vp, draw->blend_transforms[i], "blend-world");
+    if (draw->primitive_type != 1u) {
+        draw->has_interp_transforms = true;
+        memcpy(draw->interp_view, view, sizeof draw->interp_view);
+        memcpy(draw->interp_world[0], world, sizeof draw->interp_world[0]);
+        for (uint32_t i = 0u; i < layout->blend_weight_count; ++i)
+            memcpy(draw->interp_world[i + 1u], blend[i], sizeof draw->interp_world[i + 1u]);
+    }
     return true;
 }
 
@@ -2069,6 +2120,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         if (unlit_projected && draw->projected_stage_count == 0u)
             recomp_stop(2, "d3d8:projected-stages-unrouted");
     }
+    draw->interp_key = draw_interp_key(draw, vertices, index_address);
     if (!program && !layout.pretransformed && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u)
         attach_fog(device, draw);
     if (native_line) {

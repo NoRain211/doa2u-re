@@ -4703,6 +4703,7 @@ static bool testVisibilityRetiredResources()
 #ifndef RECOMP_TEST_D3D11
 #include "d3d_presenter_hdr_test.h"
 #endif
+#include "d3d_presenter_interp_test.h"
 
 int main(int argc, char **argv)
 {
@@ -4869,6 +4870,7 @@ int main(int argc, char **argv)
         {"ambient_occlusion_live", [] { return testAmbientOcclusion(true); }, false},
         {"motion_vectors", [] { return testMotionVectors(false); }, false},
         {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
+        {"native_interpolation", [] { return testNativeInterpolation(); }, false},
     };
 
     unsigned ran = 0u;

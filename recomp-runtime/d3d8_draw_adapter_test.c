@@ -2162,6 +2162,34 @@ static int split_tests(void)
     return 0;
 }
 
+static int interp_snapshot_tests(void)
+{
+    if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected interp stop: %s\n", stop_reason); return 1; }
+    initialize();
+    /* 3D fixed-function draw captures uncomposed view/world and a stable nonzero key. */
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x112u;
+    float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.5f, -10.0f, 1};
+    float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2.0f, 0, 0, 1};
+    recomp_guest_store(DEVICE + 0xc60u, view, sizeof view);
+    recomp_guest_store(DEVICE + 0xde0u, world, sizeof world);
+    invoke(0x348450u, 5u, 3u, INDICES, 0u);
+    CHECK(submitted.data.draw.has_interp_transforms);
+    CHECK(submitted.data.draw.interp_key != 0u);
+    CHECK(memcmp(submitted.data.draw.interp_view, view, sizeof view) == 0);
+    CHECK(memcmp(submitted.data.draw.interp_world[0], world, sizeof world) == 0);
+    const uint64_t key_same = submitted.data.draw.interp_key;
+    world[12] = 3.0f;
+    recomp_guest_store(DEVICE + 0xde0u, world, sizeof world);
+    invoke(0x348450u, 5u, 3u, INDICES, 0u);
+    /* Moving the mesh keeps the same draw identity across frames. */
+    CHECK(submitted.data.draw.interp_key == key_same);
+    /* Pretransformed 2D draw leaves has_interp_transforms false. */
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x144u;
+    invoke(0x348450u, 5u, 3u, INDICES, 0u);
+    CHECK(!submitted.data.draw.has_interp_transforms);
+    return 0;
+}
+
 int main(void)
 {
     initialize();
@@ -2169,7 +2197,7 @@ int main(void)
         distortion_tests() || factor_tests() || position_texgen_tests() || effect_tests() ||
         stage1_transform_tests() || program_tests() || bump_tests() ||
         volume_tests() || reflection_inverse_tests() || reflection_coverage_tests() || frame_buffer_tests() || depth_bias_tests() ||
-        split_tests()) return 1;
+        split_tests() || interp_snapshot_tests()) return 1;
     puts("PASS D3D8 pixel lifecycle/constants and semantic draw ABI/snapshots");
     return 0;
 }

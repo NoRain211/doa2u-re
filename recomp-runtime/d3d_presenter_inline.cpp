@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_presenter_backend.h"
+#include "d3d_presenter_capture.h"
+#include "d3d_interp.h"
 #include "d3d_vblank.h"
 
+#include <atomic>
 #include <cstdio>
 #include <exception>
 #include <memory>
@@ -25,9 +28,13 @@ struct InlinePresenter {
     // Guest visibility indices: ENDs submitted but unresolved, and the latest count.
     struct Visibility { unsigned pending = 0; uint32_t pixels = 0; };
     std::unordered_map<uint32_t, Visibility> visibility;
+    // RECOMP_D3D_FPS: presenter-side semantic frame interpolation (d3d_interp.h).
+    D3dCapturePacket packet;
+    D3dInterpRunner interp;
 };
 
 InlinePresenter *active;
+std::atomic<bool> immediate_present_flag{false};
 
 RecompD3dPresenterError validate(RecompD3dPresenter *presenter)
 {
@@ -70,6 +77,31 @@ RecompD3dPresenterError guardError(Fn &&fn)
     }
 }
 
+RecompD3dPresenterError drainInlinePacket(InlinePresenter &state, bool allow_interp)
+{
+    if (state.packet.count() == 0u) return RECOMP_D3D_PRESENTER_OK;
+    state.packet.seal();
+    D3dInterpReplayHost host{};
+    host.context = state.backend;
+    host.submit = [](void *p, const RecompD3dPresenterCommand *cmd) {
+        return d3d_backend_submit(static_cast<RecompD3dPresenter *>(p), cmd);
+    };
+    host.release_memory = [](void *p, uint32_t base, uint32_t size, bool release_heap) {
+        return d3d_backend_release_memory(static_cast<RecompD3dPresenter *>(p), base, size, release_heap);
+    };
+    host.pace_present = [](void *p, uint32_t target_fps) {
+        auto *backend = static_cast<RecompD3dPresenter *>(p);
+        if (!d3d_backend_paces_present(backend)) {
+            recomp_d3d_pace_present_rate(d3d_backend_flush, backend, target_fps);
+        }
+    };
+    host.report_textures = [](void *) { d3d_backend_report_draw_textures(); };
+    const auto error = state.interp.executePacket(state.packet, allow_interp,
+        immediate_present_flag.load(std::memory_order_relaxed), host);
+    state.packet.clear();
+    return error;
+}
+
 } // namespace
 
 RecompD3dPresenterError recomp_d3d_presenter_create(
@@ -88,6 +120,7 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
         auto created = std::make_unique<InlinePresenter>();
         const auto error = d3d_backend_create(config, &created->backend);
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
+        created->interp.init();
         active = created.release();
         *presenter = reinterpret_cast<RecompD3dPresenter *>(active);
         return RECOMP_D3D_PRESENTER_OK;
@@ -102,9 +135,12 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
         // The backend reports a closed window before it checks the command.
         if (command == nullptr) return d3d_backend_submit(active->backend, command);
-        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT &&
-            !d3d_backend_paces_present(active->backend)) {
-            recomp_d3d_pace_present(d3d_backend_flush, active->backend);
+        if (active->interp.modeChanged()) {
+            if (active->packet.count() != 0u) {
+                error = drainInlinePacket(*active, false);
+                if (error != RECOMP_D3D_PRESENTER_OK) return error;
+            }
+            active->interp.syncMode();
         }
         const bool is_visibility_end =
             command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END;
@@ -117,11 +153,29 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             visibility_inserted = inserted;
             ++visibility_it->second.pending;
         }
-        error = d3d_backend_submit(active->backend, command);
-        if (error != RECOMP_D3D_PRESENTER_OK && visibility_it != active->visibility.end()) {
-            --visibility_it->second.pending;
-            if (visibility_inserted) active->visibility.erase(visibility_it);
+        const auto rollback_visibility = [&] {
+            if (visibility_it != active->visibility.end()) {
+                --visibility_it->second.pending;
+                if (visibility_inserted) active->visibility.erase(visibility_it);
+            }
+        };
+        if (active->interp.active()) {
+            error = active->packet.add(*command);
+            if (error != RECOMP_D3D_PRESENTER_OK) {
+                rollback_visibility();
+                return error;
+            }
+            if (command->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) {
+                return drainInlinePacket(*active, true);
+            }
+            return RECOMP_D3D_PRESENTER_OK;
         }
+        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT &&
+            !d3d_backend_paces_present(active->backend)) {
+            recomp_d3d_pace_present(d3d_backend_flush, active->backend);
+        }
+        error = d3d_backend_submit(active->backend, command);
+        if (error != RECOMP_D3D_PRESENTER_OK) rollback_visibility();
         return error;
     });
 }
@@ -132,6 +186,7 @@ RecompD3dPresenterError recomp_d3d_presenter_release_memory(
     return guardError([&]() -> RecompD3dPresenterError {
         const auto error = validate(presenter);
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
+        if (active->interp.active() || active->packet.count() != 0u) return active->packet.addRelease(base, size);
         return d3d_backend_release_memory(active->backend, base, size, true);
     });
 }
@@ -142,15 +197,21 @@ RecompD3dPresenterError recomp_d3d_presenter_invalidate_textures(
     return guardError([&]() -> RecompD3dPresenterError {
         const auto error = validate(presenter);
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
+        if (active->interp.active() || active->packet.count() != 0u) return active->packet.addInvalidate(base, size);
         return d3d_backend_release_memory(active->backend, base, size, false);
     });
 }
 
-/* Commands have already reached the backend; nothing is held here to publish. */
+/* Commands have already reached the backend when interpolation is off; with
+   interpolation on, mid-frame kicks stay buffered until PRESENT or a blocking flush. */
 RecompD3dPresenterError recomp_d3d_presenter_flush(RecompD3dPresenter *presenter, bool wait)
 {
-    (void)wait;
-    return validate(presenter);
+    const auto error = validate(presenter);
+    if (error != RECOMP_D3D_PRESENTER_OK) return error;
+    if ((active->interp.active() || active->packet.count() != 0u) && wait) {
+        return drainInlinePacket(*active, false);
+    }
+    return RECOMP_D3D_PRESENTER_OK;
 }
 
 bool recomp_d3d_presenter_present_ready(RecompD3dPresenter *presenter)
@@ -174,6 +235,10 @@ RecompD3dPresenterError recomp_d3d_presenter_draw_coverage(
         const auto error = validate(presenter);
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
         if (draw == nullptr || covered == nullptr) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
+        if (active->interp.active() || active->packet.count() != 0u) {
+            const auto drained = drainInlinePacket(*active, false);
+            if (drained != RECOMP_D3D_PRESENTER_OK) return drained;
+        }
         return d3d_backend_draw_coverage(active->backend, draw, covered);
     });
 }
@@ -204,12 +269,14 @@ RecompD3dPresenterError recomp_d3d_presenter_destroy(RecompD3dPresenter **presen
     active = nullptr;
     *presenter = nullptr;
     return guardError([&] {
+        if (owned->interp.active() || owned->packet.count() != 0u) (void)drainInlinePacket(*owned, false);
         return d3d_backend_destroy(&owned->backend);
     });
 }
 
 void recomp_d3d_presenter_set_immediate_present(bool enabled)
 {
+    immediate_present_flag.store(enabled, std::memory_order_relaxed);
     d3d_backend_set_immediate_present(enabled);
 }
 

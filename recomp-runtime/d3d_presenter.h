@@ -93,6 +93,9 @@ typedef struct RecompD3dPresenterPresentCommand {
     /* Width over height the game drew its frame for: 4:3 or the widescreen
        shape; a netplay session may differ from the window. 0 is the window's. */
     float aspect;
+    /* True on intermediate interpolated sub-frames (alpha < 1): skips
+       front-buffer feedback copy and live pipeline/display reconfigurations. */
+    bool intermediate;
 } RecompD3dPresenterPresentCommand;
 
 /* Fixed-function vertex lighting: directional and point lights. DOA3 also
@@ -343,6 +346,15 @@ typedef struct RecompD3dPresenterDrawCommand {
     float reflection_stage2_mip_lod_bias;
     float reflection_stage2_transform[16];
     RecompD3dPresenterTarget target;
+    /* Read-only draw identity for presenter frame interpolation (d3d_interp.h);
+       0 derives a fallback key from draw metadata. */
+    uint64_t interp_key;
+    /* Uncomposed fixed-function transforms (d3d_interp.h): interp_view is VIEW,
+       interp_world[0] is WORLD and [1..blend_weight_count] are vertex-blend
+       world matrices. Copied by D3dCapturePacket only when has_interp_transforms. */
+    bool has_interp_transforms;
+    float interp_view[16];
+    float interp_world[4][16];
 } RecompD3dPresenterDrawCommand;
 
 typedef struct RecompD3dPresenterCommand {
@@ -448,6 +460,14 @@ void recomp_d3d_presenter_set_display_mode(unsigned mode);
    per vertex, from the next recorded draw. Starts from RECOMP_D3D_LIGHTING
    (per-pixel); any thread. */
 void recomp_d3d_presenter_set_per_pixel_lighting(bool enabled);
+
+/* PC Settings Frame Rate: presenter-side semantic frame interpolation
+   (60 = off, 120 = 2x, 180 = 3x, 240 = 4x; 0 restores RECOMP_D3D_FPS).
+   Applies at the next presented frame; any thread. */
+void recomp_d3d_presenter_set_fps(uint32_t fps);
+/* Measured presented display frames per second over the last second, or 0
+   before a full second has passed or when interpolation is off. */
+uint32_t recomp_d3d_presenter_output_fps(void);
 
 /* Observation only: reports which guest texture formats draws actually
    sampled, and which ones a draw asked for but the presenter could not
