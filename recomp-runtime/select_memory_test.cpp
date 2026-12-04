@@ -247,11 +247,11 @@ bool test_applies_pick()
     check(recomp_runtime.registers.esp == STACK + 4u, "setup pops only the return address");
     check(record(0u)[3] == 2u && record(0u)[0x13] == 2u, "setup restores costume group before preview");
     check(lastGroupSide == 3u && lastIdSide == 3u, "costume routines get the record's side, not its index");
-    /* A second setup call without a fresh reset does not overwrite a player's costume change. */
+    /* A second setup call without a fresh reset does not restore the remembered group; the game's clear leaves it 0. */
     record(0u)[3] = 1u;
     record(0u)[0x13] = 1u;
     setupNewMatch();
-    check(record(0u)[3] == 0u, "restore runs once per reset");
+    check(record(0u)[3] == 0u && record(0u)[0x13] == 1u, "restore runs once per reset");
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 5u, "another pad keeps its default");
     /* A cursor argument other than 0xff is the game's own restore; leave it. */
