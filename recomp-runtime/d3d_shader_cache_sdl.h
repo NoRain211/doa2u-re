@@ -151,9 +151,13 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
         uint32_t vs_buffers = 1u, ps_buffers = 1u;
         drawShaderUniformCounts(draw_key, pair.layout, presenter->shader_target == RecompShaderTarget::Msl,
             vs_buffers, ps_buffers);
+        // An opaque depth-only fragment is empty, so it declares no samplers or uniforms.
+        const bool empty_fragment = output == kOutputDepthOnly && !draw_key.alpha_discard;
+        if (empty_fragment) ps_buffers = 0u;
         pair.ps_buffers = ps_buffers;
         pair.vertex = createShader(presenter, hlsl, true, defines, 0u, vs_buffers);
-        pair.fragment = pair.vertex ? createShader(presenter, hlsl, false, defines, 4u, ps_buffers) : nullptr;
+        pair.fragment = pair.vertex
+            ? createShader(presenter, hlsl, false, defines, empty_fragment ? 0u : 4u, ps_buffers) : nullptr;
         if (pair.fragment == nullptr && pair.vertex != nullptr) {
             SDL_ReleaseGPUShader(presenter->device, pair.vertex);
             pair.vertex = nullptr;

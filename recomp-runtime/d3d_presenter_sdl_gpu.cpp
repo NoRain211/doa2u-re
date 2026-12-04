@@ -283,6 +283,7 @@ struct QueuedDraw {
     bool extra_vs = false;
     bool extra_ps = false;
     SDL_GPUGraphicsPipeline *replay_pipeline = nullptr;  // its depth into ao_replay_depth (aoReplayDepth)
+    bool replay_fragment = true;  // the replay fragment reads samplers and uniforms (alpha discard)
     SDL_FColor blend_constants{};
     float sampler_bias[4]{};  // Metal applies sampler LOD bias in the shader
     uint8_t stencil_ref = 0u;
@@ -1673,7 +1674,7 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
     };
     const auto record = [&](SDL_GPURenderPass *render, const RecordPass &config) {
         SDL_GPUGraphicsPipeline *pipeline = nullptr;
-        uint32_t uniforms = UINT32_MAX, program = UINT32_MAX;
+        uint32_t uniforms = UINT32_MAX, fragment_uniforms = UINT32_MAX, program = UINT32_MAX;
         uint32_t lighting_vs = UINT32_MAX, lighting_ps = UINT32_MAX;
         uint32_t extra_vs = UINT32_MAX, extra_ps = UINT32_MAX;
         SDL_GPUTextureSamplerBinding bound[4]{};
@@ -1718,11 +1719,17 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                 const SDL_GPUBufferBinding binding{presenter->index_buffer, index_offset};
                 SDL_BindGPUIndexBuffer(render, &binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
             }
+            // An opaque replay draw's empty fragment takes no samplers or uniforms.
+            const bool fragment_resources = config.color || draw.replay_fragment;
             if (draw.uniform_offset != uniforms) {
                 uniforms = draw.uniform_offset;
-                const float *data = segment.uniform_data.data() + uniforms;
-                SDL_PushGPUVertexUniformData(commands, 0u, data, kCoreFloats * sizeof(float));
-                SDL_PushGPUFragmentUniformData(commands, 0u, data, kCoreFloats * sizeof(float));
+                SDL_PushGPUVertexUniformData(commands, 0u, segment.uniform_data.data() + uniforms,
+                    kCoreFloats * sizeof(float));
+            }
+            if (fragment_resources && draw.uniform_offset != fragment_uniforms) {
+                fragment_uniforms = draw.uniform_offset;
+                SDL_PushGPUFragmentUniformData(commands, 0u, segment.uniform_data.data() + fragment_uniforms,
+                    kCoreFloats * sizeof(float));
             }
             if (draw.program_offset != UINT32_MAX && draw.program_offset != program) {
                 program = draw.program_offset;
@@ -1747,19 +1754,20 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                     SDL_PushGPUVertexUniformData(commands, 3u, segment.uniform_data.data() + extra_vs,
                         kExtraFloats * sizeof(float));
                 }
-                if (draw.extra_ps && draw.extra_offset != extra_ps) {
+                if (draw.extra_ps && fragment_resources && draw.extra_offset != extra_ps) {
                     extra_ps = draw.extra_offset;
                     SDL_PushGPUFragmentUniformData(commands, 3u, segment.uniform_data.data() + extra_ps,
                         kExtraFloats * sizeof(float));
                 }
             }
             bool rebind = false;
-            for (unsigned slot = 0u; slot < 4u; ++slot) {
+            for (unsigned slot = 0u; fragment_resources && slot < 4u; ++slot) {
                 rebind |= bound[slot].texture != draw.textures[slot] || bound[slot].sampler != draw.samplers[slot];
                 bound[slot] = {draw.textures[slot], draw.samplers[slot]};
             }
             if (rebind) SDL_BindGPUFragmentSamplers(render, 0u, bound, 4u);
-            if (push_bias && std::memcmp(draw.sampler_bias, sampler_bias, sizeof sampler_bias) != 0) {
+            if (fragment_resources && push_bias &&
+                std::memcmp(draw.sampler_bias, sampler_bias, sizeof sampler_bias) != 0) {
                 std::memcpy(sampler_bias, draw.sampler_bias, sizeof sampler_bias);
                 SDL_PushGPUFragmentUniformData(commands, 1u, sampler_bias, sizeof sampler_bias);
             }
@@ -2011,7 +2019,7 @@ struct DrawBindings {
 void queueDraw(Segment &segment, SDL_GPUGraphicsPipeline *pipeline, uint8_t merge_mode, uint32_t stride,
     const void *vertices, uint32_t vertex_bytes, const void *indices, uint32_t index_count,
     const RecompD3dDrawConstants &constants, const DrawBindings &bindings, uint8_t stencil_ref,
-    uint32_t ps_buffers, SDL_GPUGraphicsPipeline *replay_pipeline = nullptr)
+    uint32_t ps_buffers, SDL_GPUGraphicsPipeline *replay_pipeline = nullptr, bool replay_fragment = true)
 {
     /* Deduplicate each split constant block independently against the previous
        draw: consecutive meshes frequently share lighting or program constants
@@ -2108,6 +2116,7 @@ void queueDraw(Segment &segment, SDL_GPUGraphicsPipeline *pipeline, uint8_t merg
     QueuedDraw queued;
     queued.pipeline = pipeline;
     queued.replay_pipeline = replay_pipeline;
+    queued.replay_fragment = replay_fragment;
     queued.vertex_offset = appendAligned(segment.vertex_data, vertices, vertex_bytes);
     queued.vertex_count = vertex_count;
     queued.vertex_stride = stride;
@@ -2259,6 +2268,12 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     BoundTarget bound;
     const RecompD3dPresenterError target_error = bindTarget(presenter, draw.target, bound);
     if (target_error != RECOMP_D3D_PRESENTER_OK) return target_error;
+    if (presenter->performance_counter && bound.entry != nullptr && !bound.entry->draw_logged) {
+        bound.entry->draw_logged = true;
+        std::fprintf(stderr, "recomp d3d presenter: render target 0x%08X %ux%u msaa=%u depth=%d\n",
+            bound.entry->desc.data, bound.entry->desc.width, bound.entry->desc.height,
+            1u << static_cast<unsigned>(bound.samples), bound.depth != nullptr ? 1 : 0);
+    }
     SDL_Rect scissor{0, 0, static_cast<int>(bound.host_width), static_cast<int>(bound.host_height)};
     if (draw.has_scissor) {
         if (draw.scissor[0] < 0 || draw.scissor[1] < 0 ||
@@ -2403,6 +2418,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     if (pipeline == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     // Only depth-writing draws without stencil tests write ambient occlusion's depth.
     SDL_GPUGraphicsPipeline *replay_pipeline = nullptr;
+    bool replay_fragment = true;
     const bool stencil_tested = draw.depth.stencil_enable && draw.depth.stencil_func != RECOMP_D3D_COMPARE_ALWAYS;
     if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable &&
         draw.depth.depth_write_enable && !stencil_tested) {
@@ -2412,6 +2428,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         replay_state.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
         replay_state.depth_format = presenter->ao_replay_format;
         replay_state.samples = SDL_GPU_SAMPLECOUNT_1;
+        replay_fragment = replay_state.shaders.ps_buffers != 0u;
         if (replay_state.shaders.vertex != nullptr) replay_pipeline = lookupPipeline(presenter, replay_state);
         if (replay_pipeline == nullptr) dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Replay);
     }
@@ -2509,7 +2526,8 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         flushAllSegments(presenter);
     }
     queueDraw(presenter->segment, pipeline, merge_mode, stride, vertices, vertex_bytes, indices, index_count,
-        constants, bindings, static_cast<uint8_t>(draw.depth.stencil_ref), drawn.ps_buffers, replay_pipeline);
+        constants, bindings, static_cast<uint8_t>(draw.depth.stencil_ref), drawn.ps_buffers, replay_pipeline,
+        replay_fragment);
     if (presenter->segment.depth_copy != nullptr && draw.depth.depth_test_enable && draw.depth.depth_write_enable) {
         presenter->depth_copy_state = DepthCopyState::Dirty;
     }

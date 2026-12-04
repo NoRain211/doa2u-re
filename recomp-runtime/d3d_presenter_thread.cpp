@@ -58,6 +58,7 @@ struct PresenterThread {
     RecompD3dPresenterError created = RECOMP_D3D_PRESENTER_OK;
     RecompD3dPresenterError destroyed = RECOMP_D3D_PRESENTER_OK;
     bool covered = true;
+    std::atomic<bool> guest_lag{false};  // the guest waited on present_ready; consumed by the next tick
     // Guest visibility indices: ENDs submitted but unresolved, and the latest count.
     struct Visibility { unsigned pending = 0u; uint32_t pixels = 0u; };
     std::unordered_map<uint32_t, Visibility> visibility;
@@ -172,6 +173,9 @@ void execute(PresenterThread &thread, RecompD3dPresenter *backend,
         }
     };
     host.take_pace_sleep_us = [](void *) { return recomp_d3d_take_thread_sleep_us(); };
+    host.consume_guest_lag = [](void *p) {
+        return static_cast<ThreadReplayContext *>(p)->thread->guest_lag.exchange(false, std::memory_order_relaxed);
+    };
     host.report_textures = [](void *) { d3d_backend_report_draw_textures(); };
     host.should_stop = [](void *p) {
         return status(*static_cast<ThreadReplayContext *>(p)->thread) != RECOMP_D3D_PRESENTER_OK;
@@ -591,7 +595,9 @@ bool recomp_d3d_presenter_present_ready(RecompD3dPresenter *presenter)
 {
     if (validate(presenter) != RECOMP_D3D_PRESENTER_OK) return true;
     std::lock_guard<std::mutex> lock(active_thread->mutex);
-    return canPublish(*active_thread, false);
+    const bool ready = canPublish(*active_thread, false);
+    if (!ready) active_thread->guest_lag.store(true, std::memory_order_relaxed);
+    return ready;
 }
 
 RecompD3dPresenterError recomp_d3d_presenter_draw_coverage(

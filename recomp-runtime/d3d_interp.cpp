@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_interp.h"
 #include "d3d_draw_model.h"
+#include "d3d_env.h"
 
 #include <cmath>
 #include <cstdio>
@@ -703,6 +704,7 @@ void D3dInterpRunner::init()
     settings_ = recomp_interp_current();
     const char *unpaced_env = std::getenv("RECOMP_UNPACED");
     unpaced_ = unpaced_env != nullptr && unpaced_env[0] != '\0' && unpaced_env[0] != '0';
+    perf_log_ = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
     reset();
     if (settings_.subframes > 1u) {
         std::fprintf(stderr, "recomp d3d presenter: native interpolation %u fps (%ux)\n",
@@ -729,8 +731,17 @@ void D3dInterpRunner::resetAdaptive()
     active_subframes_ = (std::max)(1u, settings_.subframes);
     hold_ticks_ = 0u;
     probe_ticks_ = 0u;
-    backoff_ticks_ = kMinHoldTicks;
+    for (uint32_t &ticks : backoff_ticks_) ticks = kMinHoldTicks;
     overrun_streak_ = 0u;
+    last_commit_us_ = 0;
+    perf_ticks_ = perf_sheds_ = perf_lag_drops_ = 0u;
+}
+
+void D3dInterpRunner::noteTier(uint32_t from, uint32_t to, const char *why) const
+{
+    if (!perf_log_) return;
+    std::fprintf(stderr, "recomp interp: tier %u->%u (%s, hold %u ticks)\n",
+        from * 60u, to * 60u, why, hold_ticks_);
 }
 
 void D3dInterpRunner::reset()
@@ -878,11 +889,19 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
 
     RecompD3dPresenterError error = RECOMP_D3D_PRESENTER_OK;
     if (interpolator_.hasPrevious()) {
-        interpolator_.prepare(packet);
         const uint32_t max_sub = settings_.subframes;
         const bool adaptive = max_sub > 1u && !immediate_present && !unpaced_;
+        // prepare() and the previous commit() scale with draw count, so both count against the tick.
+        const int64_t tick_start_us = adaptive ? runnerNowUs(host) - last_commit_us_ : 0;
+        interpolator_.prepare(packet);
         uint32_t target_n = adaptive ? (std::max)(1u, (std::min)(active_subframes_, max_sub)) : max_sub;
-        const int64_t tick_start_us = adaptive ? runnerNowUs(host) : 0;
+        /* The guest waited on the previous packet, so the present grid is behind the
+           guest: drop one intermediate subframe at the same slot rate to pay it back
+           (e.g. 3 x 4.17 ms) instead of letting the lag grow into a missed guest frame. */
+        const bool guest_lag = host.consume_guest_lag != nullptr && host.consume_guest_lag(host.context);
+        const bool lag_tick = adaptive && guest_lag && target_n > 1u;
+        uint32_t pace_n = target_n;
+        if (lag_tick) --target_n;
         int64_t tick_sleep_us = 0;
         bool shrank = false;
         for (uint32_t sub = 0u; sub < target_n; ++sub) {
@@ -890,8 +909,7 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
             if (adaptive && host.take_pace_sleep_us != nullptr) (void)host.take_pace_sleep_us(host.context);
             const bool final_sub = (sub + 1u == target_n);
             const float alpha = final_sub ? 1.0f : static_cast<float>(sub + 1u) / static_cast<float>(target_n);
-            const uint32_t active_fps = target_n * 60u;
-            error = executePass(packet, sub, final_sub, alpha, active_fps, first_draw, host);
+            error = executePass(packet, sub, final_sub, alpha, pace_n * 60u, first_draw, host);
             if (error != RECOMP_D3D_PRESENTER_OK) break;
             if (adaptive) {
                 const int64_t pass_end_us = runnerNowUs(host);
@@ -901,12 +919,13 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
                 tick_sleep_us += sleep_us;
                 if (!final_sub) {
                     const int64_t elapsed_us = (std::max)(int64_t{0}, pass_end_us - tick_start_us);
-                    const int64_t slot_us = static_cast<int64_t>(16667u / target_n);
-                    /* Project remaining subframes at the target slot cadence rather than
-                       multiplying a single subframe's jitter across the entire tick. */
+                    /* Project the remaining subframes at the slot cadence they will pace at
+                       rather than multiplying a single subframe's jitter across the tick. */
                     while (target_n > sub + 2u &&
-                           elapsed_us + static_cast<int64_t>(target_n - 1u - sub) * slot_us > 18000) {
+                           elapsed_us + static_cast<int64_t>(target_n - 1u - sub) *
+                               static_cast<int64_t>(16667u / pace_n) > kShedProjectUs) {
                         --target_n;
+                        pace_n = target_n + (lag_tick ? 1u : 0u);
                         shrank = true;
                     }
                 }
@@ -923,26 +942,42 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
                    multi-second 120/180 fps penalty box. */
                 const uint32_t needed = probe_ticks_ > 0u ? 2u : 3u;
                 if (overrun_streak_ >= needed) {
+                    const uint32_t from = active_subframes_;
+                    const bool probing = probe_ticks_ > 0u;
+                    if (probing) backoff_ticks_[from] = (std::min)(backoff_ticks_[from] * 2u, kMaxHoldTicks);
                     if (active_subframes_ > 1u) --active_subframes_;
-                    if (probe_ticks_ > 0u) backoff_ticks_ = (std::min)(backoff_ticks_ * 2u, kMaxHoldTicks);
-                    hold_ticks_ = backoff_ticks_;
+                    hold_ticks_ = backoff_ticks_[from];
                     probe_ticks_ = 0u;
                     overrun_streak_ = 0u;
+                    noteTier(from, active_subframes_, probing ? "probe failed" : "overrun");
                 }
-            } else {
+            } else if (!lag_tick) {
+                // A clean lag catch-up tick neither counts as an overrun nor as headroom.
                 overrun_streak_ = 0u;
                 if (probe_ticks_ > 0u) {
                     --probe_ticks_;
                     if (probe_ticks_ == 0u) {
-                        backoff_ticks_ = kMinHoldTicks;
-                        if (active_subframes_ < max_sub) hold_ticks_ = backoff_ticks_;
+                        backoff_ticks_[active_subframes_] = kMinHoldTicks;
+                        if (active_subframes_ < max_sub) hold_ticks_ = backoff_ticks_[active_subframes_ + 1u];
                     }
                 } else if (active_subframes_ < max_sub) {
                     if (hold_ticks_ > 0u) --hold_ticks_;
                     if (hold_ticks_ == 0u) {
                         ++active_subframes_;
                         probe_ticks_ = kProbeTicks;
+                        noteTier(active_subframes_ - 1u, active_subframes_, "probe");
                     }
+                }
+            }
+            if (perf_log_) {
+                perf_sheds_ += shrank ? 1u : 0u;
+                perf_lag_drops_ += lag_tick ? 1u : 0u;
+                if (++perf_ticks_ >= 60u) {
+                    if (perf_sheds_ != 0u || perf_lag_drops_ != 0u) {
+                        std::fprintf(stderr, "recomp interp: 1s tier=%u sheds=%u lag_drops=%u\n",
+                            active_subframes_ * 60u, perf_sheds_, perf_lag_drops_);
+                    }
+                    perf_ticks_ = perf_sheds_ = perf_lag_drops_ = 0u;
                 }
             }
         }
@@ -952,7 +987,9 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
 
     if (error == RECOMP_D3D_PRESENTER_OK &&
         (host.should_stop == nullptr || !host.should_stop(host.context))) {
+        const int64_t commit_start_us = runnerNowUs(host);
         interpolator_.commit(packet);
+        last_commit_us_ = (std::max)(int64_t{0}, runnerNowUs(host) - commit_start_us);
     }
     return error;
 }

@@ -185,6 +185,8 @@ struct D3dInterpReplayHost {
     void (*pace_present)(void *ctx, uint32_t target_fps) = nullptr;
     int64_t (*take_pace_sleep_us)(void *ctx) = nullptr;
     int64_t (*now_us)(void *ctx) = nullptr;
+    // Returns and clears whether the guest waited for the previous packet (threaded presenter only).
+    bool (*consume_guest_lag)(void *ctx) = nullptr;
     void (*report_textures)(void *ctx) = nullptr;
     bool (*should_stop)(void *ctx) = nullptr;
     void (*on_exception)(void *ctx, bool is_draw, const char *what) = nullptr;
@@ -217,10 +219,12 @@ private:
         const D3dInterpReplayHost &host);
     void notePresent(bool interpolating);
     void resetAdaptive();
+    void noteTier(uint32_t from, uint32_t to, const char *why) const;
 
     static constexpr uint32_t kMinHoldTicks = 90u;   // 1.5 s at 60 Hz before probing higher
     static constexpr uint32_t kMaxHoldTicks = 360u;  // 6.0 s backoff cap when sustained GPU-bound
     static constexpr uint32_t kProbeTicks = 12u;     // 0.2 s probation window after stepping up
+    static constexpr int64_t kShedProjectUs = 17000; // mid-tick projection limit (16.67 ms + slot jitter)
 
     RecompInterpSettings settings_{};
     D3dFrameInterpolator interpolator_{};
@@ -230,8 +234,13 @@ private:
     uint32_t active_subframes_ = 1u;
     uint32_t hold_ticks_ = 0u;
     uint32_t probe_ticks_ = 0u;
-    uint32_t backoff_ticks_ = kMinHoldTicks;
+    uint32_t backoff_ticks_[5]{};  // indexed by tier (subframes); a failed probe backs off only its own tier
     uint32_t overrun_streak_ = 0u;
+    int64_t last_commit_us_ = 0;   // previous tick's commit(), charged to the next tick's budget
+    bool perf_log_ = false;        // RECOMP_PERF_COUNTER: tier changes and a 1 Hz shed/lag summary
+    uint32_t perf_ticks_ = 0u;
+    uint32_t perf_sheds_ = 0u;
+    uint32_t perf_lag_drops_ = 0u;
 };
 
 #endif

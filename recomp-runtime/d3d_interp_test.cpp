@@ -885,13 +885,26 @@ int main()
             int64_t work_us = 3000;
             int64_t sleep_us = 1400;
             int64_t pending_sleep_us = 0;
+            int64_t now_step_us = 0;  // host overhead between clock reads (prepare/commit)
+            bool guest_lag = false;
             std::vector<uint32_t> pace_rates;
             std::vector<float> draw_tx;
         } sim;
 
         D3dInterpReplayHost host{};
         host.context = &sim;
-        host.now_us = [](void *p) { return static_cast<SimHost *>(p)->clock_us; };
+        host.now_us = [](void *p) {
+            auto &s = *static_cast<SimHost *>(p);
+            const int64_t v = s.clock_us;
+            s.clock_us += s.now_step_us;
+            return v;
+        };
+        host.consume_guest_lag = [](void *p) {
+            auto &s = *static_cast<SimHost *>(p);
+            const bool lag = s.guest_lag;
+            s.guest_lag = false;
+            return lag;
+        };
         host.take_pace_sleep_us = [](void *p) {
             auto &s = *static_cast<SimHost *>(p);
             const int64_t v = s.pending_sleep_us;
@@ -916,9 +929,10 @@ int main()
         // Prime previous frame.
         CHECK(runner.executePacket(f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
 
-        // (a) Locked 240 fps with VRR sleep jitter (3.0 ms work + 1.4 ms sleep = 4.4 ms/sub),
+        // (a) Locked 240 fps with VRR slot overshoot (3.0 ms work + 1.25 ms sleep = 4.25 ms/sub),
         //     plus a one-off 45 ms shader compile hitch: must stay at 4 subframes (240 fps)
         //     without entering a multi-second 120/180 fps penalty box.
+        sim.sleep_us = 1250;
         for (int t = 0; t < 10; ++t) {
             sim.pace_rates.clear();
             CHECK(runner.executePacket((t & 1) ? f0 : f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
@@ -999,6 +1013,89 @@ int main()
             CHECK(runner.executePacket((t & 1) ? f0 : f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
         }
         CHECK(sim.pace_rates.size() == 3u && sim.pace_rates[0] == 180u);
+
+        auto runTick = [&](D3dInterpRunner &r, int t) {
+            sim.pace_rates.clear();
+            sim.draw_tx.clear();
+            return r.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK;
+        };
+
+        // (f) Guest lag: the next tick drops one intermediate subframe but keeps the 240 Hz slot
+        //     rate (3 x 4.17 ms = 12.5 ms), alphas 1/3, 2/3, 1, and never counts as an overrun.
+        {
+            D3dInterpRunner r;
+            r.init();
+            sim.work_us = 3000;
+            sim.sleep_us = 1167;
+            CHECK(runTick(r, 0));
+            for (int t = 1; t <= 5; ++t) {
+                sim.guest_lag = true;
+                const int64_t t_before = sim.clock_us;
+                CHECK(runTick(r, t));
+                CHECK(sim.pace_rates.size() == 3u);
+                for (uint32_t rate : sim.pace_rates) CHECK(rate == 240u);
+                CHECK(sim.clock_us - t_before == 3 * 4167);
+                CHECK(sim.draw_tx.size() == 3u);
+            }
+            CHECK(approx(sim.draw_tx[0], expectedTx(1.0f / 3.0f), 1e-3f));
+            CHECK(runTick(r, 6));
+            CHECK(sim.pace_rates.size() == 4u && sim.pace_rates[0] == 240u);
+        }
+
+        // (g) Remaining subframes are projected at the slot they will pace at: a 7.5 ms first
+        //     subframe sheds 4 -> 2 (7.5 + 8.33 ms), not 3 (7.5 + 2 x 5.56 = 18.6 ms).
+        {
+            D3dInterpRunner r;
+            r.init();
+            sim.work_us = 7500;
+            sim.sleep_us = 0;
+            CHECK(runTick(r, 0));
+            const int64_t t_before = sim.clock_us;
+            CHECK(runTick(r, 1));
+            CHECK(sim.pace_rates.size() == 2u && sim.pace_rates[0] == 240u && sim.pace_rates[1] == 120u);
+            CHECK(sim.clock_us - t_before == 15000);
+        }
+
+        // (h) Each tier backs off on its own: failed 240 probes (5 ms GPU-bound) inflate only the
+        //     240 hold, so a later short 180 -> 120 drop re-probes 180 after kMinHoldTicks (90).
+        {
+            D3dInterpRunner r;
+            r.init();
+            sim.work_us = 5000;
+            sim.sleep_us = 0;
+            CHECK(runTick(r, 0));
+            for (int t = 1; t < 1200; ++t) CHECK(runTick(r, t)); // 240 probes fail -> 240 backoff reaches 6 s
+            sim.work_us = 6500;                            // brief overload at 180
+            int t = 0;
+            for (; t < 20 && !(sim.pace_rates.size() == 2u && sim.pace_rates[0] == 120u); ++t) CHECK(runTick(r, t));
+            CHECK(sim.pace_rates.size() == 2u && sim.pace_rates[0] == 120u);
+            sim.work_us = 5000;
+            int ticks_at_120 = 0;
+            for (t = 0; t < 400; ++t) {
+                CHECK(runTick(r, t));
+                if (sim.pace_rates[0] != 120u) break;
+                ++ticks_at_120;
+            }
+            CHECK(ticks_at_120 >= 85 && ticks_at_120 <= 92);
+            CHECK(sim.pace_rates.size() == 3u && sim.pace_rates[0] == 180u);
+        }
+
+        // (i) prepare()/commit() overhead counts against the tick: 4.0 ms subframes fit 240 alone,
+        //     but 0.3 ms of host work between clock reads pushes the projection over and sheds.
+        {
+            D3dInterpRunner r;
+            r.init();
+            sim.work_us = 3000;
+            sim.sleep_us = 1000;
+            CHECK(runTick(r, 0));
+            CHECK(runTick(r, 1));
+            CHECK(sim.pace_rates.size() == 4u);
+            sim.now_step_us = 300;
+            CHECK(runTick(r, 2));
+            CHECK(runTick(r, 3));
+            CHECK(sim.pace_rates.size() < 4u);
+            sim.now_step_us = 0;
+        }
         recomp_d3d_presenter_set_fps(0u);
     }
 
