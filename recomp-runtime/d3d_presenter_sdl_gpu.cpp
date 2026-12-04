@@ -616,7 +616,8 @@ void submitCommands(RecompD3dPresenter *presenter)
 
 SDL_GPUTexture *createTexture(RecompD3dPresenter *presenter, SDL_GPUTextureType type,
     SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, uint32_t width, uint32_t height,
-    uint32_t depth = 1u, uint32_t levels = 1u, SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1)
+    uint32_t depth = 1u, uint32_t levels = 1u, SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1,
+    float clear_alpha = 0.0f)
 {
     SDL_GPUTextureCreateInfo info{};
     info.type = type;
@@ -627,7 +628,17 @@ SDL_GPUTexture *createTexture(RecompD3dPresenter *presenter, SDL_GPUTextureType 
     info.layer_count_or_depth = depth;
     info.num_levels = levels;
     info.sample_count = samples;
-    return SDL_CreateGPUTexture(presenter->device, &info);
+    /* Direct3D 12 fast-clears only to the value a target was created with, zero
+       by default. The guest clears depth to 1 and opaque colour alpha to 1. */
+    const bool depth_target = (usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) != 0u;
+    if (depth_target || clear_alpha != 0.0f) {
+        info.props = SDL_CreateProperties();
+        if (depth_target) SDL_SetFloatProperty(info.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_DEPTH_FLOAT, 1.0f);
+        else SDL_SetFloatProperty(info.props, SDL_PROP_GPU_TEXTURE_CREATE_D3D12_CLEAR_A_FLOAT, clear_alpha);
+    }
+    SDL_GPUTexture *texture = SDL_CreateGPUTexture(presenter->device, &info);
+    if (info.props != 0u) SDL_DestroyProperties(info.props);
+    return texture;
 }
 
 /* The mip whose texels cover the window's pixels, so the blit averages what it
@@ -970,12 +981,12 @@ void releaseColorTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *&render, 
 /* A colour target and, when multisampled, the texture it resolves to (the
    target itself otherwise). False, keeping neither, when one fails. */
 bool createColorTarget(RecompD3dPresenter *presenter, uint32_t width, uint32_t height,
-    SDL_GPUSampleCount samples, SDL_GPUTexture *&render, SDL_GPUTexture *&resolve)
+    SDL_GPUSampleCount samples, SDL_GPUTexture *&render, SDL_GPUTexture *&resolve, float clear_alpha = 0.0f)
 {
     const bool multisampled = samples != SDL_GPU_SAMPLECOUNT_1;
     render = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
         SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | (multisampled ? 0u : SDL_GPU_TEXTUREUSAGE_SAMPLER),
-        width, height, 1u, 1u, samples);
+        width, height, 1u, 1u, samples, clear_alpha);
     resolve = !multisampled ? render : createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
         SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
         width, height);
@@ -989,7 +1000,8 @@ bool createMainTargets(RecompD3dPresenter *presenter, uint32_t width, uint32_t h
     SDL_GPUTexture *&color, SDL_GPUTexture *&resolve, SDL_GPUTexture *&depth)
 {
     depth = nullptr;
-    if (!createColorTarget(presenter, width, height, msaa, color, resolve)) return false;
+    // The X8R8G8B8 back buffer clears with alpha 1 (recomp_d3d8_submit); its colour varies.
+    if (!createColorTarget(presenter, width, height, msaa, color, resolve, 1.0f)) return false;
     // Ambient occlusion samples the depth, which needs a single sample to bind.
     depth = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, presenter->depth_format,
         SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
@@ -3990,11 +4002,19 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         created->shader_format = SDL_GPU_SHADERFORMAT_MSL;
     }
     /* D24S8 is missing on Apple GPUs and AMD's Vulkan drivers. Its constant
-       depth bias unit matches D32F's for depths between 0.5 and 1. */
+       depth bias unit matches D32F's for depths between 0.5 and 1.
+       RECOMP_D3D_DEPTH_FORMAT=d24s8 prefers it, the guest's own format. */
+    const char *depth_env = std::getenv("RECOMP_D3D_DEPTH_FORMAT");
+    const bool prefer_d24 = depth_env != nullptr && SDL_strcasecmp(depth_env, "d24s8") == 0;
+    created->depth_format = prefer_d24 ? SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT
+                                       : SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
     if (!SDL_GPUTextureSupportsFormat(created->device, created->depth_format, SDL_GPU_TEXTURETYPE_2D,
             SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
-        created->depth_format = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
+        created->depth_format = prefer_d24 ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT
+                                           : SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
     }
+    std::fprintf(stderr, "recomp d3d presenter: depth format %s\n",
+        created->depth_format == SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT ? "d24s8" : "d32s8");
     if (const char *msaa = std::getenv("RECOMP_D3D_MSAA")) {
         created->msaa = supportedSamples(created->device, created->depth_format,
             static_cast<uint32_t>(std::clamp(std::atoi(msaa), 1, 32)));

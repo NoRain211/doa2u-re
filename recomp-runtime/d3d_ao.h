@@ -150,6 +150,7 @@
 #define RECOMP_AO_APPLY_HLSL \
     "float4 recompAoApply(float2 uv) {\n" \
     " float ao = ao_value.Sample(ao_sampler, uv).r;\n" \
+    " if (ao >= 0.9999) discard;\n" \
     " return float4(ao, ao, ao, 1.0); }\n"
 
 /* Table fog captured from the scene's fixed-function draws so AO fades with
