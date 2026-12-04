@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "menu_quit.h"
 #include "kernel_abi.h"
+#include "menu_categories.h"
 #include "quit_icon.h"
 #include "runner_assets.h"
 #include "stop_report.h"
@@ -104,6 +105,15 @@ static const Piece PC_PIECES[] = {
     {u' ', 0, 0, 90, 0, 0, 0, 0, 0}, {u'S', 0x70009, 85, 915, 0, 0, 0, 0, 0},
 };
 
+/* BONUS: B and O of BOOSTER, N of ONLINE, U of USER, and S of STORY. */
+static const Piece BONUS_PIECES[] = {
+    {u'B', 0x70010, 85, 205, 0, 0, 0, 0, 0},
+    {u'O', 0x70010, 205, 325, 0, 0, 0, 0, 0},
+    {u'N', 0x70014, 675, 800, 0, 0, 0, 0, 0},
+    {u'U', 0x7000a, 85, 195, 0, 0, 0, 0, 0},
+    {u'S', 0x70008, 85, 195, 0, 0, 0, 0, 0},
+};
+
 /* The help line per game language (Japanese reads English). */
 static const recomp_utf16 *const HELP[6] = {
     u"Quit the game and return to the desktop.", u"Quit the game and return to the desktop.",
@@ -143,9 +153,11 @@ static const recomp_utf16 *const VERSUS_HELP[6] = {
 /* ---- State -------------------------------------------------------- */
 
 static uint32_t entry;           /* the 28-byte menu entry, in the runner's asset area */
+static uint32_t picture_palette; /* shared 256-entry grey/alpha palette for menu pictures */
 static int quit_position = -1;   /* the carousel position, once listed */
 static bool in_update, label_made;
 static bool confirming;          /* the carousel's own confirm is under way */
+static bool confirmed_this_frame;
 
 static void (*jukebox_request)(void); /* NULL: no Jukebox entry */
 static uint32_t jukebox_entry;
@@ -175,13 +187,18 @@ static uint8_t picture_index(uint8_t grey, uint8_t alpha)
 
 typedef void (*IconDraw)(float, uint8_t *, uint8_t *);
 
-static void write_picture(unsigned slot, float squeeze, IconDraw draw)
+void recomp_menu_write_picture(unsigned slot, float squeeze, IconDraw draw)
 {
     static uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE], alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE];
     static uint8_t pixels[QUIT_ICON_SIZE * QUIT_ICON_SIZE];
     draw(squeeze, grey, alpha);
     for (uint32_t i = 0u; i < QUIT_ICON_SIZE * QUIT_ICON_SIZE; ++i) pixels[i] = picture_index(grey[i], alpha[i]);
     recomp_runner_sprite_pixels(slot, pixels);
+}
+
+static void write_picture(unsigned slot, float squeeze, IconDraw draw)
+{
+    recomp_menu_write_picture(slot, squeeze, draw);
 }
 
 /* ---- The label ------------------------------------------------------ */
@@ -350,6 +367,82 @@ static bool make_pc_label(void)
     return make_label_from(PC_PIECES, sizeof PC_PIECES / sizeof PC_PIECES[0], RECOMP_RUNNER_SPRITE_PC_LABEL, "pc settings");
 }
 
+bool recomp_menu_make_second_word_label(uint32_t source_sprite, unsigned slot, const char *name)
+{
+    RecompGameSprite word;
+    if (!recomp_game_sprite(source_sprite, WORD_H, &word)) return false;
+    const int width = word.right - word.left;
+    bool inked[256];
+    memset(inked, 0, sizeof inked);
+    /* Scan only bright letter-body pixels (red >= 110, matching rank()) so dark
+       outlines and drop shadows do not bridge the word gap. */
+    for (int y = 0; y < WORD_H; ++y)
+        for (int x = 0; x < width; ++x) {
+            const uint8_t index = recomp_game_sprite_index(&word, x, y);
+            const uint32_t argb = u32(word.colours + 4u * index);
+            if ((argb >> 24) == 0u || ((argb >> 16) & 0xffu) < 110u) continue;
+            const int u = (int)floorf(lean_u(x, y));
+            if (u >= 0 && u < (int)(sizeof inked)) inked[u] = true;
+        }
+    int first = -1, last = -1;
+    for (int u = 0; u < (int)(sizeof inked); ++u) {
+        if (!inked[u]) continue;
+        if (first < 0) first = u;
+        last = u;
+    }
+    if (first < 0) return false;
+    int best_start = -1, best_len = 0, run_start = -1;
+    for (int u = first; u <= last; ++u) {
+        if (!inked[u]) {
+            if (run_start < 0) run_start = u;
+        } else if (run_start >= 0) {
+            const int len = u - run_start;
+            if (len > best_len) { best_len = len; best_start = run_start; }
+            run_start = -1;
+        }
+    }
+    const int slice_from = best_len >= 4 ? (best_start + best_len / 2) * 10 : (first > 2 ? (first - 2) * 10 : 0);
+    const int slice_to = (last + 3) * 10;
+    const Piece single = {u'W', source_sprite, (int16_t)slice_from, (int16_t)slice_to, 0, 0, 0, 0, 0};
+    return make_label_from(&single, 1u, slot, name);
+}
+
+uint32_t recomp_menu_picture_palette(void)
+{
+    return picture_palette;
+}
+
+bool recomp_menu_make_bonus_label(unsigned slot)
+{
+    return make_label_from(BONUS_PIECES, sizeof BONUS_PIECES / sizeof BONUS_PIECES[0], slot, "bonus");
+}
+
+uint32_t recomp_menu_quit_pc_entry(void)
+{
+    return pc_request != NULL ? pc_entry : 0u;
+}
+
+uint32_t recomp_menu_quit_jukebox_entry(void)
+{
+    return jukebox_request != NULL ? jukebox_entry : 0u;
+}
+
+void recomp_menu_quit_ensure_pc_label(void)
+{
+    RecompGameSprite word;
+    if (!pc_label_made) pc_label_made = make_pc_label();
+    else if (recomp_game_sprite(PC_PIECES[0].sprite, WORD_H, &word))
+        recomp_runner_sprite_palette(RECOMP_RUNNER_SPRITE_PC_LABEL, word.palette);
+}
+
+void recomp_menu_quit_ensure_jukebox_label(void)
+{
+    RecompGameSprite word;
+    if (!jukebox_label_made) jukebox_label_made = make_jukebox_label();
+    else if (recomp_game_sprite(JUKEBOX_PIECES[0].sprite, WORD_H, &word))
+        recomp_runner_sprite_palette(RECOMP_RUNNER_SPRITE_JUKEBOX_LABEL, word.palette);
+}
+
 /* ---- Install -------------------------------------------------------- */
 
 void recomp_menu_quit_install(void)
@@ -366,6 +459,7 @@ void recomp_menu_quit_install(void)
        64-255 opaque greys. The label's becomes the menu's at make_label. */
     uint32_t colours;
     const uint32_t palette = recomp_runner_palette(&colours);
+    picture_palette = palette;
     for (unsigned i = 0u; i < 256u; ++i) {
         uint32_t a, g;
         if (i >= 64u) { a = 255u; g = (i - 64u) * 255u / 191u; }
@@ -439,13 +533,17 @@ void recomp_menu_quit_set_pc_settings(void (*request)(void))
 static void menu_build(void)
 {
     sub_00134330();
+    recomp_menu_categories_on_build();
     quit_position = jukebox_position = pc_position = -1;
     uint8_t count = *recomp_memory(MENU_COUNT, 1u);
-    if (pc_entry != 0u && count < 0xfeu) pc_position = count++;
-    if (jukebox_request != NULL && count < 0xfeu) jukebox_position = count++;
+    if (pc_entry != 0u && !recomp_menu_categories_owns_pc_settings() && count < 0xfeu) pc_position = count++;
+    if (jukebox_request != NULL && !recomp_menu_categories_owns_jukebox() && count < 0xfeu) jukebox_position = count++;
     if (count >= 0xffu) return;
     quit_position = count;
-    *recomp_memory(MENU_COUNT, 1u) = (uint8_t)(count + 1u);
+    const uint8_t final_count = (uint8_t)(count + 1u);
+    *recomp_memory(MENU_COUNT, 1u) = final_count;
+    uint8_t *cursor = recomp_memory(MENU_CONTEXT + 0x120u, 1u);
+    if (*cursor >= final_count) *cursor = 0u;
 }
 
 /* Both readers clamp the position to the count, as the game's do. */
@@ -482,6 +580,11 @@ static void menu_entry(void)
         kernel_return_caller_cleanup(entry);
         return;
     }
+    const uint32_t category_entry = recomp_menu_categories_entry(clamped(kernel_arg(1u)));
+    if (category_entry != 0u) {
+        kernel_return_caller_cleanup(category_entry);
+        return;
+    }
     sub_001343A0();
 }
 
@@ -500,17 +603,24 @@ static void menu_mode(void)
         kernel_return_caller_cleanup(QUIT_MODE);
         return;
     }
+    uint32_t category_mode = 0u;
+    if (recomp_menu_categories_mode(position, &category_mode)) {
+        kernel_return_caller_cleanup(category_mode);
+        return;
+    }
     sub_001343D0();
 }
 
 static void menu_help(void)
 {
     const int position = clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u));
+    uint32_t category_help = 0u;
     if (kernel_arg(1u) == QUIT_MODE) kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_QUIT);
     else if (kernel_arg(1u) == VERSUS_MODE) kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_VERSUS);
     else if (pc_position >= 0 && position == pc_position) kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_PC_MENU);
     else if (jukebox_position >= 0 && position == jukebox_position)
         kernel_return_caller_cleanup(RECOMP_RUNNER_TEXT_JUKEBOX);
+    else if (recomp_menu_categories_help(position, &category_help)) kernel_return_caller_cleanup(category_help);
     else sub_001345C0();
 }
 
@@ -520,7 +630,10 @@ static void menu_help(void)
    after this leave counts as choosing an entry. */
 static void carousel_leave(void)
 {
-    if (in_update && kernel_arg(1u) == 2u && recomp_runtime.registers.ecx == CAROUSEL) confirming = true;
+    if (in_update && kernel_arg(1u) == 2u && recomp_runtime.registers.ecx == CAROUSEL) {
+        confirming = true;
+        confirmed_this_frame = true;
+    }
     sub_00127840();
 }
 
@@ -529,18 +642,20 @@ static void play_sound(void)
 {
     const bool chosen = confirming && kernel_arg(1u) == SOUND_CONFIRM;
     if (chosen) confirming = false;
-    if (chosen && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE &&
-        clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u)) == quit_position) {
+    const int position = clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u));
+    if (chosen && quit_position >= 0 && u32(SELECTED_MODE) == QUIT_MODE && position == quit_position) {
         fprintf(stderr, "recomp menu quit: quitting\n");
         recomp_stop(0, "player-quit");
     }
-    if (chosen && jukebox_request != NULL && jukebox_position >= 0 &&
-        clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u)) == jukebox_position) {
+    if (chosen && jukebox_request != NULL &&
+        ((jukebox_position >= 0 && position == jukebox_position) ||
+         recomp_menu_categories_is_jukebox_selected(position))) {
         jukebox_request();
         fprintf(stderr, "recomp menu jukebox: entering Options for the Jukebox\n");
     }
-    if (chosen && pc_request != NULL && pc_position >= 0 &&
-        clamped(*recomp_memory(MENU_CONTEXT + 0x120u, 1u)) == pc_position) {
+    if (chosen && pc_request != NULL &&
+        ((pc_position >= 0 && position == pc_position) ||
+         recomp_menu_categories_is_pc_selected(position))) {
         pc_request();
         fprintf(stderr, "recomp menu pc settings: entering Options for PC Settings\n");
     }
@@ -549,10 +664,16 @@ static void play_sound(void)
 
 static void menu_update(void)
 {
+    const uint32_t scene_context = kernel_arg(1u);
+    const uint8_t prev_cursor = *recomp_memory(MENU_CONTEXT + 0x120u, 1u);
     in_update = true;
     confirming = false;
+    confirmed_this_frame = false;
     sub_0013B850();
-    in_update = confirming = false;
+    const uint32_t saved_eax = recomp_runtime.registers.eax;
+    recomp_menu_categories_on_update(scene_context, prev_cursor, confirmed_this_frame);
+    recomp_runtime.registers.eax = saved_eax;
+    in_update = confirming = confirmed_this_frame = false;
 }
 
 RecompFunction recomp_menu_quit_lookup_manual(uint32_t guest_address)

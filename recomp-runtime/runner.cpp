@@ -22,6 +22,7 @@
 #include "select_memory.h"
 #include "button_config.h"
 #include "runner_assets.h"
+#include "menu_categories.h"
 #include "menu_quit.h"
 #include "fight_menu.h"
 #include "pc_settings_store.h"
@@ -873,6 +874,7 @@ static void bootGuest()
     staffrollOffsets.clear();
     recomp_menu_quit_set_pc_settings(recomp_pc_settings_request_page);
     recomp_menu_quit_install();
+    recomp_menu_categories_install(recomp_menu_picture_palette());
     if (const char *card = std::getenv("RECOMP_DEDICATION_CARD"); card != nullptr && *card != '\0') {
         if (loadCard(card)) recomp_kernel_read_hook = noteRead;
         else std::fprintf(stderr, "recomp runner: dedication card is not a 24/32-bit BMP; skipped\n");

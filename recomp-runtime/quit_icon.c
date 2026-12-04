@@ -17,7 +17,7 @@ typedef struct Point { float x, y; } Point;
 #define OUTLINE 51.0f
 
 /* tops and bottoms in draw_shapes; every list is asserted against it. */
-enum { MAX_SHAPES = 16 };
+enum { MAX_SHAPES = 24 };
 
 enum { SHAPE_POLYGON, SHAPE_CIRCLE };
 typedef struct Shape {
@@ -127,6 +127,71 @@ static const Shape PC_SHAPES[] = {
 };
 _Static_assert(sizeof PC_SHAPES / sizeof PC_SHAPES[0] <= MAX_SHAPES, "the PC Settings shapes exceed MAX_SHAPES");
 
+/* The Battle category picture: two crossed blades over a combat crest,
+   in the same greys and 3 px outlines as the game's mode pictures. */
+static const Shape BATTLE_SHAPES[] = {
+    /* The crest: outline plate and dark inner face. */
+    {SHAPE_POLYGON, {{64, 14}, {104, 34}, {104, 82}, {64, 114}, {24, 82}, {24, 34}}, 6, 0, 0, 51, 51},
+    {SHAPE_POLYGON, {{64, 23}, {96, 39}, {96, 78}, {64, 104}, {32, 78}, {32, 39}}, 6, 0, 0, 28, 16},
+    /* First blade (bottom-left hilt to top-right point), guard, hilt and pommel. */
+    {SHAPE_POLYGON, {{32, 84}, {98, 18}, {110, 14}, {106, 26}, {40, 92}}, 5, 0, 3.0f, 252, 155},
+    {SHAPE_POLYGON, {{28, 76}, {48, 96}, {44, 100}, {24, 80}}, 4, 0, 3.0f, 235, 140},
+    {SHAPE_POLYGON, {{31, 87}, {37, 93}, {21, 109}, {15, 103}}, 4, 0, 3.0f, 185, 110},
+    {SHAPE_CIRCLE, {{17, 107}}, 0, 5.5f, 3.0f, 240, 145},
+    /* Second blade (bottom-right hilt to top-left point), mirrored about x 64. */
+    {SHAPE_POLYGON, {{96, 84}, {30, 18}, {18, 14}, {22, 26}, {88, 92}}, 5, 0, 3.0f, 252, 155},
+    {SHAPE_POLYGON, {{100, 76}, {80, 96}, {84, 100}, {104, 80}}, 4, 0, 3.0f, 235, 140},
+    {SHAPE_POLYGON, {{97, 87}, {91, 93}, {107, 109}, {113, 103}}, 4, 0, 3.0f, 185, 110},
+    {SHAPE_CIRCLE, {{111, 107}}, 0, 5.5f, 3.0f, 240, 145},
+};
+_Static_assert(sizeof BATTLE_SHAPES / sizeof BATTLE_SHAPES[0] <= MAX_SHAPES, "the Battle shapes exceed MAX_SHAPES");
+
+/* The Extras category picture: an angled film strip with sprocket holes, an
+   overlapping gallery frame with a landscape silhouette, and a musical quaver
+   in front (representing Watch/Replay, CG Gallery/Collection and Jukebox). */
+static const Shape EXTRAS_SHAPES[] = {
+    /* Angled film strip at the left: dark body, two frame windows, sprocket holes. */
+    {SHAPE_POLYGON, {{14, 24}, {56, 12}, {76, 86}, {34, 98}}, 4, 0, 0, 51, 51},
+    {SHAPE_POLYGON, {{26, 28}, {50, 21}, {58, 50}, {34, 57}}, 4, 0, 0, 24, 14},
+    {SHAPE_POLYGON, {{36, 63}, {60, 56}, {68, 84}, {44, 91}}, 4, 0, 0, 24, 14},
+    {SHAPE_POLYGON, {{18, 28}, {23, 27}, {25, 34}, {20, 35}}, 4, 0, 0, 235, 190},
+    {SHAPE_POLYGON, {{23, 45}, {28, 44}, {30, 51}, {25, 52}}, 4, 0, 0, 235, 190},
+    {SHAPE_POLYGON, {{28, 62}, {33, 61}, {35, 68}, {30, 69}}, 4, 0, 0, 235, 190},
+    {SHAPE_POLYGON, {{33, 79}, {38, 78}, {40, 85}, {35, 86}}, 4, 0, 0, 235, 190},
+    {SHAPE_POLYGON, {{49, 19}, {54, 18}, {56, 25}, {51, 26}}, 4, 0, 0, 235, 190},
+    {SHAPE_POLYGON, {{54, 36}, {59, 35}, {61, 42}, {56, 43}}, 4, 0, 0, 235, 190},
+    /* Overlapping tilted gallery frame: bright bevel, dark canvas, sun and peaks. */
+    {SHAPE_POLYGON, {{38, 36}, {104, 42}, {98, 100}, {32, 94}}, 4, 0, 3.0f, 248, 165},
+    {SHAPE_POLYGON, {{45, 44}, {96, 49}, {91, 92}, {40, 87}}, 4, 0, 0, 26, 16},
+    {SHAPE_CIRCLE, {{81, 60}}, 0, 6.0f, 0, 250, 200},
+    {SHAPE_POLYGON, {{42, 87}, {60, 62}, {76, 89}}, 3, 0, 0, 185, 120},
+    {SHAPE_POLYGON, {{60, 88}, {76, 69}, {91, 91}}, 3, 0, 0, 238, 155},
+    /* Foreground musical quaver: stem, sweeping flag, note head. */
+    {SHAPE_POLYGON, {{100, 36}, {107, 36}, {107, 102}, {100, 102}}, 4, 0, 3.0f, 252, 155},
+    {SHAPE_POLYGON, {{107, 36}, {118, 45}, {121, 60}, {116, 70}, {113, 56}, {107, 50}}, 6, 0, 3.0f, 252, 170},
+    {SHAPE_CIRCLE, {{94, 102}}, 0, 11.5f, 3.0f, 252, 155},
+};
+_Static_assert(sizeof EXTRAS_SHAPES / sizeof EXTRAS_SHAPES[0] <= MAX_SHAPES, "the Extras shapes exceed MAX_SHAPES");
+
+/* The Settings category picture: a chamfered control panel with three slider
+   tracks and knobs, distinct from both Settings' tools and PC Settings' gear. */
+static const Shape SETTINGS_SHAPES[] = {
+    {SHAPE_POLYGON, {{24, 16}, {104, 16}, {114, 26}, {114, 102}, {104, 112}, {24, 112}, {14, 102}, {14, 26}},
+        8, 0, 0, 51, 51},
+    {SHAPE_POLYGON, {{28, 24}, {100, 24}, {106, 30}, {106, 98}, {100, 104}, {28, 104}, {22, 98}, {22, 30}},
+        8, 0, 0, 28, 14},
+    {SHAPE_POLYGON, {{30, 39}, {98, 39}, {98, 45}, {30, 45}}, 4, 0, 2.0f, 165, 120},
+    {SHAPE_POLYGON, {{30, 61}, {98, 61}, {98, 67}, {30, 67}}, 4, 0, 2.0f, 165, 120},
+    {SHAPE_POLYGON, {{30, 83}, {98, 83}, {98, 89}, {30, 89}}, 4, 0, 2.0f, 165, 120},
+    {SHAPE_CIRCLE, {{46, 42}}, 0, 10.5f, 3.0f, 252, 155},
+    {SHAPE_CIRCLE, {{46, 42}}, 0, 3.5f, 0, 51, 51},
+    {SHAPE_CIRCLE, {{82, 64}}, 0, 10.5f, 3.0f, 252, 155},
+    {SHAPE_CIRCLE, {{82, 64}}, 0, 3.5f, 0, 51, 51},
+    {SHAPE_CIRCLE, {{56, 86}}, 0, 10.5f, 3.0f, 252, 155},
+    {SHAPE_CIRCLE, {{56, 86}}, 0, 3.5f, 0, 51, 51},
+};
+_Static_assert(sizeof SETTINGS_SHAPES / sizeof SETTINGS_SHAPES[0] <= MAX_SHAPES, "the Settings shapes exceed MAX_SHAPES");
+
 static void draw_shapes(const Shape *list, int shapes, float squeeze,
     uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE], uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
 {
@@ -184,4 +249,22 @@ void recomp_pc_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_
     uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
 {
     draw_shapes(PC_SHAPES, (int)(sizeof PC_SHAPES / sizeof PC_SHAPES[0]), squeeze, grey, alpha);
+}
+
+void recomp_battle_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE],
+    uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
+{
+    draw_shapes(BATTLE_SHAPES, (int)(sizeof BATTLE_SHAPES / sizeof BATTLE_SHAPES[0]), squeeze, grey, alpha);
+}
+
+void recomp_extras_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE],
+    uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
+{
+    draw_shapes(EXTRAS_SHAPES, (int)(sizeof EXTRAS_SHAPES / sizeof EXTRAS_SHAPES[0]), squeeze, grey, alpha);
+}
+
+void recomp_settings_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE],
+    uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
+{
+    draw_shapes(SETTINGS_SHAPES, (int)(sizeof SETTINGS_SHAPES / sizeof SETTINGS_SHAPES[0]), squeeze, grey, alpha);
 }

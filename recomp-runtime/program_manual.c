@@ -30,6 +30,7 @@
 #include "pc_settings.h"
 #include "fight_menu.h"
 #include "runner_assets.h"
+#include "menu_categories.h"
 #include "menu_quit.h"
 #include <stdbool.h>
 #include <stdio.h>
@@ -288,6 +289,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_fight_menu_lookup_manual(guest_address);
     /* PC Settings, the Jukebox and Quit Game on the main menu. */
     if (function == NULL) function = recomp_menu_quit_lookup_manual(guest_address);
+    /* XMB-style categories on the main menu carousel. */
+    if (function == NULL) function = recomp_menu_categories_lookup_manual(guest_address);
     /* The runner's own sprites (the main menu's labels and pictures). */
     if (function == NULL) function = recomp_runner_assets_lookup_manual(guest_address);
     /* Hitomi and Bayman among story mode's random opponents (story_roster.c). */
