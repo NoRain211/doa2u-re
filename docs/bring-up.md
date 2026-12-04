@@ -1326,26 +1326,38 @@ each boot. It also owns their sprites, a group past the game's `0x1a5`
 (`0xaa970` rectangle, `0xaa9b0` texture and palette), and their message text
 (`0x6a3e0`).
 
-The Frame Data panel (`combo_hud.c`, PC SETTINGS) is a client of the HUD text
-module (`game_hud_text.c`) and has no host overlay of its own: while it is on,
-it registers a draw callback, so an off panel leaves the flush alone. Logged
-on to DOA ONLINE, where Sparring cannot start, it follows and draws only a
-Live fight on rollback, with its tracking state in the rollback ring
-(`synctest_modules.c`) so a rewind's frames count once, and resets at each
-such fight's start and end (seen at a hit pass or at a present, so no hit
-pass is needed between fights). There it draws from y 392, under the hold-feedback band,
-since the fight's combo counters sit under the life bars; this placement has
-not yet been checked in a Live fight. In Sparring and Training it draws two rows
+The Frame Data panel (`frame_data.c`, forwarded from `combo_hud.c`, PC SETTINGS)
+is a client of the HUD text module (`game_hud_text.c`) and has no host overlay
+of its own: while it is on, it registers a draw callback, so an off panel leaves
+the flush alone. Logged on to DOA ONLINE, where Sparring cannot start, it
+follows and draws only an active Live fight on rollback, with its tracking state
+in the rollback ring (`synctest_modules.c`) so a rewind's frames count once, and
+resets at each such fight's start and end (seen at a hit pass or at a present,
+so no hit pass is needed between fights). There it draws from y 392, under the
+hold-feedback band, since the fight's combo counters sit under the life bars;
+this placement has not yet been checked in a Live fight. In active Sparring and
+Training fights (hidden on pause, Sparring's settings menu and non-match
+screens, and reset on `battle_fight_state_reset` `0x1112e0` or leaving the
+match) it draws two rows
 centred in the 640x480 layer from y 80, just under the info bar, clear of the
-hold-feedback band and of the game's input display along the bottom. Each row has the move's frames in the
-bar's lettering, then a result column starting a fixed distance along, so it
-does not move as a result comes and goes: the label ("On Hit", "On Guard") then,
-one space on, the number or KND or Cr, blue for a plus, red for a minus,
-the bar's value colour for zero, KND and Cr. Checked on this build (Sparring,
-Kasumi against Kasumi, 720p and 21:9 at 1080p): a plus on guard (+1), a minus
-(-4), KND, Cr and "No Move Yet" read in the same lettering as the top bar. A
+hold-feedback band and of the game's input display along the bottom. It tracks
+attack classes 2, 3, 5, 14 and 16, classifies contacts on the impact frame from
+`fighter_interaction_resolve` (`0x87ae70` new motion and `0x87ae72` hitbox
+overlap: class 7 guard stun, class 8 critical stun, class 9 with defender move
+ID `< 0xee` normal hit stun, class 9 with defender move ID `>= 0xee` or classes
+10/11/12/15 knockdown/launch/throw/hold), and measures advantage on the same
+frame clock using the defender's stun-end actionable flag (`0x87ae7c`). Each row
+has the move's frames in the bar's lettering, then a result column starting a
+fixed distance along, so it does not move as a result comes and goes: the label
+("On Hit", "On Guard") then, one space on, the number or KND or Cr, blue for a
+plus, red for a minus, the bar's value colour for zero, KND and Cr. Earlier live
+checks on the panel lettering and layout (Sparring, Kasumi against Kasumi, 720p
+and 21:9 at 1080p) confirmed the bar's lettering and column alignment, and a
 SyncTest run (`loop`, 3 frames) with the panel's online gate lifted by a
-temporary edit drew it through 889 checks that all matched.
+temporary edit drew it through 889 checks that all matched. The reworked class
+7/8/9 contact classification, `0x87ae7c` actionable-flag advantage, bounds
+checks and menu visibility gating are so far verified only against `DOA2.xbe`
+disassembly and in `combo_hud_test.c`, not yet in a live Sparring run.
 
 ## Input API contract
 

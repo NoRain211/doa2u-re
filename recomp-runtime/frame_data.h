@@ -53,13 +53,16 @@ typedef struct RecompFrameDataText {
 /* One frame of the fight state the frame data follows. The runner's hooks
    fill it from guest memory; tests fill it by hand. */
 typedef struct RecompFrameDataSample {
-    uint16_t move[2];       /* 0x87ae62 + 0x94 side: the move id */
-    uint8_t state[2];       /* 0x87ae67 + 0x94 side: the motion class */
-    uint8_t connected[2];   /* 0x87ae86 + 0x94 side: a hitbox connected */
-    uint8_t critical[2];    /* 0xdf38c0 + side: in a critical stun */
-    uint8_t started[2];     /* fighter_move_start ran for this side this frame */
-    uint16_t damage[2];     /* 0x87ae56 + 0x94 side: the side's hit damage */
-    uint16_t record[2][3];  /* section 0x14 per move: startup, active, recovery */
+    uint16_t move[2];           /* 0x87ae62 + 0x94 side: the move id */
+    uint8_t state[2];           /* 0x87ae67 + 0x94 side: the motion class */
+    uint8_t new_motion[2];      /* 0x87ae70 + 0x94 side: a new motion started this frame */
+    uint8_t hit_overlap[2];     /* 0x87ae72 + 0x94 side: this side's hitbox overlapped the opponent */
+    uint8_t actionable[2];      /* 0x87ae7c + 0x94 side: stun ended; fighter can act during the tail */
+    uint8_t started[2];         /* fighter_move_start ran for this side since the last hit pass */
+    uint8_t started_state[2];   /* motion class set by fighter_move_start (for frame-1 hold/throw catch) */
+    uint16_t started_move[2];   /* move id set by fighter_move_start */
+    uint16_t started_record[2][3]; /* section 0x14 record for started_move */
+    uint16_t record[2][3];      /* section 0x14 per move: startup, active, recovery */
 } RecompFrameDataSample;
 
 /* Call at each boot (recomp_combo_hud_install calls this). */
