@@ -188,6 +188,8 @@ struct RenderTargetEntry {
     uint32_t host_width = 0u, host_height = 0u;
     SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
     bool scaled = false;  // an offscreen scene with its own depth, sized by the scale
+    bool uses_depth = false;  // main-sized offscreen target needs MSAA only once bound with depth
+    bool draw_logged = false;  // RECOMP_PERF_COUNTER: first draw's depth binding reported
 };
 
 struct DepthTargetEntry {
@@ -521,6 +523,10 @@ struct RecompD3dPresenter {
     std::chrono::steady_clock::time_point second_start{}, last_present{};
     uint32_t second_presents = 0u;
     double second_max_ms = 0.0;
+    int64_t subframe_start_ns = 0;
+    int64_t second_cpu_ns = 0;
+    int64_t second_gpu_wait_ns = 0;
+    int64_t second_sleep_ns = 0;
     unsigned frame_dump_count = 0u;
     uint64_t next_frame_dump_ms = 0u;
     const char *draw_log_trigger = nullptr;
@@ -1026,6 +1032,9 @@ bool createMainTargets(RecompD3dPresenter *presenter, uint32_t width, uint32_t h
     return false;
 }
 
+void blitPicture(RecompD3dPresenter *presenter, SDL_GPUTexture *source, uint32_t source_width,
+    uint32_t source_height, SDL_GPUTexture *destination, uint32_t width, uint32_t height);
+
 RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
     const RecompD3dPresenterTarget &target, BoundTarget &bound)
 {
@@ -1033,10 +1042,13 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
     bound.color = presenter->main_color;
     uint32_t width = presenter->config.width, height = presenter->config.height;
     uint32_t host_width = mainWidth(presenter), host_height = mainHeight(presenter);
-    // Full-frame effects must keep the main depth's dimensions and samples.
+    /* Full-frame offscreen targets match the main depth's dimensions and samples
+       only when bound with depth; depthless full-frame targets (post-process /
+       back-buffer snapshots) stay 1x to avoid wasted 4K MSAA storage and resolves. */
     const bool host_main = !target.offscreen ||
         (target.color.width == width && target.color.height == height);
-    const SDL_GPUSampleCount samples = host_main ? presenter->msaa : SDL_GPU_SAMPLECOUNT_1;
+    const bool need_msaa = !target.offscreen || (host_main && !target.no_depth);
+    const SDL_GPUSampleCount samples = need_msaa ? presenter->msaa : SDL_GPU_SAMPLECOUNT_1;
 
     if (target.offscreen) {
         const RecompD3dTextureDesc &desc = target.color;
@@ -1068,6 +1080,7 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
             created.host_width = host_width;
             created.host_height = host_height;
             created.scaled = scaled;
+            created.uses_depth = !target.no_depth;
             if (!createColorTarget(presenter, host_width, host_height, samples, created.render, created.resolve)) {
                 std::fprintf(stderr,
                     "recomp d3d presenter: render target create failed data=0x%08X fmt=0x%02X size=%ux%u: %s\n",
@@ -1084,6 +1097,42 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
             }
             std::fprintf(stderr, "recomp d3d presenter: render target data=0x%08X fmt=0x%02X size=%ux%u\n",
                 desc.data, desc.format_byte, desc.width, desc.height);
+        } else {
+            if (!target.no_depth) entry->uses_depth = true;
+            if (need_msaa && !entry->multisampled && presenter->msaa != SDL_GPU_SAMPLECOUNT_1) {
+                // Target started depthless at 1x and is now bound with main-sized depth: upgrade to MSAA.
+                if (presenter->segment.color == entry->render) flushSegment(presenter);
+                SDL_GPUTexture *render = nullptr, *resolve = nullptr;
+                if (!createColorTarget(presenter, entry->host_width, entry->host_height,
+                        presenter->msaa, render, resolve)) {
+                    std::fprintf(stderr,
+                        "recomp d3d presenter: render target msaa upgrade failed data=0x%08X: %s\n",
+                        desc.data, SDL_GetError());
+                    return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+                }
+                bool had_clear = false;
+                for (auto &pc : presenter->pending_color_clears) {
+                    if (pc.texture == entry->render) {
+                        pc.texture = render;
+                        had_clear = true;
+                        break;
+                    }
+                }
+                if (!had_clear) {
+                    blitPicture(presenter, entry->resolve, entry->host_width, entry->host_height,
+                        resolve, entry->host_width, entry->host_height);
+                }
+                if (entry->resolve != nullptr && entry->resolve != entry->render) {
+                    retireTexture(presenter, entry->resolve);
+                }
+                if (entry->render != nullptr) retireTexture(presenter, entry->render);
+                entry->render = render;
+                entry->resolve = resolve;
+                entry->multisampled = true;
+                entry->samples = presenter->msaa;
+                entry->resolved = true;
+                entry->draw_logged = false;
+            }
         }
         bound.color = entry->render;
         bound.entry = entry;
@@ -1099,7 +1148,7 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
     bound.guest_height = height;
     bound.host_width = host_width;
     bound.host_height = host_height;
-    bound.samples = samples;
+    bound.samples = target.offscreen ? bound.entry->samples : presenter->msaa;
     bound.scale_x = static_cast<float>(host_width) / width;
     bound.scale_y = static_cast<float>(host_height) / height;
     return RECOMP_D3D_PRESENTER_OK;
@@ -3421,8 +3470,10 @@ void reportPerformance(RecompD3dPresenter *presenter)
 {
     using Clock = std::chrono::steady_clock;
     const auto now = Clock::now();
-    if (presenter->second_presents++ == 0u) presenter->second_start = now;
-    else presenter->second_max_ms = std::max(presenter->second_max_ms,
+    if (presenter->second_presents++ == 0u) {
+        presenter->second_start = now;
+        presenter->second_cpu_ns = presenter->second_gpu_wait_ns = presenter->second_sleep_ns = 0;
+    } else presenter->second_max_ms = std::max(presenter->second_max_ms,
         std::chrono::duration<double, std::milli>(now - presenter->last_present).count());
     presenter->last_present = now;
     const double elapsed_ms = std::chrono::duration<double, std::milli>(now - presenter->second_start).count();
@@ -3433,9 +3484,13 @@ void reportPerformance(RecompD3dPresenter *presenter)
     std::snprintf(title, sizeof title, "DOA2U Recomp%s | %.1f FPS | %.1f ms/frame",
         recompD3dUnpacedRun() ? " (unpaced)" : "", fps, elapsed_ms / frames);
     SDL_SetWindowTitle(presenter->window, title);
-    std::fprintf(stderr, "recomp performance: present=%u fps=%.2f frame_ms=%.3f max_ms=%.1f draws=%u "
+    const double denom = frames ? frames * 1e6 : 1.0;
+    std::fprintf(stderr, "recomp performance: present=%u fps=%.2f frame_ms=%.3f max_ms=%.1f "
+        "cpu_ms=%.3f gpu_wait_ms=%.3f sleep_ms=%.3f draws=%u "
         "scaled_bias_draws=%u scaled_bias_indices=%u scaled_bias=%s\n",
         presenter->present_count, fps, elapsed_ms / frames, presenter->second_max_ms,
+        presenter->second_cpu_ns / denom, presenter->second_gpu_wait_ns / denom,
+        presenter->second_sleep_ns / denom,
         frames ? presenter->draw_count / frames : 0u,
         frames ? presenter->scaled_bias_draws / frames : 0u,
         frames ? presenter->scaled_bias_indices / frames : 0u,
@@ -3445,6 +3500,7 @@ void reportPerformance(RecompD3dPresenter *presenter)
     presenter->second_max_ms = 0.0;
     presenter->draw_count = 0u;
     presenter->scaled_bias_draws = presenter->scaled_bias_indices = 0u;
+    presenter->second_cpu_ns = presenter->second_gpu_wait_ns = presenter->second_sleep_ns = 0;
 }
 
 /* Keeps guest pixels uncorrected: gamma is display state and must not feed
@@ -3579,6 +3635,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     } else {
         shown = applyGamma(presenter, commands, shown);
     }
+    int64_t sleep_ns = 0, wait_ns = 0;
     if (presenter->vrr) {
         /* VRR shows a frame the moment it is presented; present on the guest's
            1/60 s grid, as the D3D11 backend does. SDL presents when the
@@ -3586,13 +3643,18 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
            the sleep and only the blit to the window follows it. */
         submitCommands(presenter);
         presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, steadyNs());
+        const int64_t sleep_t0 = presenter->performance_counter ? steadyNs() : 0;
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
+        if (presenter->performance_counter) sleep_ns = std::max<int64_t>(0, steadyNs() - sleep_t0);
         commands = commandBuffer(presenter);
         if (commands == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     SDL_GPUTexture *swapchain = nullptr;
     Uint32 swap_width = 0u, swap_height = 0u;
-    if (SDL_WaitAndAcquireGPUSwapchainTexture(commands, presenter->window, &swapchain, &swap_width, &swap_height)) {
+    const int64_t acq_t0 = presenter->performance_counter ? steadyNs() : 0;
+    const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, presenter->window, &swapchain, &swap_width, &swap_height);
+    if (presenter->performance_counter) wait_ns += std::max<int64_t>(0, steadyNs() - acq_t0);
+    if (acquired) {
         showPicture(presenter, commands, shown, present.aspect, swapchain, swap_width, swap_height);
     }
     if (recomp_screenshot_take_request()) saveScreenshot(presenter, shown);
@@ -3630,7 +3692,12 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     presenter->command_buffer = nullptr;
     // SDL's Vulkan backend reuses an unshown frame's freed fence, done or not; on a lost device, leak it instead.
     SDL_GPUFence *&done = presenter->present_fences[0];
-    if (done && SDL_WaitForGPUFences(presenter->device, true, &done, 1u)) SDL_ReleaseGPUFence(presenter->device, done);
+    if (done) {
+        const int64_t fence_t0 = presenter->performance_counter ? steadyNs() : 0;
+        const bool waited = SDL_WaitForGPUFences(presenter->device, true, &done, 1u);
+        if (presenter->performance_counter) wait_ns += std::max<int64_t>(0, steadyNs() - fence_t0);
+        if (waited) SDL_ReleaseGPUFence(presenter->device, done);
+    }
     presenter->present_fences[0] = presenter->present_fences[1];
     presenter->present_fences[1] = fence;
     ++presenter->present_count;
@@ -3641,7 +3708,16 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         presenter->draw_log_index = 0u;
         std::fprintf(stderr, "recomp draw log: begin present=%u\n", presenter->present_count + 1u);
     }
-    if (presenter->performance_counter) reportPerformance(presenter);
+    if (presenter->performance_counter) {
+        const int64_t end_ns = steadyNs();
+        const int64_t span_ns = presenter->subframe_start_ns != 0
+            ? std::max<int64_t>(0, end_ns - presenter->subframe_start_ns) : 0;
+        presenter->second_cpu_ns += std::max<int64_t>(0, span_ns - sleep_ns - wait_ns);
+        presenter->second_gpu_wait_ns += wait_ns;
+        presenter->second_sleep_ns += sleep_ns;
+        presenter->subframe_start_ns = 0;
+        reportPerformance(presenter);
+    }
     applyQuality(presenter);
     applyDisplayMode(presenter);
     if (presenter->hdr.changed) updateHdr(presenter);
@@ -3940,7 +4016,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         if (!host_main && !entry.scaled) continue;
         const uint32_t host_width = host_main ? width : scaledSize(presenter, entry.desc.width);
         const uint32_t host_height = host_main ? height : scaledSize(presenter, entry.desc.height);
-        const SDL_GPUSampleCount samples = host_main ? msaa : SDL_GPU_SAMPLECOUNT_1;
+        const SDL_GPUSampleCount samples = (host_main && entry.uses_depth) ? msaa : SDL_GPU_SAMPLECOUNT_1;
         SDL_GPUTexture *render, *target_resolve;
         if (!createColorTarget(presenter, host_width, host_height, samples, render, target_resolve))
             continue; // keeps its old size
@@ -4210,6 +4286,9 @@ RecompD3dPresenterError d3d_backend_submit(RecompD3dPresenter *presenter, const 
     // Events are pumped at each present; a close reaches the guest there and stays.
     if (presenter->close_requested) return RECOMP_D3D_PRESENTER_CLOSED;
     if (command == nullptr) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
+    if (presenter->performance_counter && presenter->subframe_start_ns == 0) {
+        presenter->subframe_start_ns = steadyNs();
+    }
     switch (command->type) {
     case RECOMP_D3D_PRESENTER_COMMAND_GAMMA:
         return submitGamma(presenter, command->data.gamma);
