@@ -73,14 +73,14 @@ struct Delay {
     float take()
     {
         const float out = buffer[read];
-        read = (read + 1u) % capacity;
+        if (++read == capacity) read = 0u;
         return out;
     }
 
     void put(float sample)
     {
         buffer[write] = sample;
-        write = (write + 1u) % capacity;
+        if (++write == capacity) write = 0u;
     }
 
     float process(float sample)
@@ -98,8 +98,8 @@ float combFeedbackFromRt60(const Delay &delay, float rt60_ms)
 
 struct BiQuad {
     int32_t sample_rate = 0;
-    float a0 = 0, a1 = 0, a2 = 0, b1 = 0, b2 = 0, c0 = 0, d0 = 0;
-    float delay0 = 0, delay1 = 0;
+    float a0 = 0, a1 = 0, b1 = 0, c0 = 0;
+    float delay0 = 0;
 
     void change(bool low_shelving, float frequency, float gain)
     {
@@ -116,27 +116,23 @@ struct BiQuad {
             a0 = (1 + gamma) * 0.5f;
             a1 = -a0;
         }
-        a2 = 0.0f;
         b1 = -gamma;
-        b2 = 0.0f;
         c0 = mu - 1.0f;
-        d0 = 1.0f;
     }
 
     void initialize(int32_t rate, bool low_shelving, float frequency, float gain)
     {
         sample_rate = rate;
-        delay0 = delay1 = 0.0f;
+        delay0 = 0.0f;
         change(low_shelving, frequency, gain);
     }
 
-    // Direct Form II Transposed.
+    // First-order shelving Direct Form II Transposed (a2 = b2 = 0, d0 = 1).
     float process(float sample)
     {
         const float result = (a0 * sample) + delay0;
-        delay0 = (a1 * sample) - (b1 * result) + delay1;
-        delay1 = (a2 * sample) - (b2 * result);
-        return (result * c0) + (sample * d0);
+        delay0 = (a1 * sample) - (b1 * result);
+        return (result * c0) + sample;
     }
 };
 
@@ -337,7 +333,11 @@ struct RecompAudioReverbState {
 
 RecompAudioReverbState *recomp_audio_reverb_create(int sample_rate)
 {
-    return new (std::nothrow) RecompAudioReverbState(sample_rate);
+    try {
+        return new RecompAudioReverbState(sample_rate);
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 void recomp_audio_reverb_destroy(RecompAudioReverbState *reverb)

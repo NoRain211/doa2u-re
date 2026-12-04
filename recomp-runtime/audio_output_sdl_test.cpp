@@ -40,6 +40,10 @@ int main()
     setenv("RECOMP_AUDIO_GAIN", "0.5", 1);
     recomp_audio_output_initialize();
     CHECK(recomp_audio_output_enabled() != 0);
+    // Open device caches speaker count so hot routing paths skip getenv.
+    setenv("RECOMP_AUDIO_SURROUND", "1", 1);
+    CHECK(recomp_audio_output_speakers() == 2);
+    unsetenv("RECOMP_AUDIO_SURROUND");
 
     // Test submitting audio
     std::vector<int16_t> pcm_stereo_16(480 * 2, 0);
