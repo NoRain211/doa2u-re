@@ -196,6 +196,11 @@ RecompFunction recomp_menu_quit_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+RecompFunction recomp_menu_categories_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
 RecompFunction recomp_fight_menu_lookup_manual(uint32_t address)
 {
     (void)address;
