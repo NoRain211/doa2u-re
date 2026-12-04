@@ -330,12 +330,20 @@ static void quick_plate(int x, int y, int width, bool selected)
 static void quick_title(int x, int y, int width, uint32_t text) { (void)x; (void)y; (void)text; ++titles; title_width = (unsigned)width; }
 static int right_x_max;
 static char quick_left[8][40], quick_right[8][40], quick_desc[128]; /* each draw's row labels, values and description */
+static uint32_t right_text[8];
 static void quick_text(uint32_t text, int x, int y, bool bright, unsigned align)
 {
     (void)y; (void)bright;
-    if (align == 2u) { if (right_texts < 8u) snapshot(quick_right[right_texts], text); ++right_texts; if (x > right_x_max) right_x_max = x; }
-    else if (align == 0u) { if (left_texts < 8u) snapshot(quick_left[left_texts], text); ++left_texts; }
-    else ++centred_texts;
+    if (align == 2u) {
+        if (right_texts < 8u) snapshot(quick_right[right_texts], text);
+        right_text[right_texts++ % 8u] = text;
+        if (x > right_x_max) right_x_max = x;
+    } else if (align == 0u) {
+        if (left_texts < 8u) snapshot(quick_left[left_texts], text);
+        ++left_texts;
+    } else {
+        ++centred_texts;
+    }
 }
 static void quick_description(uint32_t text)
 {
@@ -926,6 +934,34 @@ int main(void)
     closed = 0u;
     quick_press(0x20u);
     expect("an untouched page saves nothing", !recomp_pc_settings_quick_active() && closed == 0u);
+    /* Audio's volumes show their numbers, stop at 0 and 100, and go to the
+       game's profile byte and setter, as PC SETTINGS' do. */
+    *recomp_memory(PROFILE + 0x1au, 1u) = 81u;
+    *recomp_memory(PROFILE + 0x1cu, 1u) = 100u;
+    recomp_pc_settings_quick_open();
+    quick_press(0x2u), quick_press(0x2u), quick_press(0x8u), quick_press(0x2u); /* Audio, then Music */
+    right_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("quick volume text", right_texts == 6u && ascii(right_text[1]) == '8' &&
+        rd16(right_text[1] + 2u) == '1' && ascii(right_text[3]) == '1' && rd16(right_text[3] + 4u) == '0');
+    volume_set[0] = 999u;
+    quick_press(0x8u);
+    expect("quick volume steps", recomp_pc_settings_choice(RECOMP_PC_MUSIC_VOLUME) == 82u &&
+        *recomp_memory(PROFILE + 0x1au, 1u) == 82u && volume_set[0] == 82u);
+    quick_press(0x2u), quick_press(0x2u); /* Voice, at 100 */
+    changed_setting = 99u;
+    quick_press(0x8u);
+    expect("quick volume stops at 100", recomp_pc_settings_choice(RECOMP_PC_VOICE_VOLUME) == 100u &&
+        changed_setting == 99u);
+    volume_set[2] = 999u;
+    quick_press(0x4u);
+    expect("quick volume steps down", *recomp_memory(PROFILE + 0x1cu, 1u) == 99u && volume_set[2] == 99u);
+    for (unsigned i = 0u; i < 99u; ++i) quick_press(0x4u);
+    changed_setting = 99u;
+    quick_press(0x4u);
+    expect("quick volume stops at 0", recomp_pc_settings_choice(RECOMP_PC_VOICE_VOLUME) == 0u &&
+        *recomp_memory(PROFILE + 0x1cu, 1u) == 0u && volume_set[2] == 0u && changed_setting == 99u);
+    recomp_pc_settings_quick_close();
     quick_buttons_value = 0x110u;
     expect("no input once closed", (recomp_pc_settings_quick_input(), !recomp_pc_settings_quick_active()));
 

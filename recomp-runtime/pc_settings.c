@@ -427,7 +427,7 @@ static void change(unsigned setting, uint16_t choice)
 }
 
 /* A row's value text: a volume's number, or the choice's message. */
-static uint32_t value_for(unsigned setting, unsigned choice)
+static uint32_t value_for(unsigned language, unsigned setting, unsigned choice)
 {
     const int which = game_volume(setting);
     if (which >= 0) {
@@ -435,7 +435,7 @@ static uint32_t value_for(unsigned setting, unsigned choice)
         snprintf(number, sizeof number, "%u", choice < VOLUME_MAX ? choice : VOLUME_MAX);
         return put_text(volume_text + 2u * VOLUME_TEXT * (unsigned)which, VOLUME_TEXT, number);
     }
-    return text_for(value_message(setting) + (choice < CHOICES[setting] ? choice : 0u));
+    return text_in(language, value_message(setting) + (choice < CHOICES[setting] ? choice : 0u));
 }
 
 /* ---- Install -------------------------------------------------------- */
@@ -590,7 +590,7 @@ bool recomp_pc_settings_quick_open(void)
 
 /* The page's input, as pc_input and category_input read the game's: up and
    down move (wrapping), right or confirm goes into a category, left and right
-   step a setting (wrapping), and back goes out a level. The host's buttons are
+   step a setting (wrapping, but a volume stops at 0 and 100), and back goes out a level. The host's buttons are
    the pause menu's, from the pad of whoever paused, with the game's hold-repeat. */
 void recomp_pc_settings_quick_input(void)
 {
@@ -639,12 +639,17 @@ void recomp_pc_settings_quick_input(void)
     if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show */
     uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
     const uint16_t before = *value;
-    if ((pressed & 0x40004u) != 0u) *value = (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
-    else if ((pressed & 0x80008u) != 0u) *value = (uint16_t)((*value + 1u) % CHOICES[setting]);
+    const bool volume = game_volume((unsigned)setting) >= 0; /* stops at 0 and 100, as the game's page does */
+    if ((pressed & 0x40004u) != 0u)
+        *value = volume ? (uint16_t)(*value > 0u ? *value - 1u : 0u)
+                        : (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
+    else if ((pressed & 0x80008u) != 0u)
+        *value = volume ? (uint16_t)(*value < VOLUME_MAX ? *value + 1u : VOLUME_MAX)
+                        : (uint16_t)((*value + 1u) % CHOICES[setting]);
     if (*value != before) {
         play_sound(0x23u);
         quick_dirty = true;
-        if (host.changed != NULL) host.changed((unsigned)setting, *value, host.context);
+        change((unsigned)setting, *value);
     }
 }
 
@@ -699,7 +704,7 @@ void recomp_pc_settings_quick_draw(void)
         } else {
             const uint16_t choice = u16(values + 2u * (unsigned)setting);
             label = text_in(language, MSG_ROWS + (unsigned)setting);
-            value = text_in(language, value_message((unsigned)setting) + (choice < CHOICES[setting] ? choice : 0u));
+            value = value_for(language, (unsigned)setting, choice);
         }
         if (label != 0u)
             host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
@@ -1052,7 +1057,7 @@ static void page_text(void)
         }
         if (key >= VALUE_KIND && key < VALUE_KIND + SHOWN && setting >= 0) {
             const uint32_t choice = kernel_arg(2u) & 0xffffu;
-            kernel_return_caller_cleanup(value_for((unsigned)setting, choice));
+            kernel_return_caller_cleanup(value_for(game_language(), (unsigned)setting, choice));
             return;
         }
     }
