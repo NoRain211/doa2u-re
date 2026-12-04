@@ -8,6 +8,7 @@
 #include "adx_decoder.h"
 #include "audio_output.h"
 #include "dsound_buffer_adapter.h"
+#include "host_time.h"
 #include "input_host_win32.h"
 #include "kernel_abi.h"
 #include "mod_loader.h"
@@ -29,7 +30,7 @@
 #define make_folder(path) _mkdir(path)
 #else
 #include <dirent.h>
-#include <stdatomic.h>
+#include <pthread.h>
 #include <strings.h>
 #define make_folder(path) mkdir(path, 0755)
 #endif
@@ -39,26 +40,15 @@
    those changes; the worker only tries it, and skips that start's toast
    rather than wait (the track plays either way). */
 #ifdef _WIN32
-static volatile LONG library_lock;
-static void lock_library(void)
-{
-    while (InterlockedExchange(&library_lock, 1) != 0) {
-    }
-}
-static bool try_lock_library(void) { return InterlockedExchange(&library_lock, 1) == 0; }
-static void unlock_library(void) { InterlockedExchange(&library_lock, 0); }
+static SRWLOCK library_lock = SRWLOCK_INIT;
+static void lock_library(void) { AcquireSRWLockExclusive(&library_lock); }
+static bool try_lock_library(void) { return TryAcquireSRWLockExclusive(&library_lock) != 0; }
+static void unlock_library(void) { ReleaseSRWLockExclusive(&library_lock); }
 #else
-static atomic_flag library_lock = ATOMIC_FLAG_INIT;
-static void lock_library(void)
-{
-    while (atomic_flag_test_and_set_explicit(&library_lock, memory_order_acquire)) {
-    }
-}
-static bool try_lock_library(void)
-{
-    return !atomic_flag_test_and_set_explicit(&library_lock, memory_order_acquire);
-}
-static void unlock_library(void) { atomic_flag_clear_explicit(&library_lock, memory_order_release); }
+static pthread_mutex_t library_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock_library(void) { pthread_mutex_lock(&library_lock); }
+static bool try_lock_library(void) { return pthread_mutex_trylock(&library_lock) == 0; }
+static void unlock_library(void) { pthread_mutex_unlock(&library_lock); }
 #endif
 
 enum {
@@ -256,7 +246,7 @@ typedef struct Lines {
     char *text;                 /* the line being read, and its length */
     size_t size, room;
     char *kept;                 /* the lines the rewrite keeps, as they were */
-    size_t kept_size, kept_at;  /* ... and how many it held before the last */
+    size_t kept_size, kept_room, kept_at;  /* ... capacity and length before the last */
     bool intact;
 } Lines;
 
@@ -299,9 +289,22 @@ static bool lines_next(Lines *lines)
    false when memory runs out, which leaves the file alone. */
 static bool lines_keep(Lines *lines)
 {
-    char *grown = realloc(lines->kept, lines->kept_size + lines->size + 2u);
-    if (grown == NULL) { lines->intact = false; return false; }
-    lines->kept = grown;
+    if (lines->size > SIZE_MAX - 2u || lines->kept_size > SIZE_MAX - lines->size - 2u) {
+        lines->intact = false;
+        return false;
+    }
+    const size_t need = lines->kept_size + lines->size + 2u;
+    if (need > lines->kept_room) {
+        size_t room = lines->kept_room != 0u ? lines->kept_room : PATH_SIZE;
+        while (room < need) {
+            if (room > SIZE_MAX / 2u) { lines->intact = false; return false; }
+            room *= 2u;
+        }
+        char *grown = realloc(lines->kept, room);
+        if (grown == NULL) { lines->intact = false; return false; }
+        lines->kept = grown;
+        lines->kept_room = room;
+    }
     lines->kept_at = lines->kept_size;
     memcpy(lines->kept + lines->kept_size, lines->text, lines->size);
     lines->kept_size += lines->size;
@@ -748,12 +751,7 @@ static Player player;
 static Mode mode = MODE_REPEAT;
 static uint32_t random_state = 0x9e3779b9u;
 
-static double now_ms(void)
-{
-    struct timespec t;
-    timespec_get(&t, TIME_UTC);
-    return (double)t.tv_sec * 1000.0 + (double)t.tv_nsec / 1e6;
-}
+static double now_ms(void) { return recomp_host_monotonic_ms(); }
 
 /* Ends the track but leaves the game's sound as it is. */
 static void release(void)
@@ -910,9 +908,10 @@ static void feed(void)
         return;
     }
     if (target < player.sent + (uint64_t)rate * CHUNK_MS / 1000u) return;
-    static int16_t pcm[2 * 48000];
+    /* 40,000 stereo 16-bit frames = 160,000 bytes, matching audio_output's kMaxBufferBytes. */
+    static int16_t pcm[2 * 40000];
     uint32_t frames = 0u;
-    const uint32_t want = (uint32_t)(target - player.sent) < 48000u ? (uint32_t)(target - player.sent) : 48000u;
+    const uint32_t want = (uint32_t)(target - player.sent) < 40000u ? (uint32_t)(target - player.sent) : 40000u;
     /* Play All and Shuffle move on after two passes of a loop, fading out. */
     if (mode != MODE_REPEAT && player.loop_end > 0 && player.passes >= PASSES && player.fade_from < 0.0)
         player.fade_from = (double)player.sent;
@@ -1481,6 +1480,7 @@ static void reload_albums(void)
         snprintf(kept[i].file, sizeof kept[i].file, "%s", albums[targets[i].album].tracks[targets[i].track].file);
     }
     stop();
+    lock_library();
     load_library();
     const int album = find_album(tab);
     page.album = album >= 0 ? (unsigned)album : 0u;
@@ -1493,6 +1493,7 @@ static void reload_albums(void)
         /* Online the slots are off; logoff gives them these again. */
         if (assigning && !apply(&targets[i])) targets[i].album = targets[i].track = -1;
     }
+    unlock_library();
 }
 
 /* Once a frame, with no developer probes in the release path. */
