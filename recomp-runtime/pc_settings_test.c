@@ -329,7 +329,7 @@ static void quick_plate(int x, int y, int width, bool selected)
 }
 static void quick_title(int x, int y, int width, uint32_t text) { (void)x; (void)y; (void)text; ++titles; title_width = (unsigned)width; }
 static int right_x_max;
-static char quick_left[8][40], quick_right[8][40]; /* each draw's row labels and values, in order */
+static char quick_left[8][40], quick_right[8][40], quick_desc[128]; /* each draw's row labels, values and description */
 static void quick_text(uint32_t text, int x, int y, bool bright, unsigned align)
 {
     (void)y; (void)bright;
@@ -337,7 +337,13 @@ static void quick_text(uint32_t text, int x, int y, bool bright, unsigned align)
     else if (align == 0u) { if (left_texts < 8u) snapshot(quick_left[left_texts], text); ++left_texts; }
     else ++centred_texts;
 }
-static void quick_description(uint32_t text) { (void)text; ++descriptions; }
+static void quick_description(uint32_t text)
+{
+    unsigned n = 0u;
+    for (; n + 1u < sizeof quick_desc && rd16(text + 2u * n) != 0u; ++n) quick_desc[n] = (char)rd16(text + 2u * n);
+    quick_desc[n] = '\0';
+    ++descriptions;
+}
 static uint32_t quick_buttons_value, last_sound;
 static unsigned sounds;
 static uint32_t quick_buttons(void) { return quick_buttons_value; }
@@ -925,11 +931,14 @@ int main(void)
     quick_press(0x1u);   /* up wraps to Controllers */
     quick_press(0x8u);   /* and goes in */
     left_texts = right_texts = 0u;
+    quick_desc[0] = '\0';
     recomp_pc_settings_quick_draw();
     expect("quick controller rows", left_texts == 4u && right_texts == 4u &&
         strcmp(quick_left[0], "P1") == 0 && strcmp(quick_left[3], "P4") == 0 &&
         strcmp(quick_right[0], "Keyboard") == 0 && strcmp(quick_right[1], "Xbox Wireless Controller") == 0 &&
-        strcmp(quick_right[2], "None") == 0);
+        strcmp(quick_right[2], "None") == 0 && strcmp(quick_right[3], "None") == 0);
+    expect("quick controller help", strcmp(quick_desc,
+        "The controller playing each player. The keyboard also plays player 1.") == 0);
     changed_setting = 99u;
     sounds = 0u;
     quick_press(0x8u);   /* stepping a controller row changes nothing */
