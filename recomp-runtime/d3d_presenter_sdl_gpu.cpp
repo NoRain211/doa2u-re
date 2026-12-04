@@ -3686,15 +3686,23 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
     if (workers <= 1u) {
         run();
     } else {
+        struct JoinGuard {
+            std::vector<std::thread> &threads;
+            ~JoinGuard() {
+                for (std::thread &worker : threads) {
+                    if (worker.joinable()) worker.join();
+                }
+            }
+        };
         std::vector<std::thread> pool;
         pool.reserve(workers);
+        JoinGuard guard{pool};
         try {
             for (size_t i = 0u; i < workers; ++i) pool.emplace_back(run);
         } catch (...) {
-            // Finish remaining jobs on the calling thread before joining started workers.
+            // Finish remaining jobs on the calling thread; guard joins all started workers.
             run();
         }
-        for (std::thread &worker : pool) worker.join();
     }
     const unsigned total = compiled.load(std::memory_order_relaxed);
     std::fprintf(stderr, "recomp d3d presenter: precompiled %u boot shaders into the shader cache\n",

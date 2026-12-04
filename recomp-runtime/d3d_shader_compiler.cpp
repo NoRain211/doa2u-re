@@ -614,6 +614,7 @@ void writeCache(const std::string &path, const RecompCompiledShader &shader)
     }());
     const std::string header = shader.entry_point + '\n';
     std::string partial;
+    bool created = false;
     bool written = false;
     for (int attempt = 0; attempt < 8; ++attempt) {
         char suffix[48];
@@ -628,6 +629,7 @@ void writeCache(const std::string &path, const RecompCompiledShader &shader)
             if (GetLastError() == ERROR_FILE_EXISTS) continue;
             return;
         }
+        created = true;
         auto writeAll = [handle](const void *data, size_t size) {
             const auto *bytes = static_cast<const uint8_t *>(data);
             size_t offset = 0u;
@@ -649,6 +651,7 @@ void writeCache(const std::string &path, const RecompCompiledShader &shader)
             if (errno == EEXIST) continue;
             return;
         }
+        created = true;
         auto writeAll = [fd](const void *data, size_t size) {
             const auto *bytes = static_cast<const uint8_t *>(data);
             size_t offset = 0u;
@@ -669,7 +672,7 @@ void writeCache(const std::string &path, const RecompCompiledShader &shader)
 #endif
     }
     if (!written) {
-        if (!partial.empty()) std::filesystem::remove(partial, ignored);
+        if (created) std::filesystem::remove(partial, ignored);
         return;
     }
     std::error_code error;
