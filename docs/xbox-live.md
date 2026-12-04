@@ -142,14 +142,19 @@ hashes fight state only, since the Live pages around the fight differ per
 side. It also leaves out what each player's own widescreen and 5.1 choices
 shape inside the fight block (the camera's framing, field of view and
 matrices, which the 16:9 camera sets differently, and the music track), so
-players with different settings can fight each other. A desync, a timeout, a failed rewind or a save on a mispredicted frame ends the session without
-stopping the runner; the other player gets a goodbye and the game announces
-that a player left. When a peer times out or sends a goodbye, the runner queues
-the synthetic game datagram matching who left: type 6 (player left with the
-opponent's XUID) when the opponent is in the session table and is a non-host
-client (or this runner is the host), and type 17 (host closed session) on a
-client whose host left or whose opponent is missing from the table. A fight waits 15 s for a
-silent opponent before it ends.
+players with different settings can fight each other. A desync, a timeout, a
+failed rewind or a save on a mispredicted frame ends the session without
+stopping the runner, and the other runner is told so it ends its session too.
+After a timeout, both games are told that a player left; when a runner quits,
+the game left behind is told (type 6 player left with the opponent's XUID when
+the opponent is in the session table and is a non-host client or this runner is
+the host, and type 17 host closed session on a client whose host left or whose
+opponent is missing from the table). After a desync, a failed rewind or a
+mispredicted save on either side, both players stay connected and both games'
+own lockstep carries the match on. A 0.6.0 or older runner does not understand
+that message, so it waits out the timeout and leaves; when such a runner finds
+the desync itself, it still sends the old goodbye, and the game is told that a
+player left. A fight waits 15 s for a silent opponent before it ends.
 Start opens the game's own online pause menu on the side whose player pressed
 it. Its pause poll reads the active guest port (`g_frontend_active_pad`,
 usually port 0), each console's own controller, and the opponent's pad sits on
@@ -167,7 +172,8 @@ save the game writes mid-fight still waits for the other player's input; if
 that input proves a frame before the save mispredicted, the session ends as
 `rollback:save-mispredicted` and, like a failed rewind, hands the fight back
 to the game's own Live code without stopping the runner (the other player gets
-a goodbye). Only a Loopback test run stops the runner on it. See [rollback netcode](rollback-netcode.md) for how the
+a non-leaving session-ended notice). Only a Loopback test run stops the runner
+on it. See [rollback netcode](rollback-netcode.md) for how the
 game's own lockstep works.
 
 ## Limits

@@ -70,6 +70,7 @@ typedef struct RecompNetplay {
     uint32_t rtt_jitter_ms; /* smoothed mean deviation of pad round trip */
     bool rtt_known;
     bool peer_left; /* the other runner said goodbye */
+    bool peer_ended; /* the other runner's session failed, but it stays in the match */
     /* Desync checks: hashes of guest RAM at frames both sides' pads are
        known for. Each packet carries this side's newest; frame 0 is none. */
     uint32_t check_frames[RECOMP_NETPLAY_CHECKS];
@@ -97,8 +98,9 @@ void recomp_netplay_reset_session(RecompNetplay *net);
 bool recomp_netplay_name_banned(const char *name);
 void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage);
-/* Tells the peer this runner is quitting, a few times since UDP may drop one. */
-void recomp_netplay_send_goodbye(const RecompNetplay *net);
+/* Tells the peer this runner is quitting or timed out on it (leaving), or
+   that only its session failed, a few times since UDP may drop one. */
+void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving);
 /* Drains the socket into the session. */
 void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *session);
 /* Frames to wait now so neither side runs ahead: half the difference of the
@@ -136,7 +138,8 @@ bool recomp_netplay_own_check(const RecompNetplay *net, uint64_t *mine);
 
 size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage, uint8_t *packet);
-/* False for a malformed packet, which changes nothing. A goodbye sets peer_left. */
+/* False for a malformed packet, which changes nothing. A goodbye sets peer_left, a failed
+   session's goodbye peer_ended. */
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *session,
     const uint8_t *packet, size_t size);
 

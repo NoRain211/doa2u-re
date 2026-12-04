@@ -119,6 +119,8 @@ struct RollbackSession {
     // a pad carrying either side's request has run.
     bool stopPending = false, lockstepStopped = false;
     std::chrono::steady_clock::time_point liveTailUntil{};
+    // Live: the goodbye this side sent, which the tail sends again as it ends.
+    bool liveTailTell = false, liveTailLeaving = false;
     RecompRollbackSession session;
     RecompInputGamepad pads[2]{}; // the running frame's pads by guest port
     // The live-round second measureHitch is adding up, and when the last frontier wait ended.
@@ -216,7 +218,7 @@ static void receivePads()
 static void compareChecks();
 /* A failed or answered session end: see "Session ends" below. */
 static bool failSession(RecompLiveEnd end);
-static void liveOpponentLeft();
+static bool liveOpponentEnded();
 
 // The panel over the last frame while a session starts, stalls or ends.
 static struct {
@@ -268,10 +270,7 @@ static void stalled(std::chrono::steady_clock::time_point began)
 {
     using namespace std::chrono;
     // A goodbye from the other runner ends the fight here instead of at the timeout.
-    if (rollback.net.peer_left) {
-        liveOpponentLeft();
-        return;
-    }
+    if (liveOpponentEnded()) return;
     /* Live: the game's own Live messages end a fight, so one side can leave it a frame or
        two before the other and stop sending; outside a live round that ends this session gently. */
     if (rollback.cur.session.window == 0u && rollback.cur.session.frame > 60u &&
@@ -362,6 +361,8 @@ static std::uint32_t awaitFrontier(bool last)
         rollback.cur.lateMs = due == Clock::time_point{} ? 0.0 : ms(due - std::max(began, rollback.cur.next_frame));
         rollback.cur.blockedMs = blocked == Clock::time_point{} ? 0.0 : ms(Clock::now() - blocked);
     };
+    // Live: a save's wait already ended this session; the caller finishes it.
+    if (endRequested()) return RECOMP_ROLLBACK_NONE;
     for (;;) {
         receivePads();
         /* A side stalled on the other may still hear the other's desync check. Before the
@@ -370,11 +371,8 @@ static std::uint32_t awaitFrontier(bool last)
         if (udp) compareChecks();
         // Live: a desync hands the fight back to the game instead of stopping the runner.
         if (endRequested()) return RECOMP_ROLLBACK_NONE;
-        // Live: the other runner said goodbye, so its fight is over and this one ends at once.
-        if (rollback.mode == RollbackMode::Live && rollback.net.peer_left) {
-            liveOpponentLeft();
-            return RECOMP_ROLLBACK_NONE;
-        }
+        // Live: the other runner said goodbye, so its session is over and this one ends at once.
+        if (rollback.mode == RollbackMode::Live && liveOpponentEnded()) return RECOMP_ROLLBACK_NONE;
         // The local pad is read at the frame's start, so pacing adds no input lag.
         // Rewinds wait for it too, so one replay covers every pad that arrived.
         const Clock::time_point checked = Clock::now();
@@ -537,6 +535,10 @@ static void pumpLiveTail()
     recomp_netplay_send(&rollback.net, &rollback.cur.session, 0);
     if (std::chrono::steady_clock::now() < rollback.cur.liveTailUntil) return;
     rollback.cur.phase = LivePhase::Idle;
+    /* Again behind the tail's pads: one lost burst, or the tail's pads filling a
+       hitched peer's queue, must not leave it waiting for its timeout. */
+    if (rollback.cur.liveTailTell) recomp_netplay_send_goodbye(&rollback.net, rollback.cur.liveTailLeaving);
+    rollback.cur.liveTailTell = false;
     recomp_live_transport_unbind_rollback();
 }
 
@@ -545,10 +547,12 @@ static void pumpLiveTail()
    lockstep and Live messages carry it from there, so the runner keeps running; a Loopback
    test stops the runner as it always has. live_fight_rules.c owns that decision, so the
    fight test pins it without the game; these supply what each end does. */
-static void tellOpponent(void *)
+static void tellOpponent(void *, bool leaving)
 {
     // Over the bound rollback route, before finishLiveSession unbinds it.
-    recomp_netplay_send_goodbye(&rollback.net);
+    recomp_netplay_send_goodbye(&rollback.net, leaving);
+    rollback.cur.liveTailTell = true;
+    rollback.cur.liveTailLeaving = leaving;
 }
 
 static void stopRunner(void *, const char *stop_id)
@@ -569,17 +573,27 @@ static void handBackToGame(void *, const char *stop_id)
 static bool failSession(RecompLiveEnd end)
 {
     static const RecompLiveEndOps ops = {nullptr, tellOpponent, stopRunner, handBackToGame};
-    if (rollback.mode == RollbackMode::Live && (end == RECOMP_LIVE_END_TIMEOUT || end == RECOMP_LIVE_END_PEER_LEFT))
-        requestEnd(true);
+    if (rollback.mode == RollbackMode::Live && recomp_live_end_leaves(end)) requestEnd(true);
     return recomp_live_end_session(rollback.mode == RollbackMode::Live, end, &ops);
 }
 
-/* Live: the other runner said goodbye over the session's route. */
-static void liveOpponentLeft()
+/* Live: the other runner said goodbye over the session's route, because it quit or
+   timed out, or because its own session failed first (its desync check or a rewind).
+   True when the session ended. */
+static bool liveOpponentEnded()
 {
-    std::fprintf(stderr, "recomp live: the other player left at frame %u\n", rollback.cur.session.frame);
-    showNotice("OPPONENT LEFT", "ENDING THE SESSION");
-    failSession(RECOMP_LIVE_END_PEER_LEFT);
+    if (rollback.net.peer_left) {
+        std::fprintf(stderr, "recomp live: the other player left at frame %u\n", rollback.cur.session.frame);
+        showNotice("OPPONENT LEFT", "ENDING THE SESSION");
+        failSession(RECOMP_LIVE_END_PEER_LEFT);
+        return true;
+    }
+    if (rollback.net.peer_ended) {
+        std::fprintf(stderr, "recomp live: the other player's session ended at frame %u\n", rollback.cur.session.frame);
+        failSession(RECOMP_LIVE_END_PEER_ENDED);
+        return true;
+    }
+    return false;
 }
 
 /* A Live end was requested: finishes the session now and returns true, so the frame
@@ -832,7 +846,7 @@ static void sayGoodbye()
        there one to tell. The other runner ends its session at once instead of waiting
        for its timeout, and lets the game handle the empty seat itself. A Loopback run
        has no peer. */
-    if (rollback.mode == RollbackMode::Live && rollback.cur.active) recomp_netplay_send_goodbye(&rollback.net);
+    if (rollback.mode == RollbackMode::Live && rollback.cur.active) recomp_netplay_send_goodbye(&rollback.net, true);
 }
 
 /* Every 30th frame of a Live session, each side hashes guest RAM as the frame

@@ -521,7 +521,13 @@ int main(void)
     }
     check("round trip", net_a.rtt_known && net_b.rtt_known && net_a.rtt_ms < 1000u && net_b.rtt_ms < 1000u);
     check("no goodbye yet", !net_a.peer_left && !net_b.peer_left);
-    recomp_netplay_send_goodbye(&net_b);
+    recomp_netplay_send_goodbye(&net_b, false);
+    for (int i = 0; i < 50 && !net_a.peer_ended; ++i) {
+        sleep_ms(5u);
+        recomp_netplay_receive(&net_a, &a);
+    }
+    check("a failed session's goodbye is not a leave", net_a.peer_ended && !net_a.peer_left);
+    recomp_netplay_send_goodbye(&net_b, true);
     for (int i = 0; i < 50 && !net_a.peer_left; ++i) {
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);

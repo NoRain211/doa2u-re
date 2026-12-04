@@ -168,9 +168,15 @@ const char *recomp_live_end_stop_id(RecompLiveEnd end)
     case RECOMP_LIVE_END_TIMEOUT: return "rollback:peer-timeout";
     case RECOMP_LIVE_END_REWIND: return "rollback:unrestorable";
     case RECOMP_LIVE_END_PEER_LEFT: return "rollback:peer-left";
+    case RECOMP_LIVE_END_PEER_ENDED: return "rollback:peer-ended";
     case RECOMP_LIVE_END_SAVE: return "rollback:save-mispredicted";
     }
     return "rollback:end";
+}
+
+bool recomp_live_end_leaves(RecompLiveEnd end)
+{
+    return end == RECOMP_LIVE_END_TIMEOUT || end == RECOMP_LIVE_END_PEER_LEFT;
 }
 
 bool recomp_live_end_session(bool live, RecompLiveEnd end, const RecompLiveEndOps *ops)
@@ -182,9 +188,10 @@ bool recomp_live_end_session(bool live, RecompLiveEnd end, const RecompLiveEndOp
     }
     /* Live: the game's own Live messages and lockstep carry the fight from
        here, so nothing stops the runner. Tell the other player first, while the
-       session's route is still bound, unless they are the one who left. */
-    if (end != RECOMP_LIVE_END_PEER_LEFT && ops != NULL && ops->tell_opponent != NULL)
-        ops->tell_opponent(ops->context);
+       session's route is still bound, unless the end came from them. */
+    const bool theirs = end == RECOMP_LIVE_END_PEER_LEFT || end == RECOMP_LIVE_END_PEER_ENDED;
+    if (!theirs && ops != NULL && ops->tell_opponent != NULL)
+        ops->tell_opponent(ops->context, recomp_live_end_leaves(end));
     if (ops != NULL && ops->hand_back != NULL) ops->hand_back(ops->context, recomp_live_end_stop_id(end));
     return true;
 }
