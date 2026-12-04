@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "frame_data.h"
+#include "live_session.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,8 +43,10 @@ enum {
 
     /* Panel placement in the 640x480 layer: centred just under Sparring's info
        bar (which ends near y 71), clear of the hold-feedback band (344-380)
-       and the game's input display along the bottom. */
+       and the game's input display along the bottom. A Live fight has no info
+       bar or input display, so there the panel goes under the hold-feedback band. */
     FRAME_DATA_TOP = 80,
+    FRAME_DATA_TOP_LIVE = 392,
     FRAME_DATA_GAP = 14,
 };
 
@@ -63,6 +66,7 @@ typedef struct FrameWatch {
 } FrameWatch;
 
 static bool frame_data_on, frame_data_online;
+static bool frame_live; /* the last hit pass ran in a Live rollback fight */
 static FrameTracker frame_track[2];
 static RecompFrameDataMove frame_move[2];
 static FrameWatch frame_watch;
@@ -78,10 +82,19 @@ static int frame_width_cache_min = -1;
 static int frame_width_cache_outcome = -1;
 static int frame_width_cache_space = -1;
 
-/* The hooks and the sample do nothing unless the panel is on and the game is
-   offline: they read guest memory every frame. */
-static bool frame_active(void) { return frame_data_on && !frame_data_online; }
+/* The hooks and the sample do nothing unless the panel is on, and logged on to
+   DOA ONLINE only in a Live fight on rollback: they read guest memory every
+   frame. A fight the game keeps on its own lockstep shows nothing. */
+static bool frame_active(void) { return frame_data_on && (!frame_data_online || recomp_live_rollback_active()); }
 static void frame_data_sync(void);
+static void frame_data_reset(void);
+
+static void frame_follow_live(void)
+{
+    const bool live = frame_data_online && recomp_live_rollback_active();
+    if (live != frame_live) frame_data_reset();
+    frame_live = live;
+}
 
 /* Guest pointers name RAM in its plain, cached (0x80000000) or physical
    (0xf0000000) window; the table's live pointers are the cached ones. */
@@ -401,6 +414,7 @@ static void frame_move_start(void)
 
 static void frame_hit_pass(void)
 {
+    frame_follow_live();
     if (!frame_active()) {
         frame_started = 0u;
         frame_damage_known = false;
@@ -437,6 +451,47 @@ static void frame_data_reset(void)
     frame_damage_known = false;
     frame_started = 0u;
     frame_last_move[0] = frame_last_move[1] = 0u;
+}
+
+typedef struct FrameDataState {
+    FrameTracker track[2];
+    RecompFrameDataMove move[2];
+    FrameWatch watch;
+    uint32_t clock;
+    uint16_t damage[2], last_move[2];
+    bool damage_known, live;
+    uint8_t started;
+} FrameDataState;
+
+size_t recomp_frame_data_state_size(void) { return sizeof(FrameDataState); }
+
+void recomp_frame_data_state_save(void *saved)
+{
+    FrameDataState *state = saved;
+    memset(state, 0, sizeof *state);
+    memcpy(state->track, frame_track, sizeof frame_track);
+    memcpy(state->move, frame_move, sizeof frame_move);
+    state->watch = frame_watch;
+    state->clock = frame_clock;
+    memcpy(state->damage, frame_damage, sizeof frame_damage);
+    memcpy(state->last_move, frame_last_move, sizeof frame_last_move);
+    state->damage_known = frame_damage_known;
+    state->live = frame_live;
+    state->started = frame_started;
+}
+
+void recomp_frame_data_state_restore(const void *saved)
+{
+    const FrameDataState *state = saved;
+    memcpy(frame_track, state->track, sizeof frame_track);
+    memcpy(frame_move, state->move, sizeof frame_move);
+    frame_watch = state->watch;
+    frame_clock = state->clock;
+    memcpy(frame_damage, state->damage, sizeof frame_damage);
+    memcpy(frame_last_move, state->last_move, sizeof frame_last_move);
+    frame_damage_known = state->damage_known;
+    frame_live = state->live;
+    frame_started = state->started;
 }
 
 void recomp_frame_data_set_enabled(bool on)
@@ -486,9 +541,10 @@ void recomp_frame_data_text(unsigned side, RecompFrameDataText *text)
    fixed distance along, so the result does not move as it comes and goes. */
 static void frame_data_draw(void)
 {
+    frame_follow_live();
     if (!frame_active()) return;
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
-    if (mode != 9u && mode != 10u) return;
+    if (!frame_data_online && mode != 9u && mode != 10u) return;
     if (!frame_move[0].valid && !frame_move[1].valid) return;
 
     RecompHudTextStyle style;
@@ -517,7 +573,7 @@ static void frame_data_draw(void)
 
     const int left = (640 - (frames_w + FRAME_DATA_GAP + outcome_w)) / 2;
     for (unsigned side = 0u; side < 2u; ++side) {
-        const int y = FRAME_DATA_TOP + (line + 2) * (int)side;
+        const int y = (frame_data_online ? FRAME_DATA_TOP_LIVE : FRAME_DATA_TOP) + (line + 2) * (int)side;
         recomp_hud_text_draw(text[side].frames, left, y, RECOMP_HUD_TEXT_LABEL, &style);
         if (text[side].outcome[0] == '\0') continue;
         /* The value follows its label by one space, not the widest result's width. */
@@ -533,7 +589,7 @@ static void frame_data_draw(void)
    an off panel (and online play) leaves the game's list flush alone. */
 static void frame_data_sync(void)
 {
-    if (frame_active()) recomp_hud_text_add_draw(frame_data_draw);
+    if (frame_data_on) recomp_hud_text_add_draw(frame_data_draw);
     else recomp_hud_text_remove_draw(frame_data_draw);
 }
 
@@ -543,6 +599,7 @@ void recomp_frame_data_install(void)
     frame_clock = 0u;
     frame_damage[0] = frame_damage[1] = 0u;
     frame_trace_state[0] = frame_trace_state[1] = 0u;
+    frame_live = false;
     frame_width_cache_scale = -1.0f;
     frame_width_cache_min = frame_width_cache_outcome = frame_width_cache_space = -1;
     const char *trace = getenv("RECOMP_FRAME_DATA_TRACE");

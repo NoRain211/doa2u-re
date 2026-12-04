@@ -443,6 +443,9 @@ static void sprite_draw(void)
 
 void recomp_combo_hud_set_frame_data(bool on) { recomp_frame_data_set_enabled(on); }
 void recomp_combo_hud_set_frame_data_online(bool online) { recomp_frame_data_set_online(online); }
+size_t recomp_combo_hud_frame_state_size(void) { return recomp_frame_data_state_size(); }
+void recomp_combo_hud_frame_state_save(void *saved) { recomp_frame_data_state_save(saved); }
+void recomp_combo_hud_frame_state_restore(const void *saved) { recomp_frame_data_state_restore(saved); }
 const RecompFrameDataMove *recomp_combo_hud_frame_data(unsigned side) { return recomp_frame_data_move(side); }
 void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text) { recomp_frame_data_text(side, text); }
 void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample) { recomp_frame_data_sample(sample); }

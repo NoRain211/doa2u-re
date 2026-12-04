@@ -66,6 +66,9 @@ void recomp_combo_hud_set_choice(unsigned choice);
 
 void recomp_combo_hud_set_frame_data(bool on);
 void recomp_combo_hud_set_frame_data_online(bool online);
+size_t recomp_combo_hud_frame_state_size(void);
+void recomp_combo_hud_frame_state_save(void *saved);
+void recomp_combo_hud_frame_state_restore(const void *saved);
 const RecompFrameDataMove *recomp_combo_hud_frame_data(unsigned side);
 void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text);
 void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample);

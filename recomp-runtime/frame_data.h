@@ -64,10 +64,16 @@ typedef struct RecompFrameDataSample {
 
 /* Call at each boot (recomp_combo_hud_install calls this). */
 void recomp_frame_data_install(void);
-/* PC Settings' Frame Data row: the panel in Sparring. */
+/* PC Settings' Frame Data row: the panel in Sparring and over a Live fight. */
 void recomp_frame_data_set_enabled(bool on);
-/* Online the game's own Sparring cannot start, and the panel never shows. */
+/* Logged on to DOA ONLINE, where Sparring cannot start: the panel shows only
+   over a Live fight on rollback (live_session.h). */
 void recomp_frame_data_set_online(bool online);
+/* The panel's tracking state, which the rollback ring saves and restores with
+   the fight so a frame run again counts once (synctest_modules.c). */
+size_t recomp_frame_data_state_size(void);
+void recomp_frame_data_state_save(void *saved);
+void recomp_frame_data_state_restore(const void *saved);
 const RecompFrameDataMove *recomp_frame_data_move(unsigned side);
 /* One side's panel text, drawn in the game's lettering (game_hud_text.h). */
 void recomp_frame_data_text(unsigned side, RecompFrameDataText *text);

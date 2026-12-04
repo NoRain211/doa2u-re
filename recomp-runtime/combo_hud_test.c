@@ -108,6 +108,10 @@ void sub_0010CCE0(void) {}
 void sub_00107170(void) {}
 void recomp_hit_voice_pump(void) {}
 
+/* live_session.h: whether a Live fight runs on rollback. */
+static bool rollback_active;
+bool recomp_live_rollback_active(void) { return rollback_active; }
+
 /* The label needs the fight's loaded pages, which a synthetic test has not. */
 bool recomp_game_sprite(uint32_t id, int height, RecompGameSprite *sprite)
 {
@@ -483,7 +487,37 @@ int main(void)
     recomp_combo_hud_set_frame_data_online(true);
     s.started[0] = 1u;
     SAMPLE();
-    expect("frame data online", recomp_combo_hud_frame_data(0u)->valid == false && panel_draw == NULL);
+    expect("frame data online outside a rollback fight", recomp_combo_hud_frame_data(0u)->valid == false &&
+        draw_panel() && panel_run_count == 0u);
+    /* A Live fight on rollback: the panel follows it in its own battle mode,
+       under the hold-feedback band. */
+    rollback_active = true;
+    panel_draw(); /* the fight's first present: it starts clean */
+    s.started[0] = 1u; s.record[0][0] = 12u; s.record[0][1] = 2u; s.record[0][2] = 20u;
+    SAMPLE();
+    *recomp_memory(BATTLE_MODE, 1u) = 4u;
+    panel_run_count = 0u;
+    panel_draw();
+    expect("frame data over a Live fight", recomp_combo_hud_frame_data(0u)->valid &&
+        recomp_combo_hud_frame_data(0u)->move == 0x321u && panel_run_count == 2u && panel_runs[0].y == 392);
+    /* A rewind puts the tracking back, so the frames run again count once. */
+    unsigned char saved[512];
+    expect("frame data state fits", recomp_combo_hud_frame_state_size() <= sizeof saved);
+    recomp_combo_hud_frame_state_save(saved);
+    s.started[0] = 1u; s.move[0] = 0x322u;
+    SAMPLE();
+    recomp_combo_hud_frame_state_restore(saved);
+    expect("frame data rewinds", recomp_combo_hud_frame_data(0u)->move == 0x321u);
+    rollback_active = false;
+    panel_run_count = 0u;
+    panel_draw();
+    expect("frame data leaves with the Live fight", panel_run_count == 0u);
+    /* Its end is seen at a present, with no hit pass before the next fight. */
+    rollback_active = true;
+    panel_run_count = 0u;
+    panel_draw();
+    expect("the next Live fight starts clean", !recomp_combo_hud_frame_data(0u)->valid && panel_run_count == 0u);
+    rollback_active = false;
     recomp_combo_hud_set_frame_data_online(false);
 
     /* A measurement ends without a result when it stops meaning its move's
