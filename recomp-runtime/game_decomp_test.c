@@ -902,11 +902,18 @@ static int test_curve_and_tri_callbacks(void)
     write_u32(curve + 0x64u, 0xdeadbeefu);
 
     recomp_runtime.registers.esp = 0x00100200u;
+    recomp_runtime.registers.eax = 0x11223344u;
+    recomp_runtime.registers.ecx = 0xdeadbeefu;
+    recomp_runtime.registers.edx = 0xcafebabeu;
     write_u32(0x00100204u, curve);
     fn_eval();
     if (fabsf(read_f32(curve + 0x40u) - 2.0f) > 1e-4f ||
         fabsf(read_f32(curve + 0x44u) - 4.0f) > 1e-4f ||
-        fabsf(read_f32(curve + 0x48u) - 6.0f) > 1e-4f) {
+        fabsf(read_f32(curve + 0x48u) - 6.0f) > 1e-4f ||
+        recomp_runtime.registers.ecx != 4u ||
+        recomp_runtime.registers.edx != (0x00100200u - 0x1cu) ||
+        (recomp_runtime.registers.eax & 0xffff00ffu) != ((0x00100200u - 0x1cu) & 0xffff00ffu) ||
+        fabsf(read_f32(0x00100200u - 0x2cu) - 6.0f) > 1e-4f) {
         fprintf(stderr, "FAIL stage_curve_eval\n");
         return 0;
     }
@@ -1011,6 +1018,20 @@ static int test_wind_clamp_ribbon_and_morph(void)
         write_f32(0x00e5aa40u + 2u * 16u + 0u, 0.5f);
         write_f32(0x00e5aa40u + 2u * 16u + 4u, 1.5f);
         write_f32(0x00e5aa40u + 2u * 16u + 8u, 2.5f);
+
+        recomp_runtime.registers.esp = 0x00100300u;
+        write_u32(0x00100304u, pos);
+        write_u32(0x00100308u, out);
+        fn_wind_scale();
+        /* Radial only: 6/5 * (3,4,0) = (3.6, 4.8, 0.0) */
+        if (recomp_runtime.registers.eax != out ||
+            recomp_runtime.registers.esp != 0x00100304u ||
+            fabsf(read_f32(out + 0u) - 3.6f) > 1e-3f ||
+            fabsf(read_f32(out + 4u) - 4.8f) > 1e-3f ||
+            fabsf(read_f32(out + 8u)) > 1e-3f) {
+            fprintf(stderr, "FAIL wind_scale_by_distance\n");
+            return 0;
+        }
 
         recomp_runtime.registers.esp = 0x00100300u;
         write_u32(0x00100304u, out);

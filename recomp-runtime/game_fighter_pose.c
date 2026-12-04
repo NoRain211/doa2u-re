@@ -426,6 +426,18 @@ static float stage_lagrange_interp4_eval(const float params[7], float *out_last_
     return sum;
 }
 
+/* Preserve LAHF's AH flags from UCOMISS 0.0f, last_den, including the
+   always-set EFLAGS bit 1 (0x02) that the lifter emits for LAHF. */
+static uint8_t stage_lagrange_interp4_lahf(float last_den)
+{
+    uint8_t ah = 0x02u;
+
+    if (last_den != last_den) ah |= 0x45u;
+    else if (0.0f < last_den) ah |= 0x01u;
+    else if (0.0f == last_den) ah |= 0x40u;
+    return ah;
+}
+
 static void stage_lagrange_interp4(void)
 {
     const uint32_t entry_esp = recomp_runtime.registers.esp;
@@ -437,7 +449,7 @@ static void stage_lagrange_interp4(void)
     float last_den = 1.0f;
     uint32_t new_top;
     uint32_t eax_val;
-    uint8_t ah = 0u;
+    uint8_t ah;
 
     memcpy(params, fast_mem(arg_addr, sizeof params), sizeof params);
     ys[0] = params[0];
@@ -460,12 +472,7 @@ static void stage_lagrange_interp4(void)
     recomp_runtime.fpu_top = new_top;
     recomp_runtime.fpu_stack[new_top] = (double)sum;
 
-    /* Preserve LAHF's AH flags from the final UCOMISS 0.0f, last_den, including
-       the always-set EFLAGS bit 1 (0x02) that the lifter emits for LAHF. */
-    ah = 0x02u;
-    if (last_den != last_den) ah |= 0x45u;
-    else if (0.0f < last_den) ah |= 0x01u;
-    else if (0.0f == last_den) ah |= 0x40u;
+    ah = stage_lagrange_interp4_lahf(last_den);
     eax_val = (recomp_runtime.registers.eax & 0xffff00ffu) | ((uint32_t)ah << 8);
     recomp_runtime.registers.ecx = 4u;
     recomp_runtime.registers.edx = arg_addr;
@@ -475,12 +482,23 @@ static void stage_lagrange_interp4(void)
 /* ── 0x2dbe0: evaluate a 3D stage curve at curve->t (offset 0x58) ─────────
    Calls 0x2daa0 (stage_lagrange_interp4) once per xyz axis over the four
    control points at +0x00, +0x10, +0x20, +0x30 with knots (+0x50, +0x54) and
-   parameter +0x58, storing the result into +0x40..+0x48. */
-static void stage_curve_eval_body(uint32_t curve_addr)
+   parameter +0x58, storing the result into +0x40..+0x48. Mirrors both
+   0x2dbe0's 7-float params block / saved regs and the final 0x2daa0 frame and
+   register results (EAX/ECX/EDX) so rollback snapshots stay bit-exact. */
+static void stage_curve_eval_at(
+    uint32_t curve_addr,
+    uint32_t eval_esp,
+    uint32_t saved_ebx,
+    uint32_t saved_esi,
+    uint32_t saved_edi)
 {
+    const uint32_t params_addr = eval_esp - 0x1cu;
+    const uint32_t call_esp = eval_esp - 0x30u;
     float p0[3], p1[3], p2[3], p3[3];
     float knots[3];
     float out[3];
+    float last_params[7] = {0};
+    float last_den = 1.0f;
 
     memcpy(p0, fast_mem(curve_addr + 0x00u, sizeof p0), sizeof p0);
     memcpy(p1, fast_mem(curve_addr + 0x10u, sizeof p1), sizeof p1);
@@ -494,16 +512,52 @@ static void stage_curve_eval_body(uint32_t curve_addr)
             knots[0], knots[1], knots[2]
         };
 
-        out[axis] = stage_lagrange_interp4_eval(params, NULL);
+        out[axis] = stage_lagrange_interp4_eval(params, &last_den);
+        if (axis == 2u) {
+            memcpy(last_params, params, sizeof last_params);
+        }
     }
     memcpy(fast_mem(curve_addr + 0x40u, sizeof out), out, sizeof out);
+
+    /* Reproduce the guest stack frame left by 0x2dbe0 and its final (axis=2)
+       call to 0x2daa0 at call_esp = eval_esp - 0x30. */
+    {
+        const float xs[4] = {0.0f, last_params[4], last_params[5], 1.0f};
+        const float ys[4] = {last_params[0], last_params[1], last_params[2], last_params[3]};
+
+        memcpy(fast_mem(params_addr, sizeof last_params), last_params, sizeof last_params);
+        *recomp_memory_u32(eval_esp - 0x20u) = saved_ebx;
+        *recomp_memory_u32(eval_esp - 0x24u) = saved_esi;
+        *recomp_memory_u32(eval_esp - 0x28u) = saved_edi;
+        memcpy(fast_mem(eval_esp - 0x2cu, sizeof out[2]), &out[2], sizeof out[2]);
+        *recomp_memory_u32(call_esp) = 0x0002dc57u;
+        *recomp_memory_u32(call_esp - 0x24u) = curve_addr + 0x38u;
+        memcpy(fast_mem(call_esp - 0x20u, sizeof xs), xs, sizeof xs);
+        memcpy(fast_mem(call_esp - 0x10u, sizeof ys), ys, sizeof ys);
+    }
+
+    /* 0x2dc3d loads EAX = params_addr before calling 0x2daa0, which updates AH
+       via LAHF and leaves ECX = 4 and EDX = params_addr. */
+    {
+        const uint8_t ah = stage_lagrange_interp4_lahf(last_den);
+
+        recomp_runtime.registers.eax = (params_addr & 0xffff00ffu) | ((uint32_t)ah << 8);
+        recomp_runtime.registers.ecx = 4u;
+        recomp_runtime.registers.edx = params_addr;
+    }
 }
 
 static void stage_curve_eval(void)
 {
-    const uint32_t curve_addr = kernel_arg(1u);
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t curve_addr = *recomp_memory_u32(entry_esp + 4u);
 
-    stage_curve_eval_body(curve_addr);
+    stage_curve_eval_at(
+        curve_addr,
+        entry_esp,
+        recomp_runtime.registers.ebx,
+        recomp_runtime.registers.esi,
+        recomp_runtime.registers.edi);
     kernel_return_caller_cleanup(recomp_runtime.registers.eax);
 }
 
@@ -542,7 +596,16 @@ static void stage_curve_subdivide(void)
         uint32_t cb_args[3];
 
         memcpy(fast_mem(curve_addr + 0x58u, sizeof t), &t, sizeof t);
-        stage_curve_eval_body(curve_addr);
+        *recomp_memory_u32(entry_esp - 0x24u) = recomp_runtime.registers.esi;
+        *recomp_memory_u32(entry_esp - 0x28u) = recomp_runtime.registers.edi;
+        *recomp_memory_u32(entry_esp - 0x2cu) = curve_addr;
+        *recomp_memory_u32(entry_esp - 0x30u) = 0x0002dce8u;
+        stage_curve_eval_at(
+            curve_addr,
+            entry_esp - 0x30u,
+            recomp_runtime.registers.ebx,
+            curve_addr,
+            (uint32_t)i);
         memcpy(pt, fast_mem(curve_addr + 0x40u, sizeof pt), sizeof pt);
         memcpy(fast_mem(cur_addr, sizeof pt), pt, sizeof pt);
 
