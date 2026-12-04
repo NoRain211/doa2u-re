@@ -2,11 +2,10 @@
 // Windows launcher, built twice by tools/package_test.py with the C# compiler
 // every Windows ships (.NET Framework 4):
 //   Launcher.exe builds the game from your Disc 2 ISO, picks resolution,
-//     anti-aliasing, SMAA, sharpening, ambient occlusion, lighting, widescreen,
-//     the renderer (Direct3D 11, Vulkan or Direct3D 12), VRR, the intro skip,
-//     5.1 surround, the free camera and texture dumping, remembers them in
-//     private\launcher.json, then plays. An ISO dropped on it, or chosen on
-//     the GAME page, starts the build.
+//     display mode, anti-aliasing, SMAA, sharpening, ambient occlusion,
+//     lighting, widescreen, the renderer (Direct3D 11, Vulkan or Direct3D 12),
+//     VRR, the intro skip, 5.1 surround, the free camera and texture dumping,
+//     remembers them in private\launcher.json, then plays.
 //   DOA2U.exe (PLAY_ONLY) plays with the saved settings.
 // Adapted from committed DOA3 tools/launcher.cs at 6c782d5: its Horizon Bar menu
 // over the generated castle-bridge backdrop (tools/launcher-background.jpg); no retail art is used.
@@ -62,21 +61,57 @@ static class Game
 
     public static string RedactPrivate(string text) { return PrivatePath == null ? text : PrivatePath.Replace(text, "~"); }
 
-    public static Dictionary<string, object> LoadSettings()
+    // Loads private\launcher.json. Sets readable=false if the file exists but cannot be read or parsed,
+    // so a later save never overwrites a shared file it could not understand.
+    public static Dictionary<string, object> LoadSettings(out bool readable)
     {
+        string path = Private("launcher.json");
+        if (!File.Exists(path)) { readable = true; return new Dictionary<string, object>(); }
         try
         {
-            return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(Private("launcher.json")))
-                ?? new Dictionary<string, object>();
+            string raw = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw)) { readable = true; return new Dictionary<string, object>(); }
+            var parsed = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(raw);
+            if (parsed == null) { readable = false; return new Dictionary<string, object>(); }
+            readable = true;
+            return parsed;
         }
-        catch (Exception) { return new Dictionary<string, object>(); }
+        catch (Exception)
+        {
+            readable = false;
+            return new Dictionary<string, object>();
+        }
     }
 
+    public static Dictionary<string, object> LoadSettings()
+    {
+        bool ignored;
+        return LoadSettings(out ignored);
+    }
+
+    // Writes private\launcher.json atomically (temp file + replace/move) without a UTF-8 BOM.
     public static void SaveSettings(Dictionary<string, object> settings)
     {
-        Directory.CreateDirectory(Path.Combine(Root, "private"));
-        // UTF-8 without a byte order mark keeps a non-ASCII disc path intact.
-        File.WriteAllText(Private("launcher.json"), new JavaScriptSerializer().Serialize(settings), new UTF8Encoding(false));
+        string dir = Path.Combine(Root, "private");
+        Directory.CreateDirectory(dir);
+        string path = Private("launcher.json");
+        string temp = path + ".tmp." + Guid.NewGuid().ToString("N");
+        string json = new JavaScriptSerializer().Serialize(settings);
+        try
+        {
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(json);
+                file.Write(bytes, 0, bytes.Length);
+                file.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { }
+        }
     }
 
     public static int Int(Dictionary<string, object> s, string key, int fallback)
@@ -119,6 +154,25 @@ static class Game
             && (path.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".xiso", StringComparison.OrdinalIgnoreCase));
     }
 
+    // Quotes a single command-line argument safely for Windows CreateProcess / Python argv parsing.
+    public static string QuoteArg(string arg)
+    {
+        if (string.IsNullOrEmpty(arg)) return "\"\"";
+        var sb = new StringBuilder();
+        sb.Append('"');
+        int backslashes = 0;
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (c == '\\') { backslashes++; }
+            else if (c == '"') { sb.Append('\\', backslashes * 2 + 1); sb.Append('"'); backslashes = 0; }
+            else { if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; } sb.Append(c); }
+        }
+        if (backslashes > 0) sb.Append('\\', backslashes * 2);
+        sb.Append('"');
+        return sb.ToString();
+    }
+
     // The release ZIP's bundled Python, else Python 3.12 or newer through the py launcher or PATH; null if there is none.
     public static string[] Python
     {
@@ -129,7 +183,8 @@ static class Game
             if (File.Exists(BundledPython)) return python = new[] { BundledPython };
             foreach (var candidate in new[] { new[] { "py", "-3" }, new[] { "python" } })
             {
-                string args = string.Join(" ", candidate.Skip(1)) + " -c \"import sys; sys.exit(sys.version_info < (3, 12))\"";
+                string prefix = candidate.Length > 1 ? string.Join(" ", candidate.Skip(1)) + " " : "";
+                string args = prefix + "-c \"import sys; sys.exit(sys.version_info < (3, 12))\"";
                 try
                 {
                     using (var check = Process.Start(new ProcessStartInfo(candidate[0], args) { UseShellExecute = false, CreateNoWindow = true }))
@@ -144,7 +199,9 @@ static class Game
     // Starts a tool with Python in a hidden console and passes each output line to onLine on a worker thread.
     public static Process StartPython(string script, string arguments, Action<string> onLine)
     {
-        var start = new ProcessStartInfo(Python[0], string.Join(" ", Python.Skip(1)) + " -u \"" + Path.Combine(Root, script) + "\" " + arguments)
+        string prefix = Python.Length > 1 ? string.Join(" ", Python.Skip(1)) + " " : "";
+        string fullArgs = prefix + "-u " + QuoteArg(Path.Combine(Root, script)) + (string.IsNullOrEmpty(arguments) ? "" : " " + arguments);
+        var start = new ProcessStartInfo(Python[0], fullArgs)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -201,21 +258,12 @@ static class Game
     }
 }
 
-// Xbox controllers through XInput.
+// Xbox controllers through XInput (fallback when SDL3.dll is absent).
 static class Pad
 {
     [StructLayout(LayoutKind.Sequential)]
     struct State { public uint Packet; public ushort Buttons; public byte LT, RT; public short LX, LY, RX, RY; }
     [DllImport("xinput1_4.dll")] static extern int XInputGetState(int user, out State state);
-    public static bool Connected()
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            State s;
-            if (XInputGetState(i, out s) == 0) return true;
-        }
-        return false;
-    }
     // Buttons of every connected controller, with the left stick folded into the D-pad bits.
     public static int Buttons()
     {
@@ -225,22 +273,30 @@ static class Pad
             State s;
             if (XInputGetState(i, out s) != 0) continue;
             int b = s.Buttons;
-            if (s.LY > 16000) b |= 1;
-            if (s.LY < -16000) b |= 2;
-            if (s.LX < -16000) b |= 4;
-            if (s.LX > 16000) b |= 8;
+            if (s.LY > 16000) b |= 0x1;
+            if (s.LY < -16000) b |= 0x2;
+            if (s.LX < -16000) b |= 0x4;
+            if (s.LX > 16000) b |= 0x8;
             all |= b;
         }
         return all;
     }
 }
 
-// PlayStation pads through SDL3, whose DLL the release puts beside this launcher.
+// Gamepads (Xbox, PlayStation, Switch, etc.) through SDL3.dll beside the launcher.
+// Reads buttons/axes directly so PlayStation controllers work natively without an XInput wrapper.
 static class SdlPad
 {
     // SDL_INIT_GAMEPAD, and SDL_GamepadType's PS3, PS4 and PS5 values (SDL_gamepad.h).
     const uint InitGamepad = 0x2000;
     const int TypePs3 = 4, TypePs4 = 5, TypePs5 = 6;
+    // SDL_GamepadButton enum values (SDL_gamepad.h).
+    const int BtnSouth = 0, BtnEast = 1, BtnBack = 4, BtnStart = 6;
+    const int BtnLeftShoulder = 9, BtnRightShoulder = 10;
+    const int BtnDpadUp = 11, BtnDpadDown = 12, BtnDpadLeft = 13, BtnDpadRight = 14;
+    // SDL_GamepadAxis enum values.
+    const int AxisLeftX = 0, AxisLeftY = 1;
+
     [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.I1)]
     static extern bool SDL_Init(uint flags);
@@ -249,39 +305,106 @@ static class SdlPad
     [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
     static extern int SDL_GetGamepadTypeForID(int instanceId);
     [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr SDL_OpenGamepad(int instanceId);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern void SDL_CloseGamepad(IntPtr gamepad);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool SDL_GetGamepadButton(IntPtr gamepad, int button);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern short SDL_GetGamepadAxis(IntPtr gamepad, int axis);
+    [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
     static extern void SDL_free(IntPtr memory);
     [DllImport("SDL3.dll", CallingConvention = CallingConvention.Cdecl)]
     static extern void SDL_UpdateGamepads();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+
     // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32: SDL3.dll and what it imports come
-    // from this launcher's folder and System32, never the current directory or PATH. The imports above
-    // then resolve to this module; a missing or wrong-architecture DLL just keeps the Xbox labels.
+    // from this launcher's folder and System32, never the current directory or PATH.
     static readonly bool Loaded = LoadLibraryEx(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SDL3.dll"),
         IntPtr.Zero, 0x00000100 | 0x00000800) != IntPtr.Zero;
-    static bool started;
-    // True when any connected gamepad is a PlayStation one. A wrapper that maps it for XInput adds a virtual
-    // Xbox pad beside it, so "every pad" would miss the usual setup; an Xbox pad next to an idle DualSense
-    // shows PlayStation names, which is the cost.
-    public static bool PlayStation()
+    static bool started, broken;
+    static readonly Dictionary<int, IntPtr> OpenPads = new Dictionary<int, IntPtr>();
+
+    static bool EnsureStarted()
     {
-        if (!Loaded) return false;
-        if (!started) started = SDL_Init(InitGamepad);
-        if (!started) return false;
-        SDL_UpdateGamepads(); // no event loop here, so this is what notices hotplugged pads
-        int count;
-        IntPtr ids = SDL_GetGamepads(out count);
-        if (ids == IntPtr.Zero) return false;
+        if (!Loaded || broken) return false;
+        if (!started)
+        {
+            try { started = SDL_Init(InitGamepad); }
+            catch (DllNotFoundException) { broken = true; return false; }
+            catch (EntryPointNotFoundException) { broken = true; return false; }
+        }
+        return started;
+    }
+
+    // Polls SDL3 gamepads, keeping open handles synced with hotplugged/removed devices.
+    // Returns button bitmask using XInput bit positions, plus whether any PlayStation pad is present.
+    public static bool Poll(out int buttons, out bool playstation)
+    {
+        buttons = 0;
+        playstation = false;
+        if (!EnsureStarted()) return false;
         try
         {
-            for (int i = 0; i < count; i++)
+            SDL_UpdateGamepads();
+            int count;
+            IntPtr ids = SDL_GetGamepads(out count);
+            var current = new HashSet<int>();
+            if (ids != IntPtr.Zero)
             {
-                int type = SDL_GetGamepadTypeForID(Marshal.ReadInt32(ids, i * sizeof(int)));
-                if (type == TypePs3 || type == TypePs4 || type == TypePs5) return true;
+                try
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        int id = Marshal.ReadInt32(ids, i * sizeof(int));
+                        current.Add(id);
+                        int type = SDL_GetGamepadTypeForID(id);
+                        if (type == TypePs3 || type == TypePs4 || type == TypePs5) playstation = true;
+                        if (!OpenPads.ContainsKey(id))
+                        {
+                            IntPtr handle = SDL_OpenGamepad(id);
+                            if (handle != IntPtr.Zero) OpenPads[id] = handle;
+                        }
+                    }
+                }
+                finally { SDL_free(ids); }
             }
-            return false;
+            var removed = OpenPads.Keys.Where(k => !current.Contains(k)).ToList();
+            foreach (int id in removed) { SDL_CloseGamepad(OpenPads[id]); OpenPads.Remove(id); }
+            foreach (IntPtr pad in OpenPads.Values)
+            {
+                int b = 0;
+                short lx = SDL_GetGamepadAxis(pad, AxisLeftX);
+                short ly = SDL_GetGamepadAxis(pad, AxisLeftY);
+                if (SDL_GetGamepadButton(pad, BtnDpadUp) || ly < -16000) b |= 0x1;
+                if (SDL_GetGamepadButton(pad, BtnDpadDown) || ly > 16000) b |= 0x2;
+                if (SDL_GetGamepadButton(pad, BtnDpadLeft) || lx < -16000) b |= 0x4;
+                if (SDL_GetGamepadButton(pad, BtnDpadRight) || lx > 16000) b |= 0x8;
+                if (SDL_GetGamepadButton(pad, BtnStart)) b |= 0x10;
+                if (SDL_GetGamepadButton(pad, BtnBack)) b |= 0x20;
+                if (SDL_GetGamepadButton(pad, BtnLeftShoulder)) b |= 0x100;
+                if (SDL_GetGamepadButton(pad, BtnRightShoulder)) b |= 0x200;
+                if (SDL_GetGamepadButton(pad, BtnSouth)) b |= 0x1000;
+                if (SDL_GetGamepadButton(pad, BtnEast)) b |= 0x2000;
+                buttons |= b;
+            }
+            return true;
         }
-        finally { SDL_free(ids); }
+        catch (DllNotFoundException) { broken = true; return false; }
+        catch (EntryPointNotFoundException) { broken = true; return false; }
+    }
+
+    public static void Shutdown()
+    {
+        if (!started || broken) return;
+        try
+        {
+            foreach (IntPtr pad in OpenPads.Values) SDL_CloseGamepad(pad);
+            OpenPads.Clear();
+        }
+        catch (Exception) { }
     }
 }
 
@@ -310,15 +433,17 @@ static class Updater
 
 class Row
 {
-    public string Label, Info, Action;
+    public string Label, Info, Action, Section;
     public string[] Names;
     public int Index, Default;
+    public bool IsToggle, Advanced;
 }
 
 class Page
 {
     public string Name, Info;
     public Row[] Rows;
+    public bool HasDefaults;
 }
 
 class LauncherForm : Form
@@ -328,7 +453,8 @@ class LauncherForm : Form
     static readonly string[] Screens = { "4:3", "16:9", "16:10", "21:9", "32:9" };
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
     static readonly string[] Dumps = { "off", "png", "dds" };
-    const int GamePage = 0, AudioPage = 2, JukeboxPage = 4, UpdatePage = 5;
+    static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
+    const int GamePage = 0, VideoPage = 1, AudioPage = 2, GameplayPage = 3, JukeboxPage = 4, UpdatePage = 5;
     const string DiscordUrl = "https://discord.gg/56TGGxZnE3";
     // The Discord mark in a 24-unit box: one outline of cubic Bezier segments, the eyes cut out below.
     static readonly float[] DiscordOutline = {
@@ -340,23 +466,34 @@ class LauncherForm : Form
         9.88f, 19.5f, 14.13f, 19.5f, 18.01f, 17.7f, 18.13f, 17.9f, 18.26f, 18.1f, 18.45f, 18.23f,
         17.85f, 18.57f, 17.22f, 18.87f, 16.58f, 19.12f, 16.94f, 19.82f, 17.35f, 20.48f, 17.8f, 21.12f,
         19.76f, 20.51f, 21.75f, 19.6f, 23.8f, 18.09f, 24.3f, 12.9f, 22.96f, 8.4f, 20.32f, 4.37f };
-    // Horizon Bar layout on a 960x540 window: the top letterbox bar, then a panel on the left with
-    // the page tabs, the chosen page's rows and its information text.
-    const int W = 960, H = 540, TopH = 44, Side = 30, FadeY = 334;
-    const int PanelW = 480, Inset = 20, TabY = TopH + 12, TabH = 26, ListY = TabY + TabH + 18, RowH = 36, InfoY = H - 64;
+    // Sidebar + grouped workspace layout on a 960x540 logical scene (scaled smoothly to DPI / fullscreen).
+    const int W = 960, H = 540, TopH = 38, RailW = 208;
+    const int ContentX = RailW + 28, ContentRight = W - 28, ContentW = ContentRight - ContentX;
+    const int HeaderY = TopH + 14, ListTopY = TopH + 62, GameHeroH = 196, GameListTopY = TopH + 14 + GameHeroH + 16;
+    const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
+    const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, chooseGame, updateRow, checkAtStart;
+    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
-    // The menu cursor picks a page, the row cursor a row on it; focus is on that row, or on the tabs when not inPage.
-    int menu, row;
+    // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
+    int menu, row, scroll;
+    float scrollPx, maxScrollPx;
     bool inPage = true;
-    // A notice (build progress, a refused action) replaces the information text until the next input.
-    string notice;
+    bool videoAdvancedOpen;
+    int hoverTab = -1, hoverRow = -1, hoverSeg = -1;
+    bool hoverCancel, hoverPlay, hoverReset, hoverDiscord;
+    // Two-press confirmation for Reset Defaults so a single misclick never wipes settings.
+    int resetArmedPage = -1;
+    DateTime resetArmedUntil = DateTime.MinValue;
+    // Transient notice (errors, completion) shown in the footer until the next input;
+    // taskProgress is shown in its own strip so setting descriptions stay readable during builds.
+    string notice, taskProgress;
     string gameSource;
-    string lifeBarColour, lifeBarCustom, hitVoiceVolume, koReplay, fightHud, displayMode; object netplayDelay; bool hitVoices, holdFeedback, frameData, netplayStats, jukeboxToast; // chosen in the game's PC Settings; kept as saved
+    readonly Dictionary<string, object> baseSettings;
+    readonly bool settingsReadable;
     readonly string savedShape; // a saved 21:9 "W:H", or null
     bool built = File.Exists(Game.Runner);
-    Process build;
+    Process build, detectProcess;
     string task = "build"; // "build", soundtrack "import", or "voices"
     bool detecting;
     Row importRow;
@@ -370,12 +507,11 @@ class LauncherForm : Form
     readonly List<string> buildLines = new List<string>();
     readonly string buildLog = Game.Private("build.log");
     readonly Timer timer = new Timer { Interval = 500 };
-    readonly Timer padTimer = new Timer { Interval = 50 };
-    int padHeld;
+    readonly Timer padTimer = new Timer { Interval = 16 };
+    int padHeld, padDirX, padDirY;
     DateTime padRepeat = DateTime.MaxValue;
-    // The top bar's prompts show a PlayStation pad's glyphs; SDL is asked at most once a second.
-    bool playstationPad;
-    DateTime padTypeChecked = DateTime.MinValue;
+    // Prompts adapt dynamically to the most recent input device (keyboard/mouse vs Xbox/PlayStation pad).
+    bool gamepadMode, playstationPad;
     // The prompts' art from assets\glyphs\playstation beside the launcher, as the game and the
     // SDL launcher use it; a missing file keeps that prompt spelled out.
     readonly Image crossGlyph = Glyph("playstation_button_color_cross");
@@ -383,17 +519,16 @@ class LauncherForm : Form
     readonly Image l1Glyph = Glyph("playstation_trigger_l1");
     readonly Image r1Glyph = Glyph("playstation_trigger_r1");
     Point? drag;
-    RectangleF[] tabs, values;
-    RectangleF discord;
-    // Caption pills at the right of the top bar: minimize, fullscreen, close.
+    RectangleF[] tabs;
+    RectangleF[] rowRects = new RectangleF[0];
+    RectangleF[][] segRects = new RectangleF[0][];
+    RectangleF discord, cancelBtn, playBtn, resetBtn;
+    // Caption buttons at the right of the top bar: minimize, fullscreen, close.
     RectangleF[] caps;
     int hoverCap = -1;
     // Fullscreen fills the screen with the fixed scene scaled up, centred on black.
     bool fullscreen;
     Rectangle restoreBounds;
-    // The window snaps fullscreen at once (without the pixel copy that would
-    // park the old frame in the corner) and the scene zooms into place; easing
-    // the bounds themselves fights the DWM's resize throttling near full size.
     readonly Timer animTimer = new Timer { Interval = 16 };
     DateTime animStart;
     float sceneScale = 1, animFrom, animTo;
@@ -410,20 +545,22 @@ class LauncherForm : Form
 
     readonly Bitmap background = new Bitmap(W, H);
     readonly Bitmap animFrame = new Bitmap(W, H);
-    readonly Font itemFont = new Font("Arial", 15, FontStyle.Bold | FontStyle.Italic, GraphicsUnit.Pixel);
-    readonly Font menuFont = new Font("Arial", 19, FontStyle.Bold | FontStyle.Italic, GraphicsUnit.Pixel);
-    readonly Font tabFont = new Font("Arial", 14, FontStyle.Bold | FontStyle.Italic, GraphicsUnit.Pixel);
-    readonly Font infoFont = new Font("Arial", 14, FontStyle.Italic, GraphicsUnit.Pixel);
-    readonly Font smallFont = new Font("Arial", 12, FontStyle.Bold, GraphicsUnit.Pixel);
-    readonly Font logoFont = new Font("Arial Black", 30, FontStyle.Italic, GraphicsUnit.Pixel);
-    readonly Font bigFont = new Font("Arial Black", 54, FontStyle.Italic, GraphicsUnit.Pixel);
-    readonly Font ultimateFont = new Font("Arial", 21, FontStyle.Bold | FontStyle.Italic, GraphicsUnit.Pixel);
-    readonly Font badgeFont = new Font("Verdana", 11, FontStyle.Bold, GraphicsUnit.Pixel);
-    readonly StringFormat typographic = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoClip };
-    readonly StringFormat far = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-    readonly StringFormat near = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
-    readonly StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-    readonly StringFormat wrap = new StringFormat { Trimming = StringTrimming.EllipsisWord, FormatFlags = StringFormatFlags.LineLimit };
+    readonly Font titleFont = new Font("Segoe UI", 20, FontStyle.Bold, GraphicsUnit.Pixel);
+    readonly Font sectionFont = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    readonly Font navFont = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    readonly Font rowFont = new Font("Segoe UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel);
+    readonly Font rowBoldFont = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+    readonly Font ctrlFont = new Font("Segoe UI", 12, FontStyle.Bold, GraphicsUnit.Pixel);
+    readonly Font metaFont = new Font("Segoe UI", 12, FontStyle.Regular, GraphicsUnit.Pixel);
+    readonly Font ctaFont = new Font("Segoe UI", 14, FontStyle.Bold, GraphicsUnit.Pixel);
+    readonly Font smallFont = new Font("Segoe UI", 11, FontStyle.Bold, GraphicsUnit.Pixel);
+    readonly Font logoFont = new Font("Arial Black", 24, FontStyle.Italic, GraphicsUnit.Pixel);
+    readonly Font bigFont = new Font("Arial Black", 44, FontStyle.Italic, GraphicsUnit.Pixel);
+    readonly Font ultimateFont = new Font("Arial", 17, FontStyle.Bold | FontStyle.Italic, GraphicsUnit.Pixel);
+    readonly StringFormat far = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+    readonly StringFormat near = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
+    readonly StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+    readonly StringFormat wrap = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisWord, FormatFlags = StringFormatFlags.LineLimit };
 
     static int Nearest(int h) { return Math.Max(0, Heights.Count(x => x <= h) - 1); }
     // One prompt glyph, read at run time so the art never enters the exe; null when it is missing.
@@ -438,77 +575,82 @@ class LauncherForm : Form
         }
         catch (Exception) { return null; }
     }
-    static Row Choice(string label, string info, string[] names, bool second, int fallback)
+    static Row Choice(string label, string info, string[] names, bool second, int fallback, bool isToggle = false, string section = null, bool advanced = false)
     {
-        return new Row { Label = label, Info = info, Names = names, Index = second ? 1 : 0, Default = fallback };
+        return new Row { Label = label, Info = info, Names = names, Index = second ? 1 : 0, Default = fallback, IsToggle = isToggle, Section = section, Advanced = advanced };
     }
 
     public LauncherForm(string disc)
     {
-        var settings = Game.LoadSettings();
+        baseSettings = Game.LoadSettings(out settingsReadable);
+        var settings = baseSettings;
         int screenHeight = Screen.PrimaryScreen.Bounds.Height;
-        resolution = new Row { Label = "Resolution", Info = "Sets the render resolution. 480p opens in a window",
+        resolution = new Row { Label = "Resolution", Section = "Display", Info = "Sets the render height; width follows the chosen aspect ratio",
             Names = Heights.Select(h => h + "p").ToArray(), Index = Nearest(Game.Int(settings, "height", screenHeight)), Default = Nearest(screenHeight) };
+        string savedDisplay = Game.Str(settings, "displayMode", "borderless");
+        displayModeRow = new Row { Label = "Display Mode", Info = "Windowed, borderless fullscreen over the monitor, or exclusive fullscreen",
+            Names = new[] { "Windowed", "Borderless", "Fullscreen" }, Default = 1,
+            Index = savedDisplay == "windowed" ? 0 : savedDisplay == "fullscreen" ? 2 : 1 };
+        int savedScreen = Array.IndexOf(Screens, Game.ScreenShape(settings)); // -1: a 21:9 "W:H"
+        screen = new Row { Label = "Aspect Ratio", Info = "Widescreen widens the game's camera; 16:9 menus keep their original proportions",
+            Names = Screens, Index = savedScreen >= 0 ? savedScreen : 3, Default = 1 };
+        savedShape = savedScreen >= 0 ? null : Game.ScreenShape(settings);
         // Most GPUs stop at 8x, so an older 16x or 32x shows as 8x.
         int savedSamples = Game.Int(settings, "msaa", 8);
-        msaa = new Row { Label = "MSAA", Info = "Smooths polygon edges; a count the GPU lacks falls back to its highest",
+        msaa = new Row { Label = "MSAA", Section = "Image Quality", Info = "Smooths polygon edges; falls back to the GPU's highest supported sample count",
             Names = new[] { "Off", "2x", "4x", "8x" }, Index = Math.Max(0, Array.FindLastIndex(Samples, s => s <= savedSamples)), Default = Samples.Length - 1 };
-        smaa = Choice("SMAA", "Smooths edges with SMAA Ultra after MSAA", new[] { "Off", "On" }, Game.Bool(settings, "smaa", true), 1);
+        smaa = Choice("SMAA", "Applies SMAA Ultra post-process anti-aliasing after MSAA", new[] { "Off", "On" }, Game.Bool(settings, "smaa", true), 1, true);
         sharpen = new Row { Label = "Sharpening", Info = "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
             Names = new[] { "Off", "Low", "Medium", "High" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Sharpens, Game.Str(settings, "sharpen", "off"))) };
-        ao = Choice("Ambient Occlusion", "Darkens creases and contact areas; off leaves the picture as the game drew it", new[] { "Off", "On" }, Game.Bool(settings, "ambientOcclusion", false), 0);
-        lighting = Choice("Lighting", "Lights characters and stages per pixel; changes the original look", new[] { "Original", "Per-pixel" },
+        ao = Choice("Ambient Occlusion", "Darkens creases and contact areas; Off leaves the picture as originally rendered", new[] { "Off", "On" }, Game.Bool(settings, "ambientOcclusion", false), 0, true);
+        lighting = Choice("Lighting", "Lights characters and stages per pixel; changes the original Xbox look", new[] { "Original", "Per-pixel" },
             Game.Str(settings, "lighting", "original") == "per-pixel", 0);
-        int savedScreen = Array.IndexOf(Screens, Game.ScreenShape(settings)); // -1: a 21:9 "W:H"
-        screen = new Row { Label = "Screen", Info = "Widescreen widens the game's own camera; its 16:9 menus keep their shape",
-            Names = Screens, Index = savedScreen >= 0 ? savedScreen : 3, Default = 1 };
-        savedShape = savedScreen >= 0 ? null : Game.ScreenShape(settings);
-        renderer = new Row { Label = "Renderer", Info = "Vulkan and D3D 12 render through SDL_GPU; Vulkan can run smoother on some GPUs, such as AMD handhelds",
+        advancedRow = new Row { Label = "Advanced", Action = "toggle-advanced", Info = "Show or hide graphics backend (Renderer) and Variable Refresh Rate (VRR)" };
+        renderer = new Row { Label = "Renderer", Advanced = true, Info = "Vulkan and D3D 12 render through SDL_GPU; Vulkan can run smoother on AMD handhelds",
             Names = new[] { "D3D 11", "Vulkan", "D3D 12" }, Default = 0,
             Index = !Game.Bool(settings, "vulkan", false) ? 0 : Game.Bool(settings, "d3d12", false) ? 2 : 1 };
-        vrr = Choice("VRR", "For G-SYNC and FreeSync displays; a fixed-refresh display tears", new[] { "Off", "On" }, Game.Bool(settings, "vrr", false), 0);
-        surround = Choice("Output", "5.1 plays the game's own surround mix", new[] { "Stereo", "5.1" }, Game.Bool(settings, "surround", false), 0);
-        intro = Choice("Intro Movies", "Skip goes straight to the title screen at boot", new[] { "Play", "Skip" }, Game.Bool(settings, "skipIntro", false), 0);
-        unlock = Choice("Unlocks", "Earn offers only what the profile has earned; Everything is never saved to it", new[] { "Everything", "Earn" }, !Game.Bool(settings, "unlockAll", true), 0);
-        freeCamera = Choice("Free Camera", "In game, F1 or a right-stick click flies the camera", new[] { "Off", "On" }, Game.Bool(settings, "freeCamera", false), 0);
-        cpuCostumes = Choice("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", new[] { "Default", "Random" }, Game.Bool(settings, "randomCpuCostumes", false), 0);
-        dedication = Choice("Dedication", "Shows a memorial card before the staff roll", new[] { "Show", "Hide" }, !Game.Bool(settings, "dedicationCard", true), 0);
-        textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; can stutter while it writes",
-            Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
-            Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
-        gameSource = Game.Str(settings, "game_source", null);
-        lifeBarColour = Game.Str(settings, "lifeBarColour", "default");
-        lifeBarCustom = Game.Str(settings, "lifeBarCustom", "FFFFFF");
-        hitVoices = Game.Bool(settings, "hitVoices", true);
-        hitVoiceVolume = Game.Str(settings, "hitVoiceVolume", "normal");
-        voiceSetting = new Row { Label = "Hit Voices", Info = "Imported DOA4 hit grunts and KO voices; offline only",
+        vrr = Choice("VRR", "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled", new[] { "Off", "On" }, Game.Bool(settings, "vrr", false), 0, true, null, true);
+
+        surround = Choice("Output", "5.1 plays the game's native surround mix", new[] { "Stereo", "5.1" }, Game.Bool(settings, "surround", false), 0, false, "Sound");
+        bool hitVoices = Game.Bool(settings, "hitVoices", true);
+        string hitVoiceVolume = Game.Str(settings, "hitVoiceVolume", "normal");
+        voiceSetting = new Row { Label = "Hit Voices", Section = "DOA4 Hit Voices", Info = "Imported DOA4 hit grunts and KO voices; offline only",
             Names = new[] { "Off", "Quiet", "Normal", "Loud" }, Default = 2,
             Index = !hitVoices ? 0 : hitVoiceVolume == "quiet" ? 1 : hitVoiceVolume == "loud" ? 3 : 2 };
-        koReplay = Game.Str(settings, "koReplay", "dynamic");
-        fightHud = Game.Str(settings, "fightHud", Game.Bool(settings, "comboHud", true) ? "both" : "original"); // comboHud came first
-        holdFeedback = Game.Bool(settings, "holdFeedback", false);
-        displayMode = Game.Str(settings, "displayMode", "borderless"); // the game's PC SETTINGS row
-        frameData = Game.Bool(settings, "frameData", false); // the game's PC SETTINGS row, kept as saved
-        netplayStats = Game.Bool(settings, "netplayStats", false); // a rollback fight's corner readout, off by default
-        int savedDelay = Game.Int(settings, "netplayDelay", -1);
-        netplayDelay = savedDelay >= 0 && savedDelay <= 8 ? (object)savedDelay : "auto"; // the game's PC SETTINGS row, kept as saved
-        jukeboxToast = Game.Bool(settings, "jukeboxToast", true); // the game's PC SETTINGS row, kept as saved
+
+        intro = Choice("Intro Movies", "Skip jumps straight to the title screen at boot", new[] { "Play", "Skip" }, Game.Bool(settings, "skipIntro", false), 0, false, "Experience");
+        unlock = Choice("Unlocks", "Earn offers only profile-earned items; Everything never overwrites your save", new[] { "Everything", "Earn" }, !Game.Bool(settings, "unlockAll", true), 0);
+        cpuCostumes = Choice("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", new[] { "Default", "Random" }, Game.Bool(settings, "randomCpuCostumes", false), 0);
+        dedication = Choice("Dedication Card", "Shows a memorial card before the staff roll", new[] { "Show", "Hide" }, !Game.Bool(settings, "dedicationCard", true), 0);
+        freeCamera = Choice("Free Camera", "In game, press F1 or click the right stick to fly the camera", new[] { "Off", "On" }, Game.Bool(settings, "freeCamera", false), 0, true, "Tools");
+        textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; may stutter while writing",
+            Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
+
+        gameSource = Game.Str(settings, "game_source", null);
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
-        updateRow = new Row { Label = "Update", Info = UpdateStatus(), Action = "update" };
-        checkAtStart = Choice("Check At Start", "Looks for a newer release when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1);
-        var buildRow = new Row { Label = "Build", Info = "Lifts and compiles the game from your ISO; takes about 10 minutes", Action = "build" };
-        importRow = new Row { Label = "Import Disc", Info = "Choose or drop your Dead or Alive 3, 4 or Xtreme Beach Volleyball ISO to add its music; DOA4 adds the hit voices too", Action = "import" };
+        updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
+        checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
+        var buildRow = new Row { Label = "Build Game", Info = "Lifts and compiles the game from your Disc 2 ISO (~10 minutes)", Action = "build" };
+        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, or DOAXBV ISO to import music; DOA4 also adds hit voices", Action = "import" };
+
         pages = new[] {
-            new Page { Name = "GAME", Info = BuildStatus(), Rows = new[] { new Row { Label = "Start Game", Info = "Saves these settings and starts the game", Action = "play" }, chooseGame, buildRow } },
-            new Page { Name = "VIDEO", Info = "Sets resolution, anti-aliasing, sharpening, ambient occlusion, lighting, screen shape, renderer, VRR and the intro movies", Rows = PageRows(resolution, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, intro) },
-            new Page { Name = "AUDIO", Info = "Choose the output, import DOA4 hit voices from your ISO, or edit your clips",
-                Rows = PageRows(surround, voiceSetting,
-                    new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; your existing clip selections are kept", Action = "voices" },
-                    new Row { Label = "Edit Voices", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" }) },
-            new Page { Name = "GAMEPLAY", Info = "Chooses the unlocks, CPU costumes, free camera, dedication card and texture dumping", Rows = PageRows(unlock, cpuCostumes, freeCamera, dedication, textureDump) },
-            new Page { Name = "JUKEBOX", Info = JukeboxStatus(), Rows = new[] { importRow, new Row { Label = "Edit Tracks", Info = "Opens the Jukebox Editor: hear, rename and assign every track", Action = "names" } } },
-            new Page { Name = "UPDATE", Info = UpdateStatus(), Rows = PageRows(updateRow, checkAtStart) },
+            new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
+                new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
+                chooseGame, buildRow } },
+            new Page { Name = "Video", HasDefaults = true, Info = "Display, anti-aliasing, post-processing, and graphics backend settings",
+                Rows = new[] { resolution, displayModeRow, screen, msaa, smaa, sharpen, ao, lighting, advancedRow, renderer, vrr } },
+            new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
+                Rows = new[] { surround, voiceSetting,
+                    new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; existing clip selections are kept", Action = "voices" },
+                    new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" } } },
+            new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, free camera, and texture dumping",
+                Rows = new[] { intro, unlock, cpuCostumes, dedication, freeCamera, textureDump } },
+            new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
+                importRow,
+                new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
+            new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart } },
         };
         row = built ? 0 : 1;
 
@@ -521,7 +663,9 @@ class LauncherForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         BackColor = Color.Black;
-        ClientSize = new Size(W, H);
+        Size initial = InitialWindowSize();
+        ClientSize = initial;
+        UpdateSceneScale();
         DoubleBuffered = true;
         AllowDrop = true;
         DrawBackground();
@@ -529,13 +673,94 @@ class LauncherForm : Form
         padTimer.Tick += delegate { PadTick(); };
         animTimer.Tick += delegate { AnimTick(); };
         // Buttons already down at start (the press that opened the launcher) wait for a release.
-        try { padHeld = Pad.Buttons(); padTimer.Start(); } catch (DllNotFoundException) { }
-        if (disc != null) UseDisc(disc);
+        padHeld = ReadPadButtons();
+        padTimer.Start();
+        if (disc != null) UseDisc(disc, true);
     }
 
-    static Row[] PageRows(params Row[] rows)
+    static Size InitialWindowSize()
     {
-        return rows.Concat(new[] { new Row { Label = "Defaults", Info = "Restores the defaults on this page", Action = "default" } }).ToArray();
+        float dpiScale = 1f;
+        try
+        {
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                dpiScale = Math.Max(1f, Math.Min(3f, g.DpiX / 96f));
+        }
+        catch (Exception) { }
+        Rectangle work = Screen.PrimaryScreen.WorkingArea;
+        float maxScale = Math.Min((work.Width * 0.92f) / W, (work.Height * 0.92f) / H);
+        float s = Math.Max(1f, Math.Min(dpiScale, maxScale));
+        return new Size((int)Math.Round(W * s), (int)Math.Round(H * s));
+    }
+
+    void UpdateSceneScale()
+    {
+        sceneScale = Math.Max(0.25f, Math.Min(ClientSize.Width / (float)W, ClientSize.Height / (float)H));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            SdlPad.Shutdown();
+            timer.Dispose(); padTimer.Dispose(); animTimer.Dispose();
+            background.Dispose(); animFrame.Dispose();
+            if (crossGlyph != null) crossGlyph.Dispose();
+            if (circleGlyph != null) circleGlyph.Dispose();
+            if (l1Glyph != null) l1Glyph.Dispose();
+            if (r1Glyph != null) r1Glyph.Dispose();
+            titleFont.Dispose(); sectionFont.Dispose(); navFont.Dispose(); rowFont.Dispose(); rowBoldFont.Dispose();
+            ctrlFont.Dispose(); metaFont.Dispose(); ctaFont.Dispose(); smallFont.Dispose();
+            logoFont.Dispose(); bigFont.Dispose(); ultimateFont.Dispose();
+            far.Dispose(); near.Dispose(); center.Dispose(); wrap.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    bool HasTaskBar { get { return build != null || detecting || installing; } }
+    int ListStartY { get { return menu == GamePage ? GameListTopY : ListTopY; } }
+    int ListBottom { get { return HasTaskBar ? TaskBarY - 6 : FooterY - 8; } }
+    int CurrentRowH { get { return menu == GamePage ? GameRowH : RowH; } }
+
+    void ComputeRowLayout(Row[] rows, out float[] yTops, out float totalHeight)
+    {
+        yTops = new float[rows.Length];
+        float y = 0;
+        int rh = CurrentRowH;
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (rows[i].Section != null)
+            {
+                if (i > 0) y += SectionGap;
+                y += SectionH;
+            }
+            else if (rows[i].Action == "toggle-advanced" && i > 0)
+            {
+                y += SectionGap;
+            }
+            yTops[i] = y;
+            y += rh + RowGap;
+        }
+        totalHeight = y;
+    }
+
+    void ClampScroll()
+    {
+        Row[] rows = Rows;
+        if (rows.Length == 0) { row = 0; scroll = 0; scrollPx = 0; maxScrollPx = 0; return; }
+        row = Clamp(row, rows.Length - 1);
+        float[] yTops;
+        float totalH;
+        ComputeRowLayout(rows, out yTops, out totalH);
+        float viewH = Math.Max(40f, ListBottom - ListStartY);
+        maxScrollPx = Math.Max(0f, totalH - viewH);
+        float rowTop = yTops[row];
+        if (rows[row].Section != null) rowTop = Math.Max(0f, rowTop - SectionH);
+        float rowBot = yTops[row] + CurrentRowH;
+        if (rowTop < scrollPx) scrollPx = rowTop;
+        else if (rowBot > scrollPx + viewH) scrollPx = rowBot - viewH;
+        scrollPx = Math.Max(0f, Math.Min(scrollPx, maxScrollPx));
+        scroll = (int)Math.Round(scrollPx);
     }
 
     string SourceName()
@@ -552,8 +777,8 @@ class LauncherForm : Form
     {
         var albums = new[] { "doa3", "doa4", "doaxbv" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
             .Select(a => a == "doaxbv" ? "DOAX" : a.ToUpperInvariant()).ToArray();
-        return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import another disc to add it"
-            : "The Jukebox plays DOA2U's music; import your own DOA3, DOA4 or DOAX disc to add its soundtrack";
+        return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import another disc to add its soundtrack"
+            : "Import your DOA3, DOA4, or DOAXBV disc to add its soundtrack to the in-game Jukebox";
     }
 
     string UpdateStatus()
@@ -574,10 +799,11 @@ class LauncherForm : Form
     {
         if (updating) return;
         // A quiet start-up check only reads, so it may run beside a build started from a dropped ISO.
-        if (build != null && !quiet) { notice = "Wait for the build to finish"; return; }
+        if ((build != null || detecting) && !quiet) { notice = "Wait for the current task to finish"; return; }
         if (!Updater.Available) { notice = UpdateStatus(); return; }
         bool install = pending != null;
         if (!quiet) notice = install ? "Downloading " + pending : "Checking for updates";
+        if (install) taskProgress = "Downloading update " + pending + "...";
         updating = true;
         installing = install;
         new System.Threading.Thread(delegate ()
@@ -585,20 +811,22 @@ class LauncherForm : Form
             string version = null, error = null;
             try { version = Updater.Run(install ? "install" : "check"); }
             catch (Exception e) { error = e.Message; }
-            if (IsHandleCreated) BeginInvoke(new Action(() => FinishUpdate(install, version, quiet ? null : error, quiet)));
+            if (!IsDisposed && IsHandleCreated)
+                try { BeginInvoke(new Action(() => FinishUpdate(install, version, quiet ? null : error, quiet))); } catch (InvalidOperationException) { }
         }) { IsBackground = true }.Start();
     }
 
     void FinishUpdate(bool installed, string version, string error, bool quiet)
     {
         updating = installing = false;
+        if (build == null && !detecting) taskProgress = null;
         // An install prints nothing when the release it found is no longer newer.
         if (error == null) pending = installed ? null : version;
         updateRow.Info = pages[UpdatePage].Info = UpdateStatus();
         if (error == null && installed && version != null)
         {
-            MessageBox.Show("Updated to " + version + ". The launcher restarts; the game builds again when it starts, which takes a few minutes.", Game.Title);
-            Process.Start(Path.Combine(Game.Root, "Launcher.exe"));
+            MessageBox.Show(this, "Updated to " + version + ". The launcher restarts; the game builds again when it starts, which takes a few minutes.", Game.Title);
+            Process.Start(Application.ExecutablePath);
             Close();
             return;
         }
@@ -607,51 +835,86 @@ class LauncherForm : Form
         Invalidate();
     }
 
+    // Merges owned keys into the original loaded dictionary so keys owned by in-game PC SETTINGS
+    // or other tools (lifeBarColour, fightHud, window, etc.) are never lost on save.
     public Dictionary<string, object> Settings()
     {
-        return new Dictionary<string, object> {
-            { "height", Heights[resolution.Index] }, { "msaa", Samples[msaa.Index] }, { "smaa", smaa.Index == 1 },
-            { "sharpen", Sharpens[sharpen.Index] },
-            { "ambientOcclusion", ao.Index == 1 }, { "lighting", lighting.Index == 1 ? "per-pixel" : "original" },
-            { "widescreen", screen.Index != 0 }, { "screen", screen.Index == 3 ? Game.UltrawideShape() : Screens[screen.Index] },
-            { "vulkan", renderer.Index != 0 }, { "d3d12", renderer.Index == 2 }, { "vrr", vrr.Index == 1 }, { "skipIntro", intro.Index == 1 }, { "surround", surround.Index == 1 }, { "unlockAll", unlock.Index == 0 },
-            { "freeCamera", freeCamera.Index == 1 }, { "randomCpuCostumes", cpuCostumes.Index == 1 }, { "dedicationCard", dedication.Index == 0 }, { "textureDump", Dumps[textureDump.Index] },
-            { "checkUpdates", checkAtStart.Index == 1 }, { "game_source", gameSource },
-            { "lifeBarColour", lifeBarColour }, { "lifeBarCustom", lifeBarCustom }, { "hitVoices", voiceSetting.Index != 0 },
-            { "hitVoiceVolume", voiceSetting.Index == 1 ? "quiet" : voiceSetting.Index == 3 ? "loud" : "normal" }, { "koReplay", koReplay }, { "fightHud", fightHud },
-            { "holdFeedback", holdFeedback },
-            { "displayMode", displayMode }, { "frameData", frameData },
-            { "netplayStats", netplayStats }, { "netplayDelay", netplayDelay }, { "jukeboxToast", jukeboxToast } };
+        return BuildSettings(true);
+    }
+
+    Dictionary<string, object> BuildSettings(bool forPlay)
+    {
+        var merged = new Dictionary<string, object>(baseSettings);
+        merged["height"] = Heights[resolution.Index];
+        merged["displayMode"] = DisplayModes[displayModeRow.Index];
+        merged["msaa"] = Samples[msaa.Index];
+        merged["smaa"] = smaa.Index == 1;
+        merged["sharpen"] = Sharpens[sharpen.Index];
+        merged["ambientOcclusion"] = ao.Index == 1;
+        merged["lighting"] = lighting.Index == 1 ? "per-pixel" : "original";
+        merged["widescreen"] = screen.Index != 0;
+        merged["screen"] = screen.Index == 3 ? (!forPlay && savedShape != null ? savedShape : Game.UltrawideShape()) : Screens[screen.Index];
+        merged["vulkan"] = renderer.Index != 0;
+        merged["d3d12"] = renderer.Index == 2;
+        merged["vrr"] = vrr.Index == 1;
+        merged["skipIntro"] = intro.Index == 1;
+        merged["surround"] = surround.Index == 1;
+        merged["unlockAll"] = unlock.Index == 0;
+        merged["freeCamera"] = freeCamera.Index == 1;
+        merged["randomCpuCostumes"] = cpuCostumes.Index == 1;
+        merged["dedicationCard"] = dedication.Index == 0;
+        merged["textureDump"] = Dumps[textureDump.Index];
+        merged["checkUpdates"] = checkAtStart.Index == 1;
+        if (!string.IsNullOrEmpty(gameSource)) merged["game_source"] = gameSource;
+        merged["hitVoices"] = voiceSetting.Index != 0;
+        // Turning Hit Voices off preserves the previously chosen volume (matching pc_settings_store.cpp).
+        if (voiceSetting.Index != 0)
+            merged["hitVoiceVolume"] = voiceSetting.Index == 1 ? "quiet" : voiceSetting.Index == 3 ? "loud" : "normal";
+        return merged;
+    }
+
+    void TrySaveSettings(bool forPlay)
+    {
+        if (!settingsReadable) return;
+        try { Game.SaveSettings(BuildSettings(forPlay)); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     static Color Rgb(int r, int g, int b, int a = 255) { return Color.FromArgb(a, r, g, b); }
     string Verb(string action)
     {
-        return action == "build" ? "BUILD" : action == "default" ? "RESET" : action == "play" ? "START"
-            : action == "update" ? (pending != null ? "INSTALL" : "CHECK") : action == "names" || action == "voice-editor" ? "EDIT" : "CHOOSE";
+        if (action == "build") return build != null && task == "build" ? "Cancel" : built ? "Rebuild" : "Build";
+        if (action == "play") return "Launch";
+        if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
+        if (action == "names" || action == "voice-editor") return "Open Editor";
+        if (action == "game" || action == "import" || action == "voices") return "Choose ISO";
+        return "Open";
     }
 
-    // The generated backdrop (tools/launcher-background.jpg, embedded by package_test.py) between letterbox bars.
-    // A private\launcher-background.png or .jpg replaces it; it is read at run time so private art never enters the exe.
+    string RowDetail(Row r)
+    {
+        if (r.Action == "game") return Game.IsIso(gameSource) ? Path.GetFileName(gameSource) : "No ISO selected";
+        if (r.Action == "build") return built ? "Built and ready" : "Not built yet";
+        if (r.Action == "update") return pending != null ? "v" + pending + " available" : (Updater.Available ? "Up to date" : "Source checkout");
+        return null;
+    }
+
+    // Loads the backdrop cleanly onto a dark obsidian base (avoiding white edge fringe on transparent PNGs).
     void DrawBackground()
     {
         string own = new[] { "launcher-background.png", "launcher-background.jpg" }.Select(Game.Private).FirstOrDefault(File.Exists);
         using (var bg = Graphics.FromImage(background))
         using (var stream = own != null ? File.OpenRead(own) : typeof(LauncherForm).Assembly.GetManifestResourceStream("launcher-background.jpg"))
         {
+            bg.Clear(Rgb(16, 13, 12));
             bg.InterpolationMode = InterpolationMode.HighQualityBicubic;
             if (stream != null) using (var image = Image.FromStream(stream)) bg.DrawImage(image, 0, 0, W, H);
-            else bg.Clear(Rgb(74, 60, 51));
-            bg.FillRectangle(new SolidBrush(Rgb(13, 10, 9)), 0, 0, W, TopH);
-            var fade = new LinearGradientBrush(new Rectangle(0, FadeY - 1, W, H - FadeY + 2), Color.Black, Color.Black, 90f);
-            fade.InterpolationColors = new ColorBlend { Colors = new[] { Rgb(13, 10, 9, 0), Rgb(13, 10, 9, 230), Rgb(13, 10, 9) }, Positions = new[] { 0f, .26f, 1f } };
-            bg.FillRectangle(fade, 0, FadeY, W, H - FadeY);
-            bg.FillRectangle(new SolidBrush(Rgb(13, 10, 9, 200)), 0, TopH, PanelW, H - TopH);
         }
     }
 
-    // Brushed silver, as on the title logo.
-    static Brush Chrome(float y, float h)
+    // Brushed silver, as on the title logo. Caller disposes the returned brush.
+    static LinearGradientBrush Chrome(float y, float h)
     {
         var brush = new LinearGradientBrush(new RectangleF(0, y, 10, h), Color.White, Color.Gray, 90f);
         brush.InterpolationColors = new ColorBlend {
@@ -662,23 +925,27 @@ class LauncherForm : Form
 
     static void Shadowed(Graphics g, string text, Font font, Brush brush, RectangleF rect, StringFormat format, int d)
     {
-        g.DrawString(text, font, new SolidBrush(Rgb(30, 22, 18, 220)), new RectangleF(rect.X + d, rect.Y + d, rect.Width, rect.Height), format);
+        using (var shadow = new SolidBrush(Rgb(20, 14, 10, 230)))
+            g.DrawString(text, font, shadow, new RectangleF(rect.X + d, rect.Y + d, rect.Width, rect.Height), format);
         g.DrawString(text, font, brush, rect, format);
     }
 
-    // A triangle pointing along dx, dy from its base centred on x, y.
-    static void Arrow(Graphics g, float x, float y, int dx, int dy, Color color)
+    static GraphicsPath RoundedRect(float x, float y, float w, float h, float r)
     {
-        g.FillPolygon(new SolidBrush(color), new[] { new PointF(x + 7 * dx, y + 7 * dy), new PointF(x - 5 * dy, y - 5 * dx), new PointF(x + 5 * dy, y + 5 * dx) });
+        float d = Math.Min(r * 2f, Math.Min(w, h));
+        var path = new GraphicsPath();
+        if (d <= 0.5f) { path.AddRectangle(new RectangleF(x, y, w, h)); return path; }
+        path.AddArc(x, y, d, d, 180, 90);
+        path.AddArc(x + w - d, y, d, d, 270, 90);
+        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        path.AddArc(x, y + h - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     static GraphicsPath Pill(float x, float y, float w, float h)
     {
-        var path = new GraphicsPath();
-        path.AddArc(x, y, h, h, 90, 180);
-        path.AddArc(x + w - h, y, h, h, 270, 180);
-        path.CloseFigure();
-        return path;
+        return RoundedRect(x, y, w, h, h / 2f);
     }
 
     static GraphicsPath DiscordLogo(float x, float y, float size)
@@ -690,23 +957,9 @@ class LauncherForm : Form
         path.CloseFigure();
         path.AddEllipse(5.86f, 10.49f, 4.32f, 4.84f);
         path.AddEllipse(13.83f, 10.49f, 4.32f, 4.84f);
-        path.Transform(new Matrix(size / 24, 0, 0, size / 24, x, y));
+        using (var m = new Matrix(size / 24, 0, 0, size / 24, x, y))
+            path.Transform(m);
         return path;
-    }
-
-    // A Discord badge (shields.io for-the-badge style, as in the README), right-aligned at right and centred on cy.
-    RectangleF DrawDiscordBadge(Graphics g, float right, float cy)
-    {
-        const string label = "DISCORD";
-        const float h = 28, pad = 10, logo = 16, gap = 7, spacing = 1.2f;
-        float[] advance = label.Select(c => g.MeasureString(c.ToString(), badgeFont, PointF.Empty, typographic).Width + spacing).ToArray();
-        var rect = new RectangleF(right - (pad + logo + gap + advance.Sum() - spacing + pad), cy - h / 2, 0, h);
-        rect.Width = right - rect.X;
-        g.FillRectangle(new SolidBrush(Rgb(88, 101, 242)), rect);
-        g.FillPath(Brushes.White, DiscordLogo(rect.X + pad, cy - logo / 2, logo));
-        float x = rect.X + pad + logo + gap, y = cy - badgeFont.GetHeight(g) / 2;
-        for (int i = 0; i < label.Length; i++) { g.DrawString(label[i].ToString(), badgeFont, Brushes.White, x, y, typographic); x += advance[i]; }
-        return rect;
     }
 
     void OpenDiscord()
@@ -715,24 +968,11 @@ class LauncherForm : Form
         catch (Win32Exception) { notice = "No browser opened; visit " + DiscordUrl; }
     }
 
-    // A launcher without SDL3.dll, or an SDL3 old enough to lack these calls, keeps the Xbox names. So does a
-    // PlayStation pad with no XInput wrapper (Steam Input, DS4Windows): the launcher reads only XInput, so
-    // its buttons would not answer the prompts.
-    bool PlayStationPad()
-    {
-        if (DateTime.UtcNow - padTypeChecked < TimeSpan.FromSeconds(1)) return playstationPad;
-        padTypeChecked = DateTime.UtcNow;
-        try { playstationPad = SdlPad.PlayStation() && Pad.Connected(); }
-        catch (DllNotFoundException) { playstationPad = false; }
-        catch (EntryPointNotFoundException) { playstationPad = false; }
-        return playstationPad;
-    }
-
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         // Plain Bilinear upscaling is a slow GDI+ path (~250ms a frame at 2.7x); this one is not.
         g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         if (animTimer.Enabled)
@@ -740,162 +980,462 @@ class LauncherForm : Form
             g.DrawImage(animFrame, (ClientSize.Width - W * sceneScale) / 2f, (ClientSize.Height - H * sceneScale) / 2f, W * sceneScale, H * sceneScale);
             return;
         }
-        if (fullscreen)
+        if (ClientSize.Width != W || ClientSize.Height != H)
         {
             g.TranslateTransform((ClientSize.Width - W * sceneScale) / 2f, (ClientSize.Height - H * sceneScale) / 2f);
             g.ScaleTransform(sceneScale, sceneScale);
         }
+        PaintScene(g, true);
+    }
+
+    void PaintScene(Graphics g, bool updateHitBoxes)
+    {
+        Color gold = Rgb(229, 181, 123), goldHover = Rgb(240, 198, 145);
+        Color ink = Rgb(243, 236, 228), inkSoft = Rgb(206, 196, 187), muted = Rgb(158, 147, 137), darkInk = Rgb(26, 19, 13);
+        Color readyDot = Rgb(107, 203, 139), danger = Rgb(201, 77, 69), dangerHover = Rgb(222, 95, 86);
+
+        // Softened atmospheric backdrop across the right workspace.
         g.DrawImage(background, 0, 0);
-        Color sand = Rgb(241, 197, 143), dark = Rgb(42, 29, 21), muted = Rgb(191, 178, 165);
+        using (var scrim = new LinearGradientBrush(new Rectangle(RailW, 0, W - RailW, H), Rgb(16, 13, 12, 236), Rgb(16, 13, 12, 212), 0f))
+            g.FillRectangle(scrim, RailW, TopH, W - RailW, H - TopH);
 
-        // Top letterbox bar: title and build state on the left; button prompts, the Discord badge and the caption pills on the right.
-        // A pending update takes the title's place; the prompts leave no room for both.
-        g.DrawString((pending != null ? "" : "DEAD OR ALIVE 2 ULTIMATE  \u00B7  ") + (built ? "READY TO PLAY" : "NOT BUILT YET") + (pending != null ? "  \u00B7  UPDATE AVAILABLE" : ""),
-            smallFont, new SolidBrush(muted), new RectangleF(Side, 0, 500, TopH), near);
-        caps = new RectangleF[3];
-        float cx = W - Side;
-        for (int c = 2; c >= 0; c--)
+        using (var inkBrush = new SolidBrush(ink))
+        using (var softBrush = new SolidBrush(inkSoft))
+        using (var mutedBrush = new SolidBrush(muted))
+        using (var darkBrush = new SolidBrush(darkInk))
+        using (var goldBrush = new SolidBrush(gold))
+        using (var hairline = new Pen(Rgb(255, 255, 255, 18)))
         {
-            cx -= 22;
-            if (c < 2) cx -= 6; // a gap between the pills
-            caps[c] = new RectangleF(cx, TopH / 2 - 10, 22, 20);
-            g.FillPath(new SolidBrush(hoverCap == c ? sand : Rgb(242, 227, 207)), Pill(cx, TopH / 2 - 10, 22, 20));
-            var pen = new Pen(dark, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            float px = cx + 11, py = TopH / 2f;
-            if (c == 0) g.DrawLine(pen, px - 4, py + 4, px + 4, py + 4);
-            else if (c == 2) { g.DrawLine(pen, px - 4, py - 3, px + 4, py + 3); g.DrawLine(pen, px - 4, py + 3, px + 4, py - 3); }
+            // Left navigation rail.
+            using (var railBg = new SolidBrush(Rgb(18, 15, 14, 248)))
+                g.FillRectangle(railBg, 0, TopH, RailW, H - TopH);
+            g.DrawLine(hairline, RailW, TopH, RailW, H);
+
+            // Top window header bar.
+            using (var topBg = new SolidBrush(Rgb(14, 12, 11, 248)))
+                g.FillRectangle(topBg, 0, 0, W, TopH);
+            g.DrawLine(hairline, 0, TopH, W, TopH);
+
+            // Quiet brand wordmark + status indicator on the left of the header bar.
+            string brand = "DEAD OR ALIVE 2 ULTIMATE";
+            float brandW = g.MeasureString(brand, smallFont).Width;
+            g.DrawString(brand, smallFont, softBrush, new RectangleF(18, 0, brandW + 4, TopH), near);
+            float dotX = 18 + brandW + 14;
+            using (var dotBrush = new SolidBrush(pending != null ? gold : (built ? readyDot : gold)))
+                g.FillEllipse(dotBrush, dotX, TopH / 2f - 3.5f, 7, 7);
+            string statusLabel = pending != null ? "Update available" : (built ? "Ready to play" : "Not built yet");
+            g.DrawString(statusLabel, metaFont, mutedBrush, new RectangleF(dotX + 12, 0, 220, TopH), near);
+
+            // Minimal ghost window controls (minimize, fullscreen/restore, close).
+            var newCaps = new RectangleF[3];
+            float cx = W - 12;
+            for (int c = 2; c >= 0; c--)
+            {
+                cx -= 34;
+                if (c < 2) cx -= 4;
+                newCaps[c] = new RectangleF(cx, 7, 34, 24);
+                if (hoverCap == c)
+                {
+                    using (var p = RoundedRect(newCaps[c].X, newCaps[c].Y, newCaps[c].Width, newCaps[c].Height, 5))
+                    using (var hb = new SolidBrush(c == 2 ? danger : Rgb(255, 255, 255, 24)))
+                        g.FillPath(hb, p);
+                }
+                Color iconCol = hoverCap == c ? Color.White : inkSoft;
+                using (var pen = new Pen(iconCol, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    float px = newCaps[c].X + newCaps[c].Width / 2f, py = newCaps[c].Y + newCaps[c].Height / 2f;
+                    if (c == 0) g.DrawLine(pen, px - 5, py + 3, px + 5, py + 3);
+                    else if (c == 2) { g.DrawLine(pen, px - 4, py - 4, px + 4, py + 4); g.DrawLine(pen, px - 4, py + 4, px + 4, py - 4); }
+                    else if (!fullscreen) g.DrawRectangle(pen, px - 4.5f, py - 4.5f, 9, 9);
+                    else
+                    {
+                        g.DrawRectangle(pen, px - 5, py - 2.5f, 7.5f, 7.5f);
+                        g.DrawLines(pen, new[] { new PointF(px - 2.5f, py - 2.5f), new PointF(px - 2.5f, py - 5), new PointF(px + 5, py - 5), new PointF(px + 5, py + 2.5f), new PointF(px + 2.5f, py + 2.5f) });
+                    }
+                }
+            }
+            if (updateHitBoxes) caps = newCaps;
+
+            // Left navigation items.
+            var newTabs = new RectangleF[pages.Length];
+            float ny = TopH + 16;
+            for (int m = 0; m < pages.Length; m++)
+            {
+                var nr = new RectangleF(12, ny, RailW - 24, 38);
+                newTabs[m] = nr;
+                bool active = m == menu;
+                bool hovered = m == hoverTab;
+                if (active)
+                {
+                    using (var p = RoundedRect(nr.X, nr.Y, nr.Width, nr.Height, 7))
+                    using (var bg = new SolidBrush(inPage ? Rgb(229, 181, 123, 28) : Rgb(229, 181, 123, 52)))
+                    using (var border = new Pen(inPage ? Rgb(229, 181, 123, 75) : gold, 1.25f))
+                    {
+                        g.FillPath(bg, p);
+                        g.DrawPath(border, p);
+                    }
+                }
+                else if (hovered)
+                {
+                    using (var p = RoundedRect(nr.X, nr.Y, nr.Width, nr.Height, 7))
+                    using (var bg = new SolidBrush(Rgb(255, 255, 255, 14)))
+                        g.FillPath(bg, p);
+                }
+                using (var tb = new SolidBrush(active ? ink : (hovered ? ink : inkSoft)))
+                    g.DrawString(pages[m].Name, active ? navFont : rowFont, tb, new RectangleF(nr.X + 14, nr.Y, nr.Width - 36, nr.Height), near);
+                if (active) g.FillEllipse(goldBrush, nr.Right - 18, nr.Y + nr.Height / 2f - 3, 6, 6);
+                else if (m == UpdatePage && pending != null) g.FillEllipse(goldBrush, nr.Right - 18, nr.Y + nr.Height / 2f - 3, 6, 6);
+                ny += 42;
+            }
+            if (updateHitBoxes) tabs = newTabs;
+
+            // Bottom pinned section of left rail: primary Play/Build CTA + quiet Discord link.
+            g.DrawLine(hairline, 16, H - 118, RailW - 16, H - 118);
+            var newPlayBtn = new RectangleF(14, H - 104, RailW - 28, 42);
+            bool canPlay = built && build == null && !detecting && !installing;
+            bool primaryGold = canPlay || (!built && Game.IsIso(gameSource) && build == null);
+            using (var pp = RoundedRect(newPlayBtn.X, newPlayBtn.Y, newPlayBtn.Width, newPlayBtn.Height, 8))
+            using (var pb = new SolidBrush(primaryGold ? (hoverPlay ? goldHover : gold) : (hoverPlay ? Rgb(255, 255, 255, 28) : Rgb(255, 255, 255, 16))))
+            {
+                g.FillPath(pb, pp);
+                if (!primaryGold) using (var border = new Pen(Rgb(255, 255, 255, 36))) g.DrawPath(border, pp);
+            }
+            string ctaLabel = build != null ? "Working..." : built ? "Play" : (Game.IsIso(gameSource) ? "Build Game" : "Choose ISO");
+            g.DrawString(ctaLabel, ctaFont, primaryGold ? darkBrush : inkBrush, newPlayBtn, center);
+            if (canPlay)
+            {
+                string keyTag = gamepadMode ? "START" : "F5";
+                using (var hintBrush = new SolidBrush(Rgb(26, 19, 13, 150)))
+                    g.DrawString(keyTag, smallFont, hintBrush, new RectangleF(newPlayBtn.X, newPlayBtn.Y, newPlayBtn.Width - 12, newPlayBtn.Height), far);
+            }
+            if (updateHitBoxes) playBtn = newPlayBtn;
+
+            var newDiscord = new RectangleF(14, H - 50, RailW - 28, 32);
+            if (hoverDiscord)
+            {
+                using (var dp = RoundedRect(newDiscord.X, newDiscord.Y, newDiscord.Width, newDiscord.Height, 6))
+                using (var db = new SolidBrush(Rgb(88, 101, 242, 48)))
+                    g.FillPath(db, dp);
+            }
+            using (var logoPath = DiscordLogo(newDiscord.X + 12, newDiscord.Y + 8, 16))
+            using (var lb = new SolidBrush(hoverDiscord ? Rgb(148, 160, 255) : muted))
+                g.FillPath(lb, logoPath);
+            g.DrawString("Join Discord", metaFont, hoverDiscord ? inkBrush : mutedBrush, new RectangleF(newDiscord.X + 36, newDiscord.Y, newDiscord.Width - 42, newDiscord.Height), near);
+            if (updateHitBoxes) discord = newDiscord;
+
+            // Right workspace content.
+            Page page = pages[menu];
+            RectangleF newResetBtn = RectangleF.Empty;
+            if (menu == GamePage)
+            {
+                // Hero banner showcasing the castle-bridge artwork and silver DOA2U title logo.
+                var hero = new RectangleF(ContentX, HeaderY, ContentW, GameHeroH);
+                using (var heroPath = RoundedRect(hero.X, hero.Y, hero.Width, hero.Height, 10))
+                {
+                    GraphicsState saved = g.Save();
+                    g.SetClip(heroPath);
+                    g.DrawImage(background, hero, new RectangleF(240, 28, 720, 270), GraphicsUnit.Pixel);
+                    using (var shade = new LinearGradientBrush(hero, Rgb(14, 11, 10, 18), Rgb(14, 11, 10, 232), 90f))
+                    {
+                        shade.InterpolationColors = new ColorBlend {
+                            Colors = new[] { Rgb(14, 11, 10, 20), Rgb(14, 11, 10, 90), Rgb(14, 11, 10, 238) },
+                            Positions = new[] { 0f, 0.55f, 1f } };
+                        g.FillRectangle(shade, hero);
+                    }
+                    // Iconic brushed-silver title emblem in the upper-right of the hero card.
+                    float logoRight = hero.Right - 22, two = g.MeasureString("2", bigFont).Width;
+                    using (var c2 = Chrome(hero.Y + 14, 58)) Shadowed(g, "2", bigFont, c2, new RectangleF(hero.X, hero.Y + 14, logoRight - hero.X, 58), far, 2);
+                    using (var c1 = Chrome(hero.Y + 28, 36)) Shadowed(g, "DEAD OR ALIVE", logoFont, c1, new RectangleF(hero.X, hero.Y + 28, logoRight - hero.X - two + 4, 36), far, 2);
+                    using (var c3 = Chrome(hero.Y + 66, 24)) Shadowed(g, "ULTIMATE", ultimateFont, c3, new RectangleF(hero.X, hero.Y + 66, logoRight - hero.X - 4, 24), far, 2);
+
+                    // Bottom-left hero status + compact current config summary.
+                    string heroTitle = built ? "Ready to Fight" : "Build Required";
+                    string configSummary = string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
+                        resolution.Names[resolution.Index], displayModeRow.Names[displayModeRow.Index],
+                        renderer.Names[renderer.Index], surround.Names[surround.Index]);
+                    g.DrawString(heroTitle, titleFont, inkBrush, new RectangleF(hero.X + 20, hero.Bottom - 56, hero.Width - 40, 26), near);
+                    g.DrawString(built ? configSummary : SourceName(), metaFont, softBrush, new RectangleF(hero.X + 20, hero.Bottom - 28, hero.Width - 40, 20), near);
+                    g.Restore(saved);
+                    using (var border = new Pen(Rgb(255, 255, 255, 28))) g.DrawPath(border, heroPath);
+                }
+            }
             else
             {
-                g.DrawLines(pen, new[] { new PointF(px - 5, py - 2), new PointF(px - 5, py - 5), new PointF(px - 2, py - 5) });
-                g.DrawLines(pen, new[] { new PointF(px + 2, py - 5), new PointF(px + 5, py - 5), new PointF(px + 5, py - 2) });
-                g.DrawLines(pen, new[] { new PointF(px - 5, py + 2), new PointF(px - 5, py + 5), new PointF(px - 2, py + 5) });
-                g.DrawLines(pen, new[] { new PointF(px + 2, py + 5), new PointF(px + 5, py + 5), new PointF(px + 5, py + 2) });
+                // Clean page title, subtitle, and optional header Reset Defaults button.
+                float headTextW = page.HasDefaults ? ContentW - 140 : ContentW;
+                g.DrawString(page.Name, titleFont, inkBrush, new RectangleF(ContentX, HeaderY - 2, headTextW, 26), near);
+                g.DrawString(page.Info, metaFont, mutedBrush, new RectangleF(ContentX, HeaderY + 25, headTextW, 18), near);
+                if (page.HasDefaults)
+                {
+                    bool armed = resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil;
+                    string resetLabel = armed ? "Confirm Reset?" : "Reset Defaults";
+                    float rw = g.MeasureString(resetLabel, ctrlFont).Width + 24;
+                    newResetBtn = new RectangleF(ContentRight - rw, HeaderY + 4, rw, 28);
+                    using (var rp = RoundedRect(newResetBtn.X, newResetBtn.Y, newResetBtn.Width, newResetBtn.Height, 6))
+                    using (var rb = new SolidBrush(armed ? Rgb(229, 181, 123, 56) : (hoverReset ? Rgb(255, 255, 255, 24) : Rgb(255, 255, 255, 12))))
+                    using (var rpen = new Pen(armed ? gold : (hoverReset ? Rgb(255, 255, 255, 50) : Rgb(255, 255, 255, 24))))
+                    {
+                        g.FillPath(rb, rp);
+                        g.DrawPath(rpen, rp);
+                    }
+                    g.DrawString(resetLabel, ctrlFont, armed ? goldBrush : (hoverReset ? inkBrush : softBrush), newResetBtn, center);
+                }
+                g.DrawLine(hairline, ContentX, ListTopY - 8, ContentRight, ListTopY - 8);
             }
-        }
-        discord = DrawDiscordBadge(g, cx - 12, TopH / 2f);
-        float x = discord.X - 16;
-        // A PlayStation pad shows Cross, Circle and L1/R1 art; without the files the names stay.
-        bool ps = PlayStationPad();
-        bool shoulders = ps && l1Glyph != null && r1Glyph != null;
-        string[] labels = { "BACK", "SELECT", "CHANGE", "PAGE" };
-        string[] names = { ps ? "CIRCLE" : "B", ps ? "CROSS" : "A", "", ps ? "L1/R1" : "LB/RB" };
-        Image[] firstGlyphs = { ps ? circleGlyph : null, ps ? crossGlyph : null, null, shoulders ? l1Glyph : null };
-        Image[] secondGlyphs = { null, null, null, shoulders ? r1Glyph : null };
-        for (int i = 0; i < labels.Length; i++)
-        {
-            float textW = g.MeasureString(labels[i], smallFont).Width;
-            x -= textW;
-            g.DrawString(labels[i], smallFont, new SolidBrush(muted), new RectangleF(x, 0, textW + 4, TopH), near);
-            x -= 6;
-            if (names[i] == "")
-            {
-                x -= 26;
-                g.FillPath(new SolidBrush(Rgb(242, 227, 207)), Pill(x, TopH / 2 - 10, 26, 20));
-                Arrow(g, x + 11, TopH / 2, -1, 0, dark);
-                Arrow(g, x + 15, TopH / 2, 1, 0, dark);
-            }
-            else if (firstGlyphs[i] != null)
-            {
-                float w = secondGlyphs[i] == null ? 26 : 44;
-                x -= w;
-                g.FillPath(new SolidBrush(Rgb(242, 227, 207)), Pill(x, TopH / 2 - 10, w, 20));
-                g.DrawImage(firstGlyphs[i], x + 5, TopH / 2 - 8, 16, 16);
-                if (secondGlyphs[i] != null) g.DrawImage(secondGlyphs[i], x + 23, TopH / 2 - 8, 16, 16);
-            }
-            else
-            {
-                float w = names[i].Length > 1 ? g.MeasureString(names[i], smallFont).Width + 8 : 20;
-                x -= w;
-                g.FillPath(new SolidBrush(Rgb(242, 227, 207)), Pill(x, TopH / 2 - 10, w, 20));
-                g.DrawString(names[i], smallFont, new SolidBrush(dark), new RectangleF(x, TopH / 2 - 10, w, 20), center);
-            }
-            x -= 16;
-        }
+            if (updateHitBoxes) resetBtn = newResetBtn;
 
-        // Logo in the sky right of the moon, sized to stay clear of it.
-        float right = W - 44, two = g.MeasureString("2", bigFont).Width;
-        Shadowed(g, "2", bigFont, Chrome(60, 72), new RectangleF(0, 60, right, 74), far, 3);
-        Shadowed(g, "DEAD OR ALIVE", logoFont, Chrome(78, 44), new RectangleF(0, 78, right - two + 4, 46), far, 3);
-        Shadowed(g, "ULTIMATE", ultimateFont, Chrome(124, 30), new RectangleF(0, 124, right - 4, 30), far, 2);
+            // Scrollable grouped rows list.
+            Row[] rows = Rows;
+            ClampScroll();
+            float[] yTops;
+            float totalH;
+            ComputeRowLayout(rows, out yTops, out totalH);
+            int listTop = ListStartY, listBot = ListBottom, rh = CurrentRowH;
+            bool hasScroll = maxScrollPx > 1f;
+            float listRight = hasScroll ? ContentRight - 14 : ContentRight;
 
-        // The left panel: page tabs spread across it, the current one underlined in sunset gold and lit while focused.
-        var divider = new Pen(Rgb(255, 255, 255, 36));
-        tabs = new RectangleF[pages.Length];
-        Font tabSize = tabFont;
-        float[] widths = new float[pages.Length];
-        float total = 0, room = PanelW - 2 * Inset;
-        // A smaller size keeps at least 12 pixels between them when they would not fit.
-        for (int size = 14; ; size--)
-        {
-            total = 0;
-            for (int m = 0; m < pages.Length; m++) total += widths[m] = g.MeasureString(pages[m].Name, tabSize).Width;
-            if (total + 12 * (pages.Length - 1) <= room || size <= 10) break;
-            if (tabSize != tabFont) tabSize.Dispose();
-            tabSize = new Font("Arial", size - 1, FontStyle.Bold | FontStyle.Italic, GraphicsUnit.Pixel);
-        }
-        float gap = pages.Length > 1 ? (room - total) / (pages.Length - 1) : 0;
-        float tx = Inset;
-        for (int m = 0; m < pages.Length; m++)
-        {
-            float w = widths[m];
-            tabs[m] = new RectangleF(tx, TabY, w, TabH);
-            if (m == menu && !inPage) g.FillRectangle(new SolidBrush(Rgb(232, 191, 138, 70)), tx - 6, TabY, w + 12, TabH + 3);
-            g.DrawString(pages[m].Name, tabSize, new SolidBrush(m == menu ? (inPage ? Rgb(255, 243, 228) : Color.White) : Rgb(169, 156, 144)), tabs[m], near);
-            if (m == menu) g.FillRectangle(new LinearGradientBrush(new RectangleF(tx - 1, 0, w + 2, 1), Rgb(247, 220, 181), Rgb(201, 138, 85), 0f), tx, TabY + TabH, w, 3);
-            tx += w + gap;
-        }
-        if (tabSize != tabFont) tabSize.Dispose();
-        g.DrawLine(divider, Inset, ListY - 9, PanelW - Inset, ListY - 9);
+            var newRowRects = new RectangleF[rows.Length];
+            var newSegRects = new RectangleF[rows.Length][];
 
-        // The page's rows: label on the left, the value as < VALUE > or the action's verb in a pill on the right.
-        Page page = pages[menu];
-        Row[] rows = page.Rows;
-        values = new RectangleF[rows.Length];
-        const float valueRight = PanelW - Inset - 12;
-        for (int i = 0; i < rows.Length; i++)
-        {
-            Row r = rows[i];
-            float y = ListY + i * RowH, cy = y + RowH / 2f;
-            bool selected = inPage && i == row;
-            if (selected) g.FillRectangle(new SolidBrush(Rgb(232, 191, 138, 45)), Inset, y, PanelW - 2 * Inset, RowH);
-            g.DrawString(r.Label.ToUpperInvariant(), itemFont, new SolidBrush(selected ? Color.White : Rgb(198, 182, 166)), new RectangleF(Inset + 12, y, PanelW - 2 * Inset - 24, RowH), near);
-            if (r.Names == null)
+            GraphicsState listClip = g.Save();
+            g.SetClip(new RectangleF(ContentX - 2, listTop, ContentW + 4, Math.Max(1, listBot - listTop)));
+            for (int i = 0; i < rows.Length; i++)
             {
-                string verb = Verb(r.Action);
-                float pw = g.MeasureString(verb, smallFont).Width + 18;
-                var pill = new RectangleF(valueRight - pw, cy - 11, pw, 22);
-                g.FillPath(new SolidBrush(selected ? sand : Rgb(241, 197, 143, 40)), Pill(pill.X, pill.Y, pill.Width, pill.Height));
-                g.DrawString(verb, smallFont, new SolidBrush(selected ? dark : sand), pill, center);
-                continue;
-            }
-            string value = r.Names[r.Index].ToUpperInvariant();
-            float textRight = valueRight - 13, textLeft = textRight - g.MeasureString(value, menuFont).Width;
-            Color arrow = selected ? sand : Rgb(241, 197, 143, 130);
-            if (r.Index > 0) Arrow(g, textLeft - 6, cy, -1, 0, arrow);
-            if (r.Index < r.Names.Length - 1) Arrow(g, valueRight - 7, cy, 1, 0, arrow);
-            g.DrawString(value, menuFont, new SolidBrush(selected ? Color.White : Rgb(232, 222, 212)), new RectangleF(textLeft, y, textRight - textLeft, RowH), near);
-            values[i] = new RectangleF(textLeft - 17, y, valueRight - textLeft + 17, RowH);
-        }
+                Row r = rows[i];
+                float ry = listTop + yTops[i] - scrollPx;
 
-        // The focused row's information, the page's while the tabs have focus, or a notice: two lines at most.
-        string info = notice ?? (inPage ? rows[row].Info : page.Info);
-        g.DrawLine(divider, Inset, InfoY - 10, PanelW - Inset, InfoY - 10);
-        g.DrawString(info, infoFont, new SolidBrush(Rgb(216, 202, 188)), new RectangleF(Inset, InfoY, PanelW - 2 * Inset, 2 * infoFont.GetHeight(g) + 2), wrap);
+                // Optional calm section header above the row.
+                if (r.Section != null)
+                {
+                    float sy = ry - SectionH;
+                    if (sy + SectionH >= listTop && sy <= listBot)
+                    {
+                        float sw = g.MeasureString(r.Section, sectionFont).Width;
+                        g.DrawString(r.Section, sectionFont, mutedBrush, new RectangleF(ContentX + 2, sy, sw + 6, SectionH), near);
+                        g.DrawLine(hairline, ContentX + sw + 14, sy + SectionH / 2f + 1, listRight, sy + SectionH / 2f + 1);
+                    }
+                }
+
+                if (ry + rh < listTop || ry > listBot) continue;
+
+                var rr = new RectangleF(ContentX, ry, listRight - ContentX, rh);
+                newRowRects[i] = rr;
+                bool selected = inPage && i == row;
+                bool hovered = i == hoverRow;
+
+                if (selected || hovered)
+                {
+                    using (var rp = RoundedRect(rr.X, rr.Y, rr.Width, rr.Height, 6))
+                    using (var rb = new SolidBrush(selected ? Rgb(229, 181, 123, 24) : Rgb(255, 255, 255, 11)))
+                    {
+                        g.FillPath(rb, rp);
+                        if (selected) using (var border = new Pen(Rgb(229, 181, 123, 72))) g.DrawPath(border, rp);
+                    }
+                }
+
+                if (r.Action == "toggle-advanced")
+                {
+                    string prefix = videoAdvancedOpen ? "\u25BE  " : "\u25B8  ";
+                    g.DrawString(prefix + r.Label, selected ? rowBoldFont : rowFont, selected ? goldBrush : softBrush,
+                        new RectangleF(rr.X + 12, rr.Y, 180, rr.Height), near);
+                    string summary = videoAdvancedOpen ? "Hide advanced options"
+                        : (renderer.Names[renderer.Index] + "  \u00B7  VRR " + vrr.Names[vrr.Index]);
+                    g.DrawString(summary, metaFont, mutedBrush, new RectangleF(rr.X + 190, rr.Y, rr.Width - 204, rr.Height), far);
+                    continue;
+                }
+
+                // Row label on the left.
+                g.DrawString(r.Label, selected ? rowBoldFont : rowFont, selected ? inkBrush : softBrush,
+                    new RectangleF(rr.X + 12, rr.Y, 210, rr.Height), near);
+
+                if (r.Action != null)
+                {
+                    string verb = Verb(r.Action);
+                    float bw = Math.Max(88f, g.MeasureString(verb, ctrlFont).Width + 26f);
+                    var btn = new RectangleF(rr.Right - bw - 8, rr.Y + (rr.Height - 26) / 2f, bw, 26);
+                    newSegRects[i] = new[] { btn };
+                    bool cancelStyle = r.Action == "build" && build != null && task == "build";
+                    bool hot = hovered;
+                    Color fill = cancelStyle ? (hot ? dangerHover : danger)
+                        : (hot ? Rgb(229, 181, 123, 44) : (selected ? Rgb(255, 255, 255, 26) : Rgb(255, 255, 255, 16)));
+                    Color borderCol = cancelStyle ? danger : (hot ? Rgb(229, 181, 123, 150) : Rgb(255, 255, 255, 34));
+                    using (var bp = RoundedRect(btn.X, btn.Y, btn.Width, btn.Height, 6))
+                    using (var bb = new SolidBrush(fill))
+                    using (var bpen = new Pen(borderCol))
+                    {
+                        g.FillPath(bb, bp);
+                        g.DrawPath(bpen, bp);
+                    }
+                    g.DrawString(verb, ctrlFont, cancelStyle ? Brushes.White : inkBrush, btn, center);
+                    string detail = RowDetail(r);
+                    if (detail != null)
+                        g.DrawString(detail, metaFont, mutedBrush, new RectangleF(rr.X + 190, rr.Y, Math.Max(20, btn.X - (rr.X + 204)), rr.Height), far);
+                }
+                else if (r.IsToggle)
+                {
+                    bool on = r.Index == 1;
+                    float tw = 42, th = 22;
+                    var track = new RectangleF(rr.Right - tw - 10, rr.Y + (rr.Height - th) / 2f, tw, th);
+                    newSegRects[i] = new[] { track };
+                    g.DrawString(on ? "On" : "Off", metaFont, on ? goldBrush : mutedBrush, new RectangleF(track.X - 46, rr.Y, 38, rr.Height), far);
+                    using (var tp = Pill(track.X, track.Y, track.Width, track.Height))
+                    using (var tb = new SolidBrush(on ? gold : Rgb(255, 255, 255, 20)))
+                    using (var tpen = new Pen(on ? gold : Rgb(255, 255, 255, 42)))
+                    {
+                        g.FillPath(tb, tp);
+                        g.DrawPath(tpen, tp);
+                    }
+                    float knob = 16, kx = on ? track.Right - knob - 3 : track.X + 3;
+                    using (var kb = new SolidBrush(on ? darkInk : ink))
+                        g.FillEllipse(kb, kx, track.Y + 3, knob, knob);
+                }
+                else
+                {
+                    // Segmented control: every option directly clickable in one click.
+                    int n = r.Names.Length;
+                    float[] sws = new float[n];
+                    float totalSegW = 0;
+                    for (int s = 0; s < n; s++)
+                    {
+                        sws[s] = Math.Max(46f, g.MeasureString(r.Names[s], ctrlFont).Width + 20f);
+                        totalSegW += sws[s];
+                    }
+                    float trayH = 26, trayX = rr.Right - totalSegW - 8, trayY = rr.Y + (rr.Height - trayH) / 2f;
+                    var segs = new RectangleF[n];
+                    using (var trayPath = RoundedRect(trayX, trayY, totalSegW, trayH, 6))
+                    using (var trayBg = new SolidBrush(Rgb(255, 255, 255, 11)))
+                    using (var trayBorder = new Pen(Rgb(255, 255, 255, 24)))
+                    {
+                        g.FillPath(trayBg, trayPath);
+                        float sx = trayX;
+                        for (int s = 0; s < n; s++)
+                        {
+                            var sr = new RectangleF(sx, trayY, sws[s], trayH);
+                            segs[s] = sr;
+                            bool active = s == r.Index;
+                            bool segHot = hovered && hoverSeg == s;
+                            if (active)
+                            {
+                                using (var sp = RoundedRect(sr.X + 1.5f, sr.Y + 1.5f, sr.Width - 3f, sr.Height - 3f, 4.5f))
+                                using (var sb = new SolidBrush(selected || segHot ? goldHover : gold))
+                                    g.FillPath(sb, sp);
+                            }
+                            else if (segHot)
+                            {
+                                using (var sp = RoundedRect(sr.X + 1.5f, sr.Y + 1.5f, sr.Width - 3f, sr.Height - 3f, 4.5f))
+                                using (var sb = new SolidBrush(Rgb(255, 255, 255, 22)))
+                                    g.FillPath(sb, sp);
+                            }
+                            g.DrawString(r.Names[s], ctrlFont, active ? darkBrush : (segHot ? inkBrush : softBrush), sr, center);
+                            sx += sws[s];
+                        }
+                        g.DrawPath(trayBorder, trayPath);
+                    }
+                    newSegRects[i] = segs;
+                }
+            }
+            g.Restore(listClip);
+            if (updateHitBoxes) { rowRects = newRowRects; segRects = newSegRects; }
+
+            // Slim scrollbar when content exceeds viewport (e.g. when Advanced is expanded).
+            if (hasScroll)
+            {
+                float trackX = ContentRight - 5;
+                float viewH = Math.Max(40f, listBot - listTop);
+                float thumbH = Math.Max(28f, viewH * viewH / Math.Max(viewH, totalH));
+                float thumbY = listTop + (viewH - thumbH) * (scrollPx / maxScrollPx);
+                using (var tb = new SolidBrush(Rgb(255, 255, 255, 20)))
+                using (var thb = new SolidBrush(Rgb(229, 181, 123, 150)))
+                using (var trackP = Pill(trackX, listTop, 4, viewH))
+                using (var thumbP = Pill(trackX, thumbY, 4, thumbH))
+                {
+                    g.FillPath(tb, trackP);
+                    g.FillPath(thb, thumbP);
+                }
+            }
+
+            // Dedicated task progress strip above the footer during builds/imports/updates.
+            RectangleF newCancelBtn = RectangleF.Empty;
+            if (HasTaskBar)
+            {
+                var strip = new RectangleF(ContentX, TaskBarY, ContentW, TaskBarH);
+                using (var sp = RoundedRect(strip.X, strip.Y, strip.Width, strip.Height, 6))
+                using (var sb = new SolidBrush(Rgb(229, 181, 123, 28)))
+                using (var spen = new Pen(Rgb(229, 181, 123, 85)))
+                {
+                    g.FillPath(sb, sp);
+                    g.DrawPath(spen, sp);
+                }
+                float textRight = strip.Right - 10;
+                if (build != null)
+                {
+                    float cw = Math.Max(68f, g.MeasureString("Cancel", ctrlFont).Width + 22f);
+                    newCancelBtn = new RectangleF(strip.Right - cw - 4, strip.Y + 3, cw, strip.Height - 6);
+                    using (var cp = RoundedRect(newCancelBtn.X, newCancelBtn.Y, newCancelBtn.Width, newCancelBtn.Height, 5))
+                    using (var cb = new SolidBrush(hoverCancel ? dangerHover : danger))
+                        g.FillPath(cb, cp);
+                    g.DrawString("Cancel", ctrlFont, Brushes.White, newCancelBtn, center);
+                    textRight = newCancelBtn.X - 8;
+                }
+                string barText = taskProgress ?? (detecting ? "Checking the disc..." : "Working...");
+                g.DrawString(barText, ctrlFont, goldBrush, new RectangleF(strip.X + 12, strip.Y, Math.Max(40, textRight - (strip.X + 12)), strip.Height), near);
+            }
+            if (updateHitBoxes) cancelBtn = newCancelBtn;
+
+            // Calm footer: description of hovered/selected row on the left, subtle adaptive hints on the right.
+            using (var footBg = new SolidBrush(Rgb(14, 12, 11, 238)))
+                g.FillRectangle(footBg, RailW + 1, FooterY, W - RailW - 1, FooterH);
+            g.DrawLine(hairline, RailW + 1, FooterY, W, FooterY);
+
+            int infoRow = hoverRow >= 0 && hoverRow < rows.Length ? hoverRow : row;
+            string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? rows[infoRow].Info : page.Info);
+            string hint = gamepadMode
+                ? (playstationPad ? "L1/R1 Tab  \u00B7  D-Pad Adjust  \u00B7  Start Play" : "LB/RB Tab  \u00B7  D-Pad Adjust  \u00B7  Start Play")
+                : "Q/E Tab  \u00B7  Arrows Adjust  \u00B7  F5 Play";
+            float hintW = g.MeasureString(hint, smallFont).Width + 8;
+            g.DrawString(hint, smallFont, mutedBrush, new RectangleF(ContentRight - hintW, FooterY, hintW, FooterH), far);
+            g.DrawString(info, metaFont, notice != null ? goldBrush : softBrush,
+                new RectangleF(ContentX, FooterY + 4, Math.Max(120, ContentRight - hintW - ContentX - 18), FooterH - 8), wrap);
+        }
     }
 
     void StartBuild()
     {
-        if (build != null) return;
-        if (installing) { notice = "Wait for the update to finish"; return; }
+        if (build != null) { CancelBuild(true); return; }
+        if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (!Game.IsIso(gameSource)) { notice = "Choose your Disc 2 ISO first"; return; }
-        if (Game.Python == null) { MessageBox.Show(Game.PythonMessage, Game.Title); return; }
-        Game.SaveSettings(Settings());
+        if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
+        TrySaveSettings(false);
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
-        build = Game.StartPython(@"tools\build_game.py", "\"" + gameSource + "\"", line => { lock (buildLines) buildLines.Add(line); });
+        build = Game.StartPython(@"tools\build_game.py", Game.QuoteArg(gameSource), line => { lock (buildLines) buildLines.Add(line); });
         task = "build";
-        notice = "Starting the build";
+        taskProgress = "Building 00:00  \u00B7  Starting...";
+        notice = null;
         timer.Start();
+    }
+
+    void CancelBuild(bool ask)
+    {
+        if (build == null || build.HasExited) return;
+        if (ask && MessageBox.Show(this, task == "build" ? "Stop the build?" : "Stop the import?", Game.Title, MessageBoxButtons.YesNo) != DialogResult.Yes)
+            return;
+        if (build == null || build.HasExited) return;
+        timer.Stop();
+        voicesNext = null;
+        try
+        {
+            using (var kill = Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + build.Id) { UseShellExecute = false, CreateNoWindow = true }))
+                kill.WaitForExit(10000);
+        }
+        catch (Exception) { }
+        try { build.WaitForExit(5000); } catch (Exception) { }
+        build.Dispose();
+        build = null;
+        taskProgress = null;
+        notice = task == "build" ? "Build cancelled" : "Import cancelled";
+        task = "build";
+        Invalidate();
     }
 
     // A DOA3, DOAXBV or DOA4 disc gives the Jukebox its music; DOA4 then the fighters' hit voices.
@@ -910,34 +1450,40 @@ class LauncherForm : Form
     void StartImport(string iso, bool voices = false, bool thenVoices = false)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
-        if (installing) { notice = "Wait for the update to finish"; return; }
-        if (Game.Python == null) { MessageBox.Show(Game.PythonMessage, Game.Title); return; }
+        if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
+        if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
         // Set only once an import really starts, so a refused one cannot chain voices later.
         if (!voices) voicesNext = thenVoices ? iso : null;
         lock (buildLines) buildLines.Clear();
         buildStart = DateTime.Now;
         build = Game.StartPython(voices ? @"tools\import_doa4_voices.py" : @"tools\import_soundtrack.py",
-            "\"" + iso + "\"", line => { lock (buildLines) buildLines.Add(line); });
+            Game.QuoteArg(iso), line => { lock (buildLines) buildLines.Add(line); });
         task = voices ? "voices" : "import";
-        menu = voices ? AudioPage : JukeboxPage; inPage = true; row = voices ? 2 : 0;
-        notice = voices ? "Importing DOA4 hit voices" : "Importing the soundtrack";
+        menu = voices ? AudioPage : JukeboxPage; inPage = true; row = voices ? 2 : 0; ClampScroll();
+        taskProgress = voices ? "Importing DOA4 hit voices..." : "Importing soundtrack...";
+        notice = null;
         timer.Start();
     }
 
     // doa2u, doa3, doa4, doaxbv or unknown, from the disc's files.
-    static string DetectDisc(string iso)
+    string DetectDisc(string iso)
     {
         if (Game.Python == null) return "unknown";
         var lines = new List<string>();
-        using (Process detect = Game.StartPython(@"tools\import_soundtrack.py", "--detect \"" + iso + "\"", line => { lock (lines) lines.Add(line); }))
+        using (Process detect = Game.StartPython(@"tools\import_soundtrack.py", "--detect " + Game.QuoteArg(iso), line => { lock (lines) lines.Add(line); }))
         {
-            if (!detect.WaitForExit(60000))
+            detectProcess = detect;
+            try
             {
-                try { detect.Kill(); detect.WaitForExit(); } catch (InvalidOperationException) { }
-                return "unknown";
+                if (!detect.WaitForExit(60000))
+                {
+                    try { detect.Kill(); detect.WaitForExit(5000); } catch (Exception) { }
+                    return "unknown";
+                }
+                detect.WaitForExit(); // Wait for both asynchronous output readers to finish.
+                if (detect.ExitCode != 0) return "unknown";
             }
-            detect.WaitForExit(); // Wait for both asynchronous output readers to finish.
-            if (detect.ExitCode != 0) return "unknown";
+            finally { detectProcess = null; }
         }
         lock (lines) return lines.LastOrDefault() ?? "unknown";
     }
@@ -946,7 +1492,7 @@ class LauncherForm : Form
     {
         if (detecting || build != null || installing) { notice = "Wait for the current task to finish"; Invalidate(); return; }
         detecting = true;
-        notice = "Checking the disc...";
+        taskProgress = "Checking disc: " + Path.GetFileName(path) + "...";
         Invalidate();
         System.Threading.ThreadPool.QueueUserWorkItem(delegate
         {
@@ -957,6 +1503,7 @@ class LauncherForm : Form
             try { BeginInvoke((Action)delegate
             {
                 detecting = false;
+                if (build == null && !installing) taskProgress = null;
                 if (build == null && !installing) complete(game);
                 Invalidate();
             }); } catch (InvalidOperationException) { }
@@ -967,7 +1514,7 @@ class LauncherForm : Form
     {
         string last;
         lock (buildLines) last = buildLines.LastOrDefault();
-        notice = (task != "build" ? "Importing " : "Building ") + (DateTime.Now - buildStart).ToString(@"mm\:ss") + (last != null ? "  \u00B7  " + last.Trim() : "");
+        taskProgress = (task != "build" ? "Importing " : "Building ") + (DateTime.Now - buildStart).ToString(@"mm\:ss") + (last != null ? "  \u00B7  " + last.Trim() : "");
         if (build.HasExited) { timer.Stop(); FinishBuild(); }
         Invalidate();
     }
@@ -979,6 +1526,7 @@ class LauncherForm : Form
         int code = build.ExitCode;
         build.Dispose();
         build = null;
+        taskProgress = null;
         string[] lines;
         lock (buildLines) lines = buildLines.ToArray();
         if (task != "build")
@@ -994,19 +1542,25 @@ class LauncherForm : Form
             {
                 // The player imported voices to hear them: turn Hit Voices on.
                 voiceSetting.Index = voiceSetting.Default;
-                try { Game.SaveSettings(Settings()); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                TrySaveSettings(false);
             }
             if (code == 0) { notice = voices ? "Voices imported. Choose Edit Voices to customize your clips" : "Imported. Open JUKEBOX in the game's main menu"; return; }
             notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
-            MessageBox.Show("The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
+            MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
             return;
         }
         try { File.WriteAllLines(buildLog, lines); } catch (IOException) { }
         built = File.Exists(Game.Runner);
         pages[GamePage].Info = BuildStatus();
-        if (code == 0) { notice = "Build complete. Choose Start Game to play"; menu = GamePage; inPage = true; row = 0; return; }
+        if (code == 0)
+        {
+            notice = "Build complete. Choose Start Game (or press F5) to play";
+            // Only move the cursor if the player is still on the GAME page; never yank them out of settings.
+            if (menu == GamePage) { inPage = true; row = 0; ClampScroll(); }
+            return;
+        }
         notice = @"Build failed; see private\build.log";
-        MessageBox.Show("The build failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(buildLog), Game.Title);
+        MessageBox.Show(this, "The build failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(buildLog), Game.Title);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1015,132 +1569,243 @@ class LauncherForm : Form
         if (installing) { notice = "Wait for the update to finish"; e.Cancel = true; Invalidate(); return; }
         if (build != null && !build.HasExited)
         {
-            if (MessageBox.Show(task == "build" ? "Stop the build?" : "Stop the import?", Game.Title, MessageBoxButtons.YesNo) != DialogResult.Yes) { e.Cancel = true; return; }
-            timer.Stop();
-            using (var kill = Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + build.Id) { UseShellExecute = false, CreateNoWindow = true }))
-                kill.WaitForExit();
+            if (MessageBox.Show(this, task == "build" ? "Stop the build?" : "Stop the import?", Game.Title, MessageBoxButtons.YesNo) != DialogResult.Yes) { e.Cancel = true; return; }
+            CancelBuild(false);
         }
-        // Settings hold after a plain exit too, so DOA2U.exe plays with them. An exit keeps
-        // the saved 21:9 shape; play sizes it to the current screen.
-        var kept = Settings();
-        if (screen.Index == 3 && savedShape != null) kept["screen"] = savedShape;
-        try { Game.SaveSettings(kept); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        Process detect = detectProcess;
+        if (detect != null)
+        {
+            try { if (!detect.HasExited) detect.Kill(); } catch (Exception) { }
+        }
+        // Save once on exit (plain close preserves a saved 21:9 shape; play sizes it to the current monitor).
+        TrySaveSettings(Tag as string == "play");
     }
 
     static int Clamp(int value, int max) { return Math.Min(Math.Max(value, 0), max); }
-    Row[] Rows { get { return pages[menu].Rows; } }
+    static int Wrap(int value, int count) { return count <= 0 ? 0 : (value % count + count) % count; }
+    Row[] Rows
+    {
+        get
+        {
+            Row[] all = pages[menu].Rows;
+            if (menu == VideoPage && !videoAdvancedOpen) return all.Where(r => !r.Advanced).ToArray();
+            return all;
+        }
+    }
 
-    // Keeps the focus where it is; a focused row moves to the new page's first.
+    void ClearTransientState()
+    {
+        notice = null;
+        if (DateTime.UtcNow >= resetArmedUntil) resetArmedPage = -1;
+    }
+
+    // Switches page with wrap-around; keeps focus state and resets row/scroll to top.
     void SwitchPage(int delta)
     {
-        int m = Clamp(menu + delta, pages.Length - 1);
-        if (m != menu) { menu = m; row = 0; }
+        int m = Wrap(menu + delta, pages.Length);
+        if (m != menu) { menu = m; row = 0; scroll = 0; scrollPx = 0; hoverRow = -1; hoverSeg = -1; resetArmedPage = -1; }
+    }
+
+    void ResetCurrentPageDefaults()
+    {
+        Page page = pages[menu];
+        if (!page.HasDefaults) return;
+        if (resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil)
+        {
+            foreach (Row each in page.Rows) if (each.Names != null) each.Index = each.Default;
+            resetArmedPage = -1;
+            notice = "Defaults restored on " + page.Name;
+        }
+        else
+        {
+            resetArmedPage = menu;
+            resetArmedUntil = DateTime.UtcNow.AddSeconds(4);
+            notice = "Click Confirm Reset? again to restore defaults on " + page.Name;
+        }
     }
 
     void ChangeValue(int delta)
     {
         if (!inPage) return;
-        Row r = Rows[row];
-        if (r.Names != null) r.Index = Clamp(r.Index + delta, r.Names.Length - 1);
+        Row[] rows = Rows;
+        if (row < 0 || row >= rows.Length) return;
+        Row r = rows[row];
+        if (r.Action == "toggle-advanced") { ToggleVideoAdvanced(); return; }
+        if (r.Names != null && r.Names.Length > 0) r.Index = Wrap(r.Index + delta, r.Names.Length);
     }
 
-    // Start Game, and the pad's START from any page.
+    void ToggleVideoAdvanced()
+    {
+        videoAdvancedOpen = !videoAdvancedOpen;
+        if (videoAdvancedOpen)
+        {
+            // Scroll down just enough to reveal the newly expanded Renderer & VRR rows.
+            ClampScroll();
+            scrollPx = maxScrollPx;
+            scroll = (int)Math.Round(scrollPx);
+        }
+        else
+        {
+            ClampScroll();
+        }
+    }
+
+    // Start Game, F5, and the pad's START from any page.
     void PlayGame()
     {
         if (installing) notice = "Wait for the update to finish";
-        else if (build != null) notice = "Wait for the build to finish";
-        else if (!built) { menu = GamePage; inPage = true; row = Game.IsIso(gameSource) ? 2 : 1; notice = "Build the game first"; }
+        else if (build != null || detecting) notice = "Wait for the current task to finish";
+        else if (!built) { menu = GamePage; inPage = true; row = Game.IsIso(gameSource) ? 2 : 1; scroll = 0; scrollPx = 0; notice = "Build the game first"; }
         else { Tag = "play"; Close(); }
+    }
+
+    void PressPrimaryCta()
+    {
+        if (installing || build != null || detecting) { notice = "Wait for the current task to finish"; return; }
+        if (built) { PlayGame(); return; }
+        if (Game.IsIso(gameSource)) { menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0; StartBuild(); return; }
+        menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
+        Accept();
     }
 
     void Accept()
     {
         Page page = pages[menu];
-        if (!inPage) { inPage = true; row = 0; }
-        else
+        if (!inPage) { inPage = true; row = 0; ClampScroll(); return; }
+        Row[] rows = Rows;
+        if (row < 0 || row >= rows.Length) return;
+        Row r = rows[row];
+        // On a setting row, Enter/Space/A cycles the value (toggles Off/On immediately).
+        if (r.Names != null) { ChangeValue(1); return; }
+        if (r.Action == "toggle-advanced") { ToggleVideoAdvanced(); return; }
+        if (r.Action == "default") ResetCurrentPageDefaults();
+        else if (r.Action == "play") PlayGame();
+        else if (r.Action == "game")
         {
-            Row r = page.Rows[row];
-            if (r.Action == "default") { foreach (Row each in page.Rows) if (each.Names != null) each.Index = each.Default; }
-            else if (r.Action == "play") PlayGame();
-            else if (r.Action == "game")
-            {
-                if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
-                using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
-                    if (dialog.ShowDialog() == DialogResult.OK) UseDisc(dialog.FileName);
-            }
-            else if (r.Action == "build") StartBuild();
-            else if (r.Action == "import")
-            {
-                using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, Dead or Alive 4 or Xtreme Beach Volleyball ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
-                    if (dialog.ShowDialog() == DialogResult.OK) ImportDisc(dialog.FileName);
-            }
-            else if (r.Action == "voices")
-            {
-                using (var dialog = new OpenFileDialog { Title = "Import voices from your Dead or Alive 4 ISO", Filter = "Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
-                    if (dialog.ShowDialog() == DialogResult.OK) StartImport(dialog.FileName, true);
-            }
-            else if (r.Action == "voice-editor")
-            {
-                if (build != null) { notice = "Wait for the current build or import to finish"; return; }
-                string editor = Path.Combine(Game.Root, "VoiceEditor.exe");
-                if (!File.Exists(editor)) { notice = "Build the game to get the Voice Editor"; return; }
-                try { Process.Start(editor); }
-                catch (Exception error) { notice = "Could not open Voice Editor: " + error.Message; }
-            }
-            else if (r.Action == "update") Update(false);
-            else if (r.Action == "names")
-            {
-                string folder = Game.Jukebox(), editor = Path.Combine(Game.Root, "JukeboxEditor.exe");
-                Directory.CreateDirectory(folder);
-                try
-                {
-                    if (File.Exists(editor)) Process.Start(editor);
-                    else { Process.Start("explorer.exe", "\"" + folder + "\""); notice = "Build the game to get the Jukebox Editor; names.txt in each folder names its tracks"; }
-                }
-                catch (Exception) { notice = "Open " + folder + " to rename tracks"; }
-            }
+            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
+            using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName, false);
         }
-        Invalidate();
+        else if (r.Action == "build") StartBuild();
+        else if (r.Action == "import")
+        {
+            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
+            using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, Dead or Alive 4 or Xtreme Beach Volleyball ISO", Filter = "Xbox or Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) ImportDisc(dialog.FileName);
+        }
+        else if (r.Action == "voices")
+        {
+            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
+            using (var dialog = new OpenFileDialog { Title = "Import voices from your Dead or Alive 4 ISO", Filter = "Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, true);
+        }
+        else if (r.Action == "voice-editor")
+        {
+            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
+            string editor = Path.Combine(Game.Root, "VoiceEditor.exe");
+            if (!File.Exists(editor)) { notice = "Build the game to get the Voice Editor"; return; }
+            try { Process.Start(new ProcessStartInfo(editor) { WorkingDirectory = Game.Root }); }
+            catch (Exception error) { notice = "Could not open Voice Editor: " + error.Message; }
+        }
+        else if (r.Action == "update") Update(false);
+        else if (r.Action == "names")
+        {
+            string folder = Game.Jukebox(), editor = Path.Combine(Game.Root, "JukeboxEditor.exe");
+            Directory.CreateDirectory(folder);
+            try
+            {
+                if (File.Exists(editor)) Process.Start(new ProcessStartInfo(editor) { WorkingDirectory = Game.Root });
+                else { Process.Start("explorer.exe", Game.QuoteArg(folder)); notice = "Build the game to get the Jukebox Editor; names.txt in each folder names its tracks"; }
+            }
+            catch (Exception) { notice = "Open " + folder + " to rename tracks"; }
+        }
     }
 
-    void Back()
+    void Back(bool canClose)
     {
         if (inPage) inPage = false;
-        else Close();
+        else if (canClose) Close();
     }
 
-    // Up and Down move between the tabs and the rows, Left and Right change a value or the page.
-    void Press(Keys key)
+    // Up and Down move between rows (Up from row 0 focuses the tab strip); Left and Right change a value or page.
+    void Press(Keys key, Keys modifiers, bool fromGamepad)
     {
-        if (build == null) notice = null;
+        if (gamepadMode != fromGamepad) gamepadMode = fromGamepad;
+        ClearTransientState();
+        bool noMod = (modifiers & (Keys.Control | Keys.Alt)) == 0;
+        if (key == Keys.Return && (modifiers & Keys.Alt) != 0) { ToggleFullscreen(); Invalidate(); return; }
+        if (key == Keys.Return && (modifiers & Keys.Control) != 0) { PlayGame(); Invalidate(); return; }
+        if (key == Keys.Tab && noMod) { SwitchPage((modifiers & Keys.Shift) != 0 ? -1 : 1); Invalidate(); return; }
+        if (key == Keys.F11) { ToggleFullscreen(); Invalidate(); return; }
+        if (key == Keys.F5) { PlayGame(); Invalidate(); return; }
         switch (key)
         {
-            case Keys.Left: case Keys.Right:
-                if (inPage) ChangeValue(key == Keys.Left ? -1 : 1); else SwitchPage(key == Keys.Left ? -1 : 1);
+            case Keys.Left:
+            case Keys.A:
+                if (key == Keys.A && !noMod) break;
+                if (inPage) ChangeValue(-1); else SwitchPage(-1);
                 break;
-            case Keys.Q: case Keys.PageUp: SwitchPage(-1); break;
-            case Keys.E: case Keys.PageDown: SwitchPage(1); break;
-            case Keys.Up: if (inPage) { if (row == 0) inPage = false; else row--; } break;
-            case Keys.Down: if (!inPage) { inPage = true; row = 0; } else row = Clamp(row + 1, Rows.Length - 1); break;
-            case Keys.Return: Accept(); break;
-            case Keys.Play: PlayGame(); break; // the pad's START only
-            case Keys.Escape: case Keys.Back: Back(); break;
+            case Keys.Right:
+            case Keys.D:
+                if (key == Keys.D && !noMod) break;
+                if (inPage) ChangeValue(1); else SwitchPage(1);
+                break;
+            case Keys.Q:
+            case Keys.PageUp:
+                if (key == Keys.Q && !noMod) break;
+                SwitchPage(-1);
+                break;
+            case Keys.E:
+            case Keys.PageDown:
+                if (key == Keys.E && !noMod) break;
+                SwitchPage(1);
+                break;
+            case Keys.Up:
+            case Keys.W:
+                if (key == Keys.W && !noMod) break;
+                if (inPage) { if (row == 0) inPage = false; else { row--; ClampScroll(); } }
+                break;
+            case Keys.Down:
+            case Keys.S:
+                if (key == Keys.S && !noMod) break;
+                if (!inPage) { inPage = true; row = 0; ClampScroll(); }
+                else { row = Wrap(row + 1, Rows.Length); ClampScroll(); }
+                break;
+            case Keys.Return:
+            case Keys.Space:
+                Accept();
+                break;
+            case Keys.Play:
+                PlayGame(); // the pad's START only
+                break;
+            case Keys.Escape:
+                Back(true);
+                break;
+            case Keys.Back:
+                Back(false); // Backspace steps out to tabs but never quits the window unexpectedly
+                break;
         }
         Invalidate();
     }
 
-    // A form without controls would otherwise spend the arrow keys on focus moves.
+    // A form without controls would otherwise spend the arrow/Tab keys on focus moves.
     protected override bool ProcessDialogKey(Keys keyData) { return false; }
-    protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode != Keys.Play) Press(e.KeyCode); }
-
-    // A dropped or chosen ISO becomes the game disc and starts the build.
-    void UseDisc(string path)
+    protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (build != null) { notice = "Wait for the build to finish"; return; }
+        base.OnKeyDown(e);
+        if (e.KeyCode != Keys.Play) Press(e.KeyCode, e.Modifiers, false);
+    }
+
+    // Choosing via Disc 2 ISO selects the disc and focuses Build (matching Linux/macOS);
+    // dropping an ISO (or passing one on the command line) starts the build right away.
+    void UseDisc(string path, bool autoStart)
+    {
+        if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
         gameSource = path;
         chooseGame.Info = SourceName();
-        menu = GamePage; inPage = true; row = 2;
-        StartBuild();
+        menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0;
+        if (autoStart) StartBuild();
+        else notice = "Disc selected: " + Path.GetFileName(path) + ". Choose Build to start";
     }
 
     static string Dropped(DragEventArgs e)
@@ -1153,46 +1818,73 @@ class LauncherForm : Form
     {
         string path = Dropped(e);
         if (path == null) return;
-        DetectDiscAsync(path, delegate(string game)
+        DetectDiscAsync(path, delegate (string game)
         {
             if (game == "doa3" || game == "doa4" || game == "doaxbv") ImportDisc(path, game);
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
-            else UseDisc(path);
+            else UseDisc(path, true);
         });
         Activate();
         Invalidate();
     }
 
-    // D-pad or left stick, A, START plays, B or BACK, LB and RB switch pages. Directions repeat while held.
-    static readonly int[] PadBits = { 0x1, 0x2, 0x4, 0x8, 0x1000, 0x10, 0x2000, 0x20, 0x100, 0x200 };
-    static readonly Keys[] PadKeys = { Keys.Up, Keys.Down, Keys.Left, Keys.Right, Keys.Return, Keys.Play, Keys.Escape, Keys.Escape, Keys.PageUp, Keys.PageDown };
+    int ReadPadButtons()
+    {
+        int sdlButtons;
+        bool ps;
+        if (SdlPad.Poll(out sdlButtons, out ps))
+        {
+            if (ps != playstationPad) { playstationPad = ps; if (gamepadMode) Invalidate(); }
+            return sdlButtons;
+        }
+        try { return Pad.Buttons(); }
+        catch (DllNotFoundException) { return 0; }
+    }
+
+    // D-pad or left stick, A/Cross, START plays, B/Circle or BACK, LB/RB or L1/R1 switch pages.
     void PadTick()
     {
-        // Only while the launcher has focus, so a controller used elsewhere during a build is ignored.
-        if (ActiveForm != this) return;
-        bool playstation = playstationPad;
-        if (PlayStationPad() != playstation) Invalidate(); // a hotplugged pad changes the prompt labels
-        int buttons = Pad.Buttons();
-        DateTime now = DateTime.Now;
-        int held = padHeld;
-        padHeld = buttons;
-        for (int i = 0; i < PadBits.Length; i++)
+        int buttons = ReadPadButtons();
+        // Keep padHeld current even while unfocused so returning from a dialog never fires stale edges.
+        if (ActiveForm != this)
         {
-            int bit = PadBits[i];
-            if ((buttons & bit) == 0) continue;
-            bool pressed = (held & bit) == 0;
-            if (!pressed && (bit > 0x8 || now < padRepeat)) continue;
-            padRepeat = now.AddMilliseconds(pressed ? 400 : 120);
-            Press(PadKeys[i]);
+            padHeld = buttons;
+            padDirX = padDirY = 0;
             return;
+        }
+        int pressed = buttons & ~padHeld;
+        padHeld = buttons;
+
+        // Edge-triggered non-directional buttons (processed independently so simultaneous presses are never dropped).
+        if ((pressed & 0x1000) != 0) Press(Keys.Return, Keys.None, true);
+        if ((pressed & 0x10) != 0) Press(Keys.Play, Keys.None, true);
+        if ((pressed & 0x2000) != 0 || (pressed & 0x20) != 0) Press(Keys.Escape, Keys.None, true);
+        if ((pressed & 0x100) != 0) Press(Keys.PageUp, Keys.None, true);
+        if ((pressed & 0x200) != 0) Press(Keys.PageDown, Keys.None, true);
+
+        // Directions with hold-repeat; diagonals prioritize horizontal (matching launcher_sdl.cpp).
+        int dx = ((buttons & 0x8) != 0 ? 1 : 0) - ((buttons & 0x4) != 0 ? 1 : 0);
+        int dy = ((buttons & 0x2) != 0 ? 1 : 0) - ((buttons & 0x1) != 0 ? 1 : 0);
+        if (dx != 0) dy = 0;
+        DateTime now = DateTime.UtcNow;
+        if (dx != padDirX || dy != padDirY)
+        {
+            padDirX = dx; padDirY = dy;
+            padRepeat = now.AddMilliseconds(350);
+            if (dx != 0) Press(dx < 0 ? Keys.Left : Keys.Right, Keys.None, true);
+            else if (dy != 0) Press(dy < 0 ? Keys.Up : Keys.Down, Keys.None, true);
+        }
+        else if ((dx != 0 || dy != 0) && now >= padRepeat)
+        {
+            padRepeat = now.AddMilliseconds(120);
+            if (dx != 0) Press(dx < 0 ? Keys.Left : Keys.Right, Keys.None, true);
+            else Press(dy < 0 ? Keys.Up : Keys.Down, Keys.None, true);
         }
     }
 
-    // The window keeps its fixed 960x540 scene; fullscreen scales it, so map a
-    // mouse point back into the scene before any hit test.
+    // Maps any client pixel coordinate back into the 960x540 logical scene.
     PointF LayoutPoint(Point p)
     {
-        if (!fullscreen) return new PointF(p.X, p.Y);
         return new PointF((p.X - (ClientSize.Width - W * sceneScale) / 2f) / sceneScale,
             (p.Y - (ClientSize.Height - H * sceneScale) / 2f) / sceneScale);
     }
@@ -1206,7 +1898,6 @@ class LauncherForm : Form
 
     void PressCap(int c)
     {
-        // While animating, the window shape belongs to the animation.
         if (c == 0 && animTimer.Enabled) return;
         if (c == 0) WindowState = FormWindowState.Minimized;
         else if (c == 1) ToggleFullscreen();
@@ -1214,7 +1905,6 @@ class LauncherForm : Form
     }
 
     // A borderless window covering the whole monitor is fullscreen, taskbar included.
-    // The bounds snap there without copying pixels, and the scene zooms in.
     void ToggleFullscreen()
     {
         if (animTimer.Enabled) return;
@@ -1223,21 +1913,26 @@ class LauncherForm : Form
             fullscreen = true;
             restoreBounds = Bounds;
             Rectangle target = Screen.FromControl(this).Bounds;
-            StartZoom(1, Math.Min(target.Width / (float)W, target.Height / (float)H), true);
+            StartZoom(sceneScale, Math.Min(target.Width / (float)W, target.Height / (float)H), true);
             MoveWindowNoCopy(target);
         }
-        // Stays fullscreen (scaled hit tests, no drag) until AnimTick snaps the window back.
-        else StartZoom(sceneScale, 1, false);
+        else
+        {
+            float restoreScale = Math.Min(restoreBounds.Width / (float)W, restoreBounds.Height / (float)H);
+            StartZoom(sceneScale, restoreScale, false);
+        }
     }
 
     void StartZoom(float from, float to, bool enter)
     {
-        // GDI+ re-rasterizes text and paths at every new scale (over 200ms a frame
-        // near full size), so the zoom draws one 1x snapshot of the scene, scaled.
-        bool full = fullscreen;
-        fullscreen = false;
-        using (Graphics g = Graphics.FromImage(animFrame)) OnPaint(new PaintEventArgs(g, new Rectangle(0, 0, W, H)));
-        fullscreen = full;
+        // Render a clean 1x snapshot into animFrame without mutating fullscreen or hit-test rectangles.
+        using (Graphics g = Graphics.FromImage(animFrame))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            PaintScene(g, false);
+        }
         animFrom = from; animTo = to; animMax = enter; animStart = DateTime.Now;
         animTimer.Start();
     }
@@ -1248,86 +1943,178 @@ class LauncherForm : Form
         if (t >= 1)
         {
             animTimer.Stop();
-            sceneScale = animTo;
-            // Leaving fullscreen ends by snapping the window back where it was.
             if (!animMax) { fullscreen = false; MoveWindowNoCopy(restoreBounds); }
+            UpdateSceneScale();
         }
         else sceneScale = animFrom + (animTo - animFrom) * (t * t * (3 - 2 * t));
         Invalidate();
     }
 
-    int HitTab(int x, int y)
+    int HitTab(float x, float y)
     {
         if (tabs == null) return -1;
         for (int m = 0; m < tabs.Length; m++) if (tabs[m].Contains(x, y)) return m;
         return -1;
     }
-    int HitRow(int x, int y)
+
+    int HitRow(float x, float y)
     {
-        if (y < ListY || x < Inset || x >= PanelW - Inset) return -1;
-        int i = (y - ListY) / RowH;
-        return i < Rows.Length ? i : -1;
+        if (rowRects == null || y < ListStartY || y >= ListBottom) return -1;
+        for (int i = 0; i < rowRects.Length; i++)
+            if (!rowRects[i].IsEmpty && rowRects[i].Contains(x, y)) return i;
+        return -1;
+    }
+
+    int HitSegment(int rowIndex, float x, float y)
+    {
+        if (segRects == null || rowIndex < 0 || rowIndex >= segRects.Length || segRects[rowIndex] == null) return -1;
+        RectangleF[] segs = segRects[rowIndex];
+        for (int s = 0; s < segs.Length; s++)
+            if (segs[s].Contains(x, y)) return s;
+        return -1;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        // Borderless, so a drag on the top bar moves the window; not while fullscreen.
-        if (drag.HasValue && !fullscreen) { Location = new Point(Left + e.X - drag.Value.X, Top + e.Y - drag.Value.Y); return; }
+        // Borderless window drag on left button only; drop drag if button was released outside.
+        if (drag.HasValue)
+        {
+            if (fullscreen || (e.Button & MouseButtons.Left) == 0) { drag = null; return; }
+            Location = new Point(Left + e.X - drag.Value.X, Top + e.Y - drag.Value.Y);
+            return;
+        }
         PointF p = LayoutPoint(e.Location);
-        Cursor = discord.Contains(p) ? Cursors.Hand : Cursors.Default;
         int cap = HitCap(p.X, p.Y);
-        if (cap != hoverCap) { hoverCap = cap; Invalidate(); }
-        int m = HitTab((int)p.X, (int)p.Y), i = HitRow((int)p.X, (int)p.Y);
-        if (m >= 0 && (inPage || m != menu)) { menu = m; inPage = false; Invalidate(); }
-        if (i >= 0 && (!inPage || i != row)) { inPage = true; row = i; Invalidate(); }
+        int m = HitTab(p.X, p.Y);
+        int i = HitRow(p.X, p.Y);
+        int seg = HitSegment(i, p.X, p.Y);
+        bool overCancel = !cancelBtn.IsEmpty && cancelBtn.Contains(p);
+        bool overPlay = !playBtn.IsEmpty && playBtn.Contains(p);
+        bool overReset = !resetBtn.IsEmpty && resetBtn.Contains(p);
+        bool overDiscord = discord.Contains(p);
+        Cursor = (overDiscord || overCancel || overPlay || overReset || cap >= 0 || m >= 0 || i >= 0) ? Cursors.Hand : Cursors.Default;
+
+        bool dirty = false;
+        if (cap != hoverCap) { hoverCap = cap; dirty = true; }
+        // Hovering a nav item highlights it visually without stealing the active page.
+        if (m != hoverTab) { hoverTab = m; dirty = true; }
+        if (overCancel != hoverCancel) { hoverCancel = overCancel; dirty = true; }
+        if (overPlay != hoverPlay) { hoverPlay = overPlay; dirty = true; }
+        if (overReset != hoverReset) { hoverReset = overReset; dirty = true; }
+        if (overDiscord != hoverDiscord) { hoverDiscord = overDiscord; dirty = true; }
+        if (i != hoverRow || seg != hoverSeg) { hoverRow = i; hoverSeg = seg; dirty = true; }
+        if (i >= 0 && (!inPage || i != row)) { inPage = true; row = i; dirty = true; }
+        if (dirty) Invalidate();
     }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (fullscreen) return;
-        if (e.Y < TopH && !discord.Contains(e.Location) && HitCap(e.X, e.Y) < 0) drag = e.Location;
+        if (gamepadMode) { gamepadMode = false; Invalidate(); }
+        if (fullscreen || e.Button != MouseButtons.Left) return;
+        PointF p = LayoutPoint(e.Location);
+        if (p.Y < TopH && HitCap(p.X, p.Y) < 0) drag = e.Location;
     }
+
     protected override void OnMouseUp(MouseEventArgs e) { drag = null; }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        PointF p = LayoutPoint(e.Location);
+        if (p.Y < TopH && HitCap(p.X, p.Y) < 0) ToggleFullscreen();
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (maxScrollPx <= 0.5f) return;
+        float next = Math.Max(0f, Math.Min(maxScrollPx, scrollPx + (e.Delta > 0 ? -48f : 48f)));
+        if (Math.Abs(next - scrollPx) > 0.5f) { scrollPx = next; scroll = (int)Math.Round(scrollPx); Invalidate(); }
+    }
+
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
-        if (hoverCap >= 0) { hoverCap = -1; Invalidate(); }
+        if (hoverCap >= 0 || hoverTab >= 0 || hoverRow >= 0 || hoverCancel || hoverPlay || hoverReset || hoverDiscord)
+        {
+            hoverCap = hoverTab = hoverRow = hoverSeg = -1;
+            hoverCancel = hoverPlay = hoverReset = hoverDiscord = false;
+            Invalidate();
+        }
     }
-    protected override void OnResize(EventArgs e) { base.OnResize(e); if (fullscreen) Invalidate(); }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (!animTimer.Enabled) UpdateSceneScale();
+        Invalidate();
+    }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
-        if (build == null) notice = null;
+        if (e.Button != MouseButtons.Left) return; // Right-click never closes the launcher.
+        if (gamepadMode) gamepadMode = false;
+        ClearTransientState();
         PointF p = LayoutPoint(e.Location);
-        int x = (int)p.X, y = (int)p.Y, m = HitTab(x, y), i = HitRow(x, y);
-        if (e.Button == MouseButtons.Left && HitCap(p.X, p.Y) >= 0) { PressCap(HitCap(p.X, p.Y)); return; }
-        if (e.Button == MouseButtons.Left && discord.Contains(p)) { OpenDiscord(); Invalidate(); return; }
-        if (e.Button == MouseButtons.Right) { Back(); Invalidate(); return; }
-        if (m >= 0) { menu = m; inPage = false; Invalidate(); return; }
+        if (HitCap(p.X, p.Y) >= 0) { PressCap(HitCap(p.X, p.Y)); return; }
+        if (discord.Contains(p)) { OpenDiscord(); Invalidate(); return; }
+        if (!playBtn.IsEmpty && playBtn.Contains(p)) { PressPrimaryCta(); Invalidate(); return; }
+        if (!resetBtn.IsEmpty && resetBtn.Contains(p)) { ResetCurrentPageDefaults(); Invalidate(); return; }
+        if (!cancelBtn.IsEmpty && cancelBtn.Contains(p)) { CancelBuild(true); Invalidate(); return; }
+        int m = HitTab(p.X, p.Y);
+        if (m >= 0)
+        {
+            if (m != menu) { menu = m; row = 0; scroll = 0; scrollPx = 0; hoverRow = -1; hoverSeg = -1; resetArmedPage = -1; }
+            inPage = true;
+            Invalidate();
+            return;
+        }
+        int i = HitRow(p.X, p.Y);
         if (i < 0) return;
+        Row[] rows = Rows;
+        if (i >= rows.Length) return;
         inPage = true; row = i;
-        if (Rows[i].Action != null) { Accept(); Invalidate(); return; }
-        // The value's left half steps back, its right half forward.
-        RectangleF value = values != null && i < values.Length ? values[i] : RectangleF.Empty;
-        if (value.Contains(x, y)) ChangeValue(x < value.X + value.Width / 2 ? -1 : 1);
+        Row r = rows[i];
+        if (r.Action != null) { Accept(); Invalidate(); return; }
+        if (r.IsToggle) { ChangeValue(1); Invalidate(); return; }
+        int seg = HitSegment(i, p.X, p.Y);
+        if (seg >= 0 && seg < r.Names.Length) r.Index = seg;
+        else ChangeValue(1);
         Invalidate();
     }
 }
 
 static class Program
 {
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+    static void EnableDpiAwareness()
+    {
+        // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4) on Windows 10 1703+, fallback to system DPI aware.
+        try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
+        try { SetProcessDPIAware(); }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
+        EnableDpiAwareness();
         Application.EnableVisualStyles();
         try
         {
 #if PLAY_ONLY
             if (!File.Exists(Game.Runner)) { Process.Start(Path.Combine(Game.Root, "Launcher.exe")); return; }
 #else
-            var form = new LauncherForm(args.Length > 0 && Game.IsIso(args[0]) ? args[0] : null);
-            Application.Run(form);
-            if (form.Tag as string != "play") return;
-            Game.SaveSettings(form.Settings());
+            using (var form = new LauncherForm(args.Length > 0 && Game.IsIso(args[0]) ? args[0] : null))
+            {
+                Application.Run(form);
+                if (form.Tag as string != "play") return;
+            }
 #endif
             string error = Game.Play();
             if (error != null) MessageBox.Show(error, Game.Title);
