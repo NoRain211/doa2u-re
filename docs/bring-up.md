@@ -955,31 +955,34 @@ select, so it stays random. The alt ids, the White Storm flag and the
 offline-only block were exercised by the stage-select unit test; they were not
 played through in game.
 
-Character Select starts each pad on that pad's last confirmed character and
-costume (`select_memory.cpp`). `select_init_new_match` (`0x1203f0`)
-calls `select_player_reset` (`0x11ee20`) with `0xff` for each pad's default;
-the replacement keeps the game's own preference for an unknown pad but moves
-the grid cursor and character to the remembered pick, and
-`select_confirm_character` (`0x122fa0`) records each confirmed pick. The
-costume list confirms through it (`select_state_choose_costume`, `0x123e90`),
-so the group is final there and backing out of the list is never recorded;
-Random and locked slots, and sides with no human pad (`0x8a56d4`), are not
-recorded either. Both costume routines take the record's side (`+0x18`), not
-its index. Match setup clears the record's per-character costume group array
-afterwards, so the remembered group is written once more the first time the
-pad confirms its character and the list opens (`select_state_choose_character`,
-`0x123760`, which sets `+0x38` to 1); the player's later changes stay. The
-unlocked group count is checked first, so an earned-only profile never
-preselects a locked costume. Every offline mode that opens Character Select
-is covered; the code does not look at the game mode. Stage Select's grid open (`0x1357a0`) takes the remembered
+When PC SETTINGS' **Remember Picks** row is enabled (off by default, saved as
+`rememberPicks` in `private/launcher.json`), Character Select starts each pad on
+that pad's last confirmed character and costume (`select_memory.cpp`).
+`select_init_new_match` (`0x1203f0`) calls `select_player_reset` (`0x11ee20`)
+with `0xff` for each pad's default; the replacement keeps the game's own
+preference for an unknown pad but moves the grid cursor and character to the
+remembered pick, and `select_confirm_character` (`0x122fa0`) records each
+confirmed pick. The costume list confirms through it
+(`select_state_choose_costume`, `0x123e90`), so the group is final there and
+backing out of the list is never recorded; Random and locked slots, sides with
+no human pad (`0x8a56d4`), and opposing CPU picks in Sparring or 1P VS CPU
+(`select_get_pick_slot_index`, `0x11eff0`) are not recorded either. Both costume
+routines take the record's side (`+0x18`), not its index.
+`select_setup_new_match` (`0x121650`) clears each record's per-character costume
+group array right after `select_init_new_match`, so its wrapper restores the
+remembered group before `select_state_apply_preset_picks` (`0x11f830`) loads the
+3D preview and before the costume list opens, keeping both on the remembered
+costume without jumping from costume 0. The unlocked group count is checked
+first, so an earned-only profile never preselects a locked costume. Every
+offline mode that opens Character Select is covered; the code does not look at
+the game mode. Stage Select's grid open (`0x1357a0`) takes the remembered
 stage's row instead of the caller's default (a Miyama variant also becomes the
-variant that row shows), and `stage_select_confirm_input`
-records the confirmed stage. The picks live in `private/last-picks.json`, not
-`launcher.json`, because the launchers rewrite that file with only their own
-keys. Every hook stands down while `frontend_online_select_enabled`
-(`0x134550`, an identical copy of the `0xcfa20` above) is true, and the runner turns the feature off for rollback and
-SyncTest sessions, so Live selection and fight state keep the game's own
-values.
+variant that row shows), and `stage_select_confirm_input` records the confirmed
+stage. The picks live in `private/last-picks.json`, not `launcher.json`, because
+the launchers rewrite that file with only their own keys. Every hook stands down
+while `frontend_online_select_enabled` (`0x134550`, an identical copy of the
+`0xcfa20` above) is true, and the runner turns the feature off for rollback and
+SyncTest sessions, so Live selection and fight state keep the game's own values.
 
 Modes that pick stages without Stage Select read fixed lists, so Miyama is
 added to those too. Time Attack (game mode 4) fills one stage per opponent

@@ -58,7 +58,8 @@ int main()
         c[RECOMP_PC_EFFECTS_VOLUME] == 0u && c[RECOMP_PC_VOICE_VOLUME] == 0u &&
         c[RECOMP_PC_NETPLAY_STATS] == 0u &&
         c[RECOMP_PC_FRAME_DATA] == 0u &&
-        c[RECOMP_PC_JUKEBOX_TOAST] == 1u);
+        c[RECOMP_PC_JUKEBOX_TOAST] == 1u &&
+        c[RECOMP_PC_REMEMBER_PICKS] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -167,6 +168,14 @@ int main()
     recomp_pc_settings_write(path, store, again);
     expect("toast saved", read(path).find("\"jukeboxToast\":true") != std::string::npos);
     expect("toast read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_JUKEBOX_TOAST] == 1u);
+
+    // Remember Picks is off unless the file turns it on, and it round trips.
+    write(path, "{\"rememberPicks\":true}");
+    expect("remember picks on read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_REMEMBER_PICKS] == 1u);
+    again[RECOMP_PC_REMEMBER_PICKS] = 0u;
+    recomp_pc_settings_write(path, store, again);
+    expect("remember picks saved", read(path).find("\"rememberPicks\":false") != std::string::npos);
+    expect("remember picks read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_REMEMBER_PICKS] == 0u);
 
     // 32:9, then 21:9 again: the monitor's own shape.
     c[RECOMP_PC_SCREEN] = 4u;

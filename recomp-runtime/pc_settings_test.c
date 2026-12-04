@@ -385,12 +385,14 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_VOICE_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_NETPLAY_STATS) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_FRAME_DATA) == 2u &&
-        recomp_pc_settings_choices(RECOMP_PC_JUKEBOX_TOAST) == 2u && recomp_pc_settings_choices(99u) == 0u);
+        recomp_pc_settings_choices(RECOMP_PC_JUKEBOX_TOAST) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_REMEMBER_PICKS) == 2u && recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DEDICATION) && recomp_pc_settings_applies_now(RECOMP_PC_FIGHT_HUD) &&
         recomp_pc_settings_applies_now(RECOMP_PC_MUSIC_VOLUME) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_VOLUME) &&
         recomp_pc_settings_applies_now(RECOMP_PC_JUKEBOX_TOAST) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_REMEMBER_PICKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_HOLD_FEEDBACK) &&
         recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_STATS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_LIGHTING) &&
@@ -516,6 +518,17 @@ int main(void)
     hook(0x00091560u, free_help, 3u);
     expect("leave online help", rd16(help_text + 26u) == 'w'); /* "Takes effect when you leave ..." */
     recomp_pc_settings_set_after_online(RECOMP_PC_FREE_CAMERA, false);
+    /* Gameplay holds seven rows; Remember Picks is the seventh and starts Off. */
+    label_calls = 0u;
+    hook(draw, &context, 1u);
+    expect("gameplay rows", label_list_counts[1] == 7u && value_count == 7u &&
+        strcmp(label_str[6], "Remember Picks") == 0 && strcmp(value_str[6], "Off") == 0);
+    wr16(CURSORS + 2u, 6u);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("remember picks row", changed_setting == RECOMP_PC_REMEMBER_PICKS && changed_choice == 1u &&
+        recomp_pc_settings_choice(RECOMP_PC_REMEMBER_PICKS) == 1u);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;

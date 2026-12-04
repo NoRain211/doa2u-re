@@ -353,7 +353,7 @@ class LauncherForm : Form
     // A notice (build progress, a refused action) replaces the information text until the next input.
     string notice;
     string gameSource;
-    string lifeBarColour, lifeBarCustom, hitVoiceVolume, koReplay, fightHud, displayMode; bool hitVoices, holdFeedback, frameData, netplayStats, jukeboxToast; // chosen in the game's PC Settings; kept as saved
+    string lifeBarColour, lifeBarCustom, hitVoiceVolume, koReplay, fightHud, displayMode; bool hitVoices, holdFeedback, frameData, netplayStats, jukeboxToast, rememberPicks; // chosen in the game's PC Settings; kept as saved
     readonly string savedShape; // a saved 21:9 "W:H", or null
     bool built = File.Exists(Game.Runner);
     Process build;
@@ -492,6 +492,7 @@ class LauncherForm : Form
         frameData = Game.Bool(settings, "frameData", false); // the game's PC SETTINGS row, kept as saved
         netplayStats = Game.Bool(settings, "netplayStats", false); // a rollback fight's corner readout, off by default
         jukeboxToast = Game.Bool(settings, "jukeboxToast", true); // the game's PC SETTINGS row, kept as saved
+        rememberPicks = Game.Bool(settings, "rememberPicks", false); // the game's PC SETTINGS row, off by default
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Update", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check At Start", "Looks for a newer release when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1);
@@ -619,7 +620,7 @@ class LauncherForm : Form
             { "hitVoiceVolume", voiceSetting.Index == 1 ? "quiet" : voiceSetting.Index == 3 ? "loud" : "normal" }, { "koReplay", koReplay }, { "fightHud", fightHud },
             { "holdFeedback", holdFeedback },
             { "displayMode", displayMode }, { "frameData", frameData },
-            { "netplayStats", netplayStats }, { "jukeboxToast", jukeboxToast } };
+            { "netplayStats", netplayStats }, { "jukeboxToast", jukeboxToast }, { "rememberPicks", rememberPicks } };
     }
 
     static Color Rgb(int r, int g, int b, int a = 255) { return Color.FromArgb(a, r, g, b); }

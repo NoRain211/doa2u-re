@@ -100,6 +100,7 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_FRAME_DATA] = boolean(entries, "frameData", false) ? 1u : 0u;
     choices[RECOMP_PC_HOLD_FEEDBACK] = boolean(entries, "holdFeedback", false) ? 1u : 0u;
     choices[RECOMP_PC_JUKEBOX_TOAST] = boolean(entries, "jukeboxToast", true) ? 1u : 0u;
+    choices[RECOMP_PC_REMEMBER_PICKS] = boolean(entries, "rememberPicks", false) ? 1u : 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -191,6 +192,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "frameData", flag(choices[RECOMP_PC_FRAME_DATA] == 1u));
     put(&entries, "holdFeedback", flag(choices[RECOMP_PC_HOLD_FEEDBACK] == 1u));
     put(&entries, "jukeboxToast", flag(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u));
+    put(&entries, "rememberPicks", flag(choices[RECOMP_PC_REMEMBER_PICKS] == 1u));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;
