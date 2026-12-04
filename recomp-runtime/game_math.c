@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Hand-decompiled skeleton and bone math: 0x63630, 0x636d0, 0x63780 and
-   0x144940. Each replacement keeps the lifted function's guest RAM writes,
-   leftover stack frames, register results and float rounding, so rollback
-   peers and SyncTest see the same state. */
+/* Hand-decompiled skeleton, trig, matrix-rotation and stage-pick math:
+   0x63630, 0x636d0, 0x63780, 0x144940, 0x145750, 0x283370, 0x2835b0,
+   0x2835c0, 0x283610, 0x2836c0, 0x2852c0, 0x2853e0 and 0x285500. Each
+   replacement keeps the lifted function's guest RAM writes, leftover stack
+   frames, register results and float rounding, so rollback peers and SyncTest
+   see the same state. */
 #include "game_decomp.h"
 #include "kernel_abi.h"
 #include "recomp_types.h"
 
+#include <limits.h>
 #include <string.h>
 
 /* recomp_types.h maps the guest register names onto the runtime and points
@@ -63,6 +66,239 @@ static inline double math_x87_round(double value)
     return (recomp_runtime.fpu_control_word & 0x300u) != 0u
         ? value
         : recomp_fp_round24(value);
+}
+
+static inline float math_u32_to_f32(uint32_t bits)
+{
+    float value;
+
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+static inline uint32_t math_f32_to_u32(float value)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+/* 0x00283370: fast SSE continued-fraction atanf using Intel RCPSS estimates. */
+static float atan_fast_eval(float x)
+{
+    const float c_de0 = math_u32_to_f32(0xbdbbb0f6u);
+    const float c_de4 = math_u32_to_f32(0xbfb2a61fu);
+    const float c_de8 = math_u32_to_f32(0xc2bcc9b1u);
+    const float c_dec = math_u32_to_f32(0x414e36d1u);
+    const float c_df0 = math_u32_to_f32(0x3fa3cf0fu);
+    const float c_df4 = math_u32_to_f32(0x400c9f34u);
+    const float c_df8 = math_u32_to_f32(0x40da37c2u);
+    const float c_dfc = math_u32_to_f32(0x41e1a443u);
+    const float neg_abs = math_u32_to_f32(math_f32_to_u32(x) | 0x80000000u);
+
+    /* 0x28338b: COMISS -|x|, -1.0f; JC large_branch (jumps on < -1 or NaN). */
+    if (neg_abs >= -1.0f) {
+        const float x2 = x * x;
+        float t = recomp_rcpss(c_df0 + x2) * c_de0;
+
+        t = recomp_rcpss(t + (c_df4 + x2)) * c_de4;
+        t = recomp_rcpss(t + (c_df8 + x2)) * c_de8;
+        t = recomp_rcpss(t + (c_dfc + x2));
+        return (x * c_dec) * t;
+    } else {
+        const float inv = recomp_rcpss(x);
+        const float inv2 = inv * inv;
+        float t = recomp_rcpss(c_df0 + inv2) * c_de0;
+        const float half_pi = math_u32_to_f32(
+            (math_f32_to_u32(x) & 0x80000000u) | 0x3fc90fdbu);
+
+        t = recomp_rcpss(t + (c_df4 + inv2)) * c_de4;
+        t = recomp_rcpss(t + (c_df8 + inv2)) * c_de8;
+        t = recomp_rcpss(t + (c_dfc + inv2)) * (inv * c_dec);
+        return half_pi - t;
+    }
+}
+
+static void atan_fast(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    float x;
+    float res;
+    uint32_t res_bits;
+    uint32_t new_top;
+
+    memcpy(&x, guest_bytes(entry_esp + 4u, sizeof x), sizeof x);
+    *recomp_memory_u32(entry_esp - 4u) = recomp_runtime.registers.ebp;
+    res = atan_fast_eval(x);
+    res_bits = math_f32_to_u32(res);
+    *recomp_memory_u32(entry_esp + 4u) = res_bits;
+    recomp_runtime.xmm[0].u[0] = res_bits;
+    new_top = (recomp_runtime.fpu_top - 1u) & 7u;
+    recomp_runtime.fpu_top = new_top;
+    recomp_runtime.fpu_stack[new_top] = (double)res;
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
+/* 0x002835b0: table sine for 16-bit angle (65536 = 2*pi), returned on ST(0). */
+static void sin_u16(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t idx = (uint32_t)*recomp_memory_u16(entry_esp + 4u);
+    float value;
+    uint32_t new_top;
+
+    memcpy(&value, guest_bytes(GUEST_SIN_TABLE + idx * 4u, sizeof value),
+        sizeof value);
+    new_top = (recomp_runtime.fpu_top - 1u) & 7u;
+    recomp_runtime.fpu_top = new_top;
+    recomp_runtime.fpu_stack[new_top] = (double)value;
+    kernel_return_caller_cleanup(idx);
+}
+
+/* 0x002835c0: table cosine for 16-bit angle, returned on ST(0). */
+static void cos_u16(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t raw = *recomp_memory_u32(entry_esp + 4u) + 0x4000u;
+    const uint32_t idx = raw & 0xffffu;
+    float value;
+    uint32_t new_top;
+
+    memcpy(&value, guest_bytes(GUEST_SIN_TABLE + idx * 4u, sizeof value),
+        sizeof value);
+    new_top = (recomp_runtime.fpu_top - 1u) & 7u;
+    recomp_runtime.fpu_top = new_top;
+    recomp_runtime.fpu_stack[new_top] = (double)value;
+    recomp_runtime.registers.ecx = idx;
+    kernel_return_caller_cleanup(raw);
+}
+
+/* 0x00283610: cdecl (angle, float out[2]), writes (sin, cos) from 0xe65f68. */
+static void sincos_u16(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t angle = *recomp_memory_u32(entry_esp + 4u);
+    const uint32_t out_addr = *recomp_memory_u32(entry_esp + 8u);
+    const uint32_t s_idx = angle & 0xffffu;
+    const uint32_t c_idx = (angle + 0x4000u) & 0xffffu;
+    uint32_t s_bits;
+    uint32_t c_bits;
+
+    memcpy(&s_bits, guest_bytes(GUEST_SIN_TABLE + s_idx * 4u, 4u), 4u);
+    memcpy(&c_bits, guest_bytes(GUEST_SIN_TABLE + c_idx * 4u, 4u), 4u);
+    *recomp_memory_u32(out_addr) = s_bits;
+    *recomp_memory_u32(out_addr + 4u) = c_bits;
+    recomp_runtime.registers.ecx = out_addr;
+    recomp_runtime.registers.edx = c_bits;
+    kernel_return_caller_cleanup(c_idx);
+}
+
+/* Shared body of 0x002836c0 (atan2_u16): returns 16-bit scaled angle in EAX
+   and mirrors the exact stack spills below entry_esp. */
+static uint32_t atan2_u16_body(float y, float x, uint32_t entry_esp, uint32_t saved_ebp)
+{
+    const uint32_t x_bits = math_f32_to_u32(x);
+    const uint32_t y_bits = math_f32_to_u32(y);
+    const float atan_res = atan_fast_eval(y / x);
+    const uint32_t atan_bits = math_f32_to_u32(atan_res);
+    float angle = atan_res;
+    float scaled;
+    int32_t result;
+
+    if ((x_bits & 0x80000000u) != 0u) {
+        angle = angle + math_u32_to_f32((y_bits & 0x80000000u) | 0x40490fdbu);
+    }
+    scaled = angle * math_u32_to_f32(0x4622f983u);
+    if (!(scaled >= -2147483648.0f && scaled < 2147483648.0f)) {
+        result = INT32_MIN;
+    } else {
+        result = (int32_t)scaled;
+    }
+
+    *recomp_memory_u32(entry_esp + 8u) = math_f32_to_u32(angle);
+    *recomp_memory_u32(entry_esp - 4u) = saved_ebp;
+    *recomp_memory_u32(entry_esp - 8u) = atan_bits;
+    *recomp_memory_u32(entry_esp - 12u) = 0x002836e6u;
+    *recomp_memory_u32(entry_esp - 16u) = entry_esp - 4u;
+    recomp_runtime.fpu_stack[(recomp_runtime.fpu_top - 1u) & 7u] = (double)atan_res;
+    recomp_runtime.xmm[0].u[0] = math_f32_to_u32(scaled);
+    return (uint32_t)result;
+}
+
+static void atan2_u16(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    float y;
+    float x;
+    uint32_t angle;
+
+    memcpy(&y, guest_bytes(entry_esp + 4u, sizeof y), sizeof y);
+    memcpy(&x, guest_bytes(entry_esp + 8u, sizeof x), sizeof x);
+    angle = atan2_u16_body(y, x, entry_esp, recomp_runtime.registers.ebp);
+    kernel_return_caller_cleanup(angle);
+}
+
+/* 0x002852c0 / 0x002853e0 / 0x00285500: rotate two rows of g_matrix_current
+   by a 16-bit angle using sincos_u16 (0x283610). */
+static void matrix_stack_rotate_rows(unsigned row_a, unsigned row_b, uint32_t call_ret)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t angle = *recomp_memory_u32(entry_esp + 4u);
+    const uint32_t s_idx = angle & 0xffffu;
+    const uint32_t c_idx = (angle + 0x4000u) & 0xffffu;
+    uint32_t s_bits;
+    uint32_t c_bits;
+    float s;
+    float c;
+    float a[4];
+    float b[4];
+    float out_a[4];
+    float out_b[4];
+    uint8_t *const mat_a = guest_bytes(GUEST_WORLD_MATRIX + row_a * 16u, 16u);
+    uint8_t *const mat_b = guest_bytes(GUEST_WORLD_MATRIX + row_b * 16u, 16u);
+
+    memcpy(&s_bits, guest_bytes(GUEST_SIN_TABLE + s_idx * 4u, 4u), 4u);
+    memcpy(&c_bits, guest_bytes(GUEST_SIN_TABLE + c_idx * 4u, 4u), 4u);
+    s = math_u32_to_f32(s_bits);
+    c = math_u32_to_f32(c_bits);
+
+    memcpy(a, mat_a, sizeof a);
+    memcpy(b, mat_b, sizeof b);
+    for (unsigned lane = 0u; lane < 4u; ++lane) {
+        out_a[lane] = (c * a[lane]) + (s * b[lane]);
+        out_b[lane] = (c * b[lane]) - (s * a[lane]);
+    }
+    memcpy(mat_a, out_a, sizeof out_a);
+    memcpy(mat_b, out_b, sizeof out_b);
+
+    /* Mirror leftover stack frame from SUB ESP,0x10; CALL 0x283610; PUSH ECX. */
+    *recomp_memory_u32(entry_esp - 4u) = c_bits;
+    *recomp_memory_u32(entry_esp - 8u) = s_bits;
+    *recomp_memory_u32(entry_esp - 12u) = s_bits;
+    *recomp_memory_u32(entry_esp - 16u) = c_bits;
+    *recomp_memory_u32(entry_esp - 20u) = entry_esp - 8u;
+    *recomp_memory_u32(entry_esp - 24u) = angle;
+    *recomp_memory_u32(entry_esp - 28u) = call_ret;
+
+    recomp_runtime.registers.ecx = entry_esp - 8u;
+    recomp_runtime.registers.edx = c_bits;
+    kernel_return_caller_cleanup(c_idx);
+}
+
+static void matrix_stack_rotate_x(void)
+{
+    matrix_stack_rotate_rows(1u, 2u, 0x002852d2u);
+}
+
+static void matrix_stack_rotate_y(void)
+{
+    matrix_stack_rotate_rows(2u, 0u, 0x002853f2u);
+}
+
+static void matrix_stack_rotate_z(void)
+{
+    matrix_stack_rotate_rows(0u, 1u, 0x00285512u);
 }
 
 /* 0x00282f50: fast reciprocal square root (RSQRTSS + one Newton step), using
@@ -480,15 +716,17 @@ static void node_list_transform(void)
     kernel_return_caller_cleanup(0u);
 }
 
-/* 0x00144940: cdecl (table_select, query_ptr), returns squared XZ distance
-   from query (x, z) to the stage edge segment on x87 ST(0). Overwrites arg1
-   with its dot / projection scratch and reproduces the original stack frame,
-   x87 double-precision arithmetic and NaN branch conditions. */
-static void bone_segment_distance(void)
+/* Shared body of 0x00144940 (bone_segment_distance): computes squared XZ
+   distance from query (x, z) to the stage edge segment, writing the exact
+   stack frame words below entry_esp and returning the double result. */
+static double bone_segment_distance_body(
+    uint32_t table_sel,
+    uint32_t query_addr,
+    uint32_t entry_esp,
+    uint32_t saved_esi,
+    uint32_t saved_ebp,
+    uint32_t *out_eax)
 {
-    const uint32_t entry_esp = recomp_runtime.registers.esp;
-    const uint32_t table_sel = *recomp_memory_u32(entry_esp + 4u);
-    const uint32_t query_addr = *recomp_memory_u32(entry_esp + 8u);
     const uint32_t table_addr = table_sel == 0u ? GUEST_STAGE_TABLE_0 : GUEST_STAGE_TABLE_1;
     const uint32_t verts_addr = *recomp_memory_u32(table_addr + 4u);
     const uint32_t pair_addr = *recomp_memory_u32(query_addr + 0x10u);
@@ -498,7 +736,6 @@ static void bone_segment_distance(void)
     const uint32_t v1_addr = verts_addr + idx1 * 12u;
     float qx, qz, v0x, v0z, v1x, v1z;
     float dx0, dz0, ex, ez, dot0;
-    uint32_t new_top;
 
     memcpy(&qx, guest_bytes(query_addr, sizeof qx), sizeof qx);
     memcpy(&qz, guest_bytes(query_addr + 4u, sizeof qz), sizeof qz);
@@ -507,7 +744,7 @@ static void bone_segment_distance(void)
     memcpy(&v1x, guest_bytes(v1_addr, sizeof v1x), sizeof v1x);
     memcpy(&v1z, guest_bytes(v1_addr + 8u, sizeof v1z), sizeof v1z);
 
-    *recomp_memory_u32(entry_esp - 0x24u) = recomp_runtime.registers.esi;
+    *recomp_memory_u32(entry_esp - 0x24u) = saved_esi;
 
     dz0 = qz - v0z;
     ez = v1z - v0z;
@@ -527,13 +764,9 @@ static void bone_segment_distance(void)
         const double x2 = math_x87_round((double)dx0 * (double)dx0);
         const double sum = math_x87_round(z2 + x2);
         const double bias = math_x87_round((double)dot0 * (double)0.0001f);
-        const double result = math_x87_round(sum - bias);
 
-        new_top = (recomp_runtime.fpu_top - 1u) & 7u;
-        recomp_runtime.fpu_top = new_top;
-        recomp_runtime.fpu_stack[new_top] = result;
-        kernel_return_caller_cleanup(v0_addr);
-        return;
+        *out_eax = v0_addr;
+        return math_x87_round(sum - bias);
     }
 
     {
@@ -551,20 +784,15 @@ static void bone_segment_distance(void)
             const double x2 = math_x87_round((double)dx1 * (double)dx1);
             const double sum = math_x87_round(z2 + x2);
             const double bias = math_x87_round((double)dot1 * (double)0.0001f);
-            const double result = math_x87_round(sum + bias);
 
-            new_top = (recomp_runtime.fpu_top - 1u) & 7u;
-            recomp_runtime.fpu_top = new_top;
-            recomp_runtime.fpu_stack[new_top] = result;
-            kernel_return_caller_cleanup(v0_addr);
-            return;
+            *out_eax = v0_addr;
+            return math_x87_round(sum + bias);
         }
 
-        /* Interior projection: call guest atan2_u16 (0x2836c0) at exact stack
-           depth so its RCPSS polynomial and spills stay identical, then read
-           cos/sin straight from the 65536-entry sine table at 0xe65f68. */
+        /* Interior projection: run atan2_u16 (0x2836c0) directly in C at the
+           exact call depth (entry_esp - 0x30) and mirror its stack frame. */
         {
-            uint32_t atan_args[2];
+            const uint32_t atan_esp = entry_esp - 0x30u;
             uint32_t angle;
             uint32_t cos_idx;
             uint32_t sin_idx;
@@ -573,14 +801,11 @@ static void bone_segment_distance(void)
             float cos_prod;
             double sin_prod;
             double dist;
-            double result;
 
-            memcpy(&atan_args[0], &ex, 4u);
-            memcpy(&atan_args[1], &ez, 4u);
-            recomp_runtime.registers.esp = entry_esp - 0x24u;
-            kernel_call_guest_at(0x00144a5bu, 0x002836c0u, atan_args, 2u);
-            recomp_runtime.registers.esp = entry_esp;
-            angle = recomp_runtime.registers.eax;
+            *recomp_memory_u32(atan_esp + 4u) = math_f32_to_u32(ex);
+            *recomp_memory_u32(atan_esp + 8u) = math_f32_to_u32(ez);
+            *recomp_memory_u32(atan_esp) = 0x00144a5bu;
+            angle = atan2_u16_body(ex, ez, atan_esp, saved_ebp);
 
             cos_idx = (angle + 0x4000u) & 0xffffu;
             sin_idx = angle & 0xffffu;
@@ -596,14 +821,118 @@ static void bone_segment_distance(void)
 
             sin_prod = math_x87_round((double)sin_val * (double)dz1);
             dist = math_x87_round((double)cos_prod - sin_prod);
-            result = math_x87_round(dist * dist);
 
-            new_top = (recomp_runtime.fpu_top - 1u) & 7u;
-            recomp_runtime.fpu_top = new_top;
-            recomp_runtime.fpu_stack[new_top] = result;
             recomp_runtime.registers.ecx = cos_idx;
-            kernel_return_caller_cleanup(sin_idx);
+            *out_eax = sin_idx;
+            return math_x87_round(dist * dist);
         }
+    }
+}
+
+/* 0x00144940: cdecl (table_select, query_ptr), returns squared XZ distance
+   from query (x, z) to the stage edge segment on x87 ST(0). */
+static void bone_segment_distance(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t table_sel = *recomp_memory_u32(entry_esp + 4u);
+    const uint32_t query_addr = *recomp_memory_u32(entry_esp + 8u);
+    uint32_t out_eax = 0u;
+    const double result = bone_segment_distance_body(
+        table_sel, query_addr, entry_esp,
+        recomp_runtime.registers.esi, recomp_runtime.registers.ebp, &out_eax);
+    const uint32_t new_top = (recomp_runtime.fpu_top - 1u) & 7u;
+
+    recomp_runtime.fpu_top = new_top;
+    recomp_runtime.fpu_stack[new_top] = result;
+    kernel_return_caller_cleanup(out_eax);
+}
+
+/* 0x00145750: cdecl (table_select, arg1, arg2, query_ptr). Picks the nearest
+   matching stage edge entry via 0x144940 (bone_segment_distance) and finishes
+   through 0x144a90 (stage_object_distance). */
+static void stage_object_pick(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t table_sel = *recomp_memory_u32(entry_esp + 4u);
+    const uint32_t arg1 = *recomp_memory_u32(entry_esp + 8u);
+    const uint32_t arg2 = *recomp_memory_u32(entry_esp + 12u);
+    const uint32_t query_addr = *recomp_memory_u32(entry_esp + 16u);
+    const uint32_t table_addr = table_sel == 0u ? GUEST_STAGE_TABLE_0 : GUEST_STAGE_TABLE_1;
+    const uint32_t verts_addr = *recomp_memory_u32(table_addr + 4u);
+    uint32_t entry_ptr;
+    int32_t count;
+    uint32_t best_entry = 0u;
+    float best_dist = 0.0f;
+
+    if (verts_addr == 0u) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    entry_ptr = *recomp_memory_u32(table_addr + 8u);
+    if (entry_ptr == 0u) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    count = (int32_t)*recomp_memory_u32(table_addr);
+    if (count <= 0) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+
+    for (int32_t rem = count; rem > 0; --rem, entry_ptr += 8u) {
+        const uint32_t mode = *recomp_memory_u32(query_addr + 0x0cu);
+        const uint8_t tag = *guest_bytes(entry_ptr + 6u, 1u);
+        uint32_t dist_eax = 0u;
+        float dist;
+
+        if ((mode == 0u || mode == 1u) && (tag < 0x0fu || tag == 0xfeu)) continue;
+        if (mode == 2u) {
+            const uint32_t tag_arg = (uint32_t)tag;
+
+            recomp_runtime.registers.esp = entry_esp - 0x1cu;
+            kernel_call_guest_at(0x001457cfu, 0x00033bc0u, &tag_arg, 1u);
+            recomp_runtime.registers.esp = entry_esp;
+            if (recomp_runtime.registers.eax != 0u) continue;
+        }
+        if (mode == 3u && (tag < 0x0fu || tag == 0xfeu)) continue;
+        if (mode == 4u && tag == 0x0au) continue;
+
+        *recomp_memory_u32(query_addr + 0x10u) = entry_ptr;
+        {
+            const uint32_t call_esp = entry_esp - 0x28u;
+
+            *recomp_memory_u32(call_esp + 4u) = table_sel;
+            *recomp_memory_u32(call_esp + 8u) = query_addr;
+            *recomp_memory_u32(call_esp) = 0x00145804u;
+            dist = (float)bone_segment_distance_body(
+                table_sel, query_addr, call_esp, entry_ptr, best_entry, &dist_eax);
+        }
+
+        if (best_entry == 0u || best_dist > dist) {
+            best_dist = dist;
+            best_entry = entry_ptr;
+        } else if (best_dist == dist) {
+            const uint8_t best_tag = *guest_bytes(best_entry + 6u, 1u);
+
+            if (best_tag < tag) {
+                best_entry = entry_ptr;
+            }
+        }
+    }
+
+    if (best_entry == 0u) {
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+
+    *recomp_memory_u32(query_addr + 0x10u) = best_entry;
+    {
+        const uint32_t finish_args[4] = { table_sel, arg1, arg2, query_addr };
+
+        recomp_runtime.registers.esp = entry_esp - 0x18u;
+        kernel_call_guest_at(0x00145873u, 0x00144a90u, finish_args, 4u);
+        recomp_runtime.registers.esp = entry_esp;
+        kernel_return_caller_cleanup(recomp_runtime.registers.eax);
     }
 }
 
@@ -614,6 +943,15 @@ RecompFunction recomp_game_math_lookup_manual(uint32_t address)
     case 0x000636d0u: return node_transform_apply;
     case 0x00063780u: return node_list_transform;
     case 0x00144940u: return bone_segment_distance;
+    case 0x00145750u: return stage_object_pick;
+    case 0x00283370u: return atan_fast;
+    case 0x002835b0u: return sin_u16;
+    case 0x002835c0u: return cos_u16;
+    case 0x00283610u: return sincos_u16;
+    case 0x002836c0u: return atan2_u16;
+    case 0x002852c0u: return matrix_stack_rotate_x;
+    case 0x002853e0u: return matrix_stack_rotate_y;
+    case 0x00285500u: return matrix_stack_rotate_z;
     default: return NULL;
     }
 }

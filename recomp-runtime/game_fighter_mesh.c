@@ -137,7 +137,14 @@ enum {
     /* Per-bone-slot current positions, 16 bytes per slot. */
     GUEST_SKIN_POSITIONS = 0x0084a348u,
     /* Per-bone-slot rest positions, 16 bytes per slot. */
-    GUEST_SKIN_REST = 0x0084d348u
+    GUEST_SKIN_REST = 0x0084d348u,
+    /* Stage wind ring buffer (64 x 16-byte vec4 entries), head index, radial
+       scale, disable flag and radial origin. */
+    GUEST_WIND_RING = 0x00e5aa40u,
+    GUEST_WIND_HEAD = 0x00e5ae44u,
+    GUEST_WIND_SCALE = 0x00e5ae48u,
+    GUEST_WIND_DISABLED = 0x00e5ae51u,
+    GUEST_WIND_ORIGIN = 0x00879ce0u
 };
 
 /* Guest float constants these routines read from the folded .rdata pool: the
@@ -1161,12 +1168,416 @@ static void fighter_strand_update(void)
     kernel_return_caller_cleanup(0u);
 }
 
+/* 0x0026b640: radial wind impulse scaled by distance from GUEST_WIND_ORIGIN. */
+static void wind_scale_by_distance_body(uint32_t pos_addr, float out[3])
+{
+    float scale;
+
+    memcpy(&scale, fast_mem(GUEST_WIND_SCALE, sizeof scale), sizeof scale);
+    /* 0x26b64e: UCOMISS scale, 0.0f; LAHF; TEST AH,0x44; JNP zero_out
+       (jumps iff ordered equal to 0.0f). */
+    if (scale == 0.0f || pos_addr == 0u) {
+        out[0] = 0.0f;
+        out[1] = 0.0f;
+        out[2] = 0.0f;
+        return;
+    }
+
+    {
+        float pos[3];
+        float origin[3];
+        float dx, dy, dz;
+        float dist;
+        float factor;
+
+        memcpy(pos, fast_mem(pos_addr, sizeof pos), sizeof pos);
+        memcpy(origin, fast_mem(GUEST_WIND_ORIGIN, sizeof origin), sizeof origin);
+        dz = pos[2] - origin[2];
+        dy = pos[1] - origin[1];
+        dx = pos[0] - origin[0];
+        dist = mesh_sqrtf((dz * dz + dy * dy) + dx * dx);
+
+        memcpy(&factor, fast_mem(GUEST_WIND_SCALE, sizeof factor), sizeof factor);
+        if (!(dist == 0.0f)) {
+            factor = factor / dist;
+        }
+        out[0] = factor * dx;
+        out[1] = factor * dy;
+        out[2] = factor * dz;
+    }
+}
+
+static void wind_scale_by_distance(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t pos_addr = guest_u32(entry_esp + 4u);
+    const uint32_t out_addr = guest_u32(entry_esp + 8u);
+    float out[3];
+
+    wind_scale_by_distance_body(pos_addr, out);
+    store_vec3(out_addr, out);
+    kernel_return_caller_cleanup(out_addr);
+}
+
+/* 0x0026bb80: radial wind plus a delayed sample from the 64-entry ring. */
+static void wind_add_delayed_sample_body(float out[3], uint32_t delay, uint32_t pos_addr)
+{
+    if (*fast_mem(GUEST_WIND_DISABLED, 1u) != 0u) {
+        out[0] = 0.0f;
+        out[1] = 0.0f;
+        out[2] = 0.0f;
+        return;
+    }
+
+    wind_scale_by_distance_body(pos_addr, out);
+    {
+        const uint32_t head = guest_u32(GUEST_WIND_HEAD);
+        const uint32_t idx = (head - delay - 1u) & 0x3fu;
+        float sample[3];
+
+        memcpy(sample, fast_mem(GUEST_WIND_RING + (idx << 4), sizeof sample),
+            sizeof sample);
+        out[0] = sample[0] + out[0];
+        out[1] = sample[1] + out[1];
+        out[2] = sample[2] + out[2];
+    }
+}
+
+static void wind_add_delayed_sample(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t out_addr = guest_u32(entry_esp + 4u);
+    const uint32_t delay = guest_u32(entry_esp + 8u);
+    const uint32_t pos_addr = guest_u32(entry_esp + 12u);
+    float out[3];
+
+    wind_add_delayed_sample_body(out, delay, pos_addr);
+    store_vec3(out_addr, out);
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
+/* 0x0004ba70: pull `p` back onto the sphere of radius `max_dist` around
+   `anchor` when distance(p, anchor) > max_dist. */
+static void vec3_clamp_distance_body(float p[3], const float anchor[3], float max_dist)
+{
+    const float dz = p[2] - anchor[2];
+    const float dy = p[1] - anchor[1];
+    const float dx = p[0] - anchor[0];
+    const float dist = mesh_sqrtf((dz * dz + dy * dy) + dx * dx);
+
+    /* 0x4bae1: FCOMIP dist, max_dist; JBE done -> enters iff dist > max_dist. */
+    if (dist > max_dist) {
+        const float denom = dist == 0.0f ? 1.0f : dist;
+        const float ratio = (denom - max_dist) / denom;
+
+        p[0] = p[0] - (ratio * dx);
+        p[1] = p[1] - (ratio * dy);
+        p[2] = p[2] - (ratio * dz);
+    }
+}
+
+static void vec3_clamp_distance(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t p_addr = guest_u32(entry_esp + 4u);
+    const uint32_t anchor_addr = guest_u32(entry_esp + 8u);
+    float max_dist;
+    float p[3];
+    float anchor[3];
+
+    memcpy(&max_dist, fast_mem(entry_esp + 12u, sizeof max_dist), sizeof max_dist);
+    memcpy(p, fast_mem(p_addr, sizeof p), sizeof p);
+    memcpy(anchor, fast_mem(anchor_addr, sizeof anchor), sizeof anchor);
+    vec3_clamp_distance_body(p, anchor, max_dist);
+    store_vec3(p_addr, p);
+    kernel_return_caller_cleanup(anchor_addr);
+}
+
+/* 0x00059970: spring-mass-wind cloth ribbon solver. Updates each 0x40-byte
+   node against its bone-transformed rest position, clamps to the per-ribbon
+   or per-node radius, copies vertices via 0x56850/0x56910, and constrains via
+   0x4fd00 (fighter_vertex_chain_constrain). */
+static void fighter_cloth_ribbon_update(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t ribbon = guest_u32(entry_esp + 4u);
+    const uint32_t base = ((entry_esp - 4u) & 0xfffffff0u) - 0x80u;
+    const uint16_t count = guest_u16(ribbon);
+    uint32_t cfg;
+    uint32_t radii_ptr;
+    uint8_t bone_idx;
+    uint32_t mat_addr;
+    float mat[16];
+    uint32_t rest_ptr;
+    uint32_t node_ptr;
+    float gravity;
+    float spring;
+    float damp;
+    float wind_scale;
+    float restore;
+    float default_radius;
+    uint32_t delay = 0u;
+    uint8_t *frame;
+
+    if (count == 0u) {
+        kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+        return;
+    }
+
+    cfg = guest_u32(ribbon + 4u);
+    radii_ptr = guest_u32(cfg + 0x2cu);
+    if (*fast_mem(GUEST_TASKS_SUSPENDED, 1u) != 0u) {
+        kernel_return_caller_cleanup(
+            (recomp_runtime.registers.eax & 0xffffff00u) |
+            (uint32_t)*fast_mem(GUEST_TASKS_SUSPENDED, 1u));
+        return;
+    }
+
+    bone_idx = *fast_mem(cfg, 1u);
+    if (bone_idx >= 0x80u) {
+        mat_addr = GUEST_SHARED_MATRICES + ((uint32_t)(bone_idx - 0x80u) << 6);
+    } else {
+        mat_addr = guest_u32(GUEST_FIGHTER_MATRICES) + ((uint32_t)bone_idx << 6);
+    }
+    memcpy(mat, fast_mem(mat_addr, sizeof mat), sizeof mat);
+    memcpy(fast_mem(GUEST_MATRIX_CURRENT, sizeof mat), mat, sizeof mat);
+
+    frame = fast_mem(base, 0x80u);
+    rest_ptr = guest_u32(cfg + 0x1cu);
+    node_ptr = guest_u32(ribbon + 8u);
+    memcpy(&gravity, fast_mem(cfg + 0x04u, 4u), 4u);
+    memcpy(&spring, fast_mem(cfg + 0x08u, 4u), 4u);
+    memcpy(&damp, fast_mem(cfg + 0x0cu, 4u), 4u);
+    memcpy(&wind_scale, fast_mem(cfg + 0x10u, 4u), 4u);
+    memcpy(&restore, fast_mem(cfg + 0x14u, 4u), 4u);
+    memcpy(&default_radius, fast_mem(cfg + 0x18u, 4u), 4u);
+
+    for (unsigned i = 0u; i < (unsigned)count; ++i, rest_ptr += 0x10u, node_ptr += 0x40u) {
+        float rest_in[3];
+        float world_rest[4];
+        float pos[4];
+        float old_pos[4];
+        float prev_disp[4];
+        float vel[4];
+        float wind[3];
+        float target[4];
+        float diff[3];
+        float vstep[3];
+        float radius;
+
+        memcpy(rest_in, fast_mem(rest_ptr, sizeof rest_in), sizeof rest_in);
+        for (unsigned lane = 0u; lane < 4u; ++lane) {
+            world_rest[lane] =
+                (mat[lane] * rest_in[0] + mat[4u + lane] * rest_in[1]) +
+                (mat[8u + lane] * rest_in[2] + mat[12u + lane]);
+        }
+        memcpy(frame + 0x40u, world_rest, sizeof world_rest);
+
+        memcpy(pos, fast_mem(node_ptr, sizeof pos), sizeof pos);
+        memcpy(prev_disp, fast_mem(node_ptr + 0x10u, sizeof prev_disp), sizeof prev_disp);
+        memcpy(vel, fast_mem(node_ptr + 0x20u, sizeof vel), sizeof vel);
+
+        /* 0x59a13..0x59a48: old_pos[0..2] come from node_ptr; lane 3 reads the
+           leftover stack dword at frame+0x5c. */
+        old_pos[0] = pos[0];
+        old_pos[1] = pos[1];
+        old_pos[2] = pos[2];
+        memcpy(&old_pos[3], frame + 0x5cu, 4u);
+        memcpy(frame + 0x50u, old_pos, 3u * sizeof(float));
+
+        for (unsigned lane = 0u; lane < 4u; ++lane) {
+            target[lane] = world_rest[lane] + prev_disp[lane];
+        }
+        diff[0] = old_pos[0] - target[0];
+        diff[1] = old_pos[1] - target[1];
+        diff[2] = old_pos[2] - target[2];
+
+        vstep[0] = vel[0] + (diff[0] * spring);
+        vstep[1] = vel[1] + (spring * diff[1]);
+        vstep[2] = vel[2] + (diff[2] * spring);
+
+        wind_add_delayed_sample_body(wind, delay, base + 0x40u);
+        delay = (delay + 3u) & 7u;
+
+        pos[0] = pos[0] + ((wind[0] * wind_scale) + vstep[0]);
+        pos[1] = pos[1] + (((wind[1] * wind_scale) + vstep[1]) - gravity);
+        pos[2] = ((wind[2] * wind_scale) + vstep[2]) + pos[2];
+
+        {
+            const float to_x = world_rest[0] - pos[0];
+            const float to_y = world_rest[1] - pos[1];
+            const float to_z = world_rest[2] - pos[2];
+
+            pos[0] = pos[0] + (restore * to_x);
+            pos[1] = pos[1] + (restore * to_y);
+            pos[2] = (to_z * restore) + pos[2];
+        }
+
+        if (radii_ptr == 0u) {
+            radius = default_radius;
+        } else {
+            memcpy(&radius, fast_mem(radii_ptr, 4u), 4u);
+            radii_ptr += 4u;
+        }
+        vec3_clamp_distance_body(pos, world_rest, radius);
+
+        for (unsigned lane = 0u; lane < 4u; ++lane) {
+            vel[lane] = pos[lane] - old_pos[lane];
+        }
+        vel[0] = vel[0] * damp;
+        vel[1] = vel[1] * damp;
+        vel[2] = vel[2] * damp;
+
+        for (unsigned lane = 0u; lane < 4u; ++lane) {
+            prev_disp[lane] = pos[lane] - world_rest[lane];
+        }
+
+        store_vec3(node_ptr, pos);
+        memcpy(fast_mem(node_ptr + 0x10u, sizeof prev_disp), prev_disp, sizeof prev_disp);
+        memcpy(fast_mem(node_ptr + 0x20u, sizeof vel), vel, sizeof vel);
+    }
+
+    {
+        const uint16_t mesh_idx = guest_u16(cfg + 2u);
+        const uint32_t mesh_obj =
+            guest_u32(guest_u32(GUEST_FIGHTER_OBJECTS) + (uint32_t)mesh_idx * 4u);
+        const uint32_t skin_args[2] = { ribbon, mesh_obj };
+        const uint32_t constrain_args[2] = { mesh_obj, guest_u32(cfg + 0x28u) };
+
+        if (guest_u32(cfg + 0x20u) == 0u) {
+            (void)call_guest_from(0x00059c6eu, base, 0x00056850u, 0u, 0u, skin_args, 2u);
+        } else {
+            (void)call_guest_from(0x00059c75u, base, 0x00056910u, 0u, 0u, skin_args, 2u);
+        }
+        (void)call_guest_from(0x00059c82u, base, 0x0004fd00u, 0u, 0u, constrain_args, 2u);
+    }
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
+/* 0x0005de00: cdecl (int32 count, uint32 *dst_ptrs, const vec3 *src).
+   Copies `count` 12-byte vertices from `src` into `*dst_ptrs[i]`. */
+static void morph_copy_vec3(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const int32_t count = (int32_t)guest_u32(entry_esp + 4u);
+    uint32_t dst_ptrs = guest_u32(entry_esp + 8u);
+    uint32_t src = guest_u32(entry_esp + 12u);
+
+    for (int32_t i = 0; i < count; ++i, dst_ptrs += 4u, src += 12u) {
+        const uint32_t dst = guest_u32(dst_ptrs);
+
+        memcpy(fast_mem(dst, 12u), fast_mem(src, 12u), 12u);
+    }
+    kernel_return_caller_cleanup(src);
+}
+
+/* 0x0005df90: hand-written SSE 2-way morph blend (unsigned count, dst_ptrs,
+   src0, w0, src1, w1). Preserves all GPRs (EAX..EDI, EBP). */
+static void morph_blend2_vec3(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t count = guest_u32(entry_esp + 4u);
+    uint32_t dst_ptrs = guest_u32(entry_esp + 8u);
+    uint32_t src0 = guest_u32(entry_esp + 12u);
+    uint32_t src1 = guest_u32(entry_esp + 20u);
+    float w0;
+    float w1;
+    uint32_t rem = count;
+
+    memcpy(&w0, fast_mem(entry_esp + 16u, 4u), 4u);
+    memcpy(&w1, fast_mem(entry_esp + 24u, 4u), 4u);
+
+    while (rem >= 4u) {
+        float a[12];
+        float b[12];
+        float out[12];
+        uint32_t dsts[4];
+
+        memcpy(a, fast_mem(src0, sizeof a), sizeof a);
+        memcpy(b, fast_mem(src1, sizeof b), sizeof b);
+        memcpy(dsts, fast_mem(dst_ptrs, sizeof dsts), sizeof dsts);
+        for (unsigned k = 0u; k < 12u; ++k) {
+            out[k] = (a[k] * w0) + (b[k] * w1);
+        }
+        store_vec3(dsts[0], out + 0u);
+        store_vec3(dsts[1], out + 3u);
+        store_vec3(dsts[2], out + 6u);
+        store_vec3(dsts[3], out + 9u);
+        src0 += 48u;
+        src1 += 48u;
+        dst_ptrs += 16u;
+        rem -= 4u;
+    }
+    while (rem > 0u) {
+        float a[3];
+        float b[3];
+        float out[3];
+        const uint32_t dst = guest_u32(dst_ptrs);
+
+        memcpy(a, fast_mem(src0, sizeof a), sizeof a);
+        memcpy(b, fast_mem(src1, sizeof b), sizeof b);
+        out[0] = (a[0] * w0) + (b[0] * w1);
+        out[1] = (a[1] * w0) + (b[1] * w1);
+        out[2] = (a[2] * w0) + (b[2] * w1);
+        store_vec3(dst, out);
+        src0 += 12u;
+        src1 += 12u;
+        dst_ptrs += 4u;
+        --rem;
+    }
+    /* 0x5df90 saves/restores EAX..EDI, EBP; only ESP pops the return address. */
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
+/* 0x0005e210: cdecl 3-way morph blend (int32 count, dst_ptrs, src0, w0,
+   src1, w1, src2, w2). Exact float order: (src0*w0 + src1*w1) + src2*w2. */
+static void morph_blend3_vec3(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const int32_t count = (int32_t)guest_u32(entry_esp + 4u);
+    uint32_t dst_ptrs = guest_u32(entry_esp + 8u);
+    uint32_t src0 = guest_u32(entry_esp + 12u);
+    uint32_t src1 = guest_u32(entry_esp + 20u);
+    uint32_t src2 = guest_u32(entry_esp + 28u);
+    float w0;
+    float w1;
+    float w2;
+
+    memcpy(&w0, fast_mem(entry_esp + 16u, 4u), 4u);
+    memcpy(&w1, fast_mem(entry_esp + 24u, 4u), 4u);
+    memcpy(&w2, fast_mem(entry_esp + 32u, 4u), 4u);
+
+    for (int32_t i = 0; i < count; ++i, dst_ptrs += 4u, src0 += 12u, src1 += 12u, src2 += 12u) {
+        float a[3];
+        float b[3];
+        float c[3];
+        float out[3];
+        const uint32_t dst = guest_u32(dst_ptrs);
+
+        memcpy(a, fast_mem(src0, sizeof a), sizeof a);
+        memcpy(b, fast_mem(src1, sizeof b), sizeof b);
+        memcpy(c, fast_mem(src2, sizeof c), sizeof c);
+        out[0] = ((a[0] * w0) + (b[0] * w1)) + (c[0] * w2);
+        out[1] = ((a[1] * w0) + (b[1] * w1)) + (c[1] * w2);
+        out[2] = ((a[2] * w0) + (b[2] * w1)) + (c[2] * w2);
+        store_vec3(dst, out);
+    }
+    kernel_return_caller_cleanup(src0);
+}
+
 RecompFunction recomp_fighter_mesh_lookup_manual(uint32_t address)
 {
     switch (address) {
+    case 0x0004ba70u: return vec3_clamp_distance;
     case 0x0004fd00u: return fighter_vertex_chain_constrain;
     case 0x00050510u: return fighter_strand_skin_chain;
     case 0x000591a0u: return fighter_strand_update;
+    case 0x00059970u: return fighter_cloth_ribbon_update;
+    case 0x0005de00u: return morph_copy_vec3;
+    case 0x0005df90u: return morph_blend2_vec3;
+    case 0x0005e210u: return morph_blend3_vec3;
+    case 0x0026b640u: return wind_scale_by_distance;
+    case 0x0026bb80u: return wind_add_delayed_sample;
     default: return NULL;
     }
 }
