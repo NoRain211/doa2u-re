@@ -3183,10 +3183,13 @@ void dumpTexture(RecompD3dPresenter *presenter, SDL_GPUTexture *texture, uint32_
         SDL_ReleaseGPUFence(presenter->device, fence);
         if (const auto *pixels = static_cast<const uint8_t *>(
                 SDL_MapGPUTransferBuffer(presenter->device, download, false))) {
-            recompD3dWriteBmp(path, pixels, width, height, static_cast<size_t>(width) * 4u);
+            const bool wrote = recompD3dWriteBmp(
+                path, pixels, width, height, static_cast<size_t>(width) * 4u);
             SDL_UnmapGPUTransferBuffer(presenter->device, download);
-            std::fprintf(stderr, "recomp d3d presenter: frame dump path=%s size=%ux%u present=%u\n",
-                path, width, height, presenter->present_count + 1u);
+            if (wrote) {
+                std::fprintf(stderr, "recomp d3d presenter: frame dump path=%s size=%ux%u present=%u\n",
+                    path, width, height, presenter->present_count + 1u);
+            }
         }
     }
     SDL_ReleaseGPUTransferBuffer(presenter->device, download);

@@ -50,6 +50,7 @@ static ULONGLONG GetTickCount64()
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <thread>
 #include <string>
@@ -300,16 +301,20 @@ static bool testShaderCacheIsolation()
             std::to_string(GetTickCount64()));
     const char *previous = std::getenv("RECOMP_SHADER_CACHE");
     const std::string saved_env = previous != nullptr ? previous : "";
+    const char *previous_limit = std::getenv("RECOMP_SHADER_CACHE_LIMIT");
+    const std::string saved_limit = previous_limit != nullptr ? previous_limit : "";
     struct CacheGuard {
         std::string saved;
+        std::string saved_limit;
         std::filesystem::path dir;
         ~CacheGuard()
         {
             _putenv_s("RECOMP_SHADER_CACHE", saved.c_str());
+            _putenv_s("RECOMP_SHADER_CACHE_LIMIT", saved_limit.c_str());
             std::error_code error;
             std::filesystem::remove_all(dir, error);
         }
-    } guard{saved_env, root};
+    } guard{saved_env, saved_limit, root};
 
     const std::filesystem::path folder = root / "cache";
     _putenv_s("RECOMP_SHADER_CACHE", folder.string().c_str());
@@ -340,6 +345,59 @@ static bool testShaderCacheIsolation()
         std::fprintf(stderr, "FAIL shader cache list mismatch spv=%zu dxbc=%zu\n",
             spv_keys.size(), dxbc_keys.size());
         passed = false;
+    }
+    /* Pruning paths: orphan .tmp. reaping, non-hex stem preservation, and
+       per-extension 64-write prune cadence. */
+    {
+        const std::filesystem::path prune_folder = root / "prune";
+        _putenv_s("RECOMP_SHADER_CACHE", prune_folder.string().c_str());
+        _putenv_s("RECOMP_SHADER_CACHE_LIMIT", "8");
+        std::filesystem::create_directories(prune_folder, error);
+
+        const std::filesystem::path stale_tmp = prune_folder / "deadbeef.spv.tmp.1.2.3";
+        const std::filesystem::path fresh_tmp = prune_folder / "cafebabe.spv.tmp.1.2.4";
+        const std::filesystem::path non_hex = prune_folder / "not-hex-name.spv";
+        const auto writeRaw = [](const std::filesystem::path &p) {
+            std::ofstream f(p, std::ios::binary | std::ios::trunc);
+            const char b = 'x';
+            f.write(&b, 1);
+        };
+        writeRaw(stale_tmp);
+        writeRaw(fresh_tmp);
+        writeRaw(non_hex);
+        const auto now = std::filesystem::file_time_type::clock::now();
+        std::filesystem::last_write_time(stale_tmp, now - std::chrono::hours(2), error);
+
+        for (uint64_t i = 0u; i < 10u; ++i) {
+            const std::string k = recompD3dShaderCacheHexKey(0x2000u + i);
+            recompD3dShaderCacheWrite("dxbc", k.c_str(), payload, sizeof payload);
+        }
+        for (uint64_t i = 0u; i < 63u; ++i) {
+            const std::string k = recompD3dShaderCacheHexKey(0x1000u + i);
+            recompD3dShaderCacheWrite("spv", k.c_str(), payload, sizeof payload);
+        }
+        if (recompD3dShaderCacheList("spv").size() != 63u || !std::filesystem::exists(stale_tmp, error)) {
+            std::fprintf(stderr, "FAIL shader cache pruned before 64th write\n");
+            passed = false;
+        }
+        const std::string k64 = recompD3dShaderCacheHexKey(0x1000u + 63u);
+        recompD3dShaderCacheWrite("spv", k64.c_str(), payload, sizeof payload);
+        const auto spv_after = recompD3dShaderCacheList("spv");
+        const auto dxbc_after = recompD3dShaderCacheList("dxbc");
+        if (spv_after.size() != 6u || dxbc_after.size() != 10u ||
+            std::filesystem::exists(stale_tmp, error) ||
+            !std::filesystem::exists(fresh_tmp, error) ||
+            !std::filesystem::exists(non_hex, error)) {
+            std::fprintf(stderr,
+                "FAIL shader cache prune spv=%zu dxbc=%zu stale_tmp=%d fresh_tmp=%d non_hex=%d\n",
+                spv_after.size(), dxbc_after.size(),
+                static_cast<int>(std::filesystem::exists(stale_tmp, error)),
+                static_cast<int>(std::filesystem::exists(fresh_tmp, error)),
+                static_cast<int>(std::filesystem::exists(non_hex, error)));
+            passed = false;
+        }
+        _putenv_s("RECOMP_SHADER_CACHE", folder.string().c_str());
+        _putenv_s("RECOMP_SHADER_CACHE_LIMIT", saved_limit.c_str());
     }
 #ifndef RECOMP_TEST_D3D11
     if (recomp_shader_compiler_available()) {
