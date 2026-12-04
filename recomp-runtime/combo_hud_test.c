@@ -22,13 +22,21 @@ enum {
     COUNTER_TIMER = 0x008a2138u,
     COUNTER_STRIDE = 0x10u,
     COMBO_DAMAGE = 0x00df4a04u,
+    MAX_LIFE = 0x0087d498u,
+    CRITICAL = 0x00df38c0u,
+    CRITICAL_TAKEN = 0x00df38d8u,
+    CRITICAL_ALLOWS = 0x00df3c70u,
+    SPRITE_FLIP = 0x008a09a0u,
+    TEXTURE_PAGES = 0x0067ce78u,
     DIGIT_SPRITE = 0x100a7u,
+    LIFE_SPRITE = 0x1001cu,
     LINE = 22u,
     ROW = 0x58u,
     STACK = 0x00100000u,
     ATTACK_DAMAGE = 0x001159f0u,
     POPUPS_FIRST = 0x000b8ae0u,
     POPUPS_LAST = 0x000b8810u,
+    SPRITE_DRAW = 0x000b11e0u,
     SPRITE = 0x00075a50u,
     MOVE_START = 0x0010cce0u,
     HIT_PASS = 0x00107170u,
@@ -55,8 +63,10 @@ uint8_t *recomp_fast_ram;    /* NULL: every access goes through recomp_memory */
 static uint8_t game[0x2800]; /* 0x87ae00: mode, life, demo flag */
 static uint8_t hud[0x2600];  /* 0x8a0980: origin, counter, HUD y */
 static uint8_t scale[4];     /* 0x415994: the counter's 0.88 */
+static uint8_t textures[0x20]; /* 0x67ce78: texture page group pointers */
 static uint8_t combo[0x10];  /* 0xdf4a00: the combo's damage */
-static uint8_t critical[2];  /* 0xdf38c0: the critical stun flags */
+static uint8_t critical[0x20]; /* 0xdf38c0: critical stun flags (+0) and damage taken (+0x18) */
+static uint8_t critical_allows[4]; /* 0xdf3c70: critical stun damage allowed */
 static uint8_t stack[0x200];
 static uint8_t sections[0x100];  /* 0x8a3cf8: the character data sections' pointers */
 static uint8_t moves[0x400];     /* 0x500000: a character's move records */
@@ -71,12 +81,16 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return hud + (address - 0x008a0980u);
     if (address >= 0x00415994u && address + width <= 0x00415994u + sizeof scale)
         return scale + (address - 0x00415994u);
+    if (address >= TEXTURE_PAGES && address + width <= TEXTURE_PAGES + sizeof textures)
+        return textures + (address - TEXTURE_PAGES);
     if (address >= FRAME_SECTIONS && address + width <= FRAME_SECTIONS + sizeof sections)
         return sections + (address - FRAME_SECTIONS);
     if (address >= MOVE_TABLE && address + width <= MOVE_TABLE + sizeof moves)
         return moves + (address - MOVE_TABLE);
-    if (address >= 0x00df38c0u && address + width <= 0x00df38c0u + sizeof critical)
-        return critical + (address - 0x00df38c0u);
+    if (address >= CRITICAL && address + width <= CRITICAL + sizeof critical)
+        return critical + (address - CRITICAL);
+    if (address >= CRITICAL_ALLOWS && address + width <= CRITICAL_ALLOWS + sizeof critical_allows)
+        return critical_allows + (address - CRITICAL_ALLOWS);
     if (address >= 0x00df4a00u && address + width <= 0x00df4a00u + sizeof combo)
         return combo + (address - 0x00df4a00u);
     fprintf(stderr, "unexpected guest access %08x\n", address);
@@ -100,9 +114,27 @@ void sub_001159F0(void)
     *pending = (uint16_t)(*pending + attack_amount);
 }
 
+typedef struct LifeBarDraw {
+    uint32_t sprite;
+    uint8_t slot;
+    float width;
+    uint32_t colour;
+} LifeBarDraw;
+static LifeBarDraw life_draws[8];
+static unsigned life_draw_count;
+
 void sub_000B8AE0(void) {}
 void sub_000B8810(void) {}
-void sub_000B11E0(void) {}
+void sub_000B11E0(void)
+{
+    const uint32_t record = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    if (record == 0u || life_draw_count >= sizeof life_draws / sizeof life_draws[0]) return;
+    LifeBarDraw *draw = &life_draws[life_draw_count++];
+    draw->sprite = *recomp_memory_u32(record + 4u);
+    draw->slot = *recomp_memory(record + 0x10u, 1u);
+    memcpy(&draw->width, recomp_memory(record + 0x14u, 4u), 4u);
+    draw->colour = *recomp_memory_u32(record + 0x1cu);
+}
 void sub_0010CCE0(void) {}
 void sub_00107170(void) {}
 void recomp_hit_voice_pump(void) {}
@@ -367,6 +399,45 @@ int main(void)
     hit(1u, 12u);
     frame();
     expect("online shows no lone hit", digit_draws() == 0u);
+
+    /* Critical stun threshold segment: drawn on the active fighter's life bar
+       (record + 0x10 == 1), never copied onto the inactive Tag partner's bar
+       (record + 0x10 == 2). */
+    begin(false);
+    memset(textures, 0, sizeof textures);
+    memset(critical, 0, sizeof critical);
+    memset(critical_allows, 0, sizeof critical_allows);
+    critical[1] = 1u;
+    put_u16(CRITICAL_ALLOWS + 2u, 60u);
+    put_u16(CRITICAL_TAKEN + 2u, 20u);
+    put_u16(MAX_LIFE + 2u, 240u);
+    *recomp_memory(SPRITE_FLIP, 1u) = 0xffu; /* side 1 */
+    const uint32_t bar_record = STACK + 0x40u;
+    const float bar_fill = 20.0f;
+    put_u32(bar_record + 4u, LIFE_SPRITE);
+    memcpy(recomp_memory(bar_record + 0x14u, 4u), &bar_fill, 4u);
+    put_u32(bar_record + 0x1cu, 0xffffffffu);
+    put_u32(recomp_runtime.registers.esp + 4u, bar_record);
+
+    *recomp_memory(bar_record + 0x10u, 1u) = 1u; /* active fighter */
+    life_draw_count = 0u;
+    recomp_combo_hud_lookup_manual(SPRITE_DRAW)();
+    expect("active life bar draws critical stun segment", life_draw_count == 2u &&
+        life_draws[0].sprite == LIFE_SPRITE && life_draws[0].colour == 0xffffffffu &&
+        life_draws[1].sprite == LIFE_SPRITE && life_draws[1].colour == 0x60000000u &&
+        life_draws[1].width > 5.0f && life_draws[1].width < 6.0f);
+
+    *recomp_memory(bar_record + 0x10u, 1u) = 2u; /* inactive Tag partner */
+    life_draw_count = 0u;
+    recomp_combo_hud_lookup_manual(SPRITE_DRAW)();
+    expect("inactive Tag partner bar skips critical stun segment", life_draw_count == 1u &&
+        life_draws[0].sprite == LIFE_SPRITE && life_draws[0].colour == 0xffffffffu);
+
+    *recomp_memory(SPRITE_FLIP, 1u) = 1u; /* side 0: not in critical stun */
+    *recomp_memory(bar_record + 0x10u, 1u) = 1u;
+    life_draw_count = 0u;
+    recomp_combo_hud_lookup_manual(SPRITE_DRAW)();
+    expect("non-stunned side draws no critical stun segment", life_draw_count == 1u);
 
     /* Frame data: the move's frames are the game's own per-move record, and
        the advantage comes from the live free frames. */
