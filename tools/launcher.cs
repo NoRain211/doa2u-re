@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Windows launcher, built twice by tools/package_test.py with the C# compiler
-// every Windows ships (.NET Framework 4):
+// Windows launcher, built twice by tools/package_test.py with the .NET SDK
+// (Roslyn targeting net48):
 //   Launcher.exe builds the game from your Disc 2 ISO, picks resolution,
 //     anti-aliasing, SMAA, sharpening, ambient occlusion, lighting, widescreen,
 //     the renderer (Direct3D 11, Vulkan or Direct3D 12), VRR, the intro skip,
@@ -12,7 +12,7 @@
 // over the generated castle-bridge backdrop (tools/launcher-background.jpg); no retail art is used.
 // The build and the game run through tools\build_game.py and tools\run_game.py,
 // so the saved settings and the build receipt are checked in one place.
-// Keep to C# 5: the in-box compiler knows nothing newer.
+// Keep to C# compatible with .NET Framework 4.8 (net48).
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -629,13 +629,17 @@ class LauncherForm : Form
             : action == "update" ? (pending != null ? "INSTALL" : "CHECK") : action == "names" || action == "voice-editor" ? "EDIT" : "CHOOSE";
     }
 
-    // The generated backdrop (tools/launcher-background.jpg, embedded by package_test.py) between letterbox bars.
+    // The generated backdrop (tools\launcher-background.jpg, shipped beside the launcher) between letterbox bars.
     // A private\launcher-background.png or .jpg replaces it; it is read at run time so private art never enters the exe.
     void DrawBackground()
     {
-        string own = new[] { "launcher-background.png", "launcher-background.jpg" }.Select(Game.Private).FirstOrDefault(File.Exists);
+        string own = new[] {
+            Game.Private("launcher-background.png"),
+            Game.Private("launcher-background.jpg"),
+            Path.Combine(Game.Root, @"tools\launcher-background.jpg")
+        }.FirstOrDefault(File.Exists);
         using (var bg = Graphics.FromImage(background))
-        using (var stream = own != null ? File.OpenRead(own) : typeof(LauncherForm).Assembly.GetManifestResourceStream("launcher-background.jpg"))
+        using (var stream = own != null ? File.OpenRead(own) : null)
         {
             bg.InterpolationMode = InterpolationMode.HighQualityBicubic;
             if (stream != null) using (var image = Image.FromStream(stream)) bg.DrawImage(image, 0, 0, W, H);

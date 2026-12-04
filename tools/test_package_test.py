@@ -56,6 +56,9 @@ class ReleaseSelectionTest(unittest.TestCase):
         self.assertFalse(shipped("tools/build_linux_launcher.sh", "linux"))
         self.assertTrue(shipped("build_steamdeck.sh", "linux"))
         self.assertFalse(shipped("build_steamdeck.sh", "windows"))
+        self.assertTrue(shipped("tools/launcher-background.jpg", "windows"))
+        self.assertTrue(shipped("tools/launcher-background.jpg", "macos"))
+        self.assertFalse(shipped("tools/launcher-background.jpg", "linux"))
         self.assertTrue(shipped("recomp-runtime/kernel_file.c", "linux"))
         # build_game.py --disassemble reads it.
         self.assertTrue(shipped("tools/doa2u/seed_functions.json", "windows"))
@@ -87,6 +90,18 @@ class ReleaseSelectionTest(unittest.TestCase):
         self.assertFalse(lifter_shipped("tools/recomp/test_lifter_fpu.py"))
         self.assertFalse(lifter_shipped("README.md"))
         self.assertFalse(lifter_shipped("src/kernel/kernel.c"))
+
+    def test_dotnet_file_version_parsing(self):
+        self.assertEqual(package_test._file_version(None), "0.0.0.0")
+        self.assertEqual(package_test._file_version("0.6.0"), "0.6.0.0")
+        self.assertEqual(package_test._file_version("v0.6.1-rc2"), "0.6.1.0")
+        self.assertEqual(package_test._file_version("1.2.3.4"), "1.2.3.4")
+        self.assertEqual(package_test._file_version("dev"), "0.0.0.0")
+
+    def test_build_launchers_requires_dotnet_on_path(self):
+        with mock.patch("package_test.shutil.which", return_value=None):
+            with self.assertRaisesRegex(SystemExit, "dotnet"):
+                package_test.build_launchers(Path("unused"))
 
 
 if __name__ == "__main__":

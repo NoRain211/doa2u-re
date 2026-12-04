@@ -18,6 +18,7 @@ from build_game import (CAPSTONE, STEPS, build, build_fraction, build_jobs, drop
                         lifter_revision, main, merge_functions, precompile_shaders, program_manifest,
                         reusable_program, selected_xbe, use_windows_newlines, write_functions)
 from extract_iso import sha256
+from lift_parallel import _chunks_of
 
 
 class BuildTests(unittest.TestCase):
@@ -83,9 +84,12 @@ class BuildTests(unittest.TestCase):
     def test_jobs_fit_every_chunk_in_free_memory(self):
         gib = 1 << 30
         self.assertEqual(build_jobs(True, cpus=16, memory=24 * gib), 16)
-        self.assertEqual(build_jobs(False, cpus=16, memory=24 * gib), 12)
-        self.assertEqual(build_jobs(True, cpus=8, memory=6 * gib + gib // 2), 6)
+        self.assertEqual(build_jobs(False, cpus=16, memory=12 * gib), 12)
+        self.assertEqual(build_jobs(True, cpus=8, memory=3 * gib + gib // 4), 6)
+        self.assertEqual(build_jobs(True, cpus=8, memory=4 * gib), 8)
         self.assertEqual(build_jobs(False, cpus=8, memory=gib), 1)
+        # Below one chunk's budget, keep a floor of 1 job.
+        self.assertEqual(build_jobs(False, cpus=8, memory=gib // 2), 1)
         self.assertEqual(build_jobs(True, cpus=16, memory=None), 4)
 
     def test_cache_naming_another_compiler_is_dropped(self):
@@ -98,6 +102,23 @@ class BuildTests(unittest.TestCase):
                 cache.write_text(f"CMAKE_C_COMPILER:{cached}\nCMAKE_C_COMPILER_AR:FILEPATH=/usr/bin/ar\n")
                 drop_stale_cache(Path(folder), compiler)
                 self.assertEqual(cache.is_file(), kept, (cached, compiler))
+
+    def test_cache_naming_another_generator_is_dropped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cache = root / "CMakeCache.txt"
+            cmake_files = root / "CMakeFiles"
+            cmake_files.mkdir()
+            (cmake_files / "stale").write_text("old")
+            cache.write_text("CMAKE_GENERATOR:INTERNAL=MinGW Makefiles\n")
+            drop_stale_cache(root, None, "Ninja")
+            self.assertFalse(cache.exists())
+            self.assertFalse(cmake_files.exists())
+            cmake_files.mkdir()
+            cache.write_text("CMAKE_GENERATOR:INTERNAL=Ninja\n")
+            drop_stale_cache(root, None, "Ninja")
+            self.assertTrue(cache.is_file())
+            self.assertTrue(cmake_files.is_dir())
 
     def test_free_memory_stays_within_a_container_limit(self):
         files = {"/proc/meminfo": "MemTotal: 32000000 kB\nMemAvailable: 24000000 kB\n",
@@ -157,13 +178,13 @@ class BuildTests(unittest.TestCase):
         plan = list(STEPS)
         total = sum(seconds for seconds, _ in STEPS.values())
         self.assertEqual(build_fraction(plan, 0, 0, 0), 0)
-        # Half the lift's output after the parser and disassembly.
-        self.assertAlmostEqual(build_fraction(plan, 2, 27, 0), (5 + 1440 + 160 * 27 / 55) / total)
+        # Half the lift's elapsed time after the parser and disassembly.
+        self.assertAlmostEqual(build_fraction(plan, 2, 0, 30), (5 + 1440 + 60 * 0.5) / total)
         # A silent, slow disassembly moves by time but stops short of its end.
         self.assertAlmostEqual(build_fraction(plan, 1, 0, 10**6), (5 + 1440 * 0.95) / total)
         self.assertAlmostEqual(build_fraction(plan, 1, 500, 0), (5 + 1440 * 0.99) / total)
         self.assertEqual(build_fraction(plan, len(plan), 0, 0), 1)
-        self.assertEqual(build_fraction(["configure", "build"], 1, 0, 0), 30 / 255)
+        self.assertEqual(build_fraction(["configure", "build"], 1, 0, 0), 20 / 85)
         # The compiler's up-front file list does not move the bar.
         self.assertEqual(build_fraction(["build"], 0, 109, 0), 0)
         self.assertAlmostEqual(build_fraction(["build"], 0, 0, 10**6), 0.95)
@@ -485,6 +506,15 @@ class SoundtrackTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("exited with 1", output)
         self.assertIn("movies' music is missing", output)
+
+
+class ParallelLiftTests(unittest.TestCase):
+    def test_chunks_of_interleaves_every_item_across_workers(self):
+        items = list(range(10))
+        shards = _chunks_of(items, 4)
+        self.assertEqual(shards, [[0, 4, 8], [1, 5, 9], [2, 6], [3, 7]])
+        self.assertEqual(sorted(x for shard in shards for x in shard), items)
+        self.assertEqual(_chunks_of([1, 2], 8), [[1], [2]])
 
 
 if __name__ == "__main__":

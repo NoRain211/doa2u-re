@@ -2,18 +2,22 @@
 """Run the editor's persistence and archive checks without opening a window."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from xml.sax.saxutils import escape as xml_escape
+
+from package_test import DOTNET_REF_PACK_VERSION
 
 
 class EditorTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "win32", "uses the Windows .NET Framework compiler")
+    @unittest.skipUnless(sys.platform == "win32", "uses the Windows .NET SDK")
     def test_persistence_and_malformed_archive(self):
-        compiler = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-        if not compiler.is_file():
-            self.skipTest(".NET Framework compiler unavailable")
+        dotnet = shutil.which("dotnet")
+        if not dotnet:
+            self.skipTest(".NET SDK (dotnet) unavailable")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             harness = root / "checks.cs"
@@ -191,11 +195,33 @@ static class EditorChecks
     }
 }
 ''', encoding="utf-8", newline="\n")
-            exe = root / "checks.exe"
             source = Path(__file__).with_name("jukebox_editor.cs")
-            compiled = subprocess.run([str(compiler), "/nologo", "/target:exe", "/main:EditorChecks",
-                                       f"/out:{exe}", str(source), str(harness)], capture_output=True, text=True)
+            csproj = root / "checks.csproj"
+            csproj.write_text(
+                '<Project Sdk="Microsoft.NET.Sdk">\n'
+                '  <PropertyGroup>\n'
+                '    <OutputType>Exe</OutputType>\n'
+                '    <TargetFramework>net48</TargetFramework>\n'
+                '    <PlatformTarget>x64</PlatformTarget>\n'
+                '    <StartupObject>EditorChecks</StartupObject>\n'
+                '    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>\n'
+                '  </PropertyGroup>\n'
+                '  <ItemGroup>\n'
+                f'    <Compile Include="{xml_escape(str(source))}" />\n'
+                f'    <Compile Include="{xml_escape(str(harness))}" />\n'
+                f'    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="{DOTNET_REF_PACK_VERSION}" PrivateAssets="all" />\n'
+                '    <Reference Include="System.Drawing" />\n'
+                '    <Reference Include="System.Windows.Forms" />\n'
+                '  </ItemGroup>\n'
+                '</Project>\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+            compiled = subprocess.run([dotnet, "build", str(csproj), "-c", "Release", "-nologo", "-v", "minimal"],
+                                      env=env, capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            exe = root / "bin" / "Release" / "net48" / "checks.exe"
             checked = subprocess.run([str(exe)], cwd=root, capture_output=True, text=True)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 

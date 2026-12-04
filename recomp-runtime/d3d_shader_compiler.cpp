@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_shader_compiler.h"
 
+#include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,15 +11,20 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <random>
 #include <type_traits>
 
 #ifdef RECOMP_SHADERC_LINKED
+#include <fcntl.h>
 #include <shaderc/shaderc.h>
+#include <unistd.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 #ifdef _WIN32
 #include <SDL3_shadercross/SDL_shadercross.h>
@@ -33,12 +40,12 @@
    usable. Only the copy beside the runner is loaded, never PATH's or a Windows
    Kits install's. */
 static HMODULE dxcompiler_module;
+using DxcCreateInstanceFn = long(__stdcall *)(void *, void *, void **);
+static DxcCreateInstanceFn dxc_create_instance;
 
 extern "C" long __stdcall DxcCreateInstance(void *clsid, void *iid, void **instance)
 {
-    using CreateInstance = long(__stdcall *)(void *, void *, void **);
-    const auto create = reinterpret_cast<CreateInstance>(
-        reinterpret_cast<void *>(GetProcAddress(dxcompiler_module, "DxcCreateInstance")));
+    const DxcCreateInstanceFn create = dxc_create_instance;
     if (create == nullptr) return static_cast<long>(0x80004005L);  // E_FAIL
     return create(clsid, iid, instance);
 }
@@ -57,6 +64,7 @@ enum { SourceHlsl = 1, StageVertex = 0, StageFragment = 1, StatusSuccess = 0, Op
 
 struct Shaderc {
     Compiler (*compiler_initialize)();
+    void (*compiler_release)(Compiler);
     Options (*options_initialize)();
     void (*options_release)(Options);
     void (*set_source_language)(Options, int);
@@ -91,6 +99,7 @@ bool loadShaderc()
     shaderc_tried = true;
 #ifdef RECOMP_SHADERC_LINKED
     bind(shaderc.compiler_initialize, shaderc_compiler_initialize);
+    bind(shaderc.compiler_release, shaderc_compiler_release);
     bind(shaderc.options_initialize, shaderc_compile_options_initialize);
     bind(shaderc.options_release, shaderc_compile_options_release);
     bind(shaderc.set_source_language, shaderc_compile_options_set_source_language);
@@ -152,6 +161,7 @@ bool loadShaderc()
         std::fprintf(stderr, "recomp shaders: the loaded shaderc lacks a needed function\n");
         return false;
     }
+    symbol(shaderc.compiler_release, "shaderc_compiler_release");
 #endif
     shaderc.compiler = shaderc.compiler_initialize();
     shaderc_ready = shaderc.compiler != nullptr;
@@ -161,13 +171,29 @@ bool loadShaderc()
 bool compileSpirv(const std::string &hlsl, const char *entry_point, bool vertex,
     const std::vector<std::string> &defines, std::vector<uint8_t> &spirv, std::string &error)
 {
-    std::lock_guard<std::mutex> lock(shaderc_lock);
-    if (!loadShaderc()) {
-        error = "shaderc unavailable";
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(shaderc_lock);
+        if (!loadShaderc()) {
+            error = "shaderc unavailable";
+            return false;
+        }
+    }
+    // Use a per-call compiler when compiler_release is available so boot precompile workers
+    // run in parallel without sharing compiler state; otherwise serialize on the singleton.
+    std::unique_lock<std::mutex> fallback_lock(shaderc_lock, std::defer_lock);
+    Compiler compiler = nullptr;
+    bool owned = false;
+    if (shaderc.compiler_release != nullptr) {
+        compiler = shaderc.compiler_initialize();
+        owned = compiler != nullptr;
+    }
+    if (compiler == nullptr) {
+        fallback_lock.lock();
+        compiler = shaderc.compiler;
     }
     Options options = shaderc.options_initialize();
     if (options == nullptr) {
+        if (owned) shaderc.compiler_release(compiler);
         error = "shaderc options";
         return false;
     }
@@ -186,9 +212,10 @@ bool compileSpirv(const std::string &hlsl, const char *entry_point, bool vertex,
         const std::string value = equals == std::string::npos ? "1" : define.substr(equals + 1u);
         shaderc.add_macro_definition(options, name.data(), name.size(), value.data(), value.size());
     }
-    Result result = shaderc.compile_into_spv(shaderc.compiler, hlsl.data(), hlsl.size(),
+    Result result = shaderc.compile_into_spv(compiler, hlsl.data(), hlsl.size(),
         vertex ? StageVertex : StageFragment, "presenter.hlsl", entry_point, options);
     shaderc.options_release(options);
+    if (owned) shaderc.compiler_release(compiler);
     if (result == nullptr) {
         error = "shaderc returned no result";
         return false;
@@ -225,13 +252,15 @@ bool loadDxil()
         return false;
     };
     if (dxcompiler_module == nullptr || dxil == nullptr ||
-        GetProcAddress(dxcompiler_module, "DxcCreateInstance") == nullptr) {
+        (dxc_create_instance = reinterpret_cast<DxcCreateInstanceFn>(
+            reinterpret_cast<void *>(GetProcAddress(dxcompiler_module, "DxcCreateInstance")))) == nullptr) {
         std::fprintf(stderr, "recomp shaders: Direct3D 12 shaders need dxcompiler.dll and dxil.dll "
             "beside the runner, so Direct3D 12 is unavailable\n");
         return fail();
     }
     if (!SDL_ShaderCross_Init()) {
         std::fprintf(stderr, "recomp shaders: SDL_shadercross failed to start: %s\n", SDL_GetError());
+        dxc_create_instance = nullptr;
         return fail();
     }
     dxil_ready = true;
@@ -244,12 +273,15 @@ bool loadDxil()
 bool translateDxil(const std::vector<uint8_t> &spirv, const char *entry_point, bool vertex,
     RecompCompiledShader &out, std::string &error)
 {
-    // Serialised like shaderc: the boot precompile thread and the render thread both compile.
-    std::lock_guard<std::mutex> lock(shaderc_lock);
-    if (!loadDxil()) {
-        error = "DXIL compiler unavailable";
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(shaderc_lock);
+        if (!loadDxil()) {
+            error = "DXIL compiler unavailable";
+            return false;
+        }
     }
+    // SDL_ShaderCross_CompileDXILFromSPIRV allocates a fresh SPIRV-Cross context
+    // and IDxcCompiler3 per call, so workers translate shaders concurrently.
     SDL_ShaderCross_SPIRV_Info info{};
     info.bytecode = spirv.data();
     info.bytecode_size = spirv.size();
@@ -573,17 +605,79 @@ void writeCache(const std::string &path, const RecompCompiledShader &shader)
     // A runner started without tools/run_game.py names a folder nobody made.
     std::error_code ignored;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ignored);
-    // Written beside the entry and renamed, so a reader never sees half of one.
-    const std::string partial = path + ".tmp" + std::to_string(reinterpret_cast<uintptr_t>(&shader));
-    {
-        std::ofstream file(partial, std::ios::binary | std::ios::trunc);
-        if (!file) return;
-        file << shader.entry_point << '\n';
-        file.write(reinterpret_cast<const char *>(shader.code.data()),
-            static_cast<std::streamsize>(shader.code.size()));
-        if (!file) return;
+    // Written beside the entry via an exclusive, non-symlink-following create and renamed,
+    // so a reader never sees a partial entry and a pre-placed symlink cannot redirect writes.
+    static std::atomic<uint64_t> temp_seq{0u};
+    thread_local std::mt19937_64 rng([]() {
+        std::random_device rd;
+        return (static_cast<uint64_t>(rd()) << 32u) ^ static_cast<uint64_t>(rd());
+    }());
+    const std::string header = shader.entry_point + '\n';
+    std::string partial;
+    bool created = false;
+    bool written = false;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        char suffix[48];
+        const uint64_t seq = temp_seq.fetch_add(1u, std::memory_order_relaxed);
+        std::snprintf(suffix, sizeof(suffix), ".tmp-%016llx-%llu",
+            static_cast<unsigned long long>(rng()), static_cast<unsigned long long>(seq));
+        partial = path + suffix;
+#ifdef _WIN32
+        const HANDLE handle = CreateFileW(std::filesystem::path(partial).c_str(), GENERIC_WRITE, 0u,
+            nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            if (GetLastError() == ERROR_FILE_EXISTS) continue;
+            return;
+        }
+        created = true;
+        auto writeAll = [handle](const void *data, size_t size) {
+            const auto *bytes = static_cast<const uint8_t *>(data);
+            size_t offset = 0u;
+            while (offset < size) {
+                const size_t remaining = size - offset;
+                const DWORD chunk = remaining > 0x40000000u ? 0x40000000u : static_cast<DWORD>(remaining);
+                DWORD wrote = 0u;
+                if (!WriteFile(handle, bytes + offset, chunk, &wrote, nullptr) || wrote == 0u) return false;
+                offset += wrote;
+            }
+            return true;
+        };
+        written = writeAll(header.data(), header.size()) && writeAll(shader.code.data(), shader.code.size());
+        CloseHandle(handle);
+        break;
+#else
+        const int fd = open(partial.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd < 0) {
+            if (errno == EEXIST) continue;
+            return;
+        }
+        created = true;
+        auto writeAll = [fd](const void *data, size_t size) {
+            const auto *bytes = static_cast<const uint8_t *>(data);
+            size_t offset = 0u;
+            while (offset < size) {
+                const ssize_t wrote = write(fd, bytes + offset, size - offset);
+                if (wrote < 0) {
+                    if (errno == EINTR) continue;
+                    return false;
+                }
+                if (wrote == 0) return false;
+                offset += static_cast<size_t>(wrote);
+            }
+            return true;
+        };
+        written = writeAll(header.data(), header.size()) && writeAll(shader.code.data(), shader.code.size());
+        if (close(fd) != 0) written = false;
+        break;
+#endif
     }
-    std::rename(partial.c_str(), path.c_str());
+    if (!written) {
+        if (created) std::filesystem::remove(partial, ignored);
+        return;
+    }
+    std::error_code error;
+    std::filesystem::rename(partial, path, error);
+    if (error) std::filesystem::remove(partial, ignored);
 }
 
 } // namespace

@@ -20,6 +20,7 @@ recomp_funcs.h
 tools/artifacts/
 tools/llvm-mingw/
 tools/ffmpeg/
+tools/ninja/
 tools/disasm/output/
 
 # Game and console artifacts
