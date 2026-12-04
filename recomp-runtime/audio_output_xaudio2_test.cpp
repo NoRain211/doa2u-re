@@ -62,13 +62,13 @@ struct FakeSource {
     std::vector<XAUDIO2_BUFFER> queued;
     std::vector<void *> sends;
     std::map<void *, std::vector<float>> matrices;
-    unsigned send_calls = 0, matrix_calls = 0;
+    unsigned send_calls = 0, matrix_calls = 0, volume_calls = 0, ratio_calls = 0;
 
     void DestroyVoice() { check(!destroyed); destroyed = true; queued.clear(); }
     HRESULT Start() { started = true; return S_OK; }
     void GetState(XAUDIO2_VOICE_STATE *state, UINT32 flags);
-    HRESULT SetVolume(float gain) { volume = gain; return S_OK; }
-    HRESULT SetFrequencyRatio(float value) { ratio = value; return S_OK; }
+    HRESULT SetVolume(float gain) { ++volume_calls; volume = gain; return S_OK; }
+    HRESULT SetFrequencyRatio(float value) { ++ratio_calls; ratio = value; return S_OK; }
     HRESULT SetOutputVoices(const FakeVoiceSends *values)
     {
         ++send_calls;
@@ -238,12 +238,15 @@ static void fakeComUninitialize() { check(com_balance == 1); --com_balance; }
    the allocator leaves the old PCM bytes intact. */
 namespace test_std {
 using std::atomic;
+using std::fabs;
 using std::fprintf;
 using std::isfinite;
 using std::memcpy;
 using std::memcmp;
 using std::memset;
+using std::memory_order_acquire;
 using std::memory_order_relaxed;
+using std::memory_order_release;
 using std::pow;
 using std::strcmp;
 using std::strtod;
@@ -401,7 +404,8 @@ int main()
     while (voices[0].queued < kQueueSize)
         recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
     recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
-    check(dropped_buffers == 1 && source->queued.size() == kQueueSize);
+    /* Cached volume skips redundant SetVolume COM calls across repeated submits. */
+    check(dropped_buffers == 1 && source->queued.size() == kQueueSize && source->volume_calls == 5);
 
     /* Growing a slot must only reallocate retired buffers. */
     const uint8_t *active = source->queued[2].pAudioData;

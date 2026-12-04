@@ -12,11 +12,13 @@
    signal, as the submix does. */
 #include "audio_matrix_ramp.h"
 #include "audio_output.h"
+#include "audio_output_common.h"
 #include "audio_reverb.h"
 #include "dsound_hrtf.h"
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -29,6 +31,7 @@
 namespace {
 
 constexpr uint32_t kVoiceCount = RECOMP_AUDIO_OUTPUT_SLOTS;
+constexpr float kMaxQueueMs = 250.0f;
 constexpr uint32_t kMaxBufferBytes = 160000;
 constexpr uint32_t kMinSampleRate = 1000;
 constexpr uint32_t kMaxSampleRate = 200000;
@@ -41,6 +44,8 @@ constexpr uint32_t kPrerollMs = 50;
    crystal. Each voice trims its pitch by at most this much to stay level. */
 constexpr float kRateTrim = 0.01f;
 constexpr int kOutputRate = 48000;
+constexpr uint32_t kMixChunkFrames = 512;
+constexpr uint32_t kMaxCaptureSeconds = 60;
 
 struct VoiceRouting {
     uint32_t channels;
@@ -57,28 +62,34 @@ struct SdlVoice {
 };
 
 std::mutex audio_mutex;
-SDL_AudioDeviceID audio_device, reverb_device;
+std::atomic<SDL_AudioDeviceID> audio_device{0};
+SDL_AudioDeviceID reverb_device;
+std::atomic<uint32_t> device_speakers{0}; /* open master's speaker count; 0 while closed */
+float master_gain = 1.0f;
 SdlVoice voices[kVoiceCount];
 VoiceRouting routing[kVoiceCount];
 bool reported_nonzero[kVoiceCount];
-bool attempted, summary_printed, muted, reverb_ready;
+bool attempted, summary_printed, reverb_ready;
+std::atomic<bool> muted{false};
 std::atomic<std::thread::id> owner_thread{};
-std::vector<uint8_t> silence_buffer, wet_silence_buffer;
-std::vector<float> dry_frames, wet_frames;
 
-std::mutex reverb_mutex;
+/* Reverb lifetime is owned by openReverbDevice()/shutdown() while reverb_device
+   is closed; parameter updates hand off to reverbPostmix without blocking RT. */
+std::mutex reverb_param_mutex;
+RecompAudioReverb pending_reverb{};
+std::atomic<bool> reverb_dirty{false};
 RecompAudioReverbState *reverb;
 RecompXtalk xtalk;
-std::vector<float> wet_pair;  // the reverb device's front pair on a 5.1 master
 
 unsigned long long submitted_buffers, submitted_bytes, nonzero_buffers;
 unsigned long long dropped_buffers, underruns, voice_resets;
 unsigned long long reverb_updates, routing_updates;
 
-/* RECOMP_AUDIO_CAPTURE=<file.wav> (or the older RECOMP_AUDIO_DUMP) records the
-   dry device mix for diagnosis. A capture never overwrites an existing file. */
+/* RECOMP_AUDIO_CAPTURE=<file.wav> (or the older RECOMP_AUDIO_DUMP) buffers the
+   dry device mix in memory during RT callbacks and flushes on shutdown. */
 FILE *dump_file;
-uint64_t dump_bytes;
+std::vector<float> dump_samples;
+std::atomic<size_t> dump_written{0};
 int dump_channels, dump_rate;
 
 void writeWavHeader(FILE *file, uint32_t data_bytes, int channels, int rate)
@@ -97,9 +108,13 @@ void writeWavHeader(FILE *file, uint32_t data_bytes, int channels, int rate)
 
 void SDLCALL dumpPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int buflen)
 {
-    if (!dump_file || spec->channels != dump_channels || spec->freq != dump_rate) return;
-    std::fwrite(buffer, 1, static_cast<size_t>(buflen), dump_file);
-    dump_bytes += static_cast<uint64_t>(buflen);
+    if (!dump_file || buflen <= 0 || spec->channels != dump_channels || spec->freq != dump_rate) return;
+    const size_t count = static_cast<size_t>(buflen) / sizeof(float);
+    const size_t pos = dump_written.load(std::memory_order_relaxed);
+    if (pos >= dump_samples.size()) return;
+    const size_t copy = std::min(count, dump_samples.size() - pos);
+    std::memcpy(dump_samples.data() + pos, buffer, copy * sizeof(float));
+    dump_written.store(pos + copy, std::memory_order_release);
 }
 
 /* The wet device's mix is the reverb input; the callback replaces it with
@@ -109,31 +124,44 @@ void SDLCALL dumpPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int b
    upmix) and the return goes back there, as XAudio2's reverb submix does. */
 void SDLCALL reverbPostmix(void *, const SDL_AudioSpec *spec, float *buffer, int buflen)
 {
+    if (buflen <= 0) return;
     const int channels = spec->channels;
-    const int frames = buflen / static_cast<int>(sizeof(float)) / channels;
-    std::lock_guard<std::mutex> lock(reverb_mutex);
     if (reverb == nullptr || channels < 2) {
         std::memset(buffer, 0, static_cast<size_t>(buflen));
         return;
     }
-    float *stereo = buffer;
-    if (channels != 2) {
-        wet_pair.resize(static_cast<size_t>(frames) * 2u);
-        stereo = wet_pair.data();
-        for (int i = 0; i < frames; ++i) {
-            stereo[i * 2] = buffer[i * channels];
-            stereo[i * 2 + 1] = buffer[i * channels + 1];
+    if (reverb_dirty.load(std::memory_order_acquire)) {
+        std::unique_lock<std::mutex> lock(reverb_param_mutex, std::try_to_lock);
+        if (lock.owns_lock()) {
+            const RecompAudioReverb params = pending_reverb;
+            reverb_dirty.store(false, std::memory_order_relaxed);
+            lock.unlock();
+            recomp_audio_reverb_set_i3dl2(reverb, &params);
         }
     }
-    recomp_audio_reverb_process(reverb, stereo, frames);
-    /* shortcut: the 11-sample delay and pole assume 48 kHz; resample for other device rates. */
-    recomp_xtalk_process_block(&xtalk, stereo, static_cast<uint32_t>(frames));
-    if (channels != 2) {
-        std::memset(buffer, 0, static_cast<size_t>(buflen));
-        for (int i = 0; i < frames; ++i) {
-            buffer[i * channels] = stereo[i * 2];
-            buffer[i * channels + 1] = stereo[i * 2 + 1];
+    const int total_frames = buflen / static_cast<int>(sizeof(float)) / channels;
+    if (channels == 2) {
+        recomp_audio_reverb_process(reverb, buffer, total_frames);
+        /* shortcut: the 11-sample delay and pole assume 48 kHz; resample for other device rates. */
+        recomp_xtalk_process_block(&xtalk, buffer, static_cast<uint32_t>(total_frames));
+        return;
+    }
+    float stereo[kMixChunkFrames * 2];
+    for (int done = 0; done < total_frames;) {
+        const int chunk = std::min(total_frames - done, static_cast<int>(kMixChunkFrames));
+        float *chunk_buf = buffer + static_cast<size_t>(done) * static_cast<size_t>(channels);
+        for (int i = 0; i < chunk; ++i) {
+            stereo[i * 2] = chunk_buf[i * channels];
+            stereo[i * 2 + 1] = chunk_buf[i * channels + 1];
         }
+        recomp_audio_reverb_process(reverb, stereo, chunk);
+        recomp_xtalk_process_block(&xtalk, stereo, static_cast<uint32_t>(chunk));
+        std::memset(chunk_buf, 0, static_cast<size_t>(chunk) * static_cast<size_t>(channels) * sizeof(float));
+        for (int i = 0; i < chunk; ++i) {
+            chunk_buf[i * channels] = stereo[i * 2];
+            chunk_buf[i * channels + 1] = stereo[i * 2 + 1];
+        }
+        done += chunk;
     }
 }
 
@@ -169,44 +197,44 @@ void destroyVoice(SdlVoice &voice)
     voice = {};
 }
 
-bool inRange(float value, float low, float high)
+void decodeChunk(const uint8_t *pcm, uint32_t samples, uint32_t bits, float *out)
 {
-    return std::isfinite(value) && value >= low && value <= high;
-}
-
-float sampleAt(const uint8_t *pcm, uint32_t bits, uint32_t index)
-{
-    if (bits == 8) return (static_cast<int>(pcm[index]) - 128) / 128.0f;
     if (bits == 16) {
-        int16_t value;
-        std::memcpy(&value, pcm + index * 2u, sizeof value);
-        return value / 32768.0f;
+        for (uint32_t i = 0u; i < samples; ++i) {
+            int16_t v;
+            std::memcpy(&v, pcm + i * 2u, sizeof v);
+            out[i] = v * (1.0f / 32768.0f);
+        }
+    } else if (bits == 32) {
+        std::memcpy(out, pcm, static_cast<size_t>(samples) * sizeof(float));
+    } else {
+        for (uint32_t i = 0u; i < samples; ++i)
+            out[i] = (static_cast<int>(pcm[i]) - 128) * (1.0f / 128.0f);
     }
-    float value;
-    std::memcpy(&value, pcm + index * 4u, sizeof value);
-    return value;
 }
 
-/* Applies an easing output matrix to whole frames, giving interleaved float
-   for the given speaker count. */
-void mixOutput(const uint8_t *pcm, uint32_t frames, uint32_t channels, uint32_t bits,
-    const RecompMatrixRamp &ramp, uint32_t speakers, std::vector<float> &out)
+void mixFrame(float *dst, const float *src, uint32_t channels, const float *matrix, uint32_t speakers)
 {
-    out.assign(static_cast<size_t>(frames) * speakers, 0.0f);
-    float eased[RecompMatrixRamp::kEntries];
-    for (uint32_t frame = 0u; frame < frames; ++frame) {
-        const float *matrix = ramp.to;
-        if (ramp.easing(frame)) {
-            for (uint32_t i = 0u; i < channels * speakers; ++i) eased[i] = ramp.atFrame(i, frame);
-            matrix = eased;
-        }
-        float *mixed = out.data() + static_cast<size_t>(frame) * speakers;
-        for (uint32_t source = 0u; source < channels; ++source) {
-            const float sample = sampleAt(pcm, bits, frame * channels + source);
-            for (uint32_t destination = 0u; destination < speakers; ++destination)
-                mixed[destination] += sample * matrix[source + destination * channels];
-        }
+    for (uint32_t d = 0u; d < speakers; ++d) {
+        float sum = src[0] * matrix[d * channels];
+        for (uint32_t s = 1u; s < channels; ++s) sum += src[s] * matrix[s + d * channels];
+        dst[d] = sum;
     }
+}
+
+/* Applies an easing output matrix to a decoded float chunk. */
+void mixChunk(const float *src, uint32_t frames, uint32_t channels,
+    const RecompMatrixRamp &ramp, uint32_t speakers, float *out)
+{
+    const uint32_t ease_frames = ramp.elapsed < ramp.length
+        ? std::min(frames, ramp.length - ramp.elapsed) : 0u;
+    float eased[RecompMatrixRamp::kEntries];
+    for (uint32_t frame = 0u; frame < ease_frames; ++frame) {
+        for (uint32_t i = 0u; i < channels * speakers; ++i) eased[i] = ramp.atFrame(i, frame);
+        mixFrame(out + frame * speakers, src + frame * channels, channels, eased, speakers);
+    }
+    for (uint32_t frame = ease_frames; frame < frames; ++frame)
+        mixFrame(out + frame * speakers, src + frame * channels, channels, ramp.to, speakers);
 }
 
 SDL_AudioStream *openStream(SDL_AudioDeviceID device, SDL_AudioFormat format, uint32_t channels,
@@ -237,7 +265,18 @@ bool putData(SdlVoice &voice, uint32_t slot, const void *dry, uint32_t dry_bytes
     return true;
 }
 
-bool openReverbDevice()
+bool putSilence(SdlVoice &voice, uint32_t slot, uint32_t frames, uint32_t speakers)
+{
+    static const float zeros[kMixChunkFrames * 6] = {};
+    while (frames > 0u) {
+        const uint32_t chunk = std::min(frames, kMixChunkFrames);
+        if (!putData(voice, slot, zeros, chunk * speakers * 4u, zeros, chunk * 2u * 4u)) return false;
+        frames -= chunk;
+    }
+    return true;
+}
+
+bool openReverbDevice(const RecompAudioReverb &initial)
 {
     if (reverb_device != 0) return true;
     const SDL_AudioSpec want{SDL_AUDIO_F32, 2, kOutputRate};
@@ -246,17 +285,19 @@ bool openReverbDevice()
         std::fprintf(stderr, "[audio-output] reverb device failed: %s\n", SDL_GetError());
         return false;
     }
+    SDL_SetAudioDeviceGain(reverb_device, master_gain);
     SDL_AudioSpec spec{};
     SDL_GetAudioDeviceFormat(reverb_device, &spec, nullptr);
-    {
-        std::lock_guard<std::mutex> lock(reverb_mutex);
-        reverb = recomp_audio_reverb_create(spec.freq > 0 ? spec.freq : kOutputRate);
-        xtalk = {};
-    }
+    reverb = recomp_audio_reverb_create(spec.freq > 0 ? spec.freq : kOutputRate);
+    if (reverb != nullptr) recomp_audio_reverb_set_i3dl2(reverb, &initial);
+    xtalk = {};
+    reverb_dirty.store(false, std::memory_order_relaxed);
     if (reverb == nullptr || !SDL_SetAudioPostmixCallback(reverb_device, reverbPostmix, nullptr)) {
         std::fprintf(stderr, "[audio-output] reverb unavailable: %s\n", SDL_GetError());
         SDL_CloseAudioDevice(reverb_device);
         reverb_device = 0;
+        recomp_audio_reverb_destroy(reverb);
+        reverb = nullptr;
         return false;
     }
     SDL_ResumeAudioDevice(reverb_device);
@@ -264,10 +305,79 @@ bool openReverbDevice()
     return true;
 }
 
+void initializeLocked()
+{
+    if (attempted) return;
+    attempted = true;
+    muted.store(false, std::memory_order_relaxed);
+    owner_thread = std::this_thread::get_id();
+
+    double gain = 1.0;
+    const int parsed = recomp_audio_parse_gain(std::getenv("RECOMP_AUDIO_GAIN"), &gain);
+    if (parsed < 0) return;
+    if (parsed == 0) {
+        muted.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        std::fprintf(stderr, "[audio-output] SDL audio init failed: %s\n", SDL_GetError());
+        return;
+    }
+    /* Float output keeps headroom while SDL sums voices; it is CoreAudio's
+       native format, so no extra integer conversion stage is added. */
+    const uint32_t speakers = recomp_audio_output_speakers();
+    const SDL_AudioSpec want{SDL_AUDIO_F32, static_cast<int>(speakers), kOutputRate};
+    const SDL_AudioDeviceID dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want);
+    if (dev == 0) {
+        std::fprintf(stderr, "[audio-output] SDL open audio device failed: %s\n", SDL_GetError());
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return;
+    }
+    audio_device.store(dev, std::memory_order_release);
+    master_gain = static_cast<float>(gain);
+    device_speakers.store(speakers, std::memory_order_relaxed);
+    SDL_SetAudioDeviceGain(dev, master_gain);
+
+    SDL_AudioSpec spec{};
+    int frames = 0;
+    SDL_GetAudioDeviceFormat(dev, &spec, &frames);
+    const char *capture_path = std::getenv("RECOMP_AUDIO_CAPTURE");
+    const char *dump_path = capture_path ? capture_path : std::getenv("RECOMP_AUDIO_DUMP");
+    if (dump_path && *dump_path) {
+        dump_file = std::fopen(dump_path, capture_path ? "wbx" : "wb");
+        if (dump_file) {
+            dump_channels = spec.channels;
+            dump_rate = spec.freq;
+            dump_written.store(0, std::memory_order_relaxed);
+            const size_t cap_samples = static_cast<size_t>(kMaxCaptureSeconds) *
+                static_cast<size_t>(dump_rate > 0 ? dump_rate : kOutputRate) *
+                static_cast<size_t>(dump_channels > 0 ? dump_channels : 2);
+            try {
+                dump_samples.resize(cap_samples);
+                writeWavHeader(dump_file, 0, dump_channels, dump_rate);
+                SDL_SetAudioPostmixCallback(dev, dumpPostmix, nullptr);
+            } catch (const std::bad_alloc &) {
+                std::fprintf(stderr, "[audio-output] capture disabled: allocation failed\n");
+                std::fclose(dump_file);
+                std::remove(dump_path);
+                dump_file = nullptr;
+            }
+        }
+    }
+    SDL_ResumeAudioDevice(dev);
+    std::fprintf(stderr,
+        "[audio-output] initialized backend=sdl3 master_gain=%.6f driver=%s "
+        "freq=%d channels=%d format=0x%04x frames=%d\n",
+        gain, SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "unknown",
+        spec.freq, spec.channels, static_cast<unsigned>(spec.format), frames);
+}
+
 } // namespace
 
 extern "C" uint32_t recomp_audio_output_speakers(void)
 {
+    const uint32_t open_speakers = device_speakers.load(std::memory_order_relaxed);
+    if (open_speakers != 0u) return open_speakers;
     const char *surround = std::getenv("RECOMP_AUDIO_SURROUND");
     return surround && std::strcmp(surround, "0") != 0 ? 6u : 2u;
 }
@@ -280,76 +390,18 @@ extern "C" int recomp_audio_output_on_owner_thread(void)
 
 extern "C" int recomp_audio_output_enabled(void)
 {
-    return audio_device != 0 ? 1 : 0;
+    return audio_device.load(std::memory_order_acquire) != 0 ? 1 : 0;
 }
 
 extern "C" int recomp_audio_output_ready(void)
 {
-    return recomp_audio_output_enabled() || muted;
+    return (recomp_audio_output_enabled() || muted.load(std::memory_order_relaxed)) ? 1 : 0;
 }
 
 extern "C" void recomp_audio_output_initialize(void)
 {
     std::lock_guard<std::mutex> lock(audio_mutex);
-    if (attempted) return;
-    attempted = true;
-    muted = false;
-    owner_thread = std::this_thread::get_id();
-
-    double gain = 1.0;
-    const char *setting = std::getenv("RECOMP_AUDIO_GAIN");
-    if (setting) {
-        char *end;
-        gain = std::strtod(setting, &end);
-        if (end == setting || *end != '\0' || !std::isfinite(gain) ||
-            gain < 0.0 || gain > 1.0) {
-            std::fprintf(stderr,
-                "[audio-output] muted invalid RECOMP_AUDIO_GAIN (expected 0..1)\n");
-            return;
-        }
-    }
-    if (gain == 0.0) {
-        muted = true;
-        std::fprintf(stderr, "[audio-output] muted RECOMP_AUDIO_GAIN=0\n");
-        return;
-    }
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        std::fprintf(stderr, "[audio-output] SDL audio init failed: %s\n", SDL_GetError());
-        return;
-    }
-    /* Float output keeps headroom while SDL sums voices; it is CoreAudio's
-       native format, so no extra integer conversion stage is added. */
-    const SDL_AudioSpec want{SDL_AUDIO_F32,
-        static_cast<int>(recomp_audio_output_speakers()), kOutputRate};
-    audio_device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want);
-    if (audio_device == 0) {
-        std::fprintf(stderr, "[audio-output] SDL open audio device failed: %s\n", SDL_GetError());
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        return;
-    }
-    SDL_SetAudioDeviceGain(audio_device, static_cast<float>(gain));
-
-    SDL_AudioSpec spec{};
-    int frames = 0;
-    SDL_GetAudioDeviceFormat(audio_device, &spec, &frames);
-    const char *capture_path = std::getenv("RECOMP_AUDIO_CAPTURE");
-    const char *dump_path = capture_path ? capture_path : std::getenv("RECOMP_AUDIO_DUMP");
-    if (dump_path && *dump_path) {
-        dump_file = std::fopen(dump_path, capture_path ? "wbx" : "wb");
-        if (dump_file) {
-            dump_channels = spec.channels;
-            dump_rate = spec.freq;
-            dump_bytes = 0;
-            writeWavHeader(dump_file, 0, dump_channels, dump_rate);
-            SDL_SetAudioPostmixCallback(audio_device, dumpPostmix, nullptr);
-        }
-    }
-    SDL_ResumeAudioDevice(audio_device);
-    std::fprintf(stderr,
-        "[audio-output] initialized backend=sdl3 master_gain=%.6f driver=%s "
-        "freq=%d channels=%d format=0x%04x frames=%d\n",
-        gain, SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "unknown",
-        spec.freq, spec.channels, static_cast<unsigned>(spec.format), frames);
+    initializeLocked();
 }
 
 extern "C" void recomp_audio_output_shutdown(void)
@@ -366,25 +418,34 @@ extern "C" void recomp_audio_output_shutdown(void)
         SDL_CloseAudioDevice(reverb_device);
         reverb_device = 0;
     }
-    {
-        std::lock_guard<std::mutex> reverb_lock(reverb_mutex);
-        recomp_audio_reverb_destroy(reverb);
-        reverb = nullptr;
-        xtalk = {};
-    }
+    recomp_audio_reverb_destroy(reverb);
+    reverb = nullptr;
+    xtalk = {};
+    reverb_dirty.store(false, std::memory_order_relaxed);
     reverb_ready = false;
-    if (audio_device != 0) {
-        SDL_CloseAudioDevice(audio_device);
-        audio_device = 0;
+    const SDL_AudioDeviceID dev = audio_device.exchange(0, std::memory_order_acq_rel);
+    if (dev != 0) {
+        SDL_CloseAudioDevice(dev);
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
     }
+    device_speakers.store(0u, std::memory_order_relaxed);
+    master_gain = 1.0f;
     if (dump_file) {
-        writeWavHeader(dump_file, static_cast<uint32_t>(dump_bytes), dump_channels, dump_rate);
+        const size_t written = dump_written.load(std::memory_order_acquire);
+        if (!dump_samples.empty() && written >= dump_samples.size()) {
+            std::fprintf(stderr, "[audio-output] capture truncated at %u seconds\n", kMaxCaptureSeconds);
+        }
+        const uint32_t data_bytes = static_cast<uint32_t>(written * sizeof(float));
+        writeWavHeader(dump_file, data_bytes, dump_channels, dump_rate);
+        if (written > 0) std::fwrite(dump_samples.data(), sizeof(float), written, dump_file);
         std::fclose(dump_file);
         dump_file = nullptr;
+        dump_samples.clear();
+        dump_samples.shrink_to_fit();
+        dump_written.store(0, std::memory_order_relaxed);
     }
     attempted = true;
-    muted = false;
+    muted.store(false, std::memory_order_relaxed);
     summary_printed = true;
     std::fprintf(stderr,
         "[audio-output] summary submitted_buffers=%llu submitted_bytes=%llu "
@@ -399,6 +460,8 @@ extern "C" void recomp_audio_output_test_reset(void)
     std::lock_guard<std::mutex> lock(audio_mutex);
     attempted = false;
     summary_printed = false;
+    device_speakers.store(0u, std::memory_order_relaxed);
+    master_gain = 1.0f;
     owner_thread = std::thread::id{};
 }
 
@@ -423,24 +486,16 @@ extern "C" int recomp_audio_output_set_reverb(const RecompAudioReverb *parameter
 {
     if (!recomp_audio_output_on_owner_thread() || !parameters) return 0;
     const RecompAudioReverb &p = *parameters;
-    if (p.room < -10000 || p.room > 0 || p.room_hf < -10000 || p.room_hf > 0 ||
-        !inRange(p.room_rolloff, 0.0f, 10.0f) ||
-        !inRange(p.decay_time, 0.1f, 20.0f) ||
-        !inRange(p.decay_hf_ratio, 0.1f, 2.0f) ||
-        p.reflections < -10000 || p.reflections > 1000 ||
-        !inRange(p.reflections_delay, 0.0f, 0.3f) ||
-        p.reverb < -10000 || p.reverb > 2000 ||
-        !inRange(p.reverb_delay, 0.0f, 0.1f) ||
-        !inRange(p.diffusion, 0.0f, 100.0f) ||
-        !inRange(p.density, 0.0f, 100.0f) ||
-        !inRange(p.hf_reference, 20.0f, 20000.0f)) return 0;
-    recomp_audio_output_initialize();
+    if (!recomp_audio_reverb_valid(p)) return 0;
     std::lock_guard<std::mutex> lock(audio_mutex);
-    if (muted) return 1;
-    if (audio_device == 0 || !openReverbDevice()) return 0;
-    {
-        std::lock_guard<std::mutex> reverb_lock(reverb_mutex);
-        recomp_audio_reverb_set_i3dl2(reverb, &p);
+    initializeLocked();
+    if (muted.load(std::memory_order_relaxed)) return 1;
+    const bool already_open = reverb_device != 0;
+    if (audio_device.load(std::memory_order_relaxed) == 0 || !openReverbDevice(p)) return 0;
+    if (already_open) {
+        std::lock_guard<std::mutex> param_lock(reverb_param_mutex);
+        pending_reverb = p;
+        reverb_dirty.store(true, std::memory_order_release);
     }
     reverb_ready = true;
     ++reverb_updates;
@@ -452,23 +507,23 @@ extern "C" int recomp_audio_output_set_voice_routing(uint32_t slot, uint32_t cha
 {
     if (!recomp_audio_output_on_owner_thread() || slot >= kVoiceCount ||
         (channels < 1 || channels > 3) || !dry || !wet) return 0;
+    std::lock_guard<std::mutex> lock(audio_mutex);
+    const uint32_t speakers = recomp_audio_output_speakers();
     VoiceRouting route{};
     route.channels = channels;
-    const uint32_t speakers = recomp_audio_output_speakers();
     bool wet_send = false;
     for (uint32_t i = 0; i < channels * speakers; ++i) {
-        if (!inRange(dry[i], -kMaxVolumeLevel, kMaxVolumeLevel)) return 0;
+        if (!recomp_audio_in_range(dry[i], -kMaxVolumeLevel, kMaxVolumeLevel)) return 0;
         route.dry[i] = dry[i];
     }
     for (uint32_t i = 0; i < channels * 2; ++i) {
-        if (!inRange(wet[i], -kMaxVolumeLevel, kMaxVolumeLevel)) return 0;
+        if (!recomp_audio_in_range(wet[i], -kMaxVolumeLevel, kMaxVolumeLevel)) return 0;
         route.wet[i] = wet[i];
         wet_send |= wet[i] != 0.0f;
     }
-    recomp_audio_output_initialize();
-    std::lock_guard<std::mutex> lock(audio_mutex);
-    if (muted) return 1;
-    if (audio_device == 0 || (wet_send && !reverb_ready)) return 0;
+    initializeLocked();
+    if (muted.load(std::memory_order_relaxed)) return 1;
+    if (audio_device.load(std::memory_order_relaxed) == 0 || (wet_send && !reverb_ready)) return 0;
     SdlVoice &voice = voices[slot];
     /* A suppressed replay can reuse this slot before its next audio arrives;
        keep the route and let the submit replace the old stream. */
@@ -488,8 +543,10 @@ extern "C" void recomp_audio_output_submit(
     uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample,
     int32_t volume_hundredth_db)
 {
-    recomp_audio_output_initialize();
-    if (audio_device == 0 || bytes == 0) return;
+    std::lock_guard<std::mutex> lock(audio_mutex);
+    initializeLocked();
+    const SDL_AudioDeviceID dev = audio_device.load(std::memory_order_relaxed);
+    if (dev == 0 || bytes == 0) return;
     if (slot >= kVoiceCount || !pcm || bytes > kMaxBufferBytes ||
         sample_rate < kMinSampleRate || sample_rate > kMaxSampleRate ||
         (channels < 1 || channels > 3) ||
@@ -503,7 +560,6 @@ extern "C" void recomp_audio_output_submit(
         return;
     }
 
-    std::lock_guard<std::mutex> lock(audio_mutex);
     SdlVoice &voice = voices[slot];
     const uint32_t speakers = recomp_audio_output_speakers();
     if (routing[slot].channels && routing[slot].channels != channels) {
@@ -521,7 +577,7 @@ extern "C" void recomp_audio_output_submit(
         /* A voice arrives as the float its dry matrix produces (32-bit input
            is IEEE float, 1.0 full scale: the HRTF mix); the wet stream stays
            stereo because the reverb device is. */
-        voice.stream = openStream(audio_device, SDL_AUDIO_F32, speakers, sample_rate);
+        voice.stream = openStream(dev, SDL_AUDIO_F32, speakers, sample_rate);
         if (!voice.stream) {
             dropBuffer(slot, "create-stream");
             return;
@@ -540,42 +596,24 @@ extern "C" void recomp_audio_output_submit(
         voice.level_ms = kPrerollMs;
     }
 
-    if (volume_hundredth_db < -10000) volume_hundredth_db = -10000;
-    if (volume_hundredth_db > 0) volume_hundredth_db = 0;
-    const float gain = volume_hundredth_db == -10000 ? 0.0f :
-        std::pow(10.0f, volume_hundredth_db / 2000.0f);
-
+    const float gain = recomp_audio_db_to_gain(volume_hundredth_db);
     const uint32_t frames = bytes / block_align;
     const uint32_t stream_align = speakers * 4u;
-    const uint32_t wet_align = 2u * 4u;
     const int queued = SDL_GetAudioStreamQueued(voice.stream);
-    if (queued > 0 && static_cast<uint32_t>(queued) >= kMaxBufferBytes * stream_align / block_align) {
-        dropBuffer(slot, "queue-full");
-        return;
-    }
     const bool starved = queued <= 0;
     if (starved && voice.bytes_submitted > 0) ++underruns;
     float queued_ms = queued > 0 ?
         static_cast<float>(queued / stream_align) * 1000.0f / sample_rate : 0.0f;
+    if (queued_ms > kMaxQueueMs) {
+        dropBuffer(slot, "too-far-ahead");
+        return;
+    }
     if (starved) {
-        const uint32_t preroll = sample_rate * kPrerollMs / 1000 * stream_align;
-        if (silence_buffer.size() < preroll) silence_buffer.resize(preroll);
-        std::memset(silence_buffer.data(), 0, preroll);
-        const uint32_t wet_preroll = sample_rate * kPrerollMs / 1000 * wet_align;
-        const uint8_t *wet_silence = nullptr;
-        if (voice.wet_stream) {
-            if (wet_silence_buffer.size() < wet_preroll) wet_silence_buffer.resize(wet_preroll);
-            std::memset(wet_silence_buffer.data(), 0, wet_preroll);
-            wet_silence = wet_silence_buffer.data();
-        }
-        if (!putData(voice, slot, silence_buffer.data(), preroll, wet_silence, wet_preroll)) return;
+        if (!putSilence(voice, slot, sample_rate * kPrerollMs / 1000u, speakers)) return;
         queued_ms = static_cast<float>(kPrerollMs);
         voice.level_ms = queued_ms;
     }
-    voice.level_ms += (queued_ms - voice.level_ms) / 16.0f; /* smooths pump jitter */
-    float ratio = 1.0f + (voice.level_ms - kPrerollMs) / 10000.0f;
-    if (ratio < 1.0f - kRateTrim) ratio = 1.0f - kRateTrim;
-    if (ratio > 1.0f + kRateTrim) ratio = 1.0f + kRateTrim;
+    const float ratio = recomp_audio_rate_trim(voice.level_ms, queued_ms, kPrerollMs, kRateTrim);
     if (std::fabs(ratio - voice.ratio) >= 0.0005f) {
         voice.ratio = ratio;
         SDL_SetAudioStreamFrequencyRatio(voice.stream, ratio);
@@ -587,27 +625,29 @@ extern "C" void recomp_audio_output_submit(
     const uint32_t quantum = sample_rate / 100u;  // XAudio2's 10 ms
     voice.dry.retarget(dry, quantum);
     voice.wet.retarget(wet, quantum);
-    mixOutput(pcm, frames, channels, bits_per_sample, voice.dry, speakers, dry_frames);
-    if (voice.wet_stream) mixOutput(pcm, frames, channels, bits_per_sample, voice.wet, 2u, wet_frames);
-    voice.dry.advance(frames);
-    voice.wet.advance(frames);
-    const uint32_t dry_bytes = frames * speakers * 4u;
-    const uint32_t wet_bytes = frames * 2u * 4u;
-    if (!putData(voice, slot, dry_frames.data(), dry_bytes, wet_frames.data(), wet_bytes)) return;
+
+    float src_chunk[kMixChunkFrames * 3], dry_chunk[kMixChunkFrames * 6], wet_chunk[kMixChunkFrames * 2];
+    for (uint32_t done = 0u; done < frames;) {
+        const uint32_t chunk = std::min(frames - done, kMixChunkFrames);
+        decodeChunk(pcm + static_cast<size_t>(done) * block_align, chunk * channels, bits_per_sample, src_chunk);
+        mixChunk(src_chunk, chunk, channels, voice.dry, speakers, dry_chunk);
+        if (voice.wet_stream) mixChunk(src_chunk, chunk, channels, voice.wet, 2u, wet_chunk);
+        voice.dry.advance(chunk);
+        voice.wet.advance(chunk);
+        if (!putData(voice, slot, dry_chunk, chunk * speakers * 4u, wet_chunk, chunk * 2u * 4u)) {
+            if (done > 0u) {
+                SDL_ClearAudioStream(voice.stream);
+                if (voice.wet_stream) SDL_ClearAudioStream(voice.wet_stream);
+                voice.level_ms = 0.0f;
+            }
+            return;
+        }
+        done += chunk;
+    }
 
     ++submitted_buffers;
     submitted_bytes += bytes;
-    bool nonzero = false;
-    if (bits_per_sample == 32) {
-        for (uint32_t i = 0; i < bytes && !nonzero; i += sizeof(float)) {
-            float sample;
-            std::memcpy(&sample, pcm + i, sizeof sample);
-            nonzero = sample != 0.0f;
-        }
-    } else {
-        const uint8_t pcm_silence = bits_per_sample == 8 ? 0x80 : 0;
-        for (uint32_t i = 0; i < bytes && !nonzero; ++i) nonzero = pcm[i] != pcm_silence;
-    }
+    const bool nonzero = recomp_audio_has_nonzero(pcm, bytes, bits_per_sample);
     if (nonzero) ++nonzero_buffers;
     if (submitted_buffers == 1 || (nonzero && !reported_nonzero[slot])) {
         std::fprintf(stderr,
