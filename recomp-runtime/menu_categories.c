@@ -293,6 +293,22 @@ void recomp_menu_categories_on_build(void)
 {
     if (!installed) return;
     owns_pc = owns_jukebox = false;
+    bool had_selected[CATEGORY_COUNT];
+    uint8_t prev_kind[CATEGORY_COUNT];
+    uint32_t prev_mode[CATEGORY_COUNT];
+    for (int c = 0; c < CATEGORY_COUNT; ++c) {
+        CategoryState *cat = &categories[c];
+        had_selected[c] = cat->count > 0u && cat->selected < cat->count;
+        if (had_selected[c]) {
+            prev_kind[c] = cat->members[cat->selected].kind;
+            prev_mode[c] = cat->members[cat->selected].mode;
+        } else {
+            prev_kind[c] = 0u;
+            prev_mode[c] = 0u;
+        }
+        cat->position = -1;
+        cat->count = 0u;
+    }
     const uint8_t count = *recomp_memory(MENU_COUNT, 1u);
     if (count == 0u || count > 16u) return;
     uint8_t original[16];
@@ -305,8 +321,6 @@ void recomp_menu_categories_on_build(void)
     for (int c = 0; c < CATEGORY_COUNT; ++c) {
         const CategorySpec *spec = &CATEGORY_SPECS[c];
         CategoryState *cat = &categories[c];
-        cat->position = -1;
-        cat->count = 0u;
         uint8_t fallback_table_idx = 0u;
         for (uint8_t m = 0u; m < spec->member_count; ++m) {
             const MemberSpec *ms = &spec->members[m];
@@ -330,7 +344,16 @@ void recomp_menu_categories_on_build(void)
                 owns_jukebox = true;
             }
         }
-        if (cat->count > 0u && cat->selected >= cat->count) cat->selected = 0u;
+        uint8_t restored = 0u;
+        if (had_selected[c]) {
+            for (uint8_t i = 0u; i < cat->count; ++i) {
+                if (cat->members[i].kind == prev_kind[c] && cat->members[i].mode == prev_mode[c]) {
+                    restored = i;
+                    break;
+                }
+            }
+        }
+        cat->selected = restored;
         cat->scroll_pos = cat->scroll_target = (float)cat->selected;
         cat->scroll_valid = true;
     }

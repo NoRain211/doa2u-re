@@ -1171,7 +1171,9 @@ QUIT GAME (`menu_quit.c`) is one more carousel position after the main
 menu's unlocked entries (`0x134330` builds the list, `0x1343a0` and
 `0x1343d0` read it), with mode `0x13`, which no entry uses and the mode
 switch ignores. Its confirm quits to the desktop at once, without asking.
-PC SETTINGS and the JUKEBOX are positions before it with Options' mode. A
+PC SETTINGS and the JUKEBOX are absorbed into the SETTINGS and BONUS XMB
+categories below when categories are enabled, and otherwise fall back to
+standalone positions before QUIT GAME with Options' mode. A
 confirm counts only after the carousel's own leave (`0x127840` with state 2
 on the carousel at `0xdf5d28`): the first boot's region and profile screens
 play the same confirm sound inside the menu's update. PC SETTINGS' label is

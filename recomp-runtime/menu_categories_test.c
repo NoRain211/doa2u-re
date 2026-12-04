@@ -319,7 +319,7 @@ int main(void)
     /* STORY, VERSUS, BATTLE, DOA ONLINE, SETTINGS, BONUS, QUIT GAME = 7 slots. */
     expect("condensed count is 7", *recomp_memory(MENU_COUNT, 1u) == 7u);
     const uint32_t menu_arg = MENU_CONTEXT;
-    const uint32_t expected_top_modes[7] = {0x00u, 0x05u, 0x01u, 0x12u, 0x0au, 0x08u, 0x13u};
+    const uint32_t expected_top_modes[7] = {0u, 5u, 1u, 18u, 10u, 8u, 19u};
     for (uint8_t p = 0u; p < 7u; ++p) {
         *recomp_memory(MENU_CURSOR, 1u) = p;
         expect("horizontal slot mode", hook(0x001343d0u, &menu_arg, 1u) == expected_top_modes[p]);
@@ -365,7 +365,7 @@ int main(void)
     *recomp_memory(MENU_CURSOR, 1u) = 2u;
 
     const uint32_t battle_modes[5] = {2u, 3u, 4u, 6u, 1u};
-    const uint32_t battle_helps[5] = {0x96u, 0x97u, 0x98u, 0x9au, 0x95u};
+    const uint32_t battle_helps[5] = {150u, 151u, 152u, 154u, 149u};
     fake_down = true;
     for (unsigned i = 0u; i < 5u; ++i) {
         expect("update preserves eax", step_update() == 1u);
@@ -435,7 +435,7 @@ int main(void)
 
     /* 6. BONUS (pos 5): Watch -> Replay -> Ranking -> Collection -> CG Gallery -> Jukebox -> Booster -> Watch. */
     *recomp_memory(MENU_CURSOR, 1u) = 5u;
-    const uint32_t bonus_modes[7] = {9u, 0x18u, 0x0bu, 0x17u, 0x0au, 0x15u, 8u};
+    const uint32_t bonus_modes[7] = {9u, 24u, 11u, 23u, 10u, 21u, 8u};
     fake_down = true;
     for (unsigned i = 0u; i < 7u; ++i) {
         step_update();
@@ -456,15 +456,45 @@ int main(void)
     step_draw();
     expect("bonus draws 4 visible slots (8 sprites) without overlap", draw_count == 8u);
 
-    /* Live logon removes Jukebox from BONUS at next build without leaving a standalone slot. */
+    /* Live logon removes Jukebox from BONUS at next build without leaving a standalone slot:
+       selecting Jukebox falls back to Watch (never silently jumping to Booster),
+       while selecting Booster follows Booster to its new index. */
+    *recomp_memory(MENU_CURSOR, 1u) = 5u;
+    fake_down = true;
+    for (unsigned i = 0u; i < 5u; ++i) step_update(); /* Watch -> ... -> Jukebox (index 5) */
+    fake_down = false;
+    expect("bonus selected jukebox before logon", recomp_menu_categories_is_jukebox_selected(5));
     recomp_menu_quit_set_jukebox(NULL);
     hook(0x00134330u, &none, 1u);
     expect("count stays 7 when jukebox disabled", *recomp_memory(MENU_COUNT, 1u) == 7u);
+    expect("removing selected jukebox falls back to Watch",
+        hook(0x001343d0u, &menu_arg, 1u) == 8u && !recomp_menu_categories_is_jukebox_selected(5));
     fake_down = true;
+    for (unsigned i = 0u; i < 5u; ++i) step_update(); /* Watch -> ... -> Booster (0x15) */
+    fake_down = false;
+    expect("bonus selected booster without jukebox", hook(0x001343d0u, &menu_arg, 1u) == 21u);
+    recomp_menu_quit_set_jukebox(fake_jukebox_request);
+    hook(0x00134330u, &none, 1u);
+    expect("re-enabling jukebox preserves Booster by identity",
+        hook(0x001343d0u, &menu_arg, 1u) == 21u && !recomp_menu_categories_is_jukebox_selected(5));
+    recomp_menu_quit_set_jukebox(NULL);
+    hook(0x00134330u, &none, 1u);
+    expect("removing jukebox preserves Booster by identity", hook(0x001343d0u, &menu_arg, 1u) == 21u);
+    fake_down = true;
+    step_update(); /* Booster wraps to Watch (8) */
     for (unsigned i = 0u; i < 6u; ++i) step_update(); /* 6 modes wrap back to Watch (8) */
     fake_down = false;
     expect("bonus wraps in 6 without jukebox", hook(0x001343d0u, &menu_arg, 1u) == 8u);
     recomp_menu_quit_set_jukebox(fake_jukebox_request);
+    hook(0x00134330u, &none, 1u);
+
+    /* Rejected build (count == 0) clears stale category positions. */
+    *recomp_memory(MENU_COUNT, 1u) = 0u;
+    recomp_menu_categories_on_build();
+    expect("rejected build clears category positions",
+        recomp_menu_categories_entry(2u) == 0u &&
+        recomp_menu_categories_entry(4u) == 0u &&
+        recomp_menu_categories_entry(5u) == 0u);
     hook(0x00134330u, &none, 1u);
 
     /* 8. Guards & fades. */
