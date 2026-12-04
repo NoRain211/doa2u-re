@@ -3724,11 +3724,12 @@ static bool testAmbientOcclusion(bool live)
         ? AoFixture{true, false, 3u, "3", ".000.bmp", ".002.bmp"}
         : AoFixture{false, true, 1u, "1", "", ""};
 
-    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], lit_path[MAX_PATH],
-        fog_path[MAX_PATH], full_fog_path[MAX_PATH];
+    char folder[MAX_PATH], on_path[MAX_PATH], off_path[MAX_PATH], msaa_path[MAX_PATH], msaa_copy_path[MAX_PATH],
+        lit_path[MAX_PATH], fog_path[MAX_PATH], full_fog_path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "ao", 0, on_path) ||
         !GetTempFileNameA(folder, "ao", 0, off_path) ||
         !GetTempFileNameA(folder, "ao", 0, msaa_path) ||
+        !GetTempFileNameA(folder, "ao", 0, msaa_copy_path) ||
         !GetTempFileNameA(folder, "ao", 0, lit_path) ||
         !GetTempFileNameA(folder, "ao", 0, fog_path) ||
         !GetTempFileNameA(folder, "ao", 0, full_fog_path)) return false;
@@ -3741,12 +3742,13 @@ static bool testAmbientOcclusion(bool live)
         {
             _putenv_s("RECOMP_D3D_AO", "");
             _putenv_s("RECOMP_D3D_MSAA", "");
+            _putenv_s("RECOMP_D3D_AO_DEPTH_REPLAY", "");
             _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
             _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
             _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
             for (const std::string &file : files) DeleteFileA(file.c_str());
         }
-    } cleanup{{on_path, off_path, msaa_path, lit_path, fog_path, full_fog_path}};
+    } cleanup{{on_path, off_path, msaa_path, msaa_copy_path, lit_path, fog_path, full_fog_path}};
     if (fixture.on_frames > 1u) {
         for (unsigned i = 0u; i < fixture.on_frames; ++i) {
             char burst[MAX_PATH + 16];
@@ -3755,7 +3757,9 @@ static bool testAmbientOcclusion(bool live)
         }
     }
 
-    // A floor and a wall at a right angle, then a pretransformed white band.
+    /* A floor and a wall at a right angle, then a pretransformed white band.
+       Before them, a depth-only blocker that a depth clear removes and a fully
+       transparent alpha-tested plane must leave the occlusion depth alone. */
     const auto drawScene = [](RecompD3dPresenter *presenter, bool lit,
         uint32_t fog_mode = 0u, float fog_start = 0.0f, float fog_end = 0.0f) {
         struct Vertex { float x, y, z; uint32_t color; };
@@ -3790,13 +3794,23 @@ static bool testAmbientOcclusion(bool live)
             std::memcpy(draw.projection, m, sizeof draw.transform);
             return command;
         };
+        const Vertex blocker[] = {{-4,-4,1,~0u}, {4,-4,1,~0u}, {4,4,1,~0u}, {-4,4,1,~0u}};
+        const Vertex glass[] = {{-4,-1,2.5f,0x00ffffffu}, {4,-1,2.5f,0x00ffffffu},
+            {4,1,2.5f,0x00ffffffu}, {-4,1,2.5f,0x00ffffffu}};
         auto clear = clearCommand();
         clear.data.clear.color = 0xff808080u;
         bool ok = expect("ao clear", d3d_backend_submit(presenter, &clear));
         auto floorDraw = triangle(floor, sizeof floor[0], floor_indices);
         auto wallDraw = triangle(wall, sizeof wall[0], wall_indices);
         auto fighterDraw = triangle(fighter, sizeof fighter[0], wall_indices);
-        for (auto *draw : {&floorDraw.data.draw, &wallDraw.data.draw, &fighterDraw.data.draw}) {
+        auto blockerDraw = triangle(blocker, sizeof blocker[0], wall_indices);
+        blockerDraw.data.draw.blend.color_write_mask = 0u;
+        auto glassDraw = triangle(glass, sizeof glass[0], wall_indices);
+        glassDraw.data.draw.depth.alpha_test_enable = true;
+        glassDraw.data.draw.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
+        glassDraw.data.draw.depth.alpha_ref = 0;
+        for (auto *draw : {&floorDraw.data.draw, &wallDraw.data.draw, &fighterDraw.data.draw,
+                &blockerDraw.data.draw, &glassDraw.data.draw}) {
             draw->directional.enabled = lit;
             const float white[] = {1, 1, 1, 0}, material[] = {1, 1, 1, 1};
             std::memcpy(draw->directional.ambient_emissive, white, sizeof white);
@@ -3808,6 +3822,11 @@ static bool testAmbientOcclusion(bool live)
             draw->fog_depth[1] = 0.0f;
             draw->fog_color = 0xffffffffu;
         }
+        ok &= expect("ao blocker", d3d_backend_submit(presenter, &blockerDraw));
+        auto depth_clear = clearCommand();
+        depth_clear.data.clear.clear_color = false;
+        ok &= expect("ao depth clear", d3d_backend_submit(presenter, &depth_clear));
+        ok &= expect("ao glass", d3d_backend_submit(presenter, &glassDraw));
         ok &= expect("ao floor", d3d_backend_submit(presenter, &floorDraw));
         ok &= expect("ao wall", d3d_backend_submit(presenter, &wallDraw));
         /* The stage's blended layer writes no depth and ends the scene; a
@@ -3889,21 +3908,25 @@ static bool testAmbientOcclusion(bool live)
         passed &= close(crease_final, crease_off);
     }
 
-    unsigned crease_msaa = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u,
+    unsigned crease_msaa = 0u, crease_msaa_copy = 0u, flat_msaa = 0u, floor_msaa = 0u, crease_lit = 0u,
         crease_fog = 0u, crease_full_fog = 0u;
     if (fixture.check_extra_scenes) {
         // The fighter's foot on the floor, rows 143..150 at x 288, stays as drawn.
         for (unsigned y = 143u; y <= 150u; ++y) passed &= close(at(final_frame, 288, y), at(off, 288, y));
         /* With MSAA on, the crease darkens the same way: Direct3D 11 reads sample 0
-           of its depth, SDL_GPU the resolved copy its draws wrote. */
+           of its depth, SDL_GPU the occlusion-sized depth it replays the scene into
+           or, with RECOMP_D3D_AO_DEPTH_REPLAY=0, the resolved copy its draws wrote. */
         passed &= run(msaa_path, "1", 1u, "1", false, false, "4");
+        _putenv_s("RECOMP_D3D_AO_DEPTH_REPLAY", "0");
+        passed &= run(msaa_copy_path, "1", 1u, "1", false, false, "4");
+        _putenv_s("RECOMP_D3D_AO_DEPTH_REPLAY", "");
         passed &= run(lit_path, "1", 1u, "1", false, true, "");
         /* Table fog attenuates AO at the pixel's view depth: at z=3, linear fog
            from -3 to 5 leaves visibility 0.25 (so darkening weakens clearly),
            and fog ending at 2 leaves visibility 0 (no darkening of pure fog). */
         passed &= run(fog_path, "1", 1u, "1", false, false, "", 1u, -3.0f, 5.0f);
         passed &= run(full_fog_path, "1", 1u, "1", false, false, "", 1u, 0.0f, 2.0f);
-        std::vector<unsigned char> lit_frame, msaa, fog_frame, full_fog_frame;
+        std::vector<unsigned char> lit_frame, msaa, msaa_copy, fog_frame, full_fog_frame;
         passed &= readFrame(lit_path, lit_frame);
         crease_lit = at(lit_frame, 160, 157);
         passed &= close(crease_lit, crease_off);  // a lit scene alone takes none
@@ -3920,13 +3943,21 @@ static bool testAmbientOcclusion(bool live)
         floor_msaa = at(msaa, 280, 175);
         for (unsigned y = 153u; y <= 161u; ++y) if (at(msaa, 160, y) < crease_msaa) crease_msaa = at(msaa, 160, y);
         passed &= crease_msaa + 8u < crease_off && close(flat_msaa, flat_off) && close(floor_msaa, floor_off);
+        passed &= readFrame(msaa_copy_path, msaa_copy);
+        crease_msaa_copy = 255u;
+        for (unsigned y = 153u; y <= 161u; ++y)
+            if (at(msaa_copy, 160, y) < crease_msaa_copy) crease_msaa_copy = at(msaa_copy, 160, y);
+        passed &= crease_msaa_copy + 8u < crease_off && close(at(msaa_copy, 160, 120), flat_off) &&
+            close(at(msaa_copy, 280, 175), floor_off);
     }
 
     std::fprintf(passed ? stdout : stderr,
-        "%s ambient occlusion live=%d crease %u->%u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u lit %u fog %u/%u\n",
+        "%s ambient occlusion live=%d crease %u->%u->%u flat %u->%u floor %u->%u band %u->%u msaa %u/%u/%u"
+        " copy %u lit %u fog %u/%u\n",
         passed ? "PASS" : "FAIL", fixture.turn_off_live ? 1 : 0,
         crease_off, crease_dark, crease_final, flat_off, flat_final, floor_off, floor_final,
-        band_off, band_final, crease_msaa, flat_msaa, floor_msaa, crease_lit, crease_fog, crease_full_fog);
+        band_off, band_final, crease_msaa, flat_msaa, floor_msaa, crease_msaa_copy, crease_lit, crease_fog,
+        crease_full_fog);
     return passed;
 }
 

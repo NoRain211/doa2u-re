@@ -6,7 +6,9 @@
 
 /* Ambient occlusion (d3d_ao.h) matches the D3D11 presenter's three passes. Its
    depth input must be a single-sample texture: the main depth at 1x, and with
-   MSAA the resolved depth copy the scene draws wrote (aoDepthCopy). */
+   MSAA the occlusion-sized depth the scene draws were replayed into
+   (aoReplayDepth) or, with motion vectors or RECOMP_D3D_AO_DEPTH_REPLAY=0,
+   the resolved depth copy they wrote (aoDepthCopy). */
 void releaseAo(RecompD3dPresenter *presenter)
 {
     for (SDL_GPUGraphicsPipeline *pipeline : {presenter->ao_linear_z_pipeline, presenter->ao_occlusion_pipeline,
@@ -33,11 +35,22 @@ void releaseAoCopy(RecompD3dPresenter *presenter)
         if (texture != nullptr) SDL_ReleaseGPUTexture(presenter->device, texture);
     }
     presenter->ao_copy = presenter->ao_copy_resolved = nullptr;
+    dropPendingClearFor(presenter, presenter->ao_replay_depth);
+    if (presenter->ao_replay_depth != nullptr) SDL_ReleaseGPUTexture(presenter->device, presenter->ao_replay_depth);
+    presenter->ao_replay_depth = nullptr;
+    presenter->segment.replay_depth = nullptr;
     presenter->ao_copy_format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
     presenter->ao_copy_reversed = false;
     presenter->ao_copy_failed = false;
     presenter->depth_copy_state = DepthCopyState::Discarded;
     presenter->segment.depth_copy = nullptr;
+}
+
+/* Whether occlusion with MSAA replays the scene's depth (aoReplayDepth) rather
+   than copying it; motion vectors need the full-size copy. */
+bool aoDepthReplay(const RecompD3dPresenter *presenter)
+{
+    return presenter->ao_depth_replay && presenter->msaa_count > 1u && !presenter->motion.vectors;
 }
 
 /* Ambient occlusion and motion vectors with MSAA: SDL_GPU can neither sample nor resolve a
@@ -50,6 +63,7 @@ SDL_GPUTexture *aoDepthCopy(RecompD3dPresenter *presenter, SDL_GPUTexture *color
     const bool need_ao = presenter->ao && !presenter->ao_done;
     const bool need_motion = presenter->motion.vectors && !presenter->motion_done;
     if ((!need_ao && !need_motion) || presenter->msaa_count <= 1u || presenter->ao_copy_failed ||
+        aoDepthReplay(presenter) ||
         color != presenter->main_color || depth == nullptr || depth != presenter->main_depth) return nullptr;
     if (presenter->ao_copy != nullptr) {
         if (presenter->depth_copy_state == DepthCopyState::Discarded) {
@@ -98,6 +112,47 @@ SDL_GPUTexture *aoDepthCopy(RecompD3dPresenter *presenter, SDL_GPUTexture *color
     return presenter->ao_copy;
 }
 
+/* Ambient occlusion with MSAA and no motion vectors: after each segment, the
+   draws into the main target and its depth that write depth are drawn again
+   into this single-sample depth at the occlusion size, with a shader that keeps
+   only their discards and no color target (flushSegment). That costs a fraction
+   of writing and resolving a main-size multisampled copy, and occlusion samples
+   it directly. Null once occlusion is done for the frame, when it is off, or
+   when the device cannot make it. */
+SDL_GPUTexture *aoReplayDepth(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth)
+{
+    if (!presenter->ao || presenter->ao_done || !aoDepthReplay(presenter) || presenter->ao_copy_failed ||
+        color != presenter->main_color || depth == nullptr || depth != presenter->main_depth) return nullptr;
+    if (presenter->ao_replay_depth == nullptr) {
+        uint32_t width = 0u, height = 0u;
+        recomp_ao_target_size(mainWidth(presenter), mainHeight(presenter), width, height);
+        for (const SDL_GPUTextureFormat format : {SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM,
+                SDL_GPU_TEXTUREFORMAT_D16_UNORM}) {
+            if (!SDL_GPUTextureSupportsFormat(presenter->device, format, SDL_GPU_TEXTURETYPE_2D,
+                    SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)) continue;
+            presenter->ao_replay_depth = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, format,
+                SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height);
+            presenter->ao_replay_format = format;
+            break;
+        }
+        if (presenter->ao_replay_depth == nullptr) {
+            std::fprintf(stderr, "recomp d3d presenter: ambient occlusion has no replay depth at MSAA %u;"
+                " it stays off\n", presenter->msaa_count);
+            presenter->ao_copy_failed = true;
+            return nullptr;
+        }
+        presenter->ao_replay_width = width;
+        presenter->ao_replay_height = height;
+        presenter->depth_copy_state = DepthCopyState::Discarded;
+    }
+    // Match the active main depth clear value until the scene draws.
+    if (presenter->depth_copy_state == DepthCopyState::Discarded) {
+        queueDepthClear(presenter, presenter->ao_replay_depth, true, presenter->last_depth_clear, false, 0u);
+        presenter->depth_copy_state = DepthCopyState::Dirty;
+    }
+    return presenter->ao_replay_depth;
+}
+
 /* Resolves the MSAA depth copy once per scene/draw batch; discards the MSAA
    source once neither AO nor motion vectors still need it this frame. */
 void resolveDepthCopy(RecompD3dPresenter *presenter)
@@ -109,8 +164,8 @@ void resolveDepthCopy(RecompD3dPresenter *presenter)
     presenter->depth_copy_state = discard ? DepthCopyState::Discarded : DepthCopyState::Resolved;
 }
 
-/* A draw whose depth-copy shader failed draws on without the copy, which is
-   freed; occlusion stays off until a quality change. */
+/* A draw whose depth-copy or depth-only replay shader failed draws on without
+   it, and it is freed; occlusion stays off until a quality change. */
 void dropAoCopy(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth)
 {
     presenter->ao_copy_failed = true;
@@ -251,8 +306,10 @@ bool ensureAo(RecompD3dPresenter *presenter)
 bool runAo(RecompD3dPresenter *presenter)
 {
     presenter->ao_done = true;
-    const bool copy = presenter->msaa_count > 1u;
+    const bool replay = aoDepthReplay(presenter);
+    const bool copy = presenter->msaa_count > 1u && !replay;
     if (copy && (presenter->ao_copy == nullptr || presenter->ao_copy_failed)) return false;
+    if (replay && (presenter->ao_replay_depth == nullptr || presenter->ao_copy_failed)) return false;
     if (!recomp_ao_projection(presenter->ao_projection)) {
         if (!presenter->ao_reported) {
             presenter->ao_reported = true;
@@ -271,10 +328,17 @@ bool runAo(RecompD3dPresenter *presenter)
     if (commands == nullptr) return false;
     RecompAoConstants constants = recomp_ao_constants(presenter->ao_projection,
         mainWidth(presenter), mainHeight(presenter), presenter->ao_width, presenter->ao_height, presenter->ao_fog);
-    if (copy) resolveDepthCopy(presenter);
-    else flushPendingClearFor(presenter, presenter->main_depth);
-    const SDL_GPUTextureSamplerBinding depth = {copy ? presenter->ao_copy_resolved : presenter->main_depth,
-        presenter->point_sampler};
+    constants.params[3] = replay ? 1.0f : 0.0f;
+    SDL_GPUTexture *const source = replay ? presenter->ao_replay_depth
+        : copy ? presenter->ao_copy_resolved : presenter->main_depth;
+    if (copy) {
+        resolveDepthCopy(presenter);
+    } else {
+        flushPendingClearFor(presenter, source);
+        // The next frame's replay starts from a clear.
+        if (replay) presenter->depth_copy_state = DepthCopyState::Discarded;
+    }
+    const SDL_GPUTextureSamplerBinding depth = {source, presenter->point_sampler};
     // Half-res linear view depth into ao_linear_z_texture.
     SDL_GPUColorTargetInfo target{};
     target.texture = presenter->ao_linear_z_texture;

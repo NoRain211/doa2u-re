@@ -219,9 +219,15 @@ resolution with discontinuity-aware normals, attenuation by the scene's
 table fog (so heavy fog like Miyama's winter snowstorm is not darkened into grey
 halos), and a depth-aware blur. Direct3D 11 reads sample 0 of its
 multisampled depth; at feature level 10.0 it cannot, and AO stays off with MSAA. SDL_GPU can neither sample nor resolve a multisampled
-depth, so with MSAA the main target's draws also write their depth to an
-`R32_FLOAT` color target whenever AO or motion vectors are enabled, which those
-passes resolve and read; silhouette edges then see the samples' average depth.
+depth. With MSAA and AO but no motion vectors, it draws each segment's
+depth-writing main-target draws again into a single-sample depth at the AO
+size, with no color target, no stencil test and a pixel shader that keeps only
+their alpha discards, and AO reads that depth at each AO texel's centre;
+stencil-masked draws then write depth outside their mask.
+`RECOMP_D3D_AO_DEPTH_REPLAY=0`, or motion vectors, keeps the older path: the
+main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
+1 - z for AO alone) color target, which those passes resolve and read;
+silhouette edges then see the samples' average depth.
 `RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
 position; vertex programs keep their own lighting. Native GPU tests compare each mode

@@ -49,12 +49,14 @@
 
 /* Downscaled linear view depth, one texel per AO grid cell; sky is 0.
    ao_proj holds 1/P00, 1/P11, P22 and 1/P32 of the row-vector projection, so
-   1/z = (d - P22) / P32. The 65000 cap keeps it in R16_FLOAT. */
+   1/z = (d - P22) / P32. The 65000 cap keeps it in R16_FLOAT. With ao_params.w
+   set, ao_depth was rasterized at the occlusion size, so texel c is the cell. */
 #define RECOMP_AO_LINEAR_Z_HLSL \
     "float recompAoLinearZ(float4 position) {\n" \
     " int2 c = int2(position.xy);\n" \
     " int2 full = int2(ao_screen.xy);\n" \
-    " int2 p = clamp(int2(float2(c) * (ao_screen.xy / ao_screen.zw)), int2(0, 0), full - 1);\n" \
+    " int2 p = ao_params.w > 0.5 ? c\n" \
+    "  : clamp(int2(float2(c) * (ao_screen.xy / ao_screen.zw)), int2(0, 0), full - 1);\n" \
     " float d = recompAoDepthAt(p);\n" \
     " if (d >= 0.9999) return 0.0;\n" \
     " float invz = (d - ao_proj.z) * ao_proj.w;\n" \
@@ -62,11 +64,16 @@
 
 /* recompAoHalfOcclusion over the downscaled linear depth. The backend defines
    recompAoLinearZAt(int2) for its R16_FLOAT texture and includes RECOMP_AO_KERNEL_HLSL.
-   Neighbours next to sky take the sky depth for normals and are skipped as taps. */
+   Neighbours next to sky take the sky depth for normals and are skipped as taps.
+   A cell's depth is the full-resolution texel at its top-left corner or, with
+   ao_params.w set, the depth rasterized at the cell's own centre. */
 #define RECOMP_AO_HALF_OCCLUSION_HLSL \
     "float3 recompAoHalfPosition(int2 c, float z) {\n" \
-    " int2 p = clamp(int2(float2(c) * (ao_screen.xy / ao_screen.zw)), int2(0, 0), int2(ao_screen.xy) - 1);\n" \
-    " float2 uv = (float2(p) + 0.5) / ao_screen.xy;\n" \
+    " float2 uv = (float2(c) + 0.5) / ao_screen.zw;\n" \
+    " if (ao_params.w < 0.5) {\n" \
+    "  int2 p = clamp(int2(float2(c) * (ao_screen.xy / ao_screen.zw)), int2(0, 0), int2(ao_screen.xy) - 1);\n" \
+    "  uv = (float2(p) + 0.5) / ao_screen.xy;\n" \
+    " }\n" \
     " return float3((uv.x * 2.0 - 1.0) * z * ao_proj.x, (1.0 - uv.y * 2.0) * z * ao_proj.y, z);\n" \
     "}\n" \
     "float recompAoFogFactor(float z) {\n" \
@@ -172,7 +179,8 @@ struct RecompAoFog {
 struct RecompAoConstants {
     /* 1/P00, 1/P11, P22 and 1/P32 of the projection's last two rows. */
     float depth[4];
-    /* Radius per view-space unit, strength, normal bias. */
+    /* Radius per view-space unit, strength, normal bias, then 1 when the depth
+       was rasterized at the occlusion size (the SDL_GPU depth replay). */
     float params[4];
     /* Full-resolution width and height, then the occlusion target's. */
     float screen[4];
