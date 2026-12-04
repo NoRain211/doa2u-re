@@ -154,7 +154,7 @@ static void private_release(void)
 static void use_full_hrtf(void)
 {
     device.hrtf_mode = 3u;
-    /* Native 3D controls stay guarded until their 5849 algorithm is bound. */
+    /* Full HRTF is rendered natively in dsound_buffer_adapter.c / dsound_hrtf.c. */
     *recomp_memory_u32(0x00380d1cu) = 3u;
     recomp_runtime.registers.esp += 4u;
 }

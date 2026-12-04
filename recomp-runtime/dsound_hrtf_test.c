@@ -13,6 +13,19 @@ static void check(int ok, const char *what)
     }
 }
 
+static float ref_tap(const float *hist, uint32_t head, const int8_t *ear, int delay)
+{
+    float sum = 0.0f;
+    for (int k = 0; k < RECOMP_HRTF_TAPS; ++k) {
+        const uint8_t t = (uint8_t)ear[k];
+        const int e = (t >> 4) & 7, m = t & 15;
+        float g = (float)(e ? (16 + m) << (e - 1) : m) / 2048.0f;
+        if (t & 0x80u) g = -g;
+        sum += g * hist[(head - (uint32_t)(k + delay)) % RECOMP_HRTF_HISTORY];
+    }
+    return sum;
+}
+
 int main(void)
 {
     static uint8_t bank[2222 * 32], map[61 * 31 * 2];
@@ -110,6 +123,90 @@ int main(void)
     check(fabsf(ringing[3 * 6] - direct) < 0.000001f && ringing[3 * 16 + 1] == 0.0f &&
         fabsf(ringing[3 * 17 + 1] - feed * direct) < 0.000001f &&
         fabsf(ringing[3 * 18 + 1] - pole * feed * direct) < 0.000001f, "crosstalk canceller");
+
+    /* Full 31-tap convolution + fractional Lagrange + crossfade + history wraparound
+       against a naive scalar reference implementation. */
+    {
+        int8_t ear_a_l[32], ear_a_r[32], ear_b_l[32], ear_b_r[32];
+        for (int k = 0; k < 31; ++k) {
+            ear_a_l[k] = (int8_t)(((k & 1) ? 0x80 : 0x00) | ((k % 6) << 4) | ((k * 3 + 1) & 15));
+            ear_a_r[k] = (int8_t)(((k & 2) ? 0x80 : 0x00) | (((k + 2) % 6) << 4) | ((k * 5 + 3) & 15));
+            ear_b_l[k] = (int8_t)((((k + 1) & 1) ? 0x80 : 0x00) | (((k + 1) % 6) << 4) | ((k * 7 + 2) & 15));
+            ear_b_r[k] = (int8_t)(((k & 4) ? 0x80 : 0x00) | (((k + 3) % 6) << 4) | ((k * 11 + 5) & 15));
+        }
+        ear_a_l[31] = 17;
+        ear_a_r[31] = 0;
+        ear_b_l[31] = -13;
+        ear_b_r[31] = 0;
+        int16_t src[220];
+        for (int i = 0; i < 220; ++i)
+            src[i] = (int16_t)(18000.0 * sin(2.0 * 3.14159265358979 * 1370.0 * i / 22050.0) +
+                6000.0 * cos(2.0 * 3.14159265358979 * 4120.0 * i / 22050.0));
+        RecompHrtfVoice fast;
+        memset(&fast, 0, sizeof fast);
+        fast.rendered = (RecompHrtfFilter){ear_a_l, ear_a_r, 17};
+        fast.filter = (RecompHrtfFilter){ear_b_l, ear_b_r, -13};
+        float got[3 * 512];
+        const uint32_t n1 = recomp_hrtf_render(&fast, src, 40, 22050, got, 100);
+        const uint32_t n2 = recomp_hrtf_render(&fast, src + 40, 180, 22050, got + 3u * n1, 512u - n1);
+        const uint32_t total = n1 + n2;
+        check(total > 350 && fast.fade == 0u && fast.rendered.left == ear_b_l, "wraparound crossfade completed");
+
+        /* Naive scalar reference. */
+        float ref_hist[RECOMP_HRTF_HISTORY] = {0};
+        float ref_src[RECOMP_HRTF_LAGRANGE_TAPS] = {0};
+        uint32_t ref_head = 0u, ref_shead = 0u, ref_fade = 0u, ref_w = 0u, ref_c = 0u;
+        double ref_phase = 0.0;
+        RecompXtalk ref_xtalk;
+        memset(&ref_xtalk, 0, sizeof ref_xtalk);
+        RecompHrtfFilter ref_from = {ear_a_l, ear_a_r, 17}, ref_to = {ear_b_l, ear_b_r, -13};
+        const double step = 22050.0 / RECOMP_HRTF_RATE;
+        for (uint32_t pass = 0; pass < 2; ++pass) {
+            const uint32_t end_c = pass == 0 ? 40u : 220u;
+            const uint32_t end_w = pass == 0 ? 100u : 512u;
+            while (ref_c < end_c && ref_w < end_w) {
+                if (ref_phase >= 1.0) {
+                    ref_shead = (ref_shead + 1u) % RECOMP_HRTF_LAGRANGE_TAPS;
+                    ref_src[ref_shead] = src[ref_c++];
+                    ref_phase -= 1.0;
+                    continue;
+                }
+                double t = 3.0 + ref_phase, sum = 0.0;
+                for (int j = 0; j < 8; ++j) {
+                    double w = 1.0;
+                    for (int m = 0; m < 8; ++m) if (m != j) w *= (t - m) / (double)(j - m);
+                    sum += w * ref_src[(ref_shead + 1u + (uint32_t)j) % 8u];
+                }
+                ref_head = (ref_head + 1u) % RECOMP_HRTF_HISTORY;
+                ref_hist[ref_head] = (float)sum;
+                ref_phase += step;
+                float l = ref_tap(ref_hist, ref_head, ref_to.left, ref_to.delay > 0 ? ref_to.delay : 0);
+                float r = ref_tap(ref_hist, ref_head, ref_to.right, ref_to.delay < 0 ? -ref_to.delay : 0);
+                if (ref_from.left != ref_to.left || ref_from.right != ref_to.right || ref_from.delay != ref_to.delay) {
+                    const float mix = (float)++ref_fade / 32.0f;
+                    l = l * mix + ref_tap(ref_hist, ref_head, ref_from.left, ref_from.delay > 0 ? ref_from.delay : 0) * (1.0f - mix);
+                    r = r * mix + ref_tap(ref_hist, ref_head, ref_from.right, ref_from.delay < 0 ? -ref_from.delay : 0) * (1.0f - mix);
+                    if (ref_fade == 32u) ref_from = ref_to;
+                }
+                recomp_xtalk_process(&ref_xtalk, &l, &r);
+                check(fabsf(got[3u * ref_w] - l / 32768.0f) < 0.00001f, "reference left match");
+                check(fabsf(got[3u * ref_w + 1u] - r / 32768.0f) < 0.00001f, "reference right match");
+                check(fabsf(got[3u * ref_w + 2u] - ref_hist[ref_head] / 32768.0f) < 0.00001f, "reference mono match");
+                ++ref_w;
+            }
+            while (ref_c < end_c) {
+                ref_shead = (ref_shead + 1u) % RECOMP_HRTF_LAGRANGE_TAPS;
+                ref_src[ref_shead] = src[ref_c++];
+                ref_phase -= 1.0;
+            }
+        }
+        check(ref_w == total, "reference frame count");
+
+        /* Zero out_frames still consumes input and advances phase. */
+        double phase_before = fast.phase;
+        check(recomp_hrtf_render(&fast, src, 3, 22050, NULL, 0) == 0 &&
+            fabs(fast.phase - (phase_before - 3.0)) < 1e-12, "zero output still consumes input");
+    }
     puts("PASS dsound hrtf angles, lookup, mirroring, delay, render");
     return 0;
 }
