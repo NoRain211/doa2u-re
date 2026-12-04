@@ -328,6 +328,7 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
         merged_unimpl = {}
         for part_codes, part_refs, part_unimpl in pool.map(_translate_slice, payloads):
             translated.update(part_codes)
+            # referenced_calls maps {addr: C identifier name}, deterministic per address.
             merged_refs.update(part_refs)
             for mnemonic, addrs_list in part_unimpl.items():
                 merged_unimpl.setdefault(mnemonic, []).extend(addrs_list)

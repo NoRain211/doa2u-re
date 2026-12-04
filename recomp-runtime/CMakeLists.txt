@@ -24,7 +24,8 @@ if(WIN32)
     endif()
     include(FetchContent)
     set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-devel-3.4.16-VC.zip")
-    if(NOT FETCHCONTENT_SOURCE_DIR_SDL3)
+    if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED
+            AND NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3-src/cmake/SDL3Config.cmake")
         file(DOWNLOAD
             https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-VC.zip
             "${_sdl3_archive}"
@@ -147,7 +148,8 @@ else()
         include(FetchContent)
         # The release DOA3's Steam Deck build was tested with, pinned like the Windows zip.
         set(_sdl3_linux_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.12.tar.gz")
-        if(NOT FETCHCONTENT_SOURCE_DIR_SDL3)
+        if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED
+                AND NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/_deps/sdl3-src/CMakeLists.txt")
             file(DOWNLOAD
                 https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz
                 "${_sdl3_linux_archive}"
@@ -253,7 +255,8 @@ if(POLICY CMP0135)
 endif()
 include(FetchContent)
 set(_smaa_archive "${CMAKE_CURRENT_BINARY_DIR}/smaa.tar.gz")
-if(NOT FETCHCONTENT_SOURCE_DIR_SMAA)
+if(NOT FETCHCONTENT_SOURCE_DIR_SMAA AND NOT FETCHCONTENT_FULLY_DISCONNECTED
+        AND NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/_deps/smaa-src/SMAA.hlsl")
     file(DOWNLOAD
         https://codeload.github.com/iryoku/smaa/tar.gz/71c806a838bdd7d517df19192a20f0c61b3ca29d
         "${_smaa_archive}"
@@ -276,7 +279,8 @@ set_source_files_properties(d3d_presenter_d3d11.cpp d3d_presenter_sdl_gpu.cpp
 # see overlay_*.cpp. Set FETCHCONTENT_SOURCE_DIR_IMGUI to configure offline.
 if(WIN32 OR SDL3_FOUND)
     set(_imgui_archive "${CMAKE_CURRENT_BINARY_DIR}/imgui-1.91.9.tar.gz")
-    if(NOT FETCHCONTENT_SOURCE_DIR_IMGUI)
+    if(NOT FETCHCONTENT_SOURCE_DIR_IMGUI AND NOT FETCHCONTENT_FULLY_DISCONNECTED
+            AND NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/_deps/imgui-src/imgui.cpp")
         file(DOWNLOAD
             https://github.com/ocornut/imgui/archive/refs/tags/v1.91.9.tar.gz
             "${_imgui_archive}"

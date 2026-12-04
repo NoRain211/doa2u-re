@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,9 +11,11 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <random>
 #include <type_traits>
 
 #ifdef RECOMP_SHADERC_LINKED
+#include <fcntl.h>
 #include <shaderc/shaderc.h>
 #include <unistd.h>
 #elif defined(_WIN32)
@@ -20,6 +23,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 #ifdef _WIN32
@@ -601,26 +605,72 @@ void writeCache(const std::string &path, const RecompCompiledShader &shader)
     // A runner started without tools/run_game.py names a folder nobody made.
     std::error_code ignored;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ignored);
-    // Written beside the entry and renamed, so a reader never sees half of one.
+    // Written beside the entry via an exclusive, non-symlink-following create and renamed,
+    // so a reader never sees a partial entry and a pre-placed symlink cannot redirect writes.
     static std::atomic<uint64_t> temp_seq{0u};
+    thread_local std::mt19937_64 rng([]() {
+        std::random_device rd;
+        return (static_cast<uint64_t>(rd()) << 32u) ^ static_cast<uint64_t>(rd());
+    }());
+    const std::string header = shader.entry_point + '\n';
+    std::string partial;
+    bool written = false;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        char suffix[48];
+        const uint64_t seq = temp_seq.fetch_add(1u, std::memory_order_relaxed);
+        std::snprintf(suffix, sizeof(suffix), ".tmp-%016llx-%llu",
+            static_cast<unsigned long long>(rng()), static_cast<unsigned long long>(seq));
+        partial = path + suffix;
 #ifdef _WIN32
-    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
-#else
-    const unsigned long pid = static_cast<unsigned long>(getpid());
-#endif
-    const std::string partial = path + ".tmp" + std::to_string(pid) + "-" +
-        std::to_string(temp_seq.fetch_add(1u, std::memory_order_relaxed));
-    {
-        std::ofstream file(partial, std::ios::binary | std::ios::trunc);
-        if (!file) return;
-        file << shader.entry_point << '\n';
-        file.write(reinterpret_cast<const char *>(shader.code.data()),
-            static_cast<std::streamsize>(shader.code.size()));
-        if (!file) {
-            file.close();
-            std::filesystem::remove(partial, ignored);
+        const HANDLE handle = CreateFileW(std::filesystem::path(partial).c_str(), GENERIC_WRITE, 0u,
+            nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            if (GetLastError() == ERROR_FILE_EXISTS) continue;
             return;
         }
+        auto writeAll = [handle](const void *data, size_t size) {
+            const auto *bytes = static_cast<const uint8_t *>(data);
+            size_t offset = 0u;
+            while (offset < size) {
+                const size_t remaining = size - offset;
+                const DWORD chunk = remaining > 0x40000000u ? 0x40000000u : static_cast<DWORD>(remaining);
+                DWORD wrote = 0u;
+                if (!WriteFile(handle, bytes + offset, chunk, &wrote, nullptr) || wrote == 0u) return false;
+                offset += wrote;
+            }
+            return true;
+        };
+        written = writeAll(header.data(), header.size()) && writeAll(shader.code.data(), shader.code.size());
+        CloseHandle(handle);
+        break;
+#else
+        const int fd = open(partial.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd < 0) {
+            if (errno == EEXIST) continue;
+            return;
+        }
+        auto writeAll = [fd](const void *data, size_t size) {
+            const auto *bytes = static_cast<const uint8_t *>(data);
+            size_t offset = 0u;
+            while (offset < size) {
+                const ssize_t wrote = write(fd, bytes + offset, size - offset);
+                if (wrote < 0) {
+                    if (errno == EINTR) continue;
+                    return false;
+                }
+                if (wrote == 0) return false;
+                offset += static_cast<size_t>(wrote);
+            }
+            return true;
+        };
+        written = writeAll(header.data(), header.size()) && writeAll(shader.code.data(), shader.code.size());
+        if (close(fd) != 0) written = false;
+        break;
+#endif
+    }
+    if (!written) {
+        if (!partial.empty()) std::filesystem::remove(partial, ignored);
+        return;
     }
     std::error_code error;
     std::filesystem::rename(partial, path, error);

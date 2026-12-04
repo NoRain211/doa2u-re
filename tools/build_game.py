@@ -555,7 +555,12 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
             write_receipt(receipt_path, receipt)
         if lift_only:
             return
-        cached_sdl3 = prefetch_future.result() if prefetch_future is not None else None
+        cached_sdl3 = None
+        if prefetch_future is not None:
+            try:
+                cached_sdl3 = prefetch_future.result()
+            except Exception as error:  # best-effort: CMake downloads and builds SDL3 itself
+                print(f"Warning: preparing CMake downloads failed ({error}); configure fetches them.", flush=True)
         if windows:
             drop_stale_cache(build_dir, None, "Ninja")
             generator = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
