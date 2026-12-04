@@ -15,8 +15,8 @@ choices, and the Direct3D 11 window that covers the screen and fits the
 picture into it. DOA2U widens its own projection builder instead of DOA3's
 constants and fits its 16:9 2D layer, where DOA3 narrows a 4:3 one.
 The Windows launcher follows committed DOA3 `tools/launcher.cs` at
-`6c782d5`: one C# file, built by the in-box .NET Framework 4 compiler into
-`Launcher.exe` (build, settings, play) and `DOA2U.exe` (play only). It keeps
+`6c782d5`: one C# file, built by the .NET SDK (`dotnet`, Roslyn targeting
+`net48`) into `Launcher.exe` (build, settings, play) and `DOA2U.exe` (play only). It keeps
 DOA3's Horizon Bar menu, controller, keyboard and mouse input. Its backdrop is
 an AI-generated (Gemini) castle bridge at night (`tools/launcher-background.jpg`),
 not DOA3's beach. The export

@@ -117,7 +117,8 @@ full text the file keeps.
 
 tools/build_prerequisites.py and its test are adapted from NoRain211/doaxbv-re
 at commit 5761e89, under GPL-3.0-or-later. The build downloads, but does not
-redistribute, the llvm-mingw compiler by Martin Storsjö and contributors.
+redistribute, the llvm-mingw compiler by Martin Storsjö and contributors, and
+Ninja (ninja-build/ninja, Apache License 2.0) on Windows.
 The soundtrack and voice importers likewise download, but do not
 redistribute, Gyan Doshi's ffmpeg essentials build (FFmpeg, GPL), whose
 license remains in tools/ffmpeg.

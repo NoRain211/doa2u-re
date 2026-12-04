@@ -4964,24 +4964,61 @@ RecompD3dPresenterError endVisibility(RecompD3dPresenter *presenter, uint32_t in
 unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *config)
 {
     if (config == nullptr) return 0u;
-    unsigned compiled = 0u;
+    std::vector<RecompD3dDrawShaderKey> keys;
     try {
         for (const bool scaled : {false, true}) {
-            // ps_4_1's sample-depth-bias shader serves every count; repeats hit the cache.
-            for (const uint32_t samples : {1u, 2u, 4u, 8u, 16u, 32u}) {
+            // ps_4_1's sample-depth-bias shader serves every MSAA count > 1.
+            for (const uint32_t samples : {1u, 2u}) {
                 recomp_d3d_for_each_boot_shader(config, scaled, samples,
                     [&](const RecompD3dDrawShaderKey &key, uint8_t output) {
-                        if (output == 0u) compiled += precompileBootShader(key);
+                        if (output != 0u) return true;
+                        const bool seen = std::any_of(keys.begin(), keys.end(),
+                            [&](const RecompD3dDrawShaderKey &other) {
+                                return other.fvf == key.fvf &&
+                                    other.program_count == key.program_count &&
+                                    other.program == key.program &&
+                                    other.coverage_only == key.coverage_only &&
+                                    other.scaled_depth_bias == key.scaled_depth_bias &&
+                                    other.sample_depth_bias == key.sample_depth_bias &&
+                                    other.projected_stages == key.projected_stages;
+                            });
+                        if (!seen) keys.push_back(key);
                         return true;
                     });
             }
         }
+        std::atomic<size_t> next{0u};
+        std::atomic<unsigned> compiled{0u};
+        const unsigned hw = std::thread::hardware_concurrency();
+        const size_t workers = keys.size() < (hw ? hw : 1u) ? keys.size() : (hw ? hw : 1u);
+        const auto run = [&]() {
+            precompiling = true;
+            for (;;) {
+                const size_t i = next.fetch_add(1u, std::memory_order_relaxed);
+                if (i >= keys.size()) break;
+                try {
+                    if (precompileBootShader(keys[i]))
+                        compiled.fetch_add(1u, std::memory_order_relaxed);
+                } catch (const std::exception &) {
+                    // What the game misses compiles at boot.
+                }
+            }
+        };
+        if (workers <= 1u) {
+            run();
+        } else {
+            std::vector<std::thread> pool;
+            pool.reserve(workers);
+            for (size_t i = 0u; i < workers; ++i) pool.emplace_back(run);
+            for (std::thread &worker : pool) worker.join();
+        }
+        const unsigned total = compiled.load(std::memory_order_relaxed);
+        std::fprintf(stderr, "recomp d3d presenter: precompiled %u boot shaders into the shader cache\n",
+            total);
+        return total;
     } catch (const std::exception &) {
-        return compiled;  // What the game misses compiles at boot.
+        return 0u;  // What the game misses compiles at boot.
     }
-    std::fprintf(stderr, "recomp d3d presenter: precompiled %u boot shaders into the shader cache\n",
-        compiled);
-    return compiled;
 }
 
 RecompD3dPresenterError d3d_backend_create(

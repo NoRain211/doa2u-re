@@ -13,8 +13,25 @@ DISTROBOX_SHA256="0c3bc4785ee3be3b89f93abb7cc0a9f60e56989e81319af140a4b60403b18f
 if [[ "${1:-}" == "--inside" ]]; then
     shift
     cd "${ROOT}"
-    sudo apt-get update
-    ./install_deps.sh
+    # Skip apt-get update/install on rebuilds once every package install_deps.sh needs is present.
+    pkgs=()
+    seen_install=0
+    for token in $(./install_deps.sh --print); do
+        if [[ "${seen_install}" -eq 0 ]]; then
+            [[ "${token}" == "install" ]] && seen_install=1
+            continue
+        fi
+        [[ "${token}" == -* ]] && continue
+        pkgs+=("${token}")
+    done
+    arch="$(dpkg --print-architecture)"
+    if [[ "${#pkgs[@]}" -eq 0 ]] || ! dpkg-query -W -f='${Package}\t${Architecture}\t${Status}\n' "${pkgs[@]}" 2>/dev/null | awk -F'\t' -v arch="${arch}" -v expected="${#pkgs[@]}" '
+        ($2 == arch || $2 == "all") && $3 == "install ok installed" && !seen[$1]++ { count++ }
+        END { exit (count != expected) }
+    '; then
+        sudo apt-get update
+        ./install_deps.sh
+    fi
     exec ./build_game.sh "$@"
 fi
 
