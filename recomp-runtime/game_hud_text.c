@@ -141,10 +141,10 @@ static unsigned demo_draws;
 
 /* ---- Guest helpers ------------------------------------------------------ */
 
-static uint16_t get_u16(uint32_t at) { uint16_t v; memcpy(&v, recomp_memory(at, 2u), 2u); return v; }
-static void put_u16(uint32_t at, uint16_t v) { memcpy(recomp_memory(at, 2u), &v, 2u); }
-static void put_u32(uint32_t at, uint32_t v) { memcpy(recomp_memory(at, 4u), &v, 4u); }
-static void put_f32(uint32_t at, float v) { memcpy(recomp_memory(at, 4u), &v, 4u); }
+static uint16_t get_u16(uint32_t at) { uint16_t v; memcpy(&v, recomp_memory_fast(at, 2u), 2u); return v; }
+static void put_u16(uint32_t at, uint16_t v) { memcpy(recomp_memory_fast(at, 2u), &v, 2u); }
+static void put_u32(uint32_t at, uint32_t v) { memcpy(recomp_memory_fast(at, 4u), &v, 4u); }
+static void put_f32(uint32_t at, float v) { memcpy(recomp_memory_fast(at, 4u), &v, 4u); }
 
 static void context_save(Context *context)
 {
@@ -162,16 +162,16 @@ static void context_restore(const Context *context)
 static void guest_call(uint32_t address, const uint32_t *arguments, unsigned count)
 {
     const uint32_t esp = recomp_runtime.registers.esp;
-    memcpy(saved_stack, recomp_memory(esp - STACK_SPAN, STACK_SPAN), STACK_SPAN);
+    memcpy(saved_stack, recomp_memory_fast(esp - STACK_SPAN, STACK_SPAN), STACK_SPAN);
     kernel_call_guest(address, arguments, count);
-    memcpy(recomp_memory(esp - STACK_SPAN, STACK_SPAN), saved_stack, STACK_SPAN);
+    memcpy(recomp_memory_fast(esp - STACK_SPAN, STACK_SPAN), saved_stack, STACK_SPAN);
 }
 
 static void state_save(void)
 {
     size_t offset = 0u;
     for (size_t i = 0u; i < sizeof STATE / sizeof STATE[0]; ++i) {
-        memcpy(saved_state + offset, recomp_memory(STATE[i].at, STATE[i].size), STATE[i].size);
+        memcpy(saved_state + offset, recomp_memory_fast(STATE[i].at, STATE[i].size), STATE[i].size);
         offset += STATE[i].size;
     }
 }
@@ -180,7 +180,7 @@ static void state_restore(void)
 {
     size_t offset = 0u;
     for (size_t i = 0u; i < sizeof STATE / sizeof STATE[0]; ++i) {
-        memcpy(recomp_memory(STATE[i].at, STATE[i].size), saved_state + offset, STATE[i].size);
+        memcpy(recomp_memory_fast(STATE[i].at, STATE[i].size), saved_state + offset, STATE[i].size);
         offset += STATE[i].size;
     }
 }
@@ -192,10 +192,10 @@ static bool frame_open(void)
     frame.open = false;
     if (tail < QUEUE_FIRST || tail >= QUEUE_END) return false;
     frame.tail = tail;
-    memcpy(saved_lists, recomp_memory(tail, LISTS_END - tail), LISTS_END - tail);
-    memcpy(saved_tail, recomp_memory(QUEUE_TAIL, 4u), 4u);
-    memcpy(saved_layers, recomp_memory(LAYER_TAILS, LAYER_TAILS_BYTES), LAYER_TAILS_BYTES);
-    memcpy(saved_newline, recomp_memory(NEWLINE_SCRATCH, 4u), 4u);
+    memcpy(saved_lists, recomp_memory_fast(tail, LISTS_END - tail), LISTS_END - tail);
+    memcpy(saved_tail, recomp_memory_fast(QUEUE_TAIL, 4u), 4u);
+    memcpy(saved_layers, recomp_memory_fast(LAYER_TAILS, LAYER_TAILS_BYTES), LAYER_TAILS_BYTES);
+    memcpy(saved_newline, recomp_memory_fast(NEWLINE_SCRATCH, 4u), 4u);
     frame.open = true;
     return true;
 }
@@ -203,10 +203,10 @@ static bool frame_open(void)
 static void frame_close(void)
 {
     if (!frame.open) return;
-    memcpy(recomp_memory(frame.tail, LISTS_END - frame.tail), saved_lists, LISTS_END - frame.tail);
-    memcpy(recomp_memory(QUEUE_TAIL, 4u), saved_tail, 4u);
-    memcpy(recomp_memory(LAYER_TAILS, LAYER_TAILS_BYTES), saved_layers, LAYER_TAILS_BYTES);
-    memcpy(recomp_memory(NEWLINE_SCRATCH, 4u), saved_newline, 4u);
+    memcpy(recomp_memory_fast(frame.tail, LISTS_END - frame.tail), saved_lists, LISTS_END - frame.tail);
+    memcpy(recomp_memory_fast(QUEUE_TAIL, 4u), saved_tail, 4u);
+    memcpy(recomp_memory_fast(LAYER_TAILS, LAYER_TAILS_BYTES), saved_layers, LAYER_TAILS_BYTES);
+    memcpy(recomp_memory_fast(NEWLINE_SCRATCH, 4u), saved_newline, 4u);
     frame.open = false;
 }
 
@@ -374,13 +374,13 @@ static bool draw_number(const char *text, int x, int y, const RecompHudTextStyle
 
     const uint32_t buffer = text_buffer;
     size_t n = 0u;
-    for (; text[n] != '\0'; ++n) *recomp_memory(buffer + (uint32_t)n, 1u) = (uint8_t)text[n];
-    *recomp_memory(buffer + (uint32_t)n, 1u) = 0u;
+    for (; text[n] != '\0'; ++n) *recomp_memory_fast(buffer + (uint32_t)n, 1u) = (uint8_t)text[n];
+    *recomp_memory_fast(buffer + (uint32_t)n, 1u) = 0u;
 
     guest_call(UI_STATE_RESET, NULL, 0u);
     put_u16(ORIGIN, (uint16_t)x16);
     put_u16(ORIGIN + 2u, (uint16_t)y16);
-    *recomp_memory(SPRITE_MODE, 1u) = 2u;
+    *recomp_memory_fast(SPRITE_MODE, 1u) = 2u;
     put_f32(SPRITE_SCALE_X, style->scale);
     put_f32(SPRITE_SCALE_X + 4u, style->scale);
     const uint32_t arguments[1] = {buffer};
@@ -399,7 +399,7 @@ static bool draw_text(const char *text, int x, int y, uint32_t colour, const Rec
     int y16 = (int)((long)y * Y_SCALE);
     if (x16 < -32768 || x16 > 32767 || y16 < -32768 || y16 > 32767) return false;
 
-    memset(recomp_memory(descriptor, DESCRIPTOR_BYTES), 0, DESCRIPTOR_BYTES);
+    memset(recomp_memory_fast(descriptor, DESCRIPTOR_BYTES), 0, DESCRIPTOR_BYTES);
     put_u16(descriptor + 0x00u, 0x20u);
     put_u16(descriptor + 0x02u, 0x108u);
     put_u32(descriptor + 0x04u, buffer);
@@ -410,8 +410,8 @@ static bool draw_text(const char *text, int x, int y, uint32_t colour, const Rec
     /* +0x14 max width 0: the engine's own fit would rescale the run. */
     put_u16(descriptor + 0x14u, 0u);
     /* As ui_text_desc_init (0x6a590) leaves them: two fixed text-state bytes. */
-    *recomp_memory(descriptor + 0x16u, 1u) = 0x40u;
-    *recomp_memory(descriptor + 0x17u, 1u) = 0x30u;
+    *recomp_memory_fast(descriptor + 0x16u, 1u) = 0x40u;
+    *recomp_memory_fast(descriptor + 0x17u, 1u) = 0x30u;
     put_f32(descriptor + 0x18u, style->scale);
     put_f32(descriptor + 0x1cu, style->scale);
 
@@ -499,12 +499,12 @@ int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const Recomp
     /* Outside a frame nothing later rolls the queue back, so close one here. */
     const bool own_frame = !frame.open && frame_open();
     state_save();
-    memset(recomp_memory(measure_state, MEASURE_BYTES), 0, MEASURE_BYTES);
+    memset(recomp_memory_fast(measure_state, MEASURE_BYTES), 0, MEASURE_BYTES);
     put_u32(measure_state + 0x00u, 0u);  /* charset 0 */
     put_u32(measure_state + 0x04u, buffer);
-    *recomp_memory(measure_state + 0x09u, 1u) = 0u; /* not the alternate space width */
-    *recomp_memory(measure_state + 0x0au, 1u) = 1u; /* kerning, as flags bit 12 */
-    *recomp_memory(measure_state + 0x0bu, 1u) = 1u; /* no escapes, as flags bit 29 */
+    *recomp_memory_fast(measure_state + 0x09u, 1u) = 0u; /* not the alternate space width */
+    *recomp_memory_fast(measure_state + 0x0au, 1u) = 1u; /* kerning, as flags bit 12 */
+    *recomp_memory_fast(measure_state + 0x0bu, 1u) = 1u; /* no escapes, as flags bit 29 */
     uint32_t argument;
     memcpy(&argument, &resolved.scale, sizeof argument);
     const uint32_t arguments[2] = {measure_state, argument};
@@ -540,7 +540,7 @@ static const struct {
 
 static void demo_draw(void)
 {
-    const unsigned mode = *recomp_memory(BATTLE_MODE, 1u);
+    const unsigned mode = *recomp_memory_fast(BATTLE_MODE, 1u);
     /* Sparring and Training only (the demo compares with their info bar). */
     if (!demo_everywhere && mode != 9u && mode != 10u) return;
     RecompHudTextStyle style;

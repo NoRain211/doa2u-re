@@ -104,7 +104,7 @@ static std::map<void *, FakeSource *> allocations;
 static unsigned com_balance, create_calls, release_calls;
 static bool create_unavailable, master_unavailable;
 static const char *fake_gain, *fake_surround;
-static unsigned gain_reads;
+static unsigned gain_reads, surround_reads;
 
 void FakeSource::GetState(XAUDIO2_VOICE_STATE *state, UINT32 flags)
 {
@@ -253,7 +253,10 @@ using std::strtod;
 
 const char *getenv(const char *name)
 {
-    if (std::strcmp(name, "RECOMP_AUDIO_SURROUND") == 0) return fake_surround;
+    if (std::strcmp(name, "RECOMP_AUDIO_SURROUND") == 0) {
+        ++surround_reads;
+        return fake_surround;
+    }
     check(std::strcmp(name, "RECOMP_AUDIO_GAIN") == 0);
     ++gain_reads;
     return fake_gain;
@@ -325,27 +328,47 @@ int main()
         attempted = false;
         fake_gain = value;
         const unsigned reads = gain_reads;
+        const unsigned surround_before = surround_reads;
         recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
         recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
         check(!engine && create_calls == 0 && com_balance == 0 &&
-            gain_reads == reads + 1);
+            gain_reads == reads + 1 && surround_reads == surround_before + 1);
+        check(recomp_audio_output_speakers() == 2 &&
+            recomp_audio_output_speakers() == 2 &&
+            surround_reads == surround_before + 1);
         check(recomp_audio_output_ready() == (std::strcmp(value, "0") == 0) &&
             !recomp_audio_output_enabled());
         check(recomp_audio_output_set_reverb(&reverb_parameters) ==
             (std::strcmp(value, "0") == 0));
         check(recomp_audio_output_set_voice_routing(0, 1, mono_dry, mono_wet) ==
             (std::strcmp(value, "0") == 0));
+        check(surround_reads == surround_before + 1);
         check(effect_create_calls == 0 && effect_balance == 0);
         recomp_audio_output_shutdown();
         check(!recomp_audio_output_ready());
         summary_printed = false;
     }
+    /* Muted with surround enabled caches 6 speakers without re-reading getenv. */
+    attempted = false;
+    fake_gain = "0";
+    fake_surround = "1";
+    const unsigned muted_surround_before = surround_reads;
+    recomp_audio_output_initialize();
+    check(recomp_audio_output_speakers() == 6 &&
+        recomp_audio_output_speakers() == 6 &&
+        surround_reads == muted_surround_before + 1);
+    recomp_audio_output_shutdown();
+    summary_printed = false;
+    fake_surround = nullptr;
+
     attempted = false;
     fake_gain = "1";
     create_unavailable = true;
+    const unsigned fail_surround_before = surround_reads;
     recomp_audio_output_initialize();
     recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
     check(!engine && create_calls == 1 && com_balance == 0 && !recomp_audio_output_ready());
+    check(recomp_audio_output_speakers() == 2 && surround_reads == fail_surround_before + 1);
     recomp_audio_output_shutdown();
     recomp_audio_output_shutdown();
     check(release_calls == 0);

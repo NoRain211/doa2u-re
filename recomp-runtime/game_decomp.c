@@ -30,10 +30,18 @@ bool recomp_game_decomp_enabled(const char *list, const char *group)
 
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 {
+    static bool initialized;
+    static bool group_enabled[sizeof groups / sizeof groups[0]];
+
+    if (!initialized) {
+        const char *list = getenv("RECOMP_DECOMP");
+        for (size_t i = 0u; i < sizeof groups / sizeof groups[0]; ++i)
+            group_enabled[i] = recomp_game_decomp_enabled(list, groups[i].name);
+        initialized = true;
+    }
     for (size_t i = 0u; i < sizeof groups / sizeof groups[0]; ++i) {
         const RecompFunction function = groups[i].lookup(address);
-        if (function != NULL)
-            return recomp_game_decomp_enabled(getenv("RECOMP_DECOMP"), groups[i].name) ? function : NULL;
+        if (function != NULL) return group_enabled[i] ? function : NULL;
     }
     return NULL;
 }

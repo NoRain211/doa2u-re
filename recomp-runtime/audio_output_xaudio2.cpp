@@ -80,7 +80,7 @@ struct EngineCallback : IXAudio2EngineCallback {
 EngineCallback callback;
 IXAudio2 *engine;
 IXAudio2MasteringVoice *master;
-std::atomic<uint32_t> master_speakers{0}; /* the open master's channel count; 0 while closed */
+std::atomic<uint32_t> master_speakers{0}; /* cached for the current init attempt; 0 before init and after shutdown */
 IXAudio2SubmixVoice *reverb_voice;
 OutputVoice voices[kVoiceCount];
 VoiceRouting routing[kVoiceCount];
@@ -114,7 +114,6 @@ void releaseOutput()
     if (master) master->DestroyVoice();
     recomp_audio_capture_save();
     master = nullptr;
-    master_speakers.store(0u, std::memory_order_relaxed);
     if (engine) {
         XAUDIO2_PERFORMANCE_DATA performance{};
         engine->GetPerformanceData(&performance);
@@ -254,6 +253,11 @@ void initializeLocked()
     attempted = true;
     muted.store(false, std::memory_order_relaxed);
     owner_thread = GetCurrentThreadId();
+    /* Resolve and cache the speaker count once even if init returns early on
+       mute, invalid gain, or device failure, so voice routing never rescans
+       the environment every frame. */
+    const uint32_t speakers = recomp_audio_output_speakers();
+    master_speakers.store(speakers, std::memory_order_relaxed);
     double gain = 1.0;
     const int parsed = recomp_audio_parse_gain(std::getenv("RECOMP_AUDIO_GAIN"), &gain);
     if (parsed < 0) return;
@@ -281,13 +285,11 @@ void initializeLocked()
     callback_registered = true;
     /* XAudio2 2.9 derives the mastering channel mask from this count:
        6 selects KSAUDIO_SPEAKER_5POINT1 (FL, FR, C, LFE, BL, BR). */
-    const uint32_t speakers = recomp_audio_output_speakers();
     error = engine->CreateMasteringVoice(&master, speakers, 48000);
     if (FAILED(error)) {
         disableOutput("CreateMasteringVoice", error);
         return;
     }
-    master_speakers.store(speakers, std::memory_order_relaxed);
     error = master->SetVolume(static_cast<float>(gain));
     if (FAILED(error)) {
         disableOutput("MasterSetVolume", error);
@@ -344,6 +346,7 @@ extern "C" void recomp_audio_output_shutdown(void)
     if (summary_printed) return;
     checkCriticalError();
     releaseOutput();
+    master_speakers.store(0u, std::memory_order_relaxed);
     muted.store(false, std::memory_order_relaxed);
     attempted = true;
     summary_printed = true;

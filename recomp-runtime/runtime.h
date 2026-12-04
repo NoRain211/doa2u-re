@@ -164,6 +164,12 @@ static inline uint8_t *recomp_memory_ram(uint32_t guest_address, size_t width)
     return NULL;
 }
 
+static inline uint8_t *recomp_memory_fast(uint32_t guest_address, size_t width)
+{
+    uint8_t *memory = recomp_memory_ram(guest_address, width);
+    return memory != NULL ? memory : recomp_memory(guest_address, width);
+}
+
 static inline uint32_t *recomp_memory_u32(uint32_t guest_address)
 {
     uint8_t *memory = recomp_memory_ram(guest_address, sizeof(uint32_t));
