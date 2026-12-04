@@ -104,6 +104,7 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     // Auto is choice 0; a delay of N frames is choice N + 1.
     const int delay = integer(entries, "netplayDelay", -1);
     choices[RECOMP_PC_NETPLAY_DELAY] = 0 <= delay && delay <= 8 ? static_cast<std::uint8_t>(delay + 1) : 0u;
+    choices[RECOMP_PC_REMEMBER_PICKS] = boolean(entries, "rememberPicks", false) ? 1u : 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -199,6 +200,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
         put(&entries, "netplayDelay", std::to_string(choices[RECOMP_PC_NETPLAY_DELAY] - 1u));
     else
         put(&entries, "netplayDelay", "\"auto\"");
+    put(&entries, "rememberPicks", flag(choices[RECOMP_PC_REMEMBER_PICKS] == 1u));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

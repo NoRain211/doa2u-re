@@ -12,11 +12,14 @@ extern "C" {
 #endif
 
 /* Character Select starts each pad on that pad's last confirmed character and
-   costume, and Stage Select on the last confirmed stage. The picks
-   are kept in <path> (private/last-picks.json) and applied offline only: Live
-   selection and rollback keep the game's own defaults. A remembered costume
-   the profile has not earned is not preselected. */
+   costume, and Stage Select on the last confirmed stage, when PC SETTINGS'
+   Remember Picks row is on (off by default). The picks are kept in <path>
+   (private/last-picks.json) and applied offline only: Live selection and
+   rollback keep the game's own defaults. A remembered costume the profile has
+   not earned is not preselected. */
 void recomp_select_memory_install(const char *path, bool online);
+/* PC SETTINGS' Remember Picks row: off by default. */
+void recomp_select_memory_set_enabled(bool on);
 /* DOA ONLINE's logon state: while online, remembered picks stay unapplied. */
 void recomp_select_memory_set_online(bool online);
 /* Stage Select confirmed a stage (stage_select.c); random (0xff) is ignored. */
