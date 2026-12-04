@@ -153,7 +153,11 @@
     " return float4(ao, ao, ao, 1.0); }\n"
 
 /* Table fog captured from the scene's fixed-function draws so AO fades with
-   atmospheric fog instead of darkening fogged bright surfaces (issue #433). */
+   atmospheric fog instead of darkening fogged bright surfaces (issue #433).
+   This is an intentional per-frame heuristic: reset on main-target clear and
+   present, and updated only by fogged prelit draws (`fog_mode != 0`) so an
+   unfogged skybox or prop draw in the same opaque pass does not wipe out the
+   stage's atmospheric fog attenuation. */
 struct RecompAoFog {
     uint32_t mode = 0u;
     float start = 0.0f;
@@ -269,6 +273,9 @@ inline void recompD3dAoDrawBoundary(
         if (draw.directional.enabled) return;
         ao_scene = true;
         std::memcpy(ao_projection, draw.projection, 16u * sizeof(float));
+        /* Keep the frame's last fogged prelit draw rather than clearing on
+           unfogged skybox/prop draws submitted in the same opaque pass; both
+           presenters reset ao_fog on main-target clear and present. */
         if (!ao_done && draw.fog_mode != 0u && draw.program_count == 0u) {
             ao_fog.mode = draw.fog_mode;
             ao_fog.start = draw.fog_start;
