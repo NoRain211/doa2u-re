@@ -52,8 +52,8 @@ has the short version.
   pause menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**,
   **Hold Feedback**, **Hit Voices**, **KO Replay**, **Music Volume**,
-  **S.E. Volume**, **Voice Volume**, **Netplay Stats** and **Jukebox Toast**
-  change at once, and so do **Resolution**, **MSAA**,
+  **S.E. Volume**, **Voice Volume**, **Netplay Stats**, **Jukebox Toast** and
+  **Remember Picks** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
   renderer; the others say they apply the next time the game starts. The three
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
@@ -63,9 +63,10 @@ has the short version.
   controller is on each player: **P1** is the keyboard until a controller
   takes it, and the others read **None** until one is plugged in. It follows
   pads being plugged in and removed.
-- **Last picks.** Character Select starts each controller on the character and
+- **Last picks.** PC SETTINGS' **Remember Picks** row (under **Gameplay**, off
+  by default) makes Character Select start each controller on the character and
   costume it last confirmed, in every offline mode that opens it, and Stage
-  Select starts on the last stage it confirmed when the list has it. The picks
+  Select start on the last stage it confirmed when the list has it. The picks
   are kept in `private\last-picks.json`; they are applied offline only, so Live selection
   keeps the game's defaults, and a costume the profile has not earned is not
   preselected.

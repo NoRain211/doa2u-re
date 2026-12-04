@@ -32,6 +32,7 @@ uint8_t sideInUse[4];
 
 /* The lifted routines the module calls, standing in for the game. */
 uint8_t nextCharacter, nextCursor;
+uint32_t nextPickSlot = 0xffffffffu; /* override for select_get_pick_slot_index; 0xffffffff uses the record's side */
 uint32_t lastGroupSide = 0xffffffffu, lastIdSide = 0xffffffffu; /* the side each costume routine was given */
 
 uint8_t characterAt(uint8_t cursor) { return cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
@@ -109,11 +110,17 @@ void sub_0011E570(void)
     lastIdSide = arg(4u);
     recomp_runtime.registers.eax = arg(2u) & 0xffu; /* group -> costume id */
 }
-bool confirmCharacter;
-void sub_00123760(void)
+void sub_0011EFF0(void)
 {
-    if (confirmCharacter) recomp_memory(arg(2u), RECORD_STRIDE)[0x38] = 1u;
-    recomp_runtime.registers.eax = 1u;
+    const uint8_t *fields = recomp_memory(arg(1u), RECORD_STRIDE);
+    recomp_runtime.registers.eax = nextPickSlot != 0xffffffffu ? nextPickSlot : fields[0x18];
+}
+/* select_setup_new_match: clears each record's costume group array [0..15],
+   leaving character (+0x12), costume (+0x13) and cursor (+0x14) intact. */
+void sub_00121650(void)
+{
+    for (unsigned pad = 0u; pad < RECORD_COUNT; ++pad) std::memset(record(pad), 0, 16u);
+    recomp_runtime.registers.eax = 0u;
 }
 }
 
@@ -142,14 +149,12 @@ void resetPad(unsigned pad, uint32_t argument)
     recomp_select_memory_lookup_manual(0x0011ee20u)();
 }
 
-void chooseCharacter(unsigned pad)
+void setupNewMatch()
 {
     std::memset(stack, 0, sizeof stack);
     recomp_runtime.registers.esp = STACK;
     *recomp_memory_u32(STACK) = 0xdeadbeefu;
-    *recomp_memory_u32(STACK + 4u) = RECORDS - 0x18u;
-    *recomp_memory_u32(STACK + 8u) = RECORDS + pad * RECORD_STRIDE;
-    recomp_select_memory_lookup_manual(0x00123760u)();
+    recomp_select_memory_lookup_manual(0x00121650u)();
 }
 
 void confirmPad(unsigned pad)
@@ -187,7 +192,7 @@ void writePicks(const std::filesystem::path &path, const std::string &text)
     recomp_settings_write(path, text);
 }
 
-bool test_applies_pick()
+bool test_opt_in_default_off()
 {
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-test.json";
     writePicks(path, "{\"pick0Character\":7,\"pick0Costume\":2,\"stage\":3}");
@@ -196,30 +201,57 @@ bool test_applies_pick()
     recomp_select_memory_install(path.string().c_str(), false);
     freshRecords();
     resetPad(0u, 0xffu);
+    setupNewMatch();
+    check(record(0u)[0x12] == 5u && record(0u)[0x14] == 0u, "off by default keeps character default");
+    check(openStageGrid(2u) == 2u, "off by default keeps stage default");
+    /* Confirming while off does not overwrite the saved picks or stage. */
+    nextCharacter = 6u;
+    nextCursor = 2u;
+    confirmPad(0u);
+    recomp_select_memory_note_stage(10u);
+    /* Turning Remember Picks on applies the saved picks at once. */
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    resetPad(0u, 0xffu);
+    check(record(0u)[0x12] == 7u && record(0u)[0x14] == 3u, "enabling applies saved character");
+    check(openStageGrid(2u) == 5u, "enabling applies saved stage");
+    recomp_select_memory_set_enabled(false);
+    freshRecords();
+    resetPad(0u, 0xffu);
+    check(record(0u)[0x12] == 5u, "disabling restores defaults immediately");
+    std::filesystem::remove(path);
+    return failures == 0;
+}
+
+bool test_applies_pick()
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-test.json";
+    writePicks(path, "{\"pick0Character\":7,\"pick0Costume\":2,\"stage\":3}");
+    selectedMode = 0u;
+    onlineFlag = 0u;
+    recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    resetPad(0u, 0xffu);
     check(record(0u)[0x12] == 7u, "character");
     check(record(0u)[0x14] == 3u, "cursor");
     check(record(0u)[3] == 2u, "costume group");
     check(record(0u)[0x13] == 2u, "costume id follows the group");
     check(lastGroupSide == 3u && lastIdSide == 3u, "reset passes the record's side");
     check(recomp_runtime.registers.esp == STACK + 8u, "reset pops its argument");
-    /* select_setup_new_match clears the group array afterwards; opening the
-       costume list restores it before that state draws. */
-    record(0u)[3] = 0u;
+    /* select_setup_new_match clears the group array [0..15] right after
+       select_init_new_match; setup_new_match restores it immediately before
+       the preview loads or the costume list opens. */
     record(0u)[0x13] = 0u;
-    confirmCharacter = true;
-    chooseCharacter(0u);
-    check(record(0u)[3] == 2u && record(0u)[0x13] == 2u, "costume list opens on the group");
+    setupNewMatch();
+    check(recomp_runtime.registers.esp == STACK + 4u, "setup pops only the return address");
+    check(record(0u)[3] == 2u && record(0u)[0x13] == 2u, "setup restores costume group before preview");
     check(lastGroupSide == 3u && lastIdSide == 3u, "costume routines get the record's side, not its index");
-    /* The player changes the costume; the list must keep the change on every
-       later frame and when the list is entered again. */
+    /* A second setup call without a fresh reset does not restore the remembered group; the game's clear leaves it 0. */
     record(0u)[3] = 1u;
     record(0u)[0x13] = 1u;
-    chooseCharacter(0u);
-    check(record(0u)[3] == 1u && record(0u)[0x13] == 1u, "costume stays changeable");
-    record(0u)[0x38] = 0u;
-    chooseCharacter(0u);
-    check(record(0u)[3] == 1u, "a later entry keeps the player's costume");
-    confirmCharacter = false;
+    setupNewMatch();
+    check(record(0u)[3] == 0u && record(0u)[0x13] == 1u, "restore runs once per reset");
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 5u, "another pad keeps its default");
     /* A cursor argument other than 0xff is the game's own restore; leave it. */
@@ -235,6 +267,7 @@ bool test_earned_only()
     /* Character 7 has three costume groups; 9 was not earned. */
     writePicks(path, "{\"pick0Character\":7,\"pick0Costume\":9}");
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     record(0u)[3] = 2u; /* last session's group, still unlocked */
     resetPad(0u, 0xffu);
@@ -243,6 +276,7 @@ bool test_earned_only()
     /* A locked character (not on the grid) is not preselected. */
     writePicks(path, "{\"pick0Character\":9,\"pick0Costume\":0}");
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     resetPad(0u, 0xffu);
     check(record(0u)[0x12] == 5u && record(0u)[0x14] == 0u, "locked character untouched");
@@ -255,6 +289,7 @@ bool test_remembers_confirmation()
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-test.json";
     std::filesystem::remove(path);
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     nextCharacter = 7u;
     nextCursor = 3u;
@@ -263,10 +298,22 @@ bool test_remembers_confirmation()
     check(std::filesystem::is_regular_file(path), "confirmation saved");
     /* A restart reads the file back. */
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 7u && record(1u)[0x14] == 3u && record(1u)[3] == 1u,
         "confirmed pick restored");
+    /* A pad picking for the opposing CPU side (Sparring / 1P VS CPU) is not remembered. */
+    nextCharacter = 6u;
+    nextCursor = 2u;
+    nextPickSlot = (record(1u)[0x18] ^ 1u) & 1u;
+    confirmPad(1u);
+    nextPickSlot = 0xffffffffu;
+    recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
+    freshRecords();
+    resetPad(1u, 0xffu);
+    check(record(1u)[0x12] == 7u, "opposing CPU pick ignored");
     /* A side no human plays (a CPU) is not remembered. */
     nextCharacter = 6u;
     nextCursor = 2u;
@@ -274,6 +321,7 @@ bool test_remembers_confirmation()
     confirmPad(1u);
     sideInUse[record(1u)[0x18]] = 1u;
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 7u, "CPU side ignored");
@@ -281,6 +329,7 @@ bool test_remembers_confirmation()
     nextCharacter = 0xffu;
     confirmPad(1u);
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 7u, "random slot ignored");
@@ -289,6 +338,7 @@ bool test_remembers_confirmation()
     nextCursor = 0x12u;
     confirmPad(1u);
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     resetPad(1u, 0xffu);
     check(record(1u)[0x12] == 7u, "cursor past the groups ignored");
@@ -301,6 +351,7 @@ bool test_online_stands_down()
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-test.json";
     writePicks(path, "{\"pick0Character\":7,\"pick0Costume\":2,\"stage\":3}");
     recomp_select_memory_install(path.string().c_str(), true);
+    recomp_select_memory_set_enabled(true);
     freshRecords();
     resetPad(0u, 0xffu);
     check(record(0u)[0x12] == 5u, "online session keeps defaults");
@@ -308,6 +359,7 @@ bool test_online_stands_down()
     nextCursor = 3u;
     confirmPad(0u);
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     recomp_select_memory_set_online(true);
     resetPad(0u, 0xffu);
     check(record(0u)[0x12] == 5u, "logged-on game keeps defaults");
@@ -328,6 +380,7 @@ bool test_stage()
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "doa2u-select-memory-test.json";
     writePicks(path, "{\"stage\":3}");
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     check(stageConfirmHook == recomp_select_memory_note_stage, "install wires stage confirms to the picks");
     check(openStageGrid(2u) == 5u, "stage opens on its row");
     check(shownStage == 3u, "its row shows the remembered variant");
@@ -339,9 +392,11 @@ bool test_stage()
     /* Stage 3 again, then a confirmed random row does not replace it. */
     recomp_select_memory_note_stage(3u);
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     check(openStageGrid(2u) == 5u, "stage restored from the file");
     recomp_select_memory_note_stage(0xffu);
     recomp_select_memory_install(path.string().c_str(), false);
+    recomp_select_memory_set_enabled(true);
     check(openStageGrid(2u) == 5u, "random stage ignored");
     std::filesystem::remove(path);
     return failures == 0;
@@ -352,6 +407,8 @@ bool test_stage()
 int main()
 {
     if (recomp_select_memory_lookup_manual(0x0011ee21u) != NULL) return 1;
+    if (recomp_select_memory_lookup_manual(0x00123760u) != NULL) return 1;
+    if (!test_opt_in_default_off()) return 1;
     if (!test_applies_pick()) return 1;
     if (!test_earned_only()) return 1;
     if (!test_remembers_confirmation()) return 1;
