@@ -143,8 +143,8 @@ the Windows and macOS builds do, and with the system compiler otherwise; set
 `CC` and `CXX` to choose another. It runs as many compile jobs as the CPU has
 threads while every generated chunk still fits in the free memory: each takes
 up to about 0.3 GB with Clang and 0.6 GB with GCC. On a 16-thread PC with
-Clang 18, lifting, configuring, compiling and shader precompilation finish in
-about 2 minutes.
+Clang 18 and at least 8 GB free (enough to run all 16 jobs), lifting,
+configuring, compiling and shader precompilation finish in about 2 minutes.
 
 SteamOS has a read-only system and no compiler. On a Steam Deck, keep the
 checkout under your home folder, open Konsole in Desktop Mode and run:

@@ -87,6 +87,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(build_jobs(False, cpus=16, memory=12 * gib), 12)
         self.assertEqual(build_jobs(True, cpus=8, memory=3 * gib + gib // 4), 6)
         self.assertEqual(build_jobs(True, cpus=8, memory=4 * gib), 8)
+        self.assertEqual(build_jobs(False, cpus=8, memory=gib), 1)
+        # Below one chunk's budget, keep a floor of 1 job.
         self.assertEqual(build_jobs(False, cpus=8, memory=gib // 2), 1)
         self.assertEqual(build_jobs(True, cpus=16, memory=None), 4)
 

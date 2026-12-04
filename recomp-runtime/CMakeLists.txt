@@ -1088,7 +1088,8 @@ if(RECOMP_PROGRAM_DIR)
         # while the runtime and hand-decompiled hot paths stay at -O3.
         target_compile_options(recomp_program_objects PRIVATE
             -Wno-parentheses-equality
-            $<$<CONFIG:Release>:-O2;-fno-inline-functions>)
+            $<$<CONFIG:Release>:-O2>
+            $<$<CONFIG:Release>:-fno-inline-functions>)
     endif()
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math)
     if(WIN32)

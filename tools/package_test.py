@@ -369,6 +369,7 @@ def main():
             # The build never runs the GUI or reads the manuals; leaving them out saves 11 MB.
             bundle(package, f"{name}/tools/cmake/", *CMAKE, skip=("bin/cmake-gui.exe", "doc/cmake/html/", "man/"))
             bundle(package, f"{name}/{NINJA.as_posix()}/", NINJA_URL, NINJA_SHA256, "")
+            package.write(ROOT / "recomp-runtime/licenses/SPIRV-Cross.txt", f"{name}/{NINJA.as_posix()}/COPYING")
             # The build targets x86-64 only and never runs LLDB; leaving out other sysroots and LLDB's Python saves 257 MB.
             bundle(package, f"{name}/{LLVM_MINGW.as_posix()}/", LLVM_MINGW_URL, LLVM_MINGW_SHA256,
                    LLVM_MINGW_URL.rsplit("/", 1)[1].removesuffix(".zip") + "/",

@@ -5009,7 +5009,12 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
         } else {
             std::vector<std::thread> pool;
             pool.reserve(workers);
-            for (size_t i = 0u; i < workers; ++i) pool.emplace_back(run);
+            try {
+                for (size_t i = 0u; i < workers; ++i) pool.emplace_back(run);
+            } catch (...) {
+                // Finish remaining jobs on the calling thread before joining started workers.
+                run();
+            }
             for (std::thread &worker : pool) worker.join();
         }
         const unsigned total = compiled.load(std::memory_order_relaxed);
