@@ -41,6 +41,8 @@ static uint8_t fight_ram[0x8400];
 static uint8_t frontend_active_pad;
 /* 0x854de0: pending fighter stencil-shadow draw flag. */
 static uint8_t stencil_shadow_flag;
+/* 0x87ae30, 0x87aec4: g_match_side_setup for sides 0 and 1. */
+static uint8_t side_setup[2];
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -50,6 +52,8 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x00a90000u && address + width <= 0x00aa0000u) return pad_ram + (address - 0x00a90000u);
     if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
+    if (address == 0x0087ae30u && width == 1u) return &side_setup[0];
+    if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
     if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
     if (address == 0x00854de0u && width == 1u) return &stencil_shadow_flag;
@@ -84,6 +88,8 @@ static uint32_t round_start_eax;
 static unsigned lockstep_resets;
 static unsigned original_seed_calls;
 static uint32_t seed_batch_seen;
+static unsigned original_crouch_calls;
+static uint32_t crouch_return_eax;
 
 bool recomp_netplay_session_live(void) { return live_on; }
 bool recomp_netplay_session_enabled(void) { return session_enabled; }
@@ -111,6 +117,11 @@ void sub_00127A00(void)
 {
     ++original_seed_calls;
     seed_batch_seen = *recomp_memory_u32(0x00f0a560u);
+}
+void sub_00011810(void)
+{
+    ++original_crouch_calls;
+    kernel_return_caller_cleanup(crouch_return_eax);
 }
 
 /* Stubs for the 30 hidden-draw hooks in live_fight.c. */
@@ -446,6 +457,7 @@ static void reset_guest(void)
     memset(pad_ram, 0, sizeof pad_ram);
     memset(session_ram, 0, sizeof session_ram);
     frontend_active_pad = 0u;
+    memset(side_setup, 0, sizeof side_setup);
     recomp_runtime.registers.esp = 0x1004u;
 }
 
@@ -458,6 +470,7 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000d1000u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00011810u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000632e0u) == NULL);
@@ -469,6 +482,7 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000d1000u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00011810u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) != NULL);
     CHECK(recomp_live_fight_lookup(0x0005a740u) != NULL);
     CHECK(recomp_live_fight_lookup(0x000632e0u) != NULL);
@@ -480,6 +494,7 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000d1000u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) != NULL);
+    CHECK(recomp_live_fight_lookup(0x00011810u) != NULL);
     CHECK(recomp_live_fight_lookup(0x00298931u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288a00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288aa0u) == NULL);
@@ -611,6 +626,62 @@ static void test_hidden_draw_skips(void)
     }
 
     skip_hidden_draw = false;
+}
+
+static void test_should_crouch_after_move(void)
+{
+    reset_guest();
+    live_on = true;
+    const RecompFunction crouch = recomp_live_fight_lookup(0x00011810u);
+    CHECK(crouch != NULL);
+    if (crouch == NULL) return;
+    original_crouch_calls = 0u;
+    crouch_return_eax = 1u;
+
+    /* Outside a Live rollback session the game's own body runs even when
+       g_match_side_setup is 0 (CPU fighters in offline modes). */
+    session_active = false;
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 1u;
+    crouch();
+    CHECK(original_crouch_calls == 1u);
+    CHECK(recomp_runtime.registers.eax == 1u);
+    CHECK(recomp_runtime.registers.esp == 0x1008u);
+
+    /* Inside a Live rollback session, a human side still runs the input-ring
+       check in the original body. */
+    session_active = true;
+    side_setup[0] = 1u;
+    side_setup[1] = 1u;
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 0u;
+    crouch();
+    CHECK(original_crouch_calls == 2u);
+    CHECK(recomp_runtime.registers.eax == 1u);
+    CHECK(recomp_runtime.registers.esp == 0x1008u);
+
+    /* Once battle_state_round_result clears g_match_side_setup at match end,
+       both sides return 0 instead of falling into unsynced CRT _rand(). */
+    side_setup[0] = 0u;
+    side_setup[1] = 0u;
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        recomp_runtime.registers.eax = 0xdeadbeefu;
+        recomp_runtime.registers.esp = 0x1004u;
+        *recomp_memory_u32(0x1008u) = side;
+        crouch();
+        CHECK(original_crouch_calls == 2u);
+        CHECK(recomp_runtime.registers.eax == 0u);
+        CHECK(recomp_runtime.registers.esp == 0x1008u);
+    }
+
+    /* An out-of-range side index falls back safely without reading past the
+       two side flags. */
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 2u;
+    crouch();
+    CHECK(original_crouch_calls == 3u);
+    CHECK(recomp_runtime.registers.eax == 1u);
+    CHECK(recomp_runtime.registers.esp == 0x1008u);
 }
 
 /* The fight seed must not depend on how many lockstep batches this side had
@@ -991,6 +1062,7 @@ int main(void)
     test_session_ends();
     test_lookup();
     test_hidden_draw_skips();
+    test_should_crouch_after_move();
     test_seed_random();
     test_lockstep_frame();
     test_request_stop();
