@@ -230,7 +230,16 @@ main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
 silhouette edges then see the samples' average depth.
 `RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
-position; vertex programs keep their own lighting. Native GPU tests compare each mode
+position; vertex programs keep their own lighting. On a scaled target a
+slope-scaled depth bias is exact per guest pixel: the pixel shader writes
+`SV_Depth`, per sample with MSAA, which turns off early-Z for those draws. The
+SDL_GPU presenter's `RECOMP_D3D_NATIVE_DEPTH_BIAS=1` instead gives the
+rasterizer the guest slope times the larger axis scale. That keeps pixel-rate
+shading and early-Z and never biases less than the guest, but biases up to
+12.5% more along the smaller axis at 4:3 4K (4.0 by 4.5). It stays off until
+it is measured and checked in game. `RECOMP_PERF_COUNTER=1` adds
+`scaled_bias_draws` and `scaled_bias_indices` per frame to each performance
+line in either mode. Native GPU tests compare each mode
 against the same AA-disabled image and cover widescreen window/target size,
 scaled shared-depth offscreen rendering, resolve, gamma and resource release;
 a synthetic floor-and-wall frame checks that the crease darkens while an open

@@ -513,6 +513,10 @@ struct RecompD3dPresenter {
 
     uint32_t present_count = 0u;
     uint32_t draw_count = 0u;
+    // Slope-biased draws on a scaled target, and their indices, since the last performance line.
+    uint32_t scaled_bias_draws = 0u, scaled_bias_indices = 0u;
+    // RECOMP_D3D_NATIVE_DEPTH_BIAS: the rasterizer applies their slope bias instead of SV_Depth.
+    bool native_depth_bias = false;
     bool performance_counter = false;
     std::chrono::steady_clock::time_point second_start{}, last_present{};
     uint32_t second_presents = 0u;
@@ -2745,10 +2749,12 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         break;
     }
 
-    const bool scaled_bias = presenter->scale != 1.0f &&
+    const bool scaled_slope = presenter->scale != 1.0f &&
         (!draw.target.offscreen || (draw.target.color.width == presenter->config.width &&
             draw.target.color.height == presenter->config.height)) &&
         draw.slope_scaled_depth_bias != 0.0f;
+    // Native bias keeps pixel-rate shading and early-Z; the shader path is exact per guest pixel.
+    const bool scaled_bias = scaled_slope && !presenter->native_depth_bias;
     // Widened lines draw as the pretransformed XYZRHW|DIFFUSE triangles they expand to.
     const uint32_t shader_fvf = geometry_line ? 0x44u : draw.fvf;
     /* Opaque draws take the discard-free shader so the GPU keeps early-Z/Hi-Z. */
@@ -2899,7 +2905,9 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     state.color_format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
     state.depth_format = bound.depth != nullptr ? presenter->depth_format : SDL_GPU_TEXTUREFORMAT_INVALID;
     state.samples = bound.samples;
-    state.slope_bias = scaled_bias ? 0.0f : draw.slope_scaled_depth_bias;
+    state.slope_bias = scaled_bias ? 0.0f
+        : scaled_slope ? recomp_d3d_native_slope_bias(draw.slope_scaled_depth_bias, bound.scale_x, bound.scale_y)
+        : draw.slope_scaled_depth_bias;
     SDL_GPUGraphicsPipeline *pipeline = lookupPipeline(presenter, state);
     if (pipeline == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     // Only a draw that writes the main depth writes ambient occlusion's.
@@ -3015,6 +3023,10 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     markWritten(presenter, bound);
     presenter->last_bound = {bound.host_width, bound.scale_x, bound.scale_y};
     ++presenter->draw_count;
+    if (scaled_slope) {
+        ++presenter->scaled_bias_draws;
+        presenter->scaled_bias_indices += index_count;
+    }
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -3421,13 +3433,18 @@ void reportPerformance(RecompD3dPresenter *presenter)
     std::snprintf(title, sizeof title, "DOA2U Recomp%s | %.1f FPS | %.1f ms/frame",
         recompD3dUnpacedRun() ? " (unpaced)" : "", fps, elapsed_ms / frames);
     SDL_SetWindowTitle(presenter->window, title);
-    std::fprintf(stderr, "recomp performance: present=%u fps=%.2f frame_ms=%.3f max_ms=%.1f draws=%u\n",
+    std::fprintf(stderr, "recomp performance: present=%u fps=%.2f frame_ms=%.3f max_ms=%.1f draws=%u "
+        "scaled_bias_draws=%u scaled_bias_indices=%u scaled_bias=%s\n",
         presenter->present_count, fps, elapsed_ms / frames, presenter->second_max_ms,
-        frames ? presenter->draw_count / frames : 0u);
+        frames ? presenter->draw_count / frames : 0u,
+        frames ? presenter->scaled_bias_draws / frames : 0u,
+        frames ? presenter->scaled_bias_indices / frames : 0u,
+        presenter->native_depth_bias ? "native" : "sv_depth");
     presenter->second_presents = 1u;
     presenter->second_start = now;
     presenter->second_max_ms = 0.0;
     presenter->draw_count = 0u;
+    presenter->scaled_bias_draws = presenter->scaled_bias_indices = 0u;
 }
 
 /* Keeps guest pixels uncorrected: gamma is display state and must not feed
@@ -4067,6 +4084,7 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
     created->aspect_w = aspect_w;
     created->aspect_h = aspect_h;
     created->performance_counter = recompD3dEnvFlag("RECOMP_PERF_COUNTER");
+    created->native_depth_bias = recompD3dEnvFlag("RECOMP_D3D_NATIVE_DEPTH_BIAS");
     created->draw_log_trigger = std::getenv("RECOMP_D3D_DRAW_LOG");
     created->smaa = recompD3dEnvFlag("RECOMP_D3D_SMAA");
     created->sharpen = recomp_cas_env_sharpness();
@@ -4166,7 +4184,8 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         SDL_GetGPUDeviceDriver(created->device), main_width, main_height, created->msaa_count,
         fit.width, fit.height);
     try {
-        created->precompile = std::thread(precompileDrawShaders, created, created->scale != 1.0f, created->msaa_count,
+        created->precompile = std::thread(precompileDrawShaders, created,
+            created->scale != 1.0f && !created->native_depth_bias, created->msaa_count,
             (created->ao || created->motion.vectors) && created->msaa_count > 1u);
     } catch (const std::system_error &) {
         // Shaders then compile on first use.

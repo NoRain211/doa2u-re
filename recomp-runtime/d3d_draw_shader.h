@@ -103,6 +103,15 @@ bool recomp_d3d_draw_constants(
     const RecompD3dDrawTargetState &target, bool texture_bound, bool scaled_depth_bias,
     RecompD3dDrawConstants &constants);
 
+/* The host rasterizer slope factor for a guest slope-scaled bias on a target
+   scaled scale_x by scale_y (RECOMP_D3D_NATIVE_DEPTH_BIAS). The host depth
+   slope per pixel is the guest's divided by the scale; the larger scale never
+   biases less than the guest did, so a biased receiver cannot z-fight. */
+inline float recomp_d3d_native_slope_bias(float slope, float scale_x, float scale_y)
+{
+    return slope * (scale_x > scale_y ? scale_x : scale_y);
+}
+
 /* Whether a draw widens or antialiases an XYZ|DIFFUSE line list (gs_main). */
 inline bool recomp_d3d_draw_geometry_line(const RecompD3dPresenterDrawCommand &draw)
 {

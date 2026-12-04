@@ -214,6 +214,20 @@ int main()
     ok &= expect_flag("proj-has-eye", source.find("projected_eye") != std::string::npos, true);
     ok &= expect_flag("proj-no-ifdef", source.find("#ifdef") == std::string::npos, true);
 
+    /* A scaled MSAA slope bias writes depth per sample; the native-bias key
+       (RECOMP_D3D_NATIVE_DEPTH_BIAS) is the plain shader and keeps early-Z. */
+    RecompD3dDrawShaderKey biased{0x142u, 0u, nullptr, false, true, true, false};
+    ok &= expect_flag("bias-shader", recomp_d3d_draw_shader_source(biased, shader_layout, source), true);
+    ok &= expect_flag("bias-sv-depth", source.find("SV_Depth") != std::string::npos, true);
+    ok &= expect_flag("bias-sample-index", source.find("SV_SampleIndex") != std::string::npos, true);
+    biased.scaled_depth_bias = biased.sample_depth_bias = false;
+    ok &= expect_flag("native-bias-shader", recomp_d3d_draw_shader_source(biased, shader_layout, source), true);
+    ok &= expect_flag("native-bias-no-sv-depth", source.find("SV_Depth") == std::string::npos, true);
+    ok &= expect_flag("native-bias-no-sample-index", source.find("SV_SampleIndex") == std::string::npos, true);
+    /* 4K 4:3 scales 720x480 by 4.0x4.5: the larger scale, so no axis biases less than the guest. */
+    ok &= expect_flag("native-slope-4k", near(recomp_d3d_native_slope_bias(-0.25f, 4.0f, 4.5f), -1.125f), true);
+    ok &= expect_flag("native-slope-wide", near(recomp_d3d_native_slope_bias(0.5f, 3.0f, 2.0f), 1.5f), true);
+
     /* AO stays half-res up to 1440p and steps to quarter-res at 4K. */
     uint32_t ao_w = 0u, ao_h = 0u;
     recomp_ao_target_size(1440u, 1080u, ao_w, ao_h);
@@ -222,7 +236,6 @@ int main()
     ok &= expect_flag("ao-1440p", ao_w == 960u && ao_h == 720u, true);
     recomp_ao_target_size(2880u, 2160u, ao_w, ao_h);
     ok &= expect_flag("ao-4k", ao_w == 720u && ao_h == 540u, true);
-
     if (!ok) return 1;
     std::puts("PASS 2D texcoord clamp and draw shader variants");
     return 0;

@@ -3215,6 +3215,20 @@ static bool testScaledMsaaDepthBias()
     return passed;
 }
 
+#ifndef RECOMP_TEST_D3D11
+/* The same receivers with the rasterizer's slope bias instead of SV_Depth. The
+   MSAA panels tilt along Y, the larger scale, so they match exactly; the X-tilted
+   unit panel still clears the receiver with the larger scale's extra bias. */
+static bool testNativeDepthBias()
+{
+    _putenv_s("RECOMP_D3D_NATIVE_DEPTH_BIAS", "1");
+    const bool passed = testDepthBias(true) && testScaledMsaaDepthBias();
+    _putenv_s("RECOMP_D3D_NATIVE_DEPTH_BIAS", "");
+    if (passed) std::puts("PASS native rasterizer slope bias on scaled and scaled MSAA targets");
+    return passed;
+}
+#endif
+
 static bool testDrawCoverage(bool scaled_msaa = false)
 {
     char folder[MAX_PATH], path[MAX_PATH];
@@ -4837,6 +4851,7 @@ int main(int argc, char **argv)
         {"scaled_msaa_depth_bias", [] { return testScaledMsaaDepthBias(); }, false},
         {"program_max_slt", [] { return testProgramMaxSlt(); }, false},
 #ifndef RECOMP_TEST_D3D11
+        {"native_depth_bias", [] { return testNativeDepthBias(); }, false},
         {"boot_program_shaders", [] { return testBootProgramShaders(false); }, false},
         {"boot_program_shaders_msaa", [] { return testBootProgramShaders(true); }, false},
         {"hdr_allowed", [] { return testHdrAllowed(); }, false},
