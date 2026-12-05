@@ -225,6 +225,28 @@ int main()
     ok &= expect_flag("native-bias-shader", recomp_d3d_draw_shader_source(biased, shader_layout, source), true);
     ok &= expect_flag("native-bias-no-sv-depth", source.find("SV_Depth") == std::string::npos, true);
     ok &= expect_flag("native-bias-no-sample-index", source.find("SV_SampleIndex") == std::string::npos, true);
+    /* A backend may skip a fragment core push that matches from
+       kRecompD3dDrawFragmentCoreOffset on, so wvp[4] must stay vertex-only. */
+    static_assert(kRecompD3dDrawFragmentCoreOffset == 64u, "wvp[4] is the core block's first 64 floats");
+    for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders) {
+        for (unsigned variant = 0u; variant < 4u; ++variant) {
+            RecompD3dDrawShaderKey boot_key{boot.fvf, 0u, nullptr, false, boot.depth_bias, boot.depth_bias,
+                boot.projected_stages, (variant & 1u) == 0u, (variant & 2u) == 0u};
+            bool vertex_only = recomp_d3d_draw_shader_source(boot_key, shader_layout, source);
+            const size_t vs = source.find("VSOut vs_body(");
+            const size_t ps_color = source.find("float4 ps_"), ps_depth = source.find("DepthOutput ps_main");
+            const size_t ps = ps_color < ps_depth ? ps_color : ps_depth;
+            const std::string declaration = "float4x4 wvp[4];";
+            const size_t declared = source.find(declaration);
+            vertex_only &= declared != std::string::npos;
+            for (size_t at = source.find("wvp[", declared + declaration.size()); vertex_only && at != std::string::npos;
+                    at = source.find("wvp[", at + 1u)) {
+                vertex_only &= vs != std::string::npos && at > vs && at < ps;
+            }
+            if (!vertex_only) std::fprintf(stderr, "fvf=0x%03X variant=%u reads wvp outside vertex code\n", boot.fvf, variant);
+            ok &= expect_flag("fragment-core-wvp-vertex-only", vertex_only, true);
+        }
+    }
     /* 4K 4:3 scales 720x480 by 4.0x4.5: the larger scale, so no axis biases less than the guest. */
     ok &= expect_flag("native-slope-4k", near(recomp_d3d_native_slope_bias(-0.25f, 4.0f, 4.5f), -1.125f), true);
     ok &= expect_flag("native-slope-wide", near(recomp_d3d_native_slope_bias(0.5f, 3.0f, 2.0f), 1.5f), true);

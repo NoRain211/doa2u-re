@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// D3dFrameInterpolator matching and interpolation, and D3dInterpRunner command gating.
-// Pacing lives in d3d_interp_pacing_test.cpp.
+// D3dFrameInterpolator matching and interpolation, line batches included.
+// D3dVrrPacer and D3dInterpRunner replay live in d3d_interp_pacing_test.cpp.
 #include "d3d_interp_test_support.h"
 
 #include <array>
@@ -610,193 +610,9 @@ bool dynamicVbAcrossPause()
     return true;
 }
 
-// D3dInterpRunner command gating across 240 fps (4 subframes) and mode toggle reset.
-bool runnerGatesCommands()
-{
-    struct MockHost {
-        uint32_t draws = 0u, gammas = 0u, vis_begin = 0u, vis_end = 0u;
-        uint32_t intermediate_presents = 0u, final_presents = 0u;
-        uint32_t invalidates = 0u, pre_releases = 0u, post_releases = 0u, reports = 0u;
-    } mock{};
-
-    D3dInterpReplayHost host{};
-    host.context = &mock;
-    host.submit = [](void *p, const RecompD3dPresenterCommand *cmd) {
-        auto &m = *static_cast<MockHost *>(p);
-        switch (cmd->type) {
-        case RECOMP_D3D_PRESENTER_COMMAND_DRAW: ++m.draws; break;
-        case RECOMP_D3D_PRESENTER_COMMAND_GAMMA: ++m.gammas; break;
-        case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN: ++m.vis_begin; break;
-        case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END: ++m.vis_end; break;
-        case RECOMP_D3D_PRESENTER_COMMAND_PRESENT:
-            if (cmd->data.present.pacing.intermediate) ++m.intermediate_presents;
-            else ++m.final_presents;
-            break;
-        default: break;
-        }
-        return RECOMP_D3D_PRESENTER_OK;
-    };
-    host.release_memory = [](void *p, uint32_t base, uint32_t, bool release_heap) {
-        auto &m = *static_cast<MockHost *>(p);
-        if (!release_heap) ++m.invalidates;
-        else if (base == 0x1000u) ++m.pre_releases;
-        else ++m.post_releases;
-        return RECOMP_D3D_PRESENTER_OK;
-    };
-    host.report_textures = [](void *p) { ++static_cast<MockHost *>(p)->reports; };
-
-    const Scene scene;
-    auto buildFrame = [&](float tx) {
-        D3dCapturePacket p;
-        p.addInvalidate(0x500u, 64u);
-        p.addRelease(0x1000u, 64u); // before first draw -> sub == 0 only
-        RecompD3dPresenterCommand gamma{}; gamma.type = RECOMP_D3D_PRESENTER_COMMAND_GAMMA;
-        p.add(gamma);
-        RecompD3dPresenterCommand vb{}; vb.type = RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN;
-        p.add(vb);
-        p.add(scene.triangle(0xabcdu, tx));
-        RecompD3dPresenterCommand ve{}; ve.type = RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END;
-        p.add(ve);
-        p.addRelease(0x2000u, 64u); // after first draw -> final_sub only
-        p.addReport();
-        RecompD3dPresenterCommand pres{}; pres.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
-        p.add(pres);
-        p.seal();
-        return p;
-    };
-
-    FpsOverride fps(240u);
-    D3dInterpRunner runner;
-    runner.init();
-    CHECK(runner.active() && runner.settings().subframes == 4u);
-
-    const auto f0 = buildFrame(0.0f);
-    const auto f1 = buildFrame(1.0f);
-    // Frame 0: no previous frame -> 1 pass (final only).
-    CHECK(runner.executePacket(f0, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.draws == 1u && mock.intermediate_presents == 0u && mock.final_presents == 1u);
-
-    mock = {};
-    // Frame 1: 4 subframes -> 4 draws, 3 intermediate + 1 final present, gated side-effects once.
-    CHECK(runner.executePacket(f1, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.draws == 4u);
-    CHECK(mock.intermediate_presents == 3u && mock.final_presents == 1u);
-    CHECK(mock.gammas == 1u && mock.vis_begin == 1u && mock.vis_end == 1u);
-    CHECK(mock.invalidates == 1u && mock.pre_releases == 1u && mock.post_releases == 1u && mock.reports == 1u);
-
-    recomp_interp_publish_output_fps(240u);
-    CHECK(recomp_d3d_presenter_output_fps() == 240u);
-    recomp_d3d_presenter_set_fps(60u);
-    CHECK(runner.modeChanged());
-    runner.syncMode();
-    CHECK(!runner.active() && recomp_d3d_presenter_output_fps() == 0u);
-    return true;
-}
-
-// Partial packets (coverage probes, 0-present flushes) must not wipe interpolation history.
-bool runnerPartialPacketKeepsHistory()
-{
-    struct MockHost {
-        uint32_t coverage = 0u;
-        uint32_t intermediate_presents = 0u, final_presents = 0u;
-        std::vector<float> draw_tx;
-    } mock{};
-
-    D3dInterpReplayHost host{};
-    host.context = &mock;
-    host.submit = [](void *p, const RecompD3dPresenterCommand *cmd) {
-        auto &m = *static_cast<MockHost *>(p);
-        if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW) {
-            m.draw_tx.push_back(cmd->data.draw.transform[12]);
-        } else if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) {
-            if (cmd->data.present.pacing.intermediate) ++m.intermediate_presents;
-            else ++m.final_presents;
-        }
-        return RECOMP_D3D_PRESENTER_OK;
-    };
-    host.release_memory = [](void *, uint32_t, uint32_t, bool) { return RECOMP_D3D_PRESENTER_OK; };
-    host.draw_coverage = [](void *p, const RecompD3dPresenterDrawCommand *) {
-        ++static_cast<MockHost *>(p)->coverage;
-        return RECOMP_D3D_PRESENTER_OK;
-    };
-
-    const Scene scene;
-    D3dCapturePacket coverage_pkt;
-    RecompD3dPresenterCommand cov = scene.triangle(0xabcdu, 0.0f);
-    cov.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE;
-    coverage_pkt.add(cov);
-    coverage_pkt.seal();
-
-    D3dCapturePacket flush_pkt;
-    flush_pkt.addInvalidate(0x500u, 64u);
-    flush_pkt.seal();
-
-    D3dCapturePacket split_head;
-    RecompD3dPresenterCommand clear{};
-    clear.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
-    split_head.add(clear);
-    split_head.add(scene.triangle(0xabcdu, 3.0f));
-    split_head.seal();
-
-    D3dCapturePacket split_tail;
-    split_tail.add(scene.triangle(0xabcdu, 3.0f));
-    RecompD3dPresenterCommand pres{};
-    pres.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
-    split_tail.add(pres);
-    split_tail.seal();
-
-    const auto f0 = scene.frame(0xabcdu, 0.0f);
-    const auto f1 = scene.frame(0xabcdu, 1.0f);
-    const auto f2 = scene.frame(0xabcdu, 2.0f);
-    const auto f4 = scene.frame(0xabcdu, 4.0f);
-
-    FpsOverride fps(120u);
-    D3dInterpRunner runner;
-    runner.init();
-    CHECK(runner.executePacket(f0, true, host) == RECOMP_D3D_PRESENTER_OK);
-
-    // Coverage probe before frame 1 must keep frame 0's history so frame 1 interpolates.
-    mock = {};
-    CHECK(runner.executePacket(coverage_pkt, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.coverage == 1u && mock.intermediate_presents == 0u && mock.final_presents == 0u);
-    CHECK(runner.executePacket(f1, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.intermediate_presents == 1u && mock.final_presents == 1u);
-    CHECK(mock.draw_tx.size() == 2u);
-    CHECK(approx(mock.draw_tx[0], scene.transformX(0.5f), 1e-3f));
-    CHECK(approx(mock.draw_tx[1], scene.transformX(1.0f), 1e-3f));
-
-    // A non-rendering 0-present flush before frame 2 must also preserve frame 1's history.
-    mock = {};
-    CHECK(runner.executePacket(flush_pkt, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(runner.executePacket(f2, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.intermediate_presents == 1u && mock.final_presents == 1u);
-    CHECK(mock.draw_tx.size() == 2u);
-    CHECK(approx(mock.draw_tx[0], scene.transformX(1.5f), 1e-3f));
-    CHECK(approx(mock.draw_tx[1], scene.transformX(2.0f), 1e-3f));
-
-    // A mid-frame drain (CLEAR + draws with 0 presents) splits the frame: its PRESENT tail
-    // must replay directly rather than interpolating on top of the already-rendered head,
-    // while still committing so the next full frame interpolates.
-    mock = {};
-    CHECK(runner.executePacket(split_head, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.intermediate_presents == 0u && mock.final_presents == 0u && mock.draw_tx.size() == 1u);
-    mock = {};
-    CHECK(runner.executePacket(split_tail, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.intermediate_presents == 0u && mock.final_presents == 1u && mock.draw_tx.size() == 1u);
-    CHECK(approx(mock.draw_tx[0], scene.transformX(3.0f), 1e-3f));
-
-    mock = {};
-    CHECK(runner.executePacket(f4, true, host) == RECOMP_D3D_PRESENTER_OK);
-    CHECK(mock.intermediate_presents == 1u && mock.final_presents == 1u && mock.draw_tx.size() == 2u);
-    CHECK(approx(mock.draw_tx[0], scene.transformX(3.5f), 1e-3f));
-    CHECK(approx(mock.draw_tx[1], scene.transformX(4.0f), 1e-3f));
-    return true;
-}
-
 // Particle / rain flood (4,000 identical-key LINELIST draws): must stay O(N) and still interpolate camera.
 bool rainFloodLines()
 {
-    struct LineVertex { float x, y, z; uint32_t color; };
     const LineVertex lv0[2] = {{0.0f, 1.0f, 0.0f, 0xffffffffu}, {0.0f, 0.5f, 0.0f, 0xffffffffu}};
     const LineVertex lv1[2] = {{0.0f, 0.6f, 0.0f, 0xffffffffu}, {0.0f, 0.1f, 0.0f, 0xffffffffu}};
     const uint16_t lidx[2] = {0u, 1u};
@@ -813,29 +629,9 @@ bool rainFloodLines()
     auto makeRainPacket = [&](const LineVertex *lv, const float fw[16], const float v[16]) {
         D3dCapturePacket p;
         p.add(make3dDraw(0x70001u, fw, v, proj, kTriangle, 3u, kTriangleIndices, 3u));
-        RecompD3dPresenterCommand lcmd{};
-        lcmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
-        auto &d = lcmd.data.draw;
-        d.primitive_type = 2u; // LINELIST (Burai Zenin rain)
-        d.fvf = 0x42u;
-        d.vertex_stride = sizeof(LineVertex);
-        d.vertex_count = 2u;
-        d.index_count = 2u;
-        d.triangle_count = 1u;
-        d.vertex_bytes = lv;
-        d.index_bytes = lidx;
-        d.has_transform = true;
-        d.has_interp_transforms = true;
-        d.interp_source.vertex_address = 0x99999999u; // identical key for all 4,000 raindrops
-        d.viewport[2] = 720.0f;
-        d.viewport[3] = 480.0f;
-        d.viewport[5] = 1.0f;
-        std::memcpy(d.projection, proj, 64u);
-        std::memcpy(d.interp_view, v, 64u);
-        std::memcpy(d.interp_world[0], id, 64u);
-        recomp_interp_mul4(v, proj, d.view_projection);
-        std::memcpy(d.transform, d.view_projection, 64u);
-        for (int r = 0; r < 4000; ++r) p.add(lcmd);
+        // An identical key for all 4,000 raindrops.
+        const auto rain = makeLineDraw(0x99999999u, id, v, proj, lv, 2u, lidx, 2u);
+        for (int r = 0; r < 4000; ++r) p.add(rain);
         p.seal();
         return p;
     };
@@ -866,42 +662,231 @@ bool rainFloodLines()
     return true;
 }
 
+// commit() reuses prepare()'s index and vertex hashes. A large static mesh must stay static (a
+// wrong vertex hash would mark it dynamic and interpolate its first mutation), and small meshes
+// and UI sprites must interpolate exactly as with freshly hashed history.
+bool commitReusesPrepareHashes()
+{
+    struct UiVertex { float x, y, z, rhw; uint32_t color; float u, v; };
+    const uint16_t quad_idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+    std::array<UiVertex, 4> ui[4];
+    std::array<Vertex3D, 3> small[4];
+    for (int f = 0; f < 4; ++f) {
+        const float x = 100.0f + 10.0f * f, y = 50.0f + 5.0f * f;
+        ui[f] = {{{x, y, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.0f},
+            {x + 40.0f, y, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.0f},
+            {x + 40.0f, y + 40.0f, 0.5f, 1.0f, 0xffffffffu, 0.25f, 0.25f},
+            {x, y + 40.0f, 0.5f, 1.0f, 0xffffffffu, 0.0f, 0.25f}}};
+        for (int k = 0; k < 3; ++k) {
+            small[f][k] = kTriangle[k];
+            small[f][k].y += 0.1f * f;
+        }
+    }
+    std::array<Vertex3D, 64> big_still{}, big_moved{};
+    std::array<uint16_t, 66> big_idx{};
+    for (uint32_t k = 0u; k < 64u; ++k) {
+        big_still[k] = {static_cast<float>(k), 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f};
+        big_moved[k] = big_still[k];
+        big_moved[k].y = 0.2f;
+    }
+    for (uint32_t k = 0u; k < 66u; ++k) big_idx[k] = static_cast<uint16_t>(k % 64u);
+    const Scene scene;
+    float w0[16];
+    identity4(w0);
+    auto frame = [&](int f, bool big_mutated) {
+        D3dCapturePacket p;
+        p.add(make3dDraw(0x5001u, w0, scene.view, scene.proj, small[f].data(), 3u, kTriangleIndices, 3u));
+        p.add(make3dDraw(0x5002u, w0, scene.view, scene.proj, (big_mutated ? big_moved : big_still).data(), 64u,
+            big_idx.data(), 66u));
+        RecompD3dPresenterCommand cmd{};
+        cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        auto &d = cmd.data.draw;
+        d.fvf = 0x144u;
+        d.primitive_type = RECOMP_D3D_PT_TRIANGLELIST;
+        d.vertex_count = 4u;
+        d.index_count = 6u;
+        d.triangle_count = 2u;
+        d.vertex_stride = sizeof(UiVertex);
+        d.vertex_bytes = ui[f].data();
+        d.index_bytes = quad_idx;
+        d.has_texture = true;
+        d.texture.data = 0x8000u;
+        p.add(cmd);
+        p.seal();
+        return p;
+    };
+    const auto k0 = frame(0, false), k1 = frame(1, false), k2 = frame(2, false), k3 = frame(3, true);
+
+    D3dFrameInterpolator reused, fresh;
+    reused.commit(k0);
+    reused.prepare(k1);
+    reused.commit(k1);
+    reused.prepare(k2);
+    reused.commit(k2);
+    reused.prepare(k3);
+    fresh.commit(k1);  // commit() without prepare() hashes every draw itself
+    fresh.commit(k2);
+    fresh.prepare(k3);
+    for (size_t i = 0u; i < k3.count(); ++i) {
+        const auto &curr = k3.command(i).data.draw;
+        RecompD3dPresenterDrawCommand a{}, b{};
+        reused.interpolateDraw(i, curr, 0.5f, a);
+        fresh.interpolateDraw(i, curr, 0.5f, b);
+        const size_t vb_len = static_cast<size_t>(curr.vertex_count) * curr.vertex_stride;
+        CHECK(std::memcmp(a.transform, b.transform, sizeof a.transform) == 0);
+        CHECK(std::memcmp(a.vertex_bytes, b.vertex_bytes, vb_len) == 0);
+        CHECK((a.vertex_bytes == curr.vertex_bytes) == (i == 1u));
+    }
+    return true;
+}
+
+// Consecutive draws sharing world[0] reuse the cached world * vp product, and the submit copy
+// leaves only interp_view/interp_world out: each output matches a fresh interpolator's for that
+// draw alone, byte for byte.
+bool transformCacheAndSubmitCopy()
+{
+    float view0[16], view1[16], proj[16], id[16], moved0[16], moved1[16], bone0[16], bone1[16];
+    const float eye0[3] = {0.0f, 1.0f, -5.0f};
+    const float eye1[3] = {0.3f, 1.0f, -4.5f};
+    makeLookAtView(eye0, 0.0f, view0);
+    makeLookAtView(eye1, 0.1f, view1);
+    makePerspective(0.5f, 4.0f / 3.0f, 0.1f, 50.0f, proj);
+    identity4(id);
+    makeRotYTrans(0.0f, 1.0f, 0.0f, 0.0f, moved0);
+    makeRotYTrans(0.3f, 1.4f, 0.0f, 0.0f, moved1);
+    makeRotYTrans(0.0f, 0.0f, 1.0f, 0.0f, bone0);
+    makeRotYTrans(0.2f, 0.4f, 1.0f, 0.0f, bone1);
+    // Rain (identity) x3, a moved world, rain x2, then a skinned draw whose world[0] is identity.
+    const float *worlds0[] = {id, id, id, moved0, id, id, id};
+    const float *worlds1[] = {id, id, id, moved1, id, id, id};
+    constexpr size_t kDraws = sizeof worlds0 / sizeof worlds0[0];
+    D3dCapturePacket c0, c1;
+    for (size_t i = 0u; i < kDraws; ++i) {
+        auto d0 = make3dDraw(0x7000ull + i, worlds0[i], view0, proj, kTriangle, 3u, kTriangleIndices, 3u);
+        auto d1 = make3dDraw(0x7000ull + i, worlds1[i], view1, proj, kTriangle, 3u, kTriangleIndices, 3u);
+        if (i + 1u == kDraws) {
+            for (auto *d : {&d0.data.draw, &d1.data.draw}) {
+                d->blend_weight_count = 1u;
+                d->directional.enabled = true;
+                d->directional.view[3] = 16.0f;
+            }
+            std::memcpy(d0.data.draw.interp_world[1], bone0, 64u);
+            std::memcpy(d1.data.draw.interp_world[1], bone1, 64u);
+        }
+        CHECK(c0.add(d0) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(c1.add(d1) == RECOMP_D3D_PRESENTER_OK);
+    }
+    c0.seal();
+    c1.seal();
+    const float zero[64] = {};
+    D3dFrameInterpolator chained;
+    chained.commit(c0);
+    for (float alpha : {0.25f, 0.5f, 0.75f}) {
+        chained.prepare(c1);
+        for (size_t i = 0u; i < kDraws; ++i) {
+            const auto &curr = c1.command(i).data.draw;
+            RecompD3dPresenterDrawCommand got{}, want{};
+            CHECK(chained.tryInterpolateDraw(i, curr, alpha, got));
+            D3dFrameInterpolator fresh;
+            fresh.commit(c0);
+            fresh.prepare(c1);
+            CHECK(fresh.tryInterpolateDraw(i, curr, alpha, want));
+            CHECK(std::memcmp(&got, &want, sizeof got) == 0);
+            // Only the interp slices are left out of the copy.
+            CHECK(std::memcmp(curr.interp_view, zero, 64u) != 0);
+            CHECK(std::memcmp(got.interp_view, zero, 64u) == 0 && std::memcmp(got.interp_world[0], zero, 64u) == 0);
+        }
+    }
+    // The submit copy equals the full copy outside interp_view/interp_world.
+    RecompD3dPresenterDrawCommand full{}, submit{};
+    const auto &skinned = c1.command(kDraws - 1u).data.draw;
+    recompD3dCopyDrawCommand(full, skinned);
+    recompD3dCopyDrawCommandForSubmit(submit, skinned);
+    CHECK(std::memcmp(&full, &submit, offsetof(RecompD3dPresenterDrawCommand, interp_view)) == 0);
+    CHECK(std::memcmp(full.interp_world[1], bone1, 64u) == 0);
+    CHECK(std::memcmp(submit.interp_view, zero, sizeof submit.interp_view) == 0);
+    CHECK(std::memcmp(submit.interp_world, zero, sizeof submit.interp_world) == 0);
+    return true;
+}
+
+// A line batch (D3dCapturePacket::setLineBatchMin) interpolates exactly like its lines: runs
+// longer than kMaxBucketMatch take the fallback camera, picked by per-line index count, and
+// shorter runs stay unbatched.
+bool lineBatchInterpolatesLikeLines()
+{
+    constexpr uint32_t kMin = D3dFrameInterpolator::kMaxBucketMatch + 1u;
+    const LineVertex lv0[2] = {{0.0f, 1.0f, 0.0f, 0xffffffffu}, {0.0f, 0.5f, 0.0f, 0xffffffffu}};
+    const LineVertex lv1[2] = {{0.1f, 0.6f, 0.0f, 0xffffffffu}, {0.1f, 0.1f, 0.0f, 0xffffffffu}};
+    const uint16_t lidx[2] = {0u, 1u};
+    float id[16], proj[16], fview[2][16], rview[2][16], rworld[2][16];
+    identity4(id);
+    makePerspective(kPi * 0.3f, 4.0f / 3.0f, 0.1f, 100.0f, proj);
+    const float feye[2][3] = {{0.0f, 1.0f, -5.0f}, {0.4f, 1.0f, -5.0f}};
+    const float reye[2][3] = {{0.0f, 2.0f, -6.0f}, {-0.3f, 2.0f, -6.0f}};
+    for (int f = 0; f < 2; ++f) {
+        makeLookAtView(feye[f], 0.0f, fview[f]);
+        makeLookAtView(reye[f], 0.1f * f, rview[f]);
+        makeRotYTrans(0.0f, 0.2f * f, 0.0f, 0.0f, rworld[f]);
+    }
+    // The fighter's 3 indices outrank a line's 2 for the viewport's fallback camera.
+    auto makePacket = [&](int f, unsigned lines, bool batch, const LineVertex *lv) {
+        D3dCapturePacket p;
+        p.setLineBatchMin(batch ? kMin : 0u);
+        p.add(make3dDraw(0x70002u, id, fview[f], proj, kTriangle, 3u, kTriangleIndices, 3u));
+        for (unsigned r = 0u; r < lines; ++r) {
+            p.add(makeLineDraw(0x99999998u, r < lines / 2u ? id : rworld[f], rview[f], proj, lv, 2u, lidx, 2u));
+        }
+        p.seal();
+        return p;
+    };
+    const auto shorter = makePacket(0, 2u * (kMin - 1u), true, lv0);
+    CHECK(shorter.count() == 2u * kMin - 1u);
+    for (unsigned lines : {80u, 2u * kMin}) {
+        const auto plain0 = makePacket(0, lines, false, lv0), plain1 = makePacket(1, lines, false, lv1);
+        const auto batch0 = makePacket(0, lines, true, lv0), batch1 = makePacket(1, lines, true, lv1);
+        CHECK(batch1.count() == 3u && batch1.mergedDraws(1u) == lines / 2u && batch1.mergedDraws(2u) == lines / 2u);
+        D3dFrameInterpolator plain, batched;
+        plain.commit(plain0);
+        batched.commit(batch0);
+        plain.prepare(plain1);
+        batched.prepare(batch1);
+        for (float alpha : {0.25f, 0.5f}) {
+            for (size_t b = 1u; b < 3u; ++b) {
+                const size_t line = 1u + (b - 1u) * (lines / 2u) + (lines / 2u - 1u);
+                RecompD3dPresenterDrawCommand want{}, got{};
+                CHECK(plain.tryInterpolateDraw(line, plain1.command(line).data.draw, alpha, want));
+                CHECK(batched.tryInterpolateDraw(b, batch1.command(b).data.draw, alpha, got));
+                CHECK(std::memcmp(want.transform, got.transform, 3u * sizeof want.transform) == 0);
+                CHECK(std::memcmp(want.transform, plain1.command(line).data.draw.transform, 64u) != 0);
+                CHECK(want.vertex_bytes == plain1.command(line).data.draw.vertex_bytes);
+                CHECK(got.vertex_bytes == batch1.command(b).data.draw.vertex_bytes);
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
     static const TestCase tests[] = {
-
         {"settings_parse_fps", settingsParseFps},
-
         {"world_slerp_keeps_unit_scale", worldSlerpKeepsUnitScale},
-
         {"world_teleport_snaps", worldTeleportSnaps},
-
         {"world_mirrored_and_flip_snap", worldMirroredAndFlipSnap},
-
         {"camera_orbit_and_cuts", cameraOrbitAndCuts},
-
         {"vertices_lerp_and_wrap_guard", verticesLerpAndWrapGuard},
-
         {"frame_reordered_skinned_cloth", frameReorderedSkinnedCloth},
-
         {"frame_flipped_backbuffer", frameFlippedBackbuffer},
-
         {"program_constants", programConstants},
-
         {"ui_sprites", uiSprites},
-
         {"live_fps_override", liveFpsOverride},
-
         {"dynamic_vb_across_pause", dynamicVbAcrossPause},
-
-        {"runner_gates_commands", runnerGatesCommands},
-
-        {"runner_partial_packet_keeps_history", runnerPartialPacketKeepsHistory},
-
         {"rain_flood_lines", rainFloodLines},
-
+        {"commit_reuses_prepare_hashes", commitReusesPrepareHashes},
+        {"transform_cache_and_submit_copy", transformCacheAndSubmitCopy},
+        {"line_batch_interpolates_like_lines", lineBatchInterpolatesLikeLines},
     };
     return runTests("d3d frame interpolation", tests, argc, argv);
 }

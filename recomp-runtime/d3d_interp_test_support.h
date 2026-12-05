@@ -85,21 +85,22 @@ inline const Vertex3D kTriangle[3] = {
 };
 inline const uint16_t kTriangleIndices[3] = {0u, 1u, 2u};
 
-// A fixed-function XYZ | NORMAL | TEX1 triangle-list draw keyed by its guest vertex address.
-inline RecompD3dPresenterCommand make3dDraw(uint64_t key, const float world[16],
+// A fixed-function draw of `primitive` keyed by its guest vertex address, with interpolation transforms.
+template <typename Vertex>
+RecompD3dPresenterCommand makeFixedDraw(uint32_t primitive, uint32_t fvf, uint64_t key, const float world[16],
     const float view[16], const float proj[16],
-    const Vertex3D *verts, uint32_t vcount, const uint16_t *indices, uint32_t icount)
+    const Vertex *verts, uint32_t vcount, const uint16_t *indices, uint32_t icount)
 {
     RecompD3dPresenterCommand cmd{};
     cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
     auto &d = cmd.data.draw;
-    d.primitive_type = RECOMP_D3D_PT_TRIANGLELIST;
-    d.fvf = 0x112u;
-    d.vertex_stride = sizeof(Vertex3D);
+    d.primitive_type = primitive;
+    d.fvf = fvf;
+    d.vertex_stride = sizeof(Vertex);
     d.vertex_count = vcount;
     d.vertex_bytes = verts;
     d.index_count = icount;
-    d.triangle_count = icount / 3u;
+    d.triangle_count = icount / (primitive == RECOMP_D3D_PT_LINELIST ? 2u : 3u);
     d.index_bytes = indices;
     d.has_transform = true;
     d.has_interp_transforms = true;
@@ -115,6 +116,28 @@ inline RecompD3dPresenterCommand make3dDraw(uint64_t key, const float world[16],
     std::memcpy(d.view_projection, vp, 64u);
     recomp_interp_mul4(world, vp, d.transform);
     return cmd;
+}
+
+// A fixed-function XYZ | NORMAL | TEX1 triangle-list draw keyed by its guest vertex address.
+inline RecompD3dPresenterCommand make3dDraw(uint64_t key, const float world[16],
+    const float view[16], const float proj[16],
+    const Vertex3D *verts, uint32_t vcount, const uint16_t *indices, uint32_t icount)
+{
+    return makeFixedDraw(RECOMP_D3D_PT_TRIANGLELIST, 0x112u, key, world, view, proj, verts, vcount, indices, icount);
+}
+
+// An XYZ | DIFFUSE line-list vertex (Burai Zenin's rain).
+struct LineVertex {
+    float x, y, z;
+    uint32_t color;
+};
+
+// A fixed-function XYZ | DIFFUSE line-list draw keyed by its guest vertex address.
+inline RecompD3dPresenterCommand makeLineDraw(uint64_t key, const float world[16],
+    const float view[16], const float proj[16],
+    const LineVertex *verts, uint32_t vcount, const uint16_t *indices, uint32_t icount)
+{
+    return makeFixedDraw(RECOMP_D3D_PT_LINELIST, 0x042u, key, world, view, proj, verts, vcount, indices, icount);
 }
 
 // The world, camera and composed transforms D3dFrameInterpolator should produce at alpha.
@@ -184,17 +207,25 @@ struct FpsOverride {
 };
 
 /* A presenter host on a simulated clock. Each PRESENT costs work_us of GPU
-   time plus a sleep_us slot sleep, which take_pace_sleep_us then reports; each
-   clock read adds now_step_us of host overhead (prepare/commit). */
+   time (sub0_work_us for a tick's first, when set) plus a sleep_us slot sleep,
+   which take_pace_sleep_us then reports; each clock read adds now_step_us of
+   host overhead (prepare/commit). With pace_to_deadline, a PRESENT instead
+   sleeps until its pace_deadline_ns and then spends submit_us of its work. */
 class SimHost {
 public:
     int64_t clock_us = 1000000;
     int64_t work_us = 3000;
+    int64_t sub0_work_us = 0;
     int64_t sleep_us = 0;
     int64_t now_step_us = 0;
-    bool guest_lag = false;  // consumed by the next packet
-    std::vector<uint32_t> pace_rates;  // each PRESENT's pace_fps this tick
-    std::vector<float> draw_tx;        // each draw's transform[12] this tick
+    bool pace_to_deadline = false;
+    int64_t submit_us = 0;
+    bool guest_lag = false;     // consumed by the next packet
+    size_t fail_present = 0u;   // 1-based present in the tick that fails, 0 = none
+    size_t stop_present = 0u;   // should_stop() once this many presents ran this tick, 0 = never
+    std::vector<uint32_t> pace_rates;    // each PRESENT's pace_fps this tick
+    std::vector<int64_t> deadlines_us;   // each PRESENT's pace deadline this tick
+    std::vector<float> draw_tx;          // each draw's transform[12] this tick
 
     SimHost()
     {
@@ -217,14 +248,31 @@ public:
             s.pending_sleep_us_ = 0;
             return slept;
         };
+        host_.should_stop = [](void *p) {
+            const auto &s = *static_cast<SimHost *>(p);
+            return s.stop_present != 0u && s.pace_rates.size() >= s.stop_present;
+        };
         host_.submit = [](void *p, const RecompD3dPresenterCommand *cmd) {
             auto &s = *static_cast<SimHost *>(p);
             if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW) {
                 s.draw_tx.push_back(cmd->data.draw.transform[12]);
             } else if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) {
+                const int64_t work = s.pace_rates.empty() && s.sub0_work_us > 0 ? s.sub0_work_us : s.work_us;
+                const int64_t deadline_us = cmd->data.present.pacing.pace_deadline_ns / 1000;
+                s.deadlines_us.push_back(deadline_us);
+                if (s.pace_to_deadline) {
+                    s.clock_us += work - s.submit_us;
+                    if (deadline_us > s.clock_us) {
+                        s.pending_sleep_us_ += deadline_us - s.clock_us;
+                        s.clock_us = deadline_us;
+                    }
+                    s.clock_us += s.submit_us;
+                } else {
+                    s.clock_us += work + s.sleep_us;
+                    s.pending_sleep_us_ += s.sleep_us;
+                }
                 s.pace_rates.push_back(cmd->data.present.pacing.pace_fps);
-                s.clock_us += s.work_us + s.sleep_us;
-                s.pending_sleep_us_ += s.sleep_us;
+                if (s.pace_rates.size() == s.fail_present) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
             }
             return RECOMP_D3D_PRESENTER_OK;
         };
@@ -233,11 +281,22 @@ public:
     SimHost &operator=(const SimHost &) = delete;
 
     // Replays one paced (non-immediate) packet, recording only this tick's presents and draws.
-    bool tick(D3dInterpRunner &runner, const D3dCapturePacket &packet)
+    RecompD3dPresenterError run(D3dInterpRunner &runner, const D3dCapturePacket &packet)
     {
         pace_rates.clear();
+        deadlines_us.clear();
         draw_tx.clear();
-        return runner.executePacket(packet, false, host_) == RECOMP_D3D_PRESENTER_OK;
+        return runner.executePacket(packet, false, host_);
+    }
+    bool tick(D3dInterpRunner &runner, const D3dCapturePacket &packet)
+    {
+        return run(runner, packet) == RECOMP_D3D_PRESENTER_OK;
+    }
+    // Moves the clock to the guest's next 60 Hz vblank, as a guest that waits for it would.
+    void waitVblank(int64_t &vblank_us)
+    {
+        vblank_us += 16667;
+        if (clock_us < vblank_us) clock_us = vblank_us;
     }
 
 private:

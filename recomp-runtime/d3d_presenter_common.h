@@ -19,6 +19,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -32,6 +34,30 @@ constexpr uint32_t kRecompD3dPresentDefaultFlags = 5u;
    shortcut: retain at most 64 MiB of guest target storage; add suballocation
    retirement if scene targets exhaust this budget. Host storage scales with AA/resolution. */
 constexpr uint64_t kRecompD3dTargetByteLimit = 64u * 1024u * 1024u;
+/* Index cap for a merged LINELIST draw (D3dCapturePacket line batching): the
+   antialiased line expansion emits up to 18 vertices per line and SDL_GPU
+   declines a draw past 65535, so 3640 lines (7280 indices) always fit. */
+constexpr uint32_t kRecompD3dMaxAaLineIndices = 7280u;
+
+// Default-initializes instead of zeroing; Debug builds rebind to proxy types.
+template <typename T>
+struct NoInitAllocator : std::allocator<T> {
+    using std::allocator<T>::allocator;
+    template <typename U>
+    struct rebind { using other = NoInitAllocator<U>; };
+
+    template <typename U>
+    void construct(U *pointer)
+    {
+        ::new (static_cast<void *>(pointer)) U;
+    }
+
+    template <typename U, typename... Args>
+    void construct(U *pointer, Args &&...args)
+    {
+        ::new (static_cast<void *>(pointer)) U(std::forward<Args>(args)...);
+    }
+};
 
 #define RECOMP_FULLSCREEN_TRIANGLE_FN_HLSL \
     "void recompFullscreenTriangle(uint id, out float4 pos, out float2 uv) {\n" \
@@ -257,21 +283,30 @@ inline bool recompD3dWriteBmp(
     return ok;
 }
 
+/* The part of recompD3dValidateDrawCommon that reads a draw's geometry, which
+   a draw resolved in an earlier draw's state (the SDL_GPU draw cache) still needs. */
+inline RecompD3dPresenterError recompD3dValidateDrawGeometry(const RecompD3dPresenterDrawCommand &draw)
+{
+    return draw.vertex_bytes == nullptr || draw.index_bytes == nullptr || draw.vertex_stride == 0u ||
+            draw.vertex_count == 0u || draw.index_count == 0u
+        ? RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND : RECOMP_D3D_PRESENTER_OK;
+}
+
 inline RecompD3dPresenterError recompD3dValidateDrawCommon(
     const RecompD3dPresenterDrawCommand &draw,
     float mip_bias_min, float mip_bias_max,
     RecompD3dVertexLayout &layout)
 {
+    const RecompD3dPresenterError geometry = recompD3dValidateDrawGeometry(draw);
+    if (geometry != RECOMP_D3D_PRESENTER_OK) return geometry;
     const bool screen_offset = draw.screen_space_offset[0] != 0.0f || draw.screen_space_offset[1] != 0.0f;
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
     // shortcut: programmable offsets are unsupported, add their viewport contract when needed.
-    if (draw.vertex_bytes == nullptr || draw.index_bytes == nullptr ||
-        (draw.program_count != 0u &&
+    if ((draw.program_count != 0u &&
             (draw.program == nullptr || draw.program_count > RECOMP_D3D_BOOT_PROGRAM_TOKENS)) ||
         (draw.texture_factor_color_scale != 0u && draw.texture_factor_color_scale != 2u &&
          draw.texture_factor_color_scale != 4u) ||
-        draw.vertex_stride == 0u || draw.vertex_count == 0u ||
-        draw.index_count == 0u || !std::isfinite(draw.line_width) || draw.line_width < 0.0f ||
+        !std::isfinite(draw.line_width) || draw.line_width < 0.0f ||
         (geometry_line && (draw.fvf != 0x42u || draw.program_count || draw.primitive_type != 2u ||
             draw.has_texture || draw.directional.enabled)) ||
         static_cast<unsigned>(draw.cull_mode) > RECOMP_D3D_CULL_COUNTER_CLOCKWISE ||

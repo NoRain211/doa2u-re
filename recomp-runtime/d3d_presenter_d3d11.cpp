@@ -4886,7 +4886,9 @@ RecompD3dPresenterError submitPresent(
            became 12-23 ms frames. Present on the target_fps grid. */
         const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
-        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now, presenter->target_fps);
+        presenter->vrr_slot_ns = present.pacing.pace_deadline_ns > 0
+            ? (std::max)(static_cast<long long>(present.pacing.pace_deadline_ns), now)
+            : recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now, presenter->target_fps);
         // Submit the frame's last commands now, so the GPU finishes them before the flip.
         presenter->context->Flush();
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
