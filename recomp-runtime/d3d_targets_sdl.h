@@ -261,6 +261,7 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
             }
             presenter->render_targets.push_back(created);
             presenter->target_bytes += bytes;
+            ++presenter->resource_generation;  // a cached draw may sample this address
             entry = &presenter->render_targets.back();
             // X8R8G8B8 samples alpha as 1, even before the guest's first clear.
             if (desc.format_byte == 0x07u) {

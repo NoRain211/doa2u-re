@@ -86,12 +86,10 @@ bool drawShaderSource(const RecompD3dDrawShaderKey &draw_key, uint8_t output, ui
     return true;
 }
 
-/* The draw shader for one key and output, with samples as the MSAA count of
-   a depth-bias key. Failures are cached too, so a shader that cannot build is
-   not retried every draw. In-flight keys are deduplicated across the render
-   and precompile threads so the same key is never compiled twice. */
-ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShaderKey &draw_key,
-    uint8_t output, uint32_t samples, bool use_owner_cache = true)
+/* The cache key of draw_key's shader for one output, with samples as the MSAA
+   count of a depth-bias key. A draw builds it once and varies only the output
+   (withOutput, depthOnlyKey), so its program is hashed once. */
+ShaderKey drawShaderKey(const RecompD3dDrawShaderKey &draw_key, uint8_t output, uint32_t samples)
 {
     ShaderKey key;
     std::memset(static_cast<void *>(&key), 0, sizeof key);  // hashed and compared as bytes, padding included
@@ -105,6 +103,34 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
     key.alpha_discard = draw_key.alpha_discard;
     key.per_pixel_lighting = draw_key.per_pixel_lighting;
     key.samples = draw_key.sample_depth_bias ? samples : 0u;
+    return key;
+}
+
+ShaderKey withOutput(ShaderKey key, uint8_t output)
+{
+    key.output = output;
+    return key;
+}
+
+// What drawShaderKey(depthOnlyKey(draw_key), kOutputDepthOnly, ...) gives for draw_key's key.
+ShaderKey depthOnlyKey(ShaderKey key)
+{
+    key.scaled_depth_bias = key.sample_depth_bias = 0u;
+    key.per_pixel_lighting = false;
+    key.output = kOutputDepthOnly;
+    key.samples = 0u;
+    return key;
+}
+
+/* The draw shader for draw_key at key, drawShaderKey's key of it. Failures
+   are cached too, so a shader that cannot build is not retried every draw.
+   In-flight keys are deduplicated across the render and precompile threads so
+   the same key is never compiled twice. */
+ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShaderKey &draw_key,
+    const ShaderKey &key, bool use_owner_cache = true)
+{
+    const uint8_t output = key.output;
+    const uint32_t samples = key.samples;
     const bool cacheable = use_owner_cache && output < 5u;
     if (cacheable && presenter->last_shader_valid[output] &&
         std::memcmp(&key, &presenter->last_shader_key[output], sizeof key) == 0) {
@@ -190,6 +216,12 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
         presenter->last_shader_pair[output] = result;
     }
     return result;
+}
+
+ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShaderKey &draw_key,
+    uint8_t output, uint32_t samples, bool use_owner_cache = true)
+{
+    return lookupShaders(presenter, draw_key, drawShaderKey(draw_key, output, samples), use_owner_cache);
 }
 
 /* ponytail: unlisted FVFs still compile on first use.

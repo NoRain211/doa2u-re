@@ -58,7 +58,8 @@ struct PresenterThread {
     RecompD3dPresenterError created = RECOMP_D3D_PRESENTER_OK;
     RecompD3dPresenterError destroyed = RECOMP_D3D_PRESENTER_OK;
     bool covered = true;
-    std::atomic<bool> guest_lag{false};  // the guest waited on present_ready; consumed by the next tick
+    int64_t guest_wait_start_ns = 0;     // first !ready poll of the current wait
+    std::atomic<bool> guest_lag{false};  // the guest waited >= 1.5 ms on present_ready; consumed by the next tick
     std::atomic<bool> interp_active{false};  // the worker's interpolation mode, for flush's kick buffering
     // Guest visibility indices: ENDs submitted but unresolved, and the latest count.
     struct Visibility { unsigned pending = 0u; uint32_t pixels = 0u; };
@@ -472,6 +473,8 @@ RecompD3dPresenterError recomp_d3d_presenter_create(
     try {
         thread = std::make_unique<PresenterThread>();
         thread->pacing = recompD3dEnvFlag("RECOMP_PERF_COUNTER", false);
+        const uint32_t line_batch_min = recompD3dReplayLineBatchMin();
+        for (auto &packet : thread->packets) packet.setLineBatchMin(line_batch_min);
         thread->interp.init();
         thread->interp_active.store(thread->interp.active(), std::memory_order_relaxed);
         thread->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -580,10 +583,20 @@ bool recomp_d3d_presenter_present_ready(RecompD3dPresenter *presenter)
 {
     if (validate(presenter) != RECOMP_D3D_PRESENTER_OK) return true;
     std::lock_guard<std::mutex> lock(active_thread->mutex);
-    if (canPublish(*active_thread, false)) return true;
-    // The guest now waits on the worker; the worker's next tick drops a sub-frame to catch up.
-    active_thread->guest_lag.store(true, std::memory_order_relaxed);
-    return false;
+    auto &thread = *active_thread;
+    const bool ready = canPublish(thread, false);
+    const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Ignore sub-1.5 ms phase overlap at the 60 Hz boundary.
+    constexpr int64_t kGuestLagThresholdNs = 1500000;
+    if (!ready && thread.guest_wait_start_ns == 0) thread.guest_wait_start_ns = now_ns;
+    /* A wait this long means the guest now waits on the worker; the worker's
+       next tick drops a sub-frame to catch up. */
+    if (thread.guest_wait_start_ns != 0 && now_ns - thread.guest_wait_start_ns >= kGuestLagThresholdNs) {
+        thread.guest_lag.store(true, std::memory_order_relaxed);
+    }
+    if (ready) thread.guest_wait_start_ns = 0;
+    return ready;
 }
 
 RecompD3dPresenterError recomp_d3d_presenter_draw_coverage(

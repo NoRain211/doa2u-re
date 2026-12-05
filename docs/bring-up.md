@@ -303,18 +303,62 @@ Intermediate sub-frames skip visibility queries, `GetBackBuffer(-1)` copies
 and live target reconfigurations.
 
 *Pacing.* Sub-frames pace onto the `1 / target_fps` grid (D3D11 fixed-refresh
-`syncInterval`; VRR or SDL_GPU `MAILBOX` with frame-clock pacing).
-`D3dVrrPacer` sheds sub-frames one at a time against a 17 ms projected tick
-budget, steps the tier down after sustained overruns with per-tier probe and
-backoff holds, and pays back guest lag by dropping one intermediate sub-frame,
-so 180 and 240 fps never drop the guest below 60 Hz.
+`syncInterval`; VRR or SDL_GPU `MAILBOX` with frame-clock pacing). On VRR and
+`MAILBOX`, adaptive interpolation anchors each sub-frame's present to a
+deadline (`pace_deadline_ns`): the final one lands 1.5 ms before the next
+60 Hz guest tick, on a grid that stays phase locked across 5-10 ms guest busy
+spikes, and the earlier ones spread over what remains, so a heavy first pass
+absorbs into the later passes' sleeps. `commit()` runs inside the final
+sub-frame, whose pass never reads the interpolator. `D3dVrrPacer` sheds
+sub-frames one at a time when the measured work of the remaining passes and
+commit would pass 16.2 ms, steps the tier down after sustained overruns with
+per-tier probe and backoff holds, and pays back guest lag (a guest wait of
+1.5 ms or more) by dropping one intermediate sub-frame, so 180 and 240 fps
+never drop the guest below 60 Hz. A tier backs off for up to 6 s after a
+failed probe. It probes again early after 15 ticks where the next tier's
+projected work (prepare, the first pass, the later passes and commit) stays
+under 12.5 ms; if that early probe fails, the full backoff applies.
+
+*Line batching.* Capture merges a run of untransformed main-target
+`LINELIST` draws that match in state, matrices, interpolation transforms and
+shape into one draw, from the run's 33rd line (Burai Zenin's rain sends about
+2,500 a frame), up to 3,640 lines so antialiased expansion stays in 16-bit
+indices. A key with more than 32 draws in the previous frame takes the
+fallback camera whether or not its lines are merged, so steady runs
+interpolate unchanged. Merged draws still count as their lines for key
+buckets and camera choice. One case differs. In the first frame after a frame
+that held 1-32 lines of the key, the merged draw takes the fallback camera.
+Unmerged, its first lines would match those earlier lines.
+`RECOMP_D3D_BATCH_LINES=0` keeps one draw per line.
+
+*Replay cache (SDL_GPU).* The runner names each replayed draw's packet record
+(`d3d_backend_replay_draw`), so later passes of a packet take what its first
+pass resolved for a main-target draw: validation, shaders, textures, samplers
+and pipelines (`d3d_draw_cache_sdl.h`). Within every pass, a replayed
+fixed-function draw whose state equals the previous one's (rain, particles)
+takes that draw's resolution too and, with the same matrices and target, its
+constants; a textured pretransformed draw computes its own, since its UV clamp
+box reads its own vertices. A replayed draw with at least 256 bytes of
+vertices or 18 indices stages the packet's own vertex and index bytes once
+into a per-packet buffer (packet geometry, 16 MB of vertices and 8 MB of
+indices), and later passes draw from it without another copy; interpolated
+vertices, fans, widened lines and what does not fit upload through the vertex
+and index rings every pass (`d3d_segment_sdl.h`).
+A retired texture, sampler, target or depth sink or a quality change ends the
+reuse of resolved state. Draws that sample a render target, the frame buffer
+or linear BGRA, offscreen draws and visibility-counted draws always resolve
+again. `RECOMP_D3D_REPLAY_CACHE=0` turns all of this off, and Direct3D 11 has
+none of it.
 
 *Verification.* Unit tests (`recomp-runtime-d3d-interp`,
-`recomp-runtime-d3d-interp-pacing`, `recomp-runtime-pc-settings`,
+`recomp-runtime-d3d-interp-pacing`, `recomp-runtime-d3d-capture-line-batch`,
+`recomp-runtime-pc-settings`,
 `recomp-runtime-pc-settings-store`, `tools/test_run_game.py`) and native GPU
 pixel tests on Direct3D 11 and Vulkan (`testNativeInterpolation`) verify 3D
 transforms, CPU-deformed vertices, programmable vertex shader constants, 2D UI
 quads, mid-frame kick buffering, visibility gating, pacing and live toggling.
+On Vulkan, `testReplayCache` checks that 240 fps dumps match with the replay
+cache on and off and with lines unbatched.
 Live full-game playthroughs at 120/240 fps have not been run here yet.
 
 Textures aliasing either embedded frame-buffer surface use host-rendered
