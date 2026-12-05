@@ -82,6 +82,7 @@ private:
     std::chrono::steady_clock::time_point present_window_start_{};
     uint32_t present_count_ = 0u;
     bool unpaced_ = false;
+    bool split_frame_ = false;
 };
 
 #endif

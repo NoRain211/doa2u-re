@@ -27,6 +27,7 @@ struct InlinePresenter {
     // Guest visibility indices: ENDs submitted but unresolved, and the latest count.
     struct Visibility { unsigned pending = 0; uint32_t pixels = 0; bool submitted = false; };
     std::unordered_map<uint32_t, Visibility> visibility;
+    size_t queued_visibility_ends = 0u;
     // Commands wait here until PRESENT, a blocking flush or a coverage probe replays them
     // through the runner (RECOMP_D3D_FPS interpolation, d3d_interp.h).
     D3dCapturePacket packet;
@@ -103,18 +104,22 @@ RecompD3dPresenterError drainInlinePacket(InlinePresenter &state)
         const ReplayState &replay;
         ~ClearPacket()
         {
-            // Roll back any queued VISIBILITY_END that failed or was skipped on an early abort.
-            size_t seen = 0u;
-            for (size_t i = 0u; i < state.packet.count(); ++i) {
-                if (state.packet.record(i).kind != D3dCapturePacket::COMMAND) continue;
-                const auto &cmd = state.packet.command(i);
-                if (cmd.type != RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END) continue;
-                if (seen++ < replay.submitted_visibility_ends) continue;
-                const auto found = state.visibility.find(cmd.data.visibility_index);
-                if (found != state.visibility.end() && found->second.pending != 0u) {
-                    --found->second.pending;
-                    if (found->second.pending == 0u && !found->second.submitted) {
-                        state.visibility.erase(found);
+            const size_t queued = state.queued_visibility_ends;
+            state.queued_visibility_ends = 0u;
+            if (replay.submitted_visibility_ends < queued) {
+                // Roll back any queued VISIBILITY_END that failed or was skipped on an early abort.
+                size_t seen = 0u;
+                for (size_t i = 0u; i < state.packet.count(); ++i) {
+                    if (state.packet.record(i).kind != D3dCapturePacket::COMMAND) continue;
+                    const auto &cmd = state.packet.command(i);
+                    if (cmd.type != RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END) continue;
+                    if (seen++ < replay.submitted_visibility_ends) continue;
+                    const auto found = state.visibility.find(cmd.data.visibility_index);
+                    if (found != state.visibility.end() && found->second.pending != 0u) {
+                        --found->second.pending;
+                        if (found->second.pending == 0u && !found->second.submitted) {
+                            state.visibility.erase(found);
+                        }
                     }
                 }
             }
@@ -166,6 +171,8 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
             if (error != RECOMP_D3D_PRESENTER_OK) {
                 --it->second.pending;
                 if (inserted) active->visibility.erase(it);
+            } else {
+                ++active->queued_visibility_ends;
             }
             return error;
         }

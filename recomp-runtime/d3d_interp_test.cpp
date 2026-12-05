@@ -728,14 +728,27 @@ bool runnerPartialPacketKeepsHistory()
     coverage_pkt.seal();
 
     D3dCapturePacket flush_pkt;
+    flush_pkt.addInvalidate(0x500u, 64u);
+    flush_pkt.seal();
+
+    D3dCapturePacket split_head;
     RecompD3dPresenterCommand clear{};
     clear.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
-    flush_pkt.add(clear);
-    flush_pkt.seal();
+    split_head.add(clear);
+    split_head.add(scene.triangle(0xabcdu, 3.0f));
+    split_head.seal();
+
+    D3dCapturePacket split_tail;
+    split_tail.add(scene.triangle(0xabcdu, 3.0f));
+    RecompD3dPresenterCommand pres{};
+    pres.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT;
+    split_tail.add(pres);
+    split_tail.seal();
 
     const auto f0 = scene.frame(0xabcdu, 0.0f);
     const auto f1 = scene.frame(0xabcdu, 1.0f);
     const auto f2 = scene.frame(0xabcdu, 2.0f);
+    const auto f4 = scene.frame(0xabcdu, 4.0f);
 
     FpsOverride fps(120u);
     D3dInterpRunner runner;
@@ -752,7 +765,7 @@ bool runnerPartialPacketKeepsHistory()
     CHECK(approx(mock.draw_tx[0], scene.transformX(0.5f), 1e-3f));
     CHECK(approx(mock.draw_tx[1], scene.transformX(1.0f), 1e-3f));
 
-    // A 0-present blocking flush before frame 2 must also preserve frame 1's history.
+    // A non-rendering 0-present flush before frame 2 must also preserve frame 1's history.
     mock = {};
     CHECK(runner.executePacket(flush_pkt, true, host) == RECOMP_D3D_PRESENTER_OK);
     CHECK(runner.executePacket(f2, true, host) == RECOMP_D3D_PRESENTER_OK);
@@ -760,6 +773,23 @@ bool runnerPartialPacketKeepsHistory()
     CHECK(mock.draw_tx.size() == 2u);
     CHECK(approx(mock.draw_tx[0], scene.transformX(1.5f), 1e-3f));
     CHECK(approx(mock.draw_tx[1], scene.transformX(2.0f), 1e-3f));
+
+    // A mid-frame drain (CLEAR + draws with 0 presents) splits the frame: its PRESENT tail
+    // must replay directly rather than interpolating on top of the already-rendered head,
+    // while still committing so the next full frame interpolates.
+    mock = {};
+    CHECK(runner.executePacket(split_head, true, host) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(mock.intermediate_presents == 0u && mock.final_presents == 0u && mock.draw_tx.size() == 1u);
+    mock = {};
+    CHECK(runner.executePacket(split_tail, true, host) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(mock.intermediate_presents == 0u && mock.final_presents == 1u && mock.draw_tx.size() == 1u);
+    CHECK(approx(mock.draw_tx[0], scene.transformX(3.0f), 1e-3f));
+
+    mock = {};
+    CHECK(runner.executePacket(f4, true, host) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(mock.intermediate_presents == 1u && mock.final_presents == 1u && mock.draw_tx.size() == 2u);
+    CHECK(approx(mock.draw_tx[0], scene.transformX(3.5f), 1e-3f));
+    CHECK(approx(mock.draw_tx[1], scene.transformX(4.0f), 1e-3f));
     return true;
 }
 
