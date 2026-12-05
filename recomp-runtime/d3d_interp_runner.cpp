@@ -73,6 +73,7 @@ void D3dInterpRunner::reset()
     pacer_.reset(settings_.subframes);
     present_window_start_ = {};
     present_count_ = 0u;
+    split_frame_ = false;
     recomp_interp_publish_output_fps(0u);
 }
 
@@ -253,24 +254,36 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
 
     unsigned presents = 0u;
     bool has_coverage = false;
+    bool has_render = false;
     size_t first_draw = SIZE_MAX;
     for (size_t i = 0u; i < packet.count(); ++i) {
         if (packet.record(i).kind != D3dCapturePacket::COMMAND) continue;
         const auto type = packet.command(i).type;
         if (type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) ++presents;
         else if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE) has_coverage = true;
-        else if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && first_draw == SIZE_MAX) first_draw = i;
+        else if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW) {
+            has_render = true;
+            if (first_draw == SIZE_MAX) first_draw = i;
+        } else if (type == RECOMP_D3D_PRESENTER_COMMAND_CLEAR ||
+                   type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN ||
+                   type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END ||
+                   type == RECOMP_D3D_PRESENTER_COMMAND_COPY_MAIN_COLOR) {
+            has_render = true;
+        }
     }
-    // Interpolate only whole frames: a partial packet (kick, coverage probe, drain) replays once.
+    // Interpolate only whole frames: a partial packet (kick, coverage probe, drain) replays once
+    // without discarding the previous frame or the adaptive pacer's tier/backoff.
+    // A 0-present packet that rendered marks the current frame split so its tail replays directly.
     if (presents != 1u || has_coverage) {
-        const auto error = executeDirect(packet, host);
-        interpolator_.reset();
-        pacer_.reset(settings_.subframes);
-        return error;
+        if (presents == 0u && has_render) split_frame_ = true;
+        else if (presents != 0u) split_frame_ = false;
+        return executeDirect(packet, host);
     }
 
+    const bool split = split_frame_;
+    split_frame_ = false;
     // An interpolated packet commits inside its final sub-frame; a tick aborted before it keeps the previous frame.
-    if (interpolator_.hasPrevious()) return executeInterpolated(packet, first_draw, immediate_present, host);
+    if (!split && interpolator_.hasPrevious()) return executeInterpolated(packet, first_draw, immediate_present, host);
     const auto error = executeDirect(packet, host);
     if (error == RECOMP_D3D_PRESENTER_OK && !stopped(host)) interpolator_.commit(packet);
     return error;

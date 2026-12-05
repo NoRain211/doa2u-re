@@ -3688,7 +3688,7 @@ bool d3d_backend_present_ready(RecompD3dPresenter *presenter)
         resolveMain(presenter);
         submitCommands(presenter);
         const long long now = steadyNs();
-        if (recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now) - now > 2000000) return false;
+        if (recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now, presenter->target_fps) - now > 2000000) return false;
     }
     return presenter->present_fences[1] == nullptr ||
         SDL_QueryGPUFence(presenter->device, presenter->present_fences[1]);

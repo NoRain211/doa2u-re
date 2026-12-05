@@ -91,6 +91,7 @@ private:
     bool unpaced_ = false;
     bool replay_cache_ = true;  // RECOMP_D3D_REPLAY_CACHE=0: no host.replay_draw calls
     uint64_t replay_serial_ = 0u;
+    bool split_frame_ = false;
 };
 
 #endif

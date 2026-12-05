@@ -25,8 +25,9 @@ struct InlinePresenter {
     RecompD3dPresenter *backend = nullptr;
     std::thread::id owner = std::this_thread::get_id();
     // Guest visibility indices: ENDs submitted but unresolved, and the latest count.
-    struct Visibility { unsigned pending = 0; uint32_t pixels = 0; };
+    struct Visibility { unsigned pending = 0; uint32_t pixels = 0; bool submitted = false; };
     std::unordered_map<uint32_t, Visibility> visibility;
+    size_t queued_visibility_ends = 0u;
     // Commands wait here until PRESENT, a blocking flush or a coverage probe replays them
     // through the runner (RECOMP_D3D_FPS interpolation, d3d_interp.h).
     D3dCapturePacket packet;
@@ -81,13 +82,52 @@ RecompD3dPresenterError drainInlinePacket(InlinePresenter &state)
     state.interp.syncMode();
     if (state.packet.count() == 0u) return RECOMP_D3D_PRESENTER_OK;
     state.packet.seal();
-    BackendReplayContext context{state.backend};
+    struct ReplayState {
+        InlinePresenter *presenter = nullptr;
+        size_t submitted_visibility_ends = 0u;
+    } replay{&state, 0u};
+    BackendReplayContext context{state.backend, &replay};
+    D3dInterpReplayHost host = backendReplayHost(context);
+    host.submit = [](void *p, const RecompD3dPresenterCommand *cmd) {
+        const auto error = d3d_backend_submit(replayBackend(p), cmd);
+        if (error == RECOMP_D3D_PRESENTER_OK &&
+            cmd->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END) {
+            auto &r = *static_cast<ReplayState *>(static_cast<BackendReplayContext *>(p)->owner);
+            ++r.submitted_visibility_ends;
+            const auto found = r.presenter->visibility.find(cmd->data.visibility_index);
+            if (found != r.presenter->visibility.end()) found->second.submitted = true;
+        }
+        return error;
+    };
     struct ClearPacket {
-        D3dCapturePacket &packet;
-        ~ClearPacket() { packet.clear(); }
-    } clear_guard{state.packet};
+        InlinePresenter &state;
+        const ReplayState &replay;
+        ~ClearPacket()
+        {
+            const size_t queued = state.queued_visibility_ends;
+            state.queued_visibility_ends = 0u;
+            if (replay.submitted_visibility_ends < queued) {
+                // Roll back any queued VISIBILITY_END that failed or was skipped on an early abort.
+                size_t seen = 0u;
+                for (size_t i = 0u; i < state.packet.count(); ++i) {
+                    if (state.packet.record(i).kind != D3dCapturePacket::COMMAND) continue;
+                    const auto &cmd = state.packet.command(i);
+                    if (cmd.type != RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END) continue;
+                    if (seen++ < replay.submitted_visibility_ends) continue;
+                    const auto found = state.visibility.find(cmd.data.visibility_index);
+                    if (found != state.visibility.end() && found->second.pending != 0u) {
+                        --found->second.pending;
+                        if (found->second.pending == 0u && !found->second.submitted) {
+                            state.visibility.erase(found);
+                        }
+                    }
+                }
+            }
+            state.packet.clear();
+        }
+    } clear_guard{state, replay};
     return state.interp.executePacket(state.packet,
-        recomp_d3d_replay_immediate_present.load(std::memory_order_relaxed), backendReplayHost(context));
+        recomp_d3d_replay_immediate_present.load(std::memory_order_relaxed), host);
 }
 
 } // namespace
@@ -124,11 +164,21 @@ RecompD3dPresenterError recomp_d3d_presenter_submit(
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
         // The backend reports a closed window before it checks the command.
         if (command == nullptr) return d3d_backend_submit(active->backend, command);
+        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END) {
+            auto [it, inserted] = active->visibility.emplace(
+                command->data.visibility_index, InlinePresenter::Visibility{});
+            ++it->second.pending;
+            error = active->packet.add(*command);
+            if (error != RECOMP_D3D_PRESENTER_OK) {
+                --it->second.pending;
+                if (inserted) active->visibility.erase(it);
+            } else {
+                ++active->queued_visibility_ends;
+            }
+            return error;
+        }
         error = active->packet.add(*command);
         if (error != RECOMP_D3D_PRESENTER_OK) return error;
-        if (command->type == RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END) {
-            ++active->visibility[command->data.visibility_index].pending;
-        }
         return command->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT
             ? drainInlinePacket(*active) : RECOMP_D3D_PRESENTER_OK;
     });
