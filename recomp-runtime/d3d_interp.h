@@ -154,7 +154,17 @@ private:
 
     struct KeyBucket {
         size_t head = SIZE_MAX;
+        size_t tail = SIZE_MAX;
         uint32_t count = 0u;
+        size_t first_curr = SIZE_MAX;
+        bool contested = false;
+    };
+
+    struct MatchCandidate {
+        float score;
+        uint8_t hash_penalty;
+        size_t curr_index;
+        size_t prev_index;
     };
     // Caps per-key candidate chains so particle floods (e.g. thousands of rain lines sharing one key) stay O(1).
     static constexpr uint32_t kMaxBucketMatch = 32u;
@@ -166,8 +176,8 @@ private:
     static uint64_t uiSpriteKey(const RecompD3dPresenterDrawCommand &draw, uint64_t index_hash);
     static bool uiCentroid(const RecompD3dPresenterDrawCommand &draw, float out[2]);
 
-    size_t findPrevious(const RecompD3dPresenterDrawCommand &draw, const MatchInfo &match,
-        const KeyBucket &bucket) const;
+    bool matchScore(const RecompD3dPresenterDrawCommand &draw, const MatchInfo &match,
+        const PrevDraw &cand, bool multi_instance, float &out_score) const;
 
     bool interpCameraCached(const float prev_view[16], const float prev_proj[16],
         const float curr_view[16], const float curr_proj[16], float alpha,
@@ -194,6 +204,8 @@ private:
     std::unordered_map<uint64_t, PrevCamera> prev_cameras_;
     std::vector<uint8_t> prev_used_;
     std::vector<MatchInfo> matches_;
+    std::vector<size_t> contested_draws_;
+    std::vector<MatchCandidate> match_pairs_;
     std::vector<uint8_t> vertex_scratch_;
     RecompD3dVertexProgram program_scratch_{};
 };

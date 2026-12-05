@@ -866,6 +866,34 @@ bool rainFloodLines()
     return true;
 }
 
+// Miyama's background canopies: one mesh drawn several times at one pivot, differing only in
+// rotation. Each still instance must match itself, not swap with a rotated sibling.
+bool sharedPivotInstancesMatchByRotation()
+{
+    const Scene s;
+    constexpr int kInstances = 7;
+    float worlds[kInstances][16];
+    for (int k = 0; k < kInstances; ++k) makeRotYTrans(kPi * 2.0f * k / kInstances, -1.77f, 1.0f, 6.0f, worlds[k]);
+    D3dCapturePacket p0, p1;
+    for (D3dCapturePacket *p : {&p0, &p1}) {
+        for (int k = 0; k < kInstances; ++k) {
+            CHECK(p->add(make3dDraw(0x7007ull, worlds[k], s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) ==
+                RECOMP_D3D_PRESENTER_OK);
+        }
+        p->seal();
+    }
+    CHECK(p1.count() == static_cast<size_t>(kInstances));
+    D3dFrameInterpolator interp;
+    interp.commit(p0);
+    interp.prepare(p1);
+    for (size_t k = 0u; k < p1.count(); ++k) {
+        RecompD3dPresenterDrawCommand out{};
+        interp.interpolateDraw(k, p1.command(k).data.draw, 0.5f, out);
+        for (int j = 0; j < 16; ++j) CHECK(approx(out.transform[j], p1.command(k).data.draw.transform[j], 1e-4f));
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -901,6 +929,8 @@ int main(int argc, char **argv)
         {"runner_partial_packet_keeps_history", runnerPartialPacketKeepsHistory},
 
         {"rain_flood_lines", rainFloodLines},
+
+        {"shared_pivot_instances_match_by_rotation", sharedPivotInstancesMatchByRotation},
 
     };
     return runTests("d3d frame interpolation", tests, argc, argv);
