@@ -66,6 +66,32 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                 self.assertEqual(saved, expected)
 
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
+    def test_launcher_out_of_range_keyboard_port_falls_back_to_p1(self):
+        script = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$asm = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE)
+$asm.GetType('Game').GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
+$type = $asm.GetType('LauncherForm')
+$form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+$row = $type.GetField('keyboardPort', [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
+"$($row.Index)"
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build_launchers(root)
+            (root / "private").mkdir()
+            for raw, expected in ((2, "2"), (9, "0"), (-1, "0")):
+                (root / "private/launcher.json").write_text(json.dumps({"keyboardPort": raw}))
+                env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
+                           RECOMP_LAUNCHER_TEST_ROOT=str(root))
+                result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+                                         "-ExecutionPolicy", "Bypass", "-Command", script],
+                                        env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
     def test_launcher_arrows_move_rows_change_values_and_reach_the_tabs(self):
         script = r'''
 $ErrorActionPreference = 'Stop'

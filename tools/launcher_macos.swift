@@ -146,7 +146,7 @@ final class LauncherView: NSView {
     let textureDump = Row("Texture Dump", "Writes each texture once to textures/dumps for editing; can stutter while it writes",
                           ["Off", "PNG", "DDS"], dumps.firstIndex(of: stringSetting("textureDump", "off")) ?? 0)
     let keyboardPort = Row("Keyboard Player", "Which player port the keyboard controls when a controller is also plugged in",
-                           ["P1", "P2", "P3", "P4"], max(0, min(3, intSetting("keyboardPort", 0))))
+                           ["P1", "P2", "P3", "P4"], { let port = intSetting("keyboardPort", 0); return (0...3).contains(port) ? port : 0 }())
     // No JUKEBOX page: this launcher has no jukebox rows.
     lazy var pages = [
         Page(name: "GAME", info: "Starts the game, or builds it from your own Disc 2 ISO", rows: [playRow, chooseGame, buildRow]),

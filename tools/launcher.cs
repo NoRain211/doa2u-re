@@ -477,9 +477,10 @@ class LauncherForm : Form
         textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; can stutter while it writes",
             Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
+        int savedKeyboardPort = Game.Int(settings, "keyboardPort", 0);
         keyboardPort = new Row { Label = "Keyboard Player", Info = "Which player port the keyboard controls when a controller is also plugged in",
             Names = new[] { "P1", "P2", "P3", "P4" }, Default = 0,
-            Index = Clamp(Game.Int(settings, "keyboardPort", 0), 3) };
+            Index = savedKeyboardPort >= 0 && savedKeyboardPort < 4 ? savedKeyboardPort : 0 };
         gameSource = Game.Str(settings, "game_source", null);
         lifeBarColour = Game.Str(settings, "lifeBarColour", "default");
         lifeBarCustom = Game.Str(settings, "lifeBarCustom", "FFFFFF");
