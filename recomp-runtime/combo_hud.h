@@ -58,11 +58,17 @@ void recomp_combo_hud_set_choice(unsigned choice);
    game's own frames from its per-move record (character data section 0x14).
    `outcome` is the last contact of that move: a hit, or a hit that knocked
    the defender down (KNOCKDOWN) or put it in a critical stun (CRITICAL),
-   which have no advantage, or a guard. `advantage` is the
-   defender's remaining stun less the attacker's remaining recovery:
-   positive is the attacker's. `counter` is how the game scored the hit:
-   0 a normal hit, 1 a counter hit (CH), 2 a high counter hit (HCH). The
-   outcome and counter are cleared when the side's next move starts. */
+   which have no advantage, or a guard. `advantage` is the defender's
+   remaining stun less the attacker's remaining recovery: positive is the
+   attacker's. `counter` is how the game scored the hit: NORMAL, CH (counter
+   hit) or HCH (high counter hit). The outcome and counter are cleared when
+   the side's next move starts. */
+typedef enum RecompFrameDataCounter {
+    RECOMP_FRAME_DATA_COUNTER_NORMAL = 0,
+    RECOMP_FRAME_DATA_COUNTER_CH = 1,
+    RECOMP_FRAME_DATA_COUNTER_HCH = 2,
+} RecompFrameDataCounter;
+
 typedef struct RecompFrameDataMove {
     bool valid;
     uint16_t move;          /* the game's own move id (0x87ae62) */
@@ -74,7 +80,7 @@ typedef struct RecompFrameDataMove {
         RECOMP_FRAME_DATA_KNOCKDOWN = 3, RECOMP_FRAME_DATA_CRITICAL = 4
     } outcome;
     int advantage;
-    uint8_t counter;
+    RecompFrameDataCounter counter;
 } RecompFrameDataMove;
 
 /* One side's panel row: the move's frames, then the one result that applies.

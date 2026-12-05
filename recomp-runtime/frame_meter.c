@@ -3,6 +3,7 @@
 #include "runner_assets.h"
 #include "texture_upscale.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -42,6 +43,106 @@ static bool frozen, dirty, installed, uploaded;
 static uint32_t excluded_texels; /* the sprite's texels kept out of the upscaler */
 static uint8_t image[TEXTURE_HEIGHT][TEXTURE_WIDTH];
 
+/* Summary state kept across the whole exchange, including past the 80-frame
+   bar cap. */
+static struct {
+    unsigned frames;
+    bool has_attacker;
+    unsigned attacker;
+    unsigned start_a;
+    unsigned startup;
+    bool startup_done;
+    bool attacker_done;
+    bool attacker_free_ok;
+    bool cancelled;
+    unsigned free_a;
+    RecompMeterPhase prev_a;
+    enum {
+        STUN_WAIT_CLEAR = 0, /* skipping a stun already active at start_a */
+        STUN_WAIT_START,     /* waiting for a new defender stun by free_a */
+        STUN_ACTIVE,         /* defender is in this move's stun */
+        STUN_DONE,           /* defender left stun at free_d */
+        STUN_NONE,           /* whiff: no new stun began by free_a */
+    } def_state;
+    unsigned free_d;
+} summary_track;
+
+static bool attacking(RecompMeterPhase p)
+{
+    return p == RECOMP_METER_STARTUP || p == RECOMP_METER_ACTIVE || p == RECOMP_METER_RECOVERY;
+}
+
+static bool stunned(RecompMeterPhase p)
+{
+    return p == RECOMP_METER_HIT_STUN || p == RECOMP_METER_GUARD_STUN || p == RECOMP_METER_KNOCKDOWN;
+}
+
+static void track_frame(RecompMeterPhase p1, RecompMeterPhase p2)
+{
+    if (summary_track.frames >= (unsigned)INT_MAX) return;
+    const RecompMeterPhase p[2] = {p1, p2};
+    const unsigned f = summary_track.frames++;
+    if (!summary_track.has_attacker) {
+        if (p[0] == RECOMP_METER_STARTUP) summary_track.attacker = 0u;
+        else if (p[1] == RECOMP_METER_STARTUP) summary_track.attacker = 1u;
+        else return;
+        summary_track.has_attacker = true;
+        summary_track.start_a = f;
+        summary_track.startup = 1u;
+        summary_track.prev_a = RECOMP_METER_STARTUP;
+        const RecompMeterPhase pd = p[1u - summary_track.attacker];
+        summary_track.def_state = stunned(pd) ? STUN_WAIT_CLEAR : STUN_WAIT_START;
+        return;
+    }
+
+    const RecompMeterPhase pa = p[summary_track.attacker];
+    const RecompMeterPhase pd = p[1u - summary_track.attacker];
+    /* The attacker's free frame is the first idle index after its run. A run
+       that re-enters startup after active or recovery is a cancelled string:
+       its total covers every move in it and it has no advantage. */
+    if (!summary_track.attacker_done) {
+        if (!summary_track.startup_done) {
+            if (pa == RECOMP_METER_STARTUP) ++summary_track.startup;
+            else summary_track.startup_done = true;
+        }
+        if (attacking(pa)) {
+            if (pa == RECOMP_METER_STARTUP && summary_track.prev_a != RECOMP_METER_STARTUP)
+                summary_track.cancelled = true;
+            summary_track.prev_a = pa;
+        } else {
+            summary_track.attacker_done = true;
+            summary_track.attacker_free_ok = pa == RECOMP_METER_IDLE;
+            summary_track.free_a = f;
+        }
+    }
+
+    /* A new defender stun must begin after start_a and by free_a; a stun
+       already active at start_a or begun after free_a is another move's. */
+    switch (summary_track.def_state) {
+    case STUN_WAIT_CLEAR:
+        if (!stunned(pd))
+            summary_track.def_state = summary_track.attacker_done ? STUN_NONE : STUN_WAIT_START;
+        else if (summary_track.attacker_done)
+            summary_track.def_state = STUN_NONE;
+        break;
+    case STUN_WAIT_START:
+        if (stunned(pd))
+            summary_track.def_state = STUN_ACTIVE;
+        else if (summary_track.attacker_done)
+            summary_track.def_state = STUN_NONE;
+        break;
+    case STUN_ACTIVE:
+        if (!stunned(pd)) {
+            summary_track.free_d = f;
+            summary_track.def_state = STUN_DONE;
+        }
+        break;
+    case STUN_DONE:
+    case STUN_NONE:
+        break;
+    }
+}
+
 RecompMeterPhase recomp_frame_meter_move_phase(unsigned frame, unsigned startup, unsigned active,
     unsigned recovery)
 {
@@ -55,6 +156,7 @@ void recomp_frame_meter_reset(void)
     length = free_run = 0u;
     frozen = false;
     dirty = true;
+    memset(&summary_track, 0, sizeof summary_track);
 }
 
 void recomp_frame_meter_push(RecompMeterPhase p1, RecompMeterPhase p2)
@@ -69,6 +171,7 @@ void recomp_frame_meter_push(RecompMeterPhase p1, RecompMeterPhase p2)
         ++length;
         dirty = true;
     }
+    track_frame(p1, p2);
     if (free_run >= RECOMP_FRAME_METER_HOLD) frozen = true;
 }
 
@@ -80,56 +183,20 @@ RecompMeterPhase recomp_frame_meter_phase(unsigned side, unsigned frame)
     return side < 2u && frame < length ? rows[side][frame] : RECOMP_METER_IDLE;
 }
 
-static bool attacking(RecompMeterPhase p)
-{
-    return p == RECOMP_METER_STARTUP || p == RECOMP_METER_ACTIVE || p == RECOMP_METER_RECOVERY;
-}
-
-static bool stunned(RecompMeterPhase p)
-{
-    return p == RECOMP_METER_HIT_STUN || p == RECOMP_METER_GUARD_STUN || p == RECOMP_METER_KNOCKDOWN;
-}
-
-static unsigned first_startup(unsigned side)
-{
-    unsigned i = 0u;
-    while (i < length && rows[side][i] != RECOMP_METER_STARTUP) ++i;
-    return i;
-}
-
 bool recomp_frame_meter_summary(RecompFrameMeterSummary *summary)
 {
     if (summary == NULL) return false;
     memset(summary, 0, sizeof *summary);
-    const unsigned start[2] = {first_startup(0u), first_startup(1u)};
-    if (start[0] == length && start[1] == length) return false;
-    const unsigned a = start[1] < start[0] ? 1u : 0u, d = 1u - a;
+    if (!summary_track.has_attacker) return false;
     summary->valid = true;
-    summary->attacker = a;
-    for (unsigned i = start[a]; i < length && rows[a][i] == RECOMP_METER_STARTUP; ++i) ++summary->startup;
-    /* The attacker's free frame is the first idle index after its run. A run
-       that re-enters startup after active or recovery is a cancelled string:
-       its total covers every move in it and it has no advantage. */
-    unsigned free_a = start[a];
-    bool cancelled = false;
-    while (free_a < length && attacking(rows[a][free_a])) {
-        if (free_a > start[a] && rows[a][free_a] == RECOMP_METER_STARTUP && rows[a][free_a - 1u] != RECOMP_METER_STARTUP)
-            cancelled = true;
-        ++free_a;
-    }
-    if (free_a == length || rows[a][free_a] != RECOMP_METER_IDLE) return true; /* running, or traded */
+    summary->attacker = summary_track.attacker;
+    summary->startup = summary_track.startup;
+    if (!summary_track.attacker_done || !summary_track.attacker_free_ok) return true; /* running, or traded */
     summary->has_total = true;
-    summary->total = free_a - start[a];
-    if (cancelled) return true;
-    /* The defender's stun must begin by the attacker's free frame; a later one is another move's. */
-    unsigned stun_d = start[a];
-    while (stun_d <= free_a && !stunned(rows[d][stun_d])) ++stun_d;
-    if (stun_d > free_a) return true; /* a whiff */
-    unsigned free_d = stun_d;
-    while (free_d < length && stunned(rows[d][free_d])) ++free_d;
-    if (free_d == length) return true; /* still stunned */
+    summary->total = summary_track.free_a - summary_track.start_a;
+    if (summary_track.cancelled || summary_track.def_state != STUN_DONE) return true;
     summary->has_advantage = true;
-    summary->advantage = (int)free_d - (int)free_a;
+    summary->advantage = (int)summary_track.free_d - (int)summary_track.free_a;
     return true;
 }
 

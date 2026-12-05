@@ -56,9 +56,11 @@ void recomp_frame_meter_push(RecompMeterPhase p1, RecompMeterPhase p2);
    free (not when it was hit or guarded instead), and covers every move of a
    cancelled string. Advantage is the defender's first frame out of stun less
    the attacker's first free frame, so positive favours the attacker. It is
-   known once the defender's stun, begun by the attacker's free frame, has
-   ended in an idle frame or the defender's own move. A whiff, a stun that
-   began later, and a cancelled string have none. */
+   known once a new defender stun, begun after the attacker's first startup
+   frame and by its free frame, has ended in an idle frame or the defender's
+   own move. A whiff, a stun already active at startup, a stun that began
+   later, and a cancelled string have none. The summary keeps counting past
+   RECOMP_FRAME_METER_FRAMES even though the bars keep their first 80. */
 typedef struct RecompFrameMeterSummary {
     bool valid;             /* an attacker started a move in this exchange */
     unsigned attacker;      /* 0 or 1 */

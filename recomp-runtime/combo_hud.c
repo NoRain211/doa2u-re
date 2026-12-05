@@ -95,10 +95,15 @@ static unsigned latched_hits[2];
    take life through 0x107170 instead, and do not show. */
 static unsigned attack_damage[2], single_damage[2], single_frames[2];
 
-static bool fight_hud(void)
+static bool sparring_mode(void)
 {
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
-    return enabled && mode != 9u && mode != 10u;
+    return mode == 9u || mode == 10u;
+}
+
+static bool fight_hud(void)
+{
+    return enabled && !sparring_mode();
 }
 
 static bool damage_on(void) { return (hud_choice & RECOMP_FIGHT_HUD_DAMAGE) != 0u && fight_hud(); }
@@ -497,7 +502,7 @@ typedef struct FrameTracker {
 typedef struct FrameWatch {
     bool active, entered;
     uint8_t attacker, defender, kind; /* 0 until the next frame says hit (1) or guard (2) */
-    uint8_t counter;                  /* the defender's counter level, read when classified */
+    RecompFrameDataCounter counter;   /* the defender's counter level, read when classified */
     uint16_t move, defender_move; /* defender_move: its reaction's move id, set when classified */
     uint32_t frame0, attacker_free, defender_free;
 } FrameWatch;
@@ -628,7 +633,7 @@ static void frame_begin(unsigned side, const RecompFrameDataSample *sample)
     /* The last move's result is shown until the next move starts; this move
        has none until it connects. */
     frame_move[side].outcome = RECOMP_FRAME_DATA_NONE;
-    frame_move[side].counter = 0u;
+    frame_move[side].counter = RECOMP_FRAME_DATA_COUNTER_NORMAL;
     frame_publish(side);
     if (frame_trace >= 1)
         fprintf(stderr, "recomp frame data: START s=%u move=%03x c=%u record=%u/%u/%u\n",
@@ -643,7 +648,7 @@ static void frame_watch_start(unsigned attacker, unsigned defender, uint16_t mov
     watch->attacker = (uint8_t)attacker;
     watch->defender = (uint8_t)defender;
     watch->kind = 0u;
-    watch->counter = 0u;
+    watch->counter = RECOMP_FRAME_DATA_COUNTER_NORMAL;
     watch->move = move;
     watch->frame0 = frame_clock;
     watch->attacker_free = watch->defender_free = 0u;
@@ -702,7 +707,9 @@ static void frame_watch_classify(const RecompFrameDataSample *sample)
     } else if (frame_hit_stun(state)) {
         watch->kind = 1u;
         const unsigned level = sample->counter[watch->defender];
-        watch->counter = level == 1u ? 2u : level == 2u || level == 4u ? 1u : 0u;
+        watch->counter = level == 1u ? RECOMP_FRAME_DATA_COUNTER_HCH
+            : level == 2u || level == 4u ? RECOMP_FRAME_DATA_COUNTER_CH
+            : RECOMP_FRAME_DATA_COUNTER_NORMAL;
     } else {
         frame_watch_drop("the hitbox met nothing");
         return;
@@ -891,7 +898,10 @@ void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample)
     }
     frame_damage_known = true;
     frame_watch_tick(sample);
-    recomp_frame_meter_push(frame_meter_phase(0u, sample->state[0]), frame_meter_phase(1u, sample->state[1]));
+    if (sparring_mode())
+        recomp_frame_meter_push(frame_meter_phase(0u, sample->state[0]), frame_meter_phase(1u, sample->state[1]));
+    else
+        recomp_frame_meter_reset();
 }
 
 /* The hooks: a move start sets its side's bit for the next hit pass; a hit
@@ -986,7 +996,8 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
     snprintf(text->frames, sizeof text->frames, "P%u  Str %u  Act %u  Rcv %u",
         side + 1u, move->startup, move->active, move->recovery);
     if (move->outcome == RECOMP_FRAME_DATA_NONE) return;
-    const char *tag = move->counter == 2u ? " HCH" : move->counter == 1u ? " CH" : "";
+    const char *tag = move->counter == RECOMP_FRAME_DATA_COUNTER_HCH ? " HCH"
+        : move->counter == RECOMP_FRAME_DATA_COUNTER_CH ? " CH" : "";
     if (move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN || move->outcome == RECOMP_FRAME_DATA_CRITICAL) {
         snprintf(text->value, sizeof text->value, "%s%s",
             move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN ? "KND" : "CR", tag);
@@ -1012,9 +1023,7 @@ static const float FRAME_DATA_SCALE = 0.75f;
 
 static void frame_data_draw(void)
 {
-    if (!frame_active()) return;
-    const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
-    if (mode != 9u && mode != 10u) return;
+    if (!frame_active() || !sparring_mode()) return;
     if (!frame_move[0].valid && !frame_move[1].valid) return;
 
     RecompHudTextStyle style;
