@@ -165,7 +165,10 @@ void recomp_frame_meter_install(void)
     recomp_runner_sprite_size(RECOMP_RUNNER_SPRITE_FRAME_METER, BAR_WIDTH, BAR_HEIGHT);
     /* Its pixels change every frame of an exchange, and smoothing blurs the blocks. */
     excluded_texels = recomp_runner_sprite_texels(RECOMP_RUNNER_SPRITE_FRAME_METER);
-    recomp_texture_upscale_exclude(excluded_texels);
+    if (excluded_texels != 0u && !recomp_texture_upscale_exclude(excluded_texels)) {
+        fprintf(stderr, "recomp frame meter: upscale exclusion set full; 0x%08x stays upscaled\n", excluded_texels);
+        excluded_texels = 0u;
+    }
     installed = true;
 }
 

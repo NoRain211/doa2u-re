@@ -41,12 +41,23 @@ int main()
     expect("factor 2", recomp_texture_upscale_factor(512u, 64u) == 2u);
     expect("factor 1", recomp_texture_upscale_factor(1024u, 32u) == 1u && recomp_texture_upscale_factor(0u, 4u) == 1u);
 
-    expect("exclude", !recomp_texture_upscale_excluded(0x4000u) && !recomp_texture_upscale_excluded(0u));
-    recomp_texture_upscale_exclude(0x4000u);
-    recomp_texture_upscale_exclude(0x4000u);
+    expect("exclude", !recomp_texture_upscale_excluded(0x4000u) && !recomp_texture_upscale_excluded(0u) &&
+        !recomp_texture_upscale_exclude(0u) && !recomp_texture_upscale_excluded(0u));
+    expect("exclude added", recomp_texture_upscale_exclude(0x4000u));
+    expect("exclude duplicate", recomp_texture_upscale_exclude(0x4000u));
     expect("excluded", recomp_texture_upscale_excluded(0x4000u) && !recomp_texture_upscale_excluded(0x5000u));
+    expect("exclude fills set", recomp_texture_upscale_exclude(0x5000u) &&
+        recomp_texture_upscale_exclude(0x6000u) && recomp_texture_upscale_exclude(0x7000u));
+    expect("exclude duplicate when full", recomp_texture_upscale_exclude(0x7000u));
+    expect("exclude full", !recomp_texture_upscale_exclude(0x8000u) && !recomp_texture_upscale_excluded(0x8000u));
     recomp_texture_upscale_include(0x4000u);
     expect("included again", !recomp_texture_upscale_excluded(0x4000u));
+    expect("exclude after include", recomp_texture_upscale_exclude(0x8000u) &&
+        recomp_texture_upscale_excluded(0x8000u));
+    recomp_texture_upscale_include(0x5000u);
+    recomp_texture_upscale_include(0x6000u);
+    recomp_texture_upscale_include(0x7000u);
+    recomp_texture_upscale_include(0x8000u);
 
     std::vector<uint8_t> out;
     const uint8_t pixel[4] = {1, 2, 3, 4};

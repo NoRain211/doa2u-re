@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "frame_meter.h"
 #include "runner_assets.h"
+#include "texture_upscale.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +21,12 @@ void recomp_runner_sprite(unsigned slot, unsigned lw, unsigned lh, uint32_t pale
 void recomp_runner_sprite_size(unsigned slot, int w, int h) { (void)slot; (void)w; (void)h; }
 uint32_t recomp_runner_sprite_texels(unsigned slot) { return slot == RECOMP_RUNNER_SPRITE_FRAME_METER ? 0x4000u : 0u; }
 static uint32_t excluded;
-void recomp_texture_upscale_exclude(uint32_t address) { excluded = address; }
+bool recomp_texture_upscale_exclude(uint32_t address)
+{
+    if (address == 0u) return false;
+    excluded = address;
+    return true;
+}
 void recomp_texture_upscale_include(uint32_t address) { if (address != 0u && address == excluded) excluded = 0u; }
 
 static unsigned uploads;

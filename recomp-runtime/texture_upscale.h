@@ -9,11 +9,12 @@
 extern "C" {
 #endif
 /* Keeps the texture whose texels start at guest_address out of the upscaler,
-   for art whose pixels change every frame. Safe to call from any thread; a
-   handful of addresses fit and the rest are ignored. The presenter reads the
-   set as it draws, so a change applies to draws not yet presented: change it
-   at boot, or flush the presenter first. */
-void recomp_texture_upscale_exclude(uint32_t guest_address);
+   for art whose pixels change every frame. Safe to call from any thread; returns
+   true when guest_address is added or already present, and false when it is 0
+   or the set is full. The presenter reads the set as it draws, so a change
+   applies to draws not yet presented: change it at boot, or flush the presenter
+   first. */
+bool recomp_texture_upscale_exclude(uint32_t guest_address);
 /* Lets an excluded address be upscaled again, as when its owner moves. */
 void recomp_texture_upscale_include(uint32_t guest_address);
 bool recomp_texture_upscale_excluded(uint32_t guest_address);

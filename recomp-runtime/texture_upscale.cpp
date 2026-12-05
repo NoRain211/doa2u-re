@@ -16,14 +16,16 @@ static std::atomic<uint32_t> excluded_addresses[4]; // 0 is never a texture's ad
 // Writers take this so two excluding one address cannot fill two slots; readers stay lock-free.
 static std::mutex excluded_writers;
 
-void recomp_texture_upscale_exclude(uint32_t guest_address)
+bool recomp_texture_upscale_exclude(uint32_t guest_address)
 {
     std::lock_guard<std::mutex> guard(excluded_writers);
-    if (guest_address == 0u || recomp_texture_upscale_excluded(guest_address)) return;
+    if (guest_address == 0u) return false;
+    if (recomp_texture_upscale_excluded(guest_address)) return true;
     for (auto &slot : excluded_addresses) {
         uint32_t empty = 0u;
-        if (slot.compare_exchange_strong(empty, guest_address)) return;
+        if (slot.compare_exchange_strong(empty, guest_address)) return true;
     }
+    return false;
 }
 
 void recomp_texture_upscale_include(uint32_t guest_address)
