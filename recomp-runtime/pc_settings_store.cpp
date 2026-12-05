@@ -193,7 +193,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "frameData", flag(choices[RECOMP_PC_FRAME_DATA] == 1u));
     put(&entries, "holdFeedback", flag(choices[RECOMP_PC_HOLD_FEEDBACK] == 1u));
     put(&entries, "jukeboxToast", flag(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u));
-    put(&entries, "fps", std::to_string(RECOMP_PC_FPS_VALUES[choices[RECOMP_PC_FPS] % std::size(RECOMP_PC_FPS_VALUES)]));
+    put(&entries, "fps", std::to_string(recomp_pc_fps_value(choices[RECOMP_PC_FPS])));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

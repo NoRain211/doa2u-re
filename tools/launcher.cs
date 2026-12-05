@@ -469,10 +469,9 @@ class LauncherForm : Form
             Names = new[] { "D3D 11", "Vulkan", "D3D 12" }, Default = 0,
             Index = !Game.Bool(settings, "vulkan", false) ? 0 : Game.Bool(settings, "d3d12", false) ? 2 : 1 };
         vrr = Choice("VRR", "For G-SYNC and FreeSync displays; a fixed-refresh display tears", new[] { "Off", "On" }, Game.Bool(settings, "vrr", false), 0);
-        int savedFps = Game.Int(settings, "fps", 60);
-        fps = new Row { Label = "Frame Rate", Info = "Native presenter frame interpolation (60 keeps original pacing; safe for netplay)",
-            Names = new[] { "60 fps", "120 fps", "180 fps", "240 fps" }, Default = 0,
-            Index = savedFps >= 210 ? 3 : savedFps >= 150 ? 2 : savedFps >= 90 ? 1 : 0 };
+        fps = new Row { Label = "Frame Rate", Info = "Presenter frame interpolation; 60 keeps original pacing, netplay-safe",
+            Names = FpsValues.Select(value => value + " fps").ToArray(), Default = 0,
+            Index = Math.Max(0, Array.IndexOf(FpsValues, Game.Int(settings, "fps", 60))) };
         surround = Choice("Output", "5.1 plays the game's own surround mix", new[] { "Stereo", "5.1" }, Game.Bool(settings, "surround", false), 0);
         intro = Choice("Intro Movies", "Skip goes straight to the title screen at boot", new[] { "Play", "Skip" }, Game.Bool(settings, "skipIntro", false), 0);
         unlock = Choice("Unlocks", "Earn offers only what the profile has earned; Everything is never saved to it", new[] { "Everything", "Earn" }, !Game.Bool(settings, "unlockAll", true), 0);

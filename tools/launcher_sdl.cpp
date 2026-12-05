@@ -955,7 +955,9 @@ int main(int argc, char **argv)
     for (int i = 0; i < static_cast<int>(std::size(kScreens)); ++i) {
         if (settings.screen == kScreens[i]) launcher.choice[WIDESCREEN] = i;
     }
-    launcher.choice[FPS] = settings.fps >= 210 ? 3 : settings.fps >= 150 ? 2 : settings.fps >= 90 ? 1 : 0;
+    for (int i = 0; i < static_cast<int>(std::size(kFpsValues)); ++i) {
+        if (settings.fps == kFpsValues[i]) launcher.choice[FPS] = i;
+    }
     launcher.choice[SURROUND] = settings.surround ? 1 : 0;
     launcher.choice[SKIP_INTRO] = settings.skip_intro ? 1 : 0;
     launcher.choice[CHECK_UPDATES] = settings.check_updates ? 1 : 0;

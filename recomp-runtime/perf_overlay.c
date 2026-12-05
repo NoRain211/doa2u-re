@@ -26,7 +26,7 @@ const char *recomp_perf_meter_frame(RecompPerfMeter *meter, double now_ms, bool 
     return meter->shown && meter->line[0] != '\0' ? meter->line : NULL;
 }
 
-void recomp_perf_overlay_with_output(const RecompD3dPresenterTarget *target, unsigned output_fps)
+void recomp_perf_overlay(const RecompD3dPresenterTarget *target, unsigned output_fps)
 {
     static RecompPerfMeter meter;
     /* SDL's clock is monotonic, so clock changes cannot skew it. */
@@ -41,9 +41,4 @@ void recomp_perf_overlay_with_output(const RecompD3dPresenterTarget *target, uns
     recomp_overlay_rect(4.0f, 4.0f, recomp_overlay_text_width(line, 2.0f) + 12.0f, 26.0f, 0xb0000000u);
     recomp_overlay_text(10.0f, 10.0f, 2.0f, 0xffffffffu, line);
     recomp_overlay_submit(target, recomp_overlay_display_aspect());
-}
-
-void recomp_perf_overlay(const RecompD3dPresenterTarget *target)
-{
-    recomp_perf_overlay_with_output(target, 0u);
 }

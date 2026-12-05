@@ -132,6 +132,7 @@ static const bool ALWAYS_LIVE[PC_ROWS] = {
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
 static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
+    /* Display fills all SHOWN rows; another Display setting needs SHOWN, and the page's layout, to grow. */
     {RECOMP_PC_DISPLAY_MODE, RECOMP_PC_RESOLUTION, RECOMP_PC_SCREEN, RECOMP_PC_RENDERER, RECOMP_PC_VRR,
      RECOMP_PC_FPS},
     {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_AO, RECOMP_PC_LIGHTING, -1},

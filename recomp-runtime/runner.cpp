@@ -173,7 +173,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
     case RECOMP_PC_HOLD_FEEDBACK: if (!pcHudLocked) recomp_hold_feedback_set_enabled(choice == 1u); break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
-    case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(RECOMP_PC_FPS_VALUES[choice % std::size(RECOMP_PC_FPS_VALUES)]); break;
+    case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choice)); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
@@ -295,6 +295,7 @@ static void installPcSettings(bool online)
     // The rows that apply at once show what is running. Online turns the free camera
     // and CPU costumes off for the session, so those rows keep the saved choice.
     choices[RECOMP_PC_UNLOCKS] = unlockAll ? 0u : 1u;
+    // RECOMP_D3D_FPS outranks the saved Frame Rate; run_game.py sets it from --fps or launcher.json.
     if (const char *fps_env = std::getenv("RECOMP_D3D_FPS"); fps_env != nullptr && *fps_env != '\0') {
         choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(recomp_interp_parse_fps(fps_env).target_fps);
     }
@@ -318,7 +319,7 @@ static void installPcSettings(bool online)
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
-    recomp_d3d_presenter_set_fps(RECOMP_PC_FPS_VALUES[choices[RECOMP_PC_FPS] % std::size(RECOMP_PC_FPS_VALUES)]);
+    recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choices[RECOMP_PC_FPS]));
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
         recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName};
     recomp_button_config_install(&rebind);
@@ -845,7 +846,7 @@ static void bootGuest()
     recomp_input_adapter_set_source(sampleInput);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = [](const RecompD3dPresenterTarget *target) {
-        recomp_perf_overlay_with_output(target, recomp_d3d_presenter_output_fps());
+        recomp_perf_overlay(target, recomp_d3d_presenter_output_fps());
     };
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_NETPLAY] = recomp_netplay_stats_overlay;
     recomp_netplay_session_install(recomp_synctest_enabled());

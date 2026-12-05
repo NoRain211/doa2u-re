@@ -169,23 +169,21 @@ int main()
     expect("toast saved", read(path).find("\"jukeboxToast\":true") != std::string::npos);
     expect("toast read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_JUKEBOX_TOAST] == 1u);
 
-    // Frame rate defaults to 60 and round trips 60, 120, 180 and 240.
-    write(path, "{\"fps\":120}");
-    expect("fps 120 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 1u);
-    again[RECOMP_PC_FPS] = 2u;
-    recomp_pc_settings_write(path, store, again);
-    expect("fps 180 saved", read(path).find("\"fps\":180") != std::string::npos);
-    expect("fps 180 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 2u);
-    again[RECOMP_PC_FPS] = 3u;
-    recomp_pc_settings_write(path, store, again);
-    expect("fps 240 saved", read(path).find("\"fps\":240") != std::string::npos);
-    expect("fps 240 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 3u);
-    again[RECOMP_PC_FPS] = 0u;
-    recomp_pc_settings_write(path, store, again);
-    expect("fps 60 saved", read(path).find("\"fps\":60") != std::string::npos);
-    expect("fps 60 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 0u);
-    write(path, "{\"fps\":\"fast\"}");
-    expect("unknown fps is 60", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 0u);
+    // Frame rate round trips each value exactly; any other saved value is 60 fps.
+    for (unsigned choice = 0u; choice < RECOMP_PC_FPS_COUNT; ++choice) {
+        const std::string saved = "\"fps\":" + std::to_string(RECOMP_PC_FPS_VALUES[choice]);
+        write(path, "{}");
+        again[RECOMP_PC_FPS] = static_cast<uint8_t>(choice);
+        recomp_pc_settings_write(path, store, again);
+        expect("fps saved", read(path).find(saved) != std::string::npos);
+        again[RECOMP_PC_FPS] = 0xffu;
+        expect("fps read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == choice);
+    }
+    for (const char *other : {"{\"fps\":\"fast\"}", "{\"fps\":144}", "{\"fps\":239}", "{\"fps\":480}"}) {
+        write(path, other);
+        again[RECOMP_PC_FPS] = 3u;
+        expect("other fps is 60", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_FPS] == 0u);
+    }
 
     // 32:9, then 21:9 again: the monitor's own shape.
     c[RECOMP_PC_SCREEN] = 4u;

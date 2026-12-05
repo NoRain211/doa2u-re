@@ -213,6 +213,45 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             # glob's order is the file system's; the relaunch runs print nothing.
             self.assertTrue(any(f"open ~{os.sep}doa2u" in log.read_text() for log in logs))
 
+    def test_soft_reset_keeps_explicit_settings_and_takes_saved_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private/program").mkdir(parents=True)
+            selected = root / "private/import/game.input"
+            selected.parent.mkdir()
+            selected.write_bytes(b"synthetic input")
+            receipt = dict(recipe=dict(xbe_sha256="hash"), manifest_sha256="hash", ebp_count=0, runner_sha256="hash")
+            (root / "private/program/receipt.json").write_text(json.dumps(receipt))
+            settings = root / "private/launcher.json"
+            envs = []
+
+            def start(command, **kwargs):
+                # The first runner's PC SETTINGS page saves new choices, then the game soft resets.
+                envs.append(kwargs["env"])
+                if len(envs) == 1:
+                    settings.write_text(json.dumps({"fps": 180, "lighting": "per-pixel"}))
+                return runner(4 if len(envs) == 1 else 0)
+
+            def session(**options):
+                envs.clear()
+                settings.write_text(json.dumps({"fps": 120, "lighting": "original"}))
+                self.assertEqual(run(None, **options), 0)
+                return [(env.get("RECOMP_D3D_FPS"), env.get("RECOMP_D3D_LIGHTING")) for env in envs]
+
+            with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected), \
+                    patch("run_game.program_manifest", return_value=("hash", 0)), \
+                    patch("run_game.sha256", return_value="hash"), \
+                    patch("run_game.subprocess.Popen", side_effect=start), patch.dict(os.environ):
+                for name in ("RECOMP_D3D_FPS", "RECOMP_D3D_LIGHTING"):
+                    os.environ.pop(name, None)
+                # Saved choices changed in the game apply after the soft reset, the frame rate like the rest.
+                self.assertEqual(session(saved=True), [("120", "original"), ("180", "per-pixel")])
+                # An explicit --fps stays across it; the other saved choices still follow launcher.json.
+                self.assertEqual(session(saved=True, fps=240), [("240", "original"), ("240", "per-pixel")])
+                # Without --saved only explicit choices are forwarded; the runner reads launcher.json itself.
+                self.assertEqual(session(fps=240), [("240", None), ("240", None)])
+                self.assertEqual(session(), [(None, None), (None, None)])
+
     def test_isolated_probe_uses_separate_saves_and_scripted_input(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -127,9 +127,8 @@ final class LauncherView: NSView {
                        ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0)
     let screen = Row("Screen", "Widescreen widens the game's own camera; its 16:9 menus keep their shape", screens,
                      screens.firstIndex(of: screenSetting()) ?? 3)
-    let fps = Row("Frame Rate", "Native presenter frame interpolation (60 keeps original pacing; safe for netplay)",
-                  fpsValues.map { "\($0) fps" },
-                  intSetting("fps", 60) >= 210 ? 3 : intSetting("fps", 60) >= 150 ? 2 : intSetting("fps", 60) >= 90 ? 1 : 0)
+    let fps = Row("Frame Rate", "Presenter frame interpolation; 60 keeps original pacing, netplay-safe",
+                  fpsValues.map { "\($0) fps" }, fpsValues.firstIndex(of: intSetting("fps", 60)) ?? 0)
     let surround = Row("Output", "5.1 plays the game's own surround mix", ["Stereo", "5.1"], boolSetting("surround", false) ? 1 : 0)
     let intro = Row("Intro Movies", "Skip goes straight to the title screen at boot", ["Play", "Skip"],
                     boolSetting("skipIntro", false) ? 1 : 0)

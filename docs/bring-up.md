@@ -266,40 +266,56 @@ all there is. The stage floor mirror's 512x256 target is not a shadow: it has it
 depth and scales with the render scale. Bloom looks the same as at 480. SDL_GPU
 parity (MSAA above 8x) is separate work.
 
-Opt-in native high-frame-rate rendering (`RECOMP_D3D_FPS=120`, `180` or `240`;
-`--fps` in `tools/run_game.py`; **Frame Rate** in the launchers and the game's
-**PC SETTINGS** > **Display** page; off at `60` or unset) interpolates frames in
-the presenter (`d3d_interp.h`, `d3d_interp_pacing.h`, `d3d_interp_runner.h`) without AI/optical-flow frame
-generation, keeping guest simulation and draw submission untouched at 60 Hz so
-rollback netplay, SyncTest and replays see identical guest RAM.
-`d3d8_draw_adapter.c` attaches uncomposed `WORLD` / vertex-blend / `VIEW`
-matrices and the draw's guest vertex and index addresses (`interp_source`, from
-which the presenter keys draw identity) to fixed-function 3D and programmable
-vertex shader draws. Both the worker-thread presenter
+**Frame interpolation.** Opt-in native high-frame-rate rendering at 120, 180
+or 240 fps interpolates frames in the presenter (`d3d_interp.h`,
+`d3d_interp_pacing.h`, `d3d_interp_runner.h`) without AI or optical-flow frame
+generation. Guest simulation and draw submission stay at 60 Hz, so rollback
+netplay, SyncTest and replays see identical guest RAM. 60 turns it off.
+
+*Setting.* The frame rate comes from the first of: `--fps` in
+`tools/run_game.py`; `RECOMP_D3D_FPS`; the saved **Frame Rate** in
+`launcher.json` (the launchers, or the game's **PC SETTINGS** > **Display**
+page); 60. `run_game.py --saved` forwards the saved value as `RECOMP_D3D_FPS`
+and reads `launcher.json` again at each soft reset, so a change on the page
+survives it while an explicit `--fps` stays. The page applies a change at once
+through `recomp_d3d_presenter_set_fps`; only the exact values 60, 120, 180 and
+240 are accepted, and any other saved value is 60.
+
+*Mechanism.* `d3d8_draw_adapter.c` attaches uncomposed `WORLD` /
+vertex-blend / `VIEW` matrices and the draw's guest vertex and index addresses
+(`interp_source`, the presenter's draw identity) to fixed-function 3D and
+programmable vertex shader draws. Both the worker-thread presenter
 (`d3d_presenter_thread.cpp`) and the inline POSIX presenter
-(`d3d_presenter_inline.cpp`) buffer each frame until `PRESENT` (holding
-mid-frame `KickPushBuffer` flushes), match draws across the previous and current
-60 Hz packets, TRS/quaternion-slerp cameras and rigid or skinned bone transforms
-(with cut and teleport snapping), recompute lighting normals and reflection
-matrices, lerp matched CPU-deformed fixed-topology 3D vertex buffers (positions
-and renormalized normals, guarded against particle wraps), classify and
-interpolate the six boot programmable vertex shaders' transform/eye/projection
-constants (water, floor mirror, stage bump/effects), and smoothly slide matched
-2D UI/menu quads (hashing texcoords so changing digits/glyphs never morph, and
-excluding offscreen/render-target post-process passes). Intermediate sub-frames
-skip visibility queries, `GetBackBuffer(-1)` copies and live target
-reconfigurations, adaptively shed sub-frames one at a time against a 17 ms
-projected tick budget (with per-tier step-down, probe/backoff holds and
-single-subframe guest-lag payback so 180/240 fps never drop the guest below
-60 Hz), apply `recomp_d3d_presenter_set_fps` live at frame boundaries, and pace onto the
-`1 / target_fps` grid (D3D11 fixed-refresh `syncInterval` and VRR / SDL_GPU
-`MAILBOX` / frame-clock pacing). Unit tests (`recomp-runtime-d3d-interp`,
-`recomp-runtime-pc-settings`, `recomp-runtime-pc-settings-store`,
-`tools/test_run_game.py`) and native GPU pixel tests on Direct3D 11 and Vulkan
-(`testNativeInterpolation`) verify 3D transforms, CPU-deformed vertices,
-programmable vertex shader constants, 2D UI quads, mid-frame kick buffering,
-visibility gating and live toggling; live full-game playthroughs at 120/240 fps
-have not been run here yet.
+(`d3d_presenter_inline.cpp`) buffer each frame until `PRESENT`, holding
+mid-frame `KickPushBuffer` flushes, and match draws across the previous and
+current 60 Hz packets. Matched draws then:
+
+- TRS/quaternion-slerp cameras and rigid or skinned bone transforms, snapping on
+  cuts and teleports, and recompute lighting normals and reflection matrices;
+- lerp CPU-deformed fixed-topology 3D vertex buffers (positions and
+  renormalized normals, guarded against particle wraps);
+- interpolate the six boot programmable vertex shaders' transform, eye and
+  projection constants (water, floor mirror, stage bump and effects);
+- slide 2D UI and menu quads, hashing texcoords so changing digits and glyphs
+  never morph, and excluding offscreen and render-target post-process passes.
+
+Intermediate sub-frames skip visibility queries, `GetBackBuffer(-1)` copies
+and live target reconfigurations.
+
+*Pacing.* Sub-frames pace onto the `1 / target_fps` grid (D3D11 fixed-refresh
+`syncInterval`; VRR or SDL_GPU `MAILBOX` with frame-clock pacing).
+`D3dVrrPacer` sheds sub-frames one at a time against a 17 ms projected tick
+budget, steps the tier down after sustained overruns with per-tier probe and
+backoff holds, and pays back guest lag by dropping one intermediate sub-frame,
+so 180 and 240 fps never drop the guest below 60 Hz.
+
+*Verification.* Unit tests (`recomp-runtime-d3d-interp`,
+`recomp-runtime-d3d-interp-pacing`, `recomp-runtime-pc-settings`,
+`recomp-runtime-pc-settings-store`, `tools/test_run_game.py`) and native GPU
+pixel tests on Direct3D 11 and Vulkan (`testNativeInterpolation`) verify 3D
+transforms, CPU-deformed vertices, programmable vertex shader constants, 2D UI
+quads, mid-frame kick buffering, visibility gating, pacing and live toggling.
+Live full-game playthroughs at 120/240 fps have not been run here yet.
 
 Textures aliasing either embedded frame-buffer surface use host-rendered
 storage. The front-buffer selector chooses the previous presented frame;
