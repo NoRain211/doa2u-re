@@ -610,6 +610,9 @@ add_library(${_sdl_gpu_presenter} STATIC
     ${RECOMP_PRESENTER_SHARED})
 target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard)
+# Tests tell the SDL_GPU presenter from the Direct3D 11 one, and only SDL_GPU
+# takes replayed draws (d3d_backend_replay_draw).
+target_compile_definitions(${_sdl_gpu_presenter} PUBLIC RECOMP_PRESENTER_SDL_GPU)
 if(TARGET recomp_imgui)
     target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_imgui)
 endif()
@@ -661,8 +664,6 @@ if(WIN32 OR SDL3_FOUND)
     add_test(NAME recomp-runtime-playstation-buttons COMMAND recomp_playstation_buttons_test)
 endif()
 if(WIN32)
-    # Tests tell the SDL_GPU presenter from the Direct3D 11 one.
-    target_compile_definitions(${_sdl_gpu_presenter} PUBLIC RECOMP_PRESENTER_SDL_GPU)
     target_link_libraries(${_sdl_gpu_presenter} PUBLIC SDL3::SDL3 user32)
     # d3d_shader_compiler.cpp turns SPIR-V into DXIL for the Direct3D 12 backend.
     target_link_libraries(${_sdl_gpu_presenter} PRIVATE SDL3_shadercross::SDL3_shadercross-static)
@@ -688,8 +689,8 @@ if(WIN32)
     recomp_use_shader_compiler(recomp_d3d_presenter_vulkan_test)
     add_test(NAME recomp-runtime-d3d-presenter-vulkan COMMAND recomp_d3d_presenter_vulkan_test)
     # The two presenter tests share the GPU; side by side they pass their timeouts,
-    # which the boot shader precompile test makes most of.
-    set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77
+    # which boot shader precompile, AO and 240 fps replay-cache checks make most of.
+    set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)
 endif()

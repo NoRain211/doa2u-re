@@ -331,6 +331,25 @@ that held 1-32 lines of the key, the merged draw takes the fallback camera.
 Unmerged, its first lines would match those earlier lines.
 `RECOMP_D3D_BATCH_LINES=0` keeps one draw per line.
 
+*Replay cache (SDL_GPU).* The runner names each replayed draw's packet record
+(`d3d_backend_replay_draw`), so later passes of a packet take what its first
+pass resolved for a main-target draw: validation, shaders, textures, samplers
+and pipelines (`d3d_draw_cache_sdl.h`). Within every pass, a replayed
+fixed-function draw whose state equals the previous one's (rain, particles)
+takes that draw's resolution too and, with the same matrices and target, its
+constants; a textured pretransformed draw computes its own, since its UV clamp
+box reads its own vertices. A replayed draw with at least 256 bytes of
+vertices or 18 indices stages the packet's own vertex and index bytes once
+into a per-packet buffer (packet geometry, 16 MB of vertices and 8 MB of
+indices), and later passes draw from it without another copy; interpolated
+vertices, fans, widened lines and what does not fit upload through the vertex
+and index rings every pass (`d3d_segment_sdl.h`).
+A retired texture, sampler, target or depth sink or a quality change ends the
+reuse of resolved state. Draws that sample a render target, the frame buffer
+or linear BGRA, offscreen draws and visibility-counted draws always resolve
+again. `RECOMP_D3D_REPLAY_CACHE=0` turns all of this off, and Direct3D 11 has
+none of it.
+
 *Verification.* Unit tests (`recomp-runtime-d3d-interp`,
 `recomp-runtime-d3d-interp-pacing`, `recomp-runtime-d3d-capture-line-batch`,
 `recomp-runtime-pc-settings`,
@@ -338,6 +357,8 @@ Unmerged, its first lines would match those earlier lines.
 pixel tests on Direct3D 11 and Vulkan (`testNativeInterpolation`) verify 3D
 transforms, CPU-deformed vertices, programmable vertex shader constants, 2D UI
 quads, mid-frame kick buffering, visibility gating, pacing and live toggling.
+On Vulkan, `testReplayCache` checks that 240 fps dumps match with the replay
+cache on and off and with lines unbatched.
 Live full-game playthroughs at 120/240 fps have not been run here yet.
 
 Textures aliasing either embedded frame-buffer surface use host-rendered

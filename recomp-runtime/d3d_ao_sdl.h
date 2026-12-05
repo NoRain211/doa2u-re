@@ -30,6 +30,7 @@ void releaseAo(RecompD3dPresenter *presenter)
 
 void releaseAoCopy(RecompD3dPresenter *presenter)
 {
+    ++presenter->resource_generation;  // ResolvedDraw names the depth copy and its shaders
     for (SDL_GPUTexture *texture : {presenter->ao_copy, presenter->ao_copy_resolved}) {
         dropPendingClearFor(presenter, texture);
         if (texture != nullptr) SDL_ReleaseGPUTexture(presenter->device, texture);
@@ -44,6 +45,7 @@ void releaseAoCopy(RecompD3dPresenter *presenter)
 
 void releaseAoReplay(RecompD3dPresenter *presenter)
 {
+    ++presenter->resource_generation;  // ResolvedDraw names the replay depth and its pipeline
     dropPendingClearFor(presenter, presenter->ao_replay_depth);
     if (presenter->ao_replay_depth != nullptr) SDL_ReleaseGPUTexture(presenter->device, presenter->ao_replay_depth);
     presenter->ao_replay_depth = nullptr;

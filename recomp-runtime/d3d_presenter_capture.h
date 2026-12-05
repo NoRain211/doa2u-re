@@ -167,5 +167,7 @@ void recompD3dCopyDrawCommandForSubmit(
 bool recompD3dSameDrawState(const RecompD3dPresenterDrawCommand &a, const RecompD3dPresenterDrawCommand &b);
 // Whether the matrices recompD3dSameDrawState leaves out match.
 bool recompD3dSameDrawMatrices(const RecompD3dPresenterDrawCommand &a, const RecompD3dPresenterDrawCommand &b);
+// Copies the matrices recompD3dSameDrawMatrices compares.
+void recompD3dCopyDrawMatrices(RecompD3dPresenterDrawCommand &to, const RecompD3dPresenterDrawCommand &from);
 
 #endif

@@ -4214,6 +4214,73 @@ static bool testStripMerge()
     return passed;
 }
 
+/* Output-correctness check for fragment-core uniform deduplication on SDL_GPU:
+   consecutive draws sharing fragment fields render identically when the second
+   skips a fragment push, and a subsequent fragment-field change still updates. */
+static bool testFragmentCoreDedupe()
+{
+    char folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "fcd", 0, path)) return false;
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create fragment core", d3d_backend_create(&config, &presenter));
+    struct Vertex { float x, y, z; uint32_t color; };
+    const Vertex quad[] = {{-0.1f, 0.1f, 0.5f, 0xffffffffu}, {0.1f, 0.1f, 0.5f, 0xffffffffu},
+        {-0.1f, -0.1f, 0.5f, 0xffffffffu}, {0.1f, -0.1f, 0.5f, 0xffffffffu}};
+    const uint16_t indices[] = {0u, 1u, 2u, 3u};
+    // Same factor twice (the second push is skipped), then two factor changes.
+    const struct { float tx; uint32_t factor; } draws[] = {
+        {-0.6f, 0xffff0000u}, {-0.2f, 0xffff0000u}, {0.2f, 0xff00ff00u}, {0.6f, 0xff0000ffu}};
+    if (passed) {
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff000000u;
+        passed &= expect("fragment core clear", d3d_backend_submit(presenter, &clear));
+        for (const auto &item : draws) {
+            RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = command.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = 4u;
+            draw.triangle_count = 2u;
+            draw.vertex_stride = sizeof(Vertex);
+            draw.fvf = 0x042u;
+            draw.vertex_bytes = quad;
+            draw.index_bytes = indices;
+            draw.blend.color_write_mask = 15u;
+            draw.has_transform = true;
+            draw.transform[0] = draw.transform[5] = draw.transform[10] = draw.transform[15] = 1.0f;
+            draw.transform[12] = item.tx;
+            draw.use_texture_factor = true;
+            draw.texture_factor = item.factor;
+            passed &= expect("fragment core draw", d3d_backend_submit(presenter, &command));
+        }
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5u, 1u};
+        passed &= expect("fragment core present", d3d_backend_submit(presenter, &present));
+    }
+    d3d_backend_destroy(&presenter);
+    if (FILE *file = std::fopen(path, "rb")) {
+        for (const auto &item : draws) {
+            const unsigned x = static_cast<unsigned>((item.tx + 1.0f) * 160.0f);
+            unsigned char bgr[3]{};
+            std::fseek(file, 54L + 119L * 960L + static_cast<long>(x) * 3L, SEEK_SET);
+            passed &= std::fread(bgr, 1u, 3u, file) == 3u;
+            const uint32_t want = item.factor & 0xffffffu;
+            const uint32_t got = static_cast<uint32_t>(bgr[2]) << 16u | static_cast<uint32_t>(bgr[1]) << 8u | bgr[0];
+            if (got != want) {
+                std::fprintf(stderr, "FAIL fragment core x=%u got=%06X want=%06X\n", x, got, want);
+                passed = false;
+            }
+        }
+        std::fclose(file);
+    } else {
+        passed = false;
+    }
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    DeleteFileA(path);
+    if (passed) std::puts("PASS fragment core dedupe: matrix-only changes keep each draw's fragment fields");
+    return passed;
+}
+
 /* A 4:3 high-resolution target into a smaller window exercises the present mips. */
 static bool testPresentDownscale()
 {
@@ -4808,6 +4875,7 @@ int main(int argc, char **argv)
         {"draw_coverage_depth", [] { return testDrawCoverage(true); }, false},
         {"queued_draw_coverage", [] { return testQueuedDrawCoverage(); }, false},
         {"strip_merge", [] { return testStripMerge(); }, false},
+        {"fragment_core_dedupe", [] { return testFragmentCoreDedupe(); }, false},
 #ifdef RECOMP_TEST_D3D11
         {"fullscreen_keys", [] { return testFullscreenKeys(); }, false},
         {"fullscreen_keys_start_fs", [] { return testFullscreenKeys(true); }, false},
@@ -4871,6 +4939,9 @@ int main(int argc, char **argv)
         {"motion_vectors", [] { return testMotionVectors(false); }, false},
         {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
         {"native_interpolation", [] { return testNativeInterpolation(); }, false},
+#ifndef RECOMP_TEST_D3D11
+        {"native_interpolation_replay_cache", [] { return testReplayCache(); }, false},
+#endif
     };
 
     unsigned ran = 0u;

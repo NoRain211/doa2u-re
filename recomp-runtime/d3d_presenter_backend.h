@@ -45,6 +45,12 @@ void d3d_backend_set_immediate_present(bool enabled);
    (on a VRR display, or Direct3D 11 holding each frame 2 or 4 refreshes) or
    presents each frame at once, as immediate present asks. */
 bool d3d_backend_paces_present(RecompD3dPresenter *presenter);
+#ifdef RECOMP_PRESENTER_SDL_GPU
+/* D3dInterpReplayHost::replay_draw, SDL_GPU only: names the next DRAW submit
+   as record index of the packet replayed as serial, so later passes of that
+   packet reuse what its first resolved and the geometry it uploaded. */
+void d3d_backend_replay_draw(RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry);
+#endif
 /* Sends the frame's recorded GPU work before the presenter holds a PRESENT. */
 void d3d_backend_flush(RecompD3dPresenter *presenter);
 /* recomp_d3d_presenter_set_quality, from any thread. */

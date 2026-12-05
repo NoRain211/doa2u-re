@@ -219,6 +219,12 @@ bool recompD3dSameDrawMatrices(const RecompD3dPresenterDrawCommand &a, const Rec
         std::memcmp(a.blend_transforms, b.blend_transforms, sizeof a.blend_transforms) == 0;
 }
 
+void recompD3dCopyDrawMatrices(RecompD3dPresenterDrawCommand &to, const RecompD3dPresenterDrawCommand &from)
+{
+    std::memcpy(to.transform, from.transform, 3u * sizeof to.transform);
+    std::memcpy(to.blend_transforms, from.blend_transforms, sizeof to.blend_transforms);
+}
+
 RecompD3dPresenterError D3dCapturePacket::add(
     const RecompD3dPresenterCommand &command)
 {
