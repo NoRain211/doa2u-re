@@ -69,9 +69,18 @@ struct RecompD3dDrawShaderKey {
     bool projected_stages;
     /* False omits every discard; only a draw recomp_d3d_draw_uses_discard rejects may use it. */
     bool alpha_discard = true;
-    /* False leaves lit fixed-function color to the vertex stage; see recomp_d3d_draw_per_pixel_lighting. */
-    bool per_pixel_lighting = true;
+    /* True relights lit fixed-function color per pixel; see recomp_d3d_draw_per_pixel_lighting. */
+    bool per_pixel_lighting = false;
 };
+
+/* Whether fixed-function lighting colours a layout's vertices (and, per
+   pixel, its pixels): untransformed with a normal and no diffuse colour.
+   A vertex program draws its own colour. */
+inline bool recomp_d3d_draw_lit_layout(const RecompD3dVertexLayout &layout)
+{
+    return !layout.pretransformed && layout.normal_offset != RECOMP_D3D_FVF_ABSENT &&
+        layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT;
+}
 
 /* Builds the HLSL for one FVF, plus its vertex program when it has one.
    Entry points are vs_main and ps_main; an XYZ|DIFFUSE line list without a
@@ -102,6 +111,15 @@ bool recomp_d3d_draw_constants(
     const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     const RecompD3dDrawTargetState &target, bool texture_bound, bool scaled_depth_bias,
     RecompD3dDrawConstants &constants);
+
+/* The host rasterizer slope factor for a guest slope-scaled bias on a target
+   scaled scale_x by scale_y (RECOMP_D3D_NATIVE_DEPTH_BIAS). The host depth
+   slope per pixel is the guest's divided by the scale; the larger scale never
+   biases less than the guest did, so a biased receiver cannot z-fight. */
+inline float recomp_d3d_native_slope_bias(float slope, float scale_x, float scale_y)
+{
+    return slope * (scale_x > scale_y ? scale_x : scale_y);
+}
 
 /* Whether a draw widens or antialiases an XYZ|DIFFUSE line list (gs_main). */
 inline bool recomp_d3d_draw_geometry_line(const RecompD3dPresenterDrawCommand &draw)

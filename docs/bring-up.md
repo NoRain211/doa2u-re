@@ -200,7 +200,9 @@ their own shape.
 Both presenters include the pinned upstream SMAA shader and lookup tables.
 `RECOMP_D3D_MSAA=1/2/4/8/16/32` selects main-target samples, with GPU capability
 fallback; `RECOMP_D3D_SMAA=1` applies SMAA 1x Ultra to the resolved image
-before gamma. Both can run together. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
+before gamma. Both can run together. SDL_GPU's main depth is D32F with stencil;
+`RECOMP_D3D_DEPTH_FORMAT=d24s8` prefers D24S8, the guest's and Direct3D 11's
+format. Each falls back to the other where unsupported. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
 adds AMD FidelityFX CAS sharpening after anti-aliasing; unset or 0 leaves it
 off. `RECOMP_D3D_AO=1` (or the launcher's **Ambient Occlusion: On**) darkens
 creases and contact areas with screen-space ambient occlusion, off by default.
@@ -213,16 +215,30 @@ character select portrait, gets no occlusion. The HUD, menus, fonts, movies, the
 full-screen effects and blended 3D effects drawn afterwards keep their pixels;
 depth-written 3D drawn after that point is not occluded. It reconstructs view space from the main depth buffer and
 the projection the adapter attached to the scene's draws (`d3d_ao.h`), at half
-resolution with discontinuity-aware normals, attenuation by the scene's
+resolution up to 1440p and quarter resolution above 1500p (720×540 at 4K), with discontinuity-aware normals, attenuation by the scene's
 table fog (so heavy fog like Miyama's winter snowstorm is not darkened into grey
 halos), and a depth-aware blur. Direct3D 11 reads sample 0 of its
 multisampled depth; at feature level 10.0 it cannot, and AO stays off with MSAA. SDL_GPU can neither sample nor resolve a multisampled
-depth, so with MSAA the main target's draws also write their depth to an
-`R32_FLOAT` color target whenever AO or motion vectors are enabled, which those
-passes resolve and read; silhouette edges then see the samples' average depth.
+depth. With MSAA and AO but no motion vectors, it draws each segment's
+depth-writing main-target draws (excluding stencil-tested draws) again into a single-sample depth at the AO
+size, with no color target, no stencil test and a pixel shader that keeps only
+their alpha discards, and AO reads that depth at each AO texel's centre.
+`RECOMP_D3D_AO_DEPTH_REPLAY=0`, or motion vectors, keeps the older path: the
+main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
+1 - z for AO alone) color target, which those passes resolve and read;
+silhouette edges then see the samples' average depth.
 `RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
-position; vertex programs keep their own lighting. Native GPU tests compare each mode
+position; vertex programs keep their own lighting. On a scaled target a
+slope-scaled depth bias is exact per guest pixel: the pixel shader writes
+`SV_Depth`, per sample with MSAA, which turns off early-Z for those draws. The
+SDL_GPU presenter's `RECOMP_D3D_NATIVE_DEPTH_BIAS=1` instead gives the
+rasterizer the guest slope times the larger axis scale. That keeps pixel-rate
+shading and early-Z and never biases less than the guest, but biases up to
+12.5% more along the smaller axis at 4:3 4K (4.0 by 4.5). It stays off until
+it is measured and checked in game. `RECOMP_PERF_COUNTER=1` adds
+`scaled_bias_draws` and `scaled_bias_indices` per frame to each performance
+line in either mode. Native GPU tests compare each mode
 against the same AA-disabled image and cover widescreen window/target size,
 scaled shared-depth offscreen rendering, resolve, gamma and resource release;
 a synthetic floor-and-wall frame checks that the crease darkens while an open
