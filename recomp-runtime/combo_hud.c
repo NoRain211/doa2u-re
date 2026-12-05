@@ -4,6 +4,7 @@
 #include "d3d8_resource_adapter.h"
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
+#include "frame_meter.h"
 #include "game_hud_text.h"
 #include "runner_assets.h"
 
@@ -450,10 +451,18 @@ static void sprite_draw(void)
      move id, whose first three words are the startup, active and recovery
      frames (FUN_001098c0 loads them into 0x87d490..);
    - the motion class, 0x87ae67 + 0x94 side (fighter_states_update, 0x115eb0,
-     runs a state per class: 0 idle, 1-2 walk and run, 3/4 the attacks seen
-     here, 8-13 hit reactions and knockdowns, 0x10 a menu motion);
-   - the damage counter, 0x87ae56 + 0x94 side, which rises on a contact (a
-     hit or a guard) and marks the frame the hitbox met the other fighter.
+     runs a state per class: 0 idle, 1-2 walk and run, 3-6 the attacks, 7 a
+     guard stun, 8-11 hit reactions (10 and 11 thrown or launched), 12 and 13
+     knockdowns, 0x10 a menu motion);
+   - the damage counter, 0x87ae56 + 0x94 side, which rises on a contact and
+     marks the frame the hitbox met the other fighter. A guarded hit raises no
+     damage: the defender enters class 7 instead (see below);
+   - the counter level of the hit the defender took, 0xdf3c30 + side
+     (fighter_hit_reaction_select, 0x112be0, sets it when it picks the
+     reaction): 0 none, 1 high counter, 2 counter, 3 a hit on a stunned
+     fighter, 4 a hit from behind. The game's popups name 1 HI COUNTER BLOW
+     and 2 and 4 COUNTER BLOW (0xb5c90), and +3 stun frames are added for any
+     nonzero level (fighter_state_hit_recover);
    fighter_hit_frame_process (0x107170, cdecl, no arguments read here) runs once per frame: its three call
    sites are three modes of the one battle task loop, which yields once per
    pass, and the stage hazards it also handles are inside that pass. Only a
@@ -469,6 +478,7 @@ enum {
     FRAME_DAMAGE = 0x0087ae56u,
     FRAME_FIGHTER_STRIDE = 0x94u,
     FRAME_BANK = 0x0087ae51u,
+    FRAME_COUNTER = 0x00df3c30u,
     FRAME_SECTIONS = 0x008a3cf8u,
     FRAME_MOVE_SECTION = 0x14u, /* 12 bytes per move id: startup, active, recovery, ... */
     FRAME_WATCH_LIMIT = 240u,
@@ -487,6 +497,7 @@ typedef struct FrameTracker {
 typedef struct FrameWatch {
     bool active, entered;
     uint8_t attacker, defender, kind; /* 0 until the next frame says hit (1) or guard (2) */
+    uint8_t counter;                  /* the defender's counter level, read when classified */
     uint16_t move, defender_move; /* defender_move: its reaction's move id, set when classified */
     uint32_t frame0, attacker_free, defender_free;
 } FrameWatch;
@@ -501,6 +512,8 @@ static bool frame_damage_known;
 static uint8_t frame_started;
 static int frame_trace; /* RECOMP_FRAME_DATA_TRACE, read at install: 1 events, 2 every sample too */
 static uint8_t frame_trace_state[2];
+static uint8_t frame_prev_state[2];
+static uint16_t frame_prev_move[2];
 
 /* The hooks and the sample do nothing unless the panel is on and the game is
    offline: they read guest memory every frame. */
@@ -535,19 +548,26 @@ static bool frame_record(unsigned side, uint16_t move, uint16_t out[3])
     return out[0] != 0u || out[1] != 0u || out[2] != 0u;
 }
 
-/* The game's motion classes, read off live fights (fighter_states_update,
-   0x115eb0, runs a state per class): 0 idle, 1-2 walk and run, 3 and 4 the
-   attacks measured here, 8-13 hit reactions and knockdowns (9 a guard), 0x10
-   a menu motion. A move is tracked from its start while its class is an
-   attack. */
-static bool frame_attacking(unsigned state) { return state >= 3u && state <= 7u; }
+/* The game's motion classes (fighter_states_update, 0x115eb0, runs a state per
+   class): 0 idle, 1-2 walk and run, 3-6 the attacks measured here, 7 the
+   guard reaction, 8-13 hit reactions and knockdowns, 0x10 a menu motion. A
+   move is tracked from its start while its class is an attack.
+   Class 7 is the guard stun: its handler (0x114310) is the twin of the class
+   8 and 9 handler, fighter_state_hit_recover (0x114460), and rescales its
+   playback with the guard stun byte (section 2 + 0x1f + slot * 0x24, where
+   a hit uses +0x20). The game picks
+   it in fighter_hit_reaction_select (0x112be0) when the defender's guard
+   state (0x87ae75, 1 standing, 2 crouching, set from holding back or the
+   Free button, or by Sparring's COM guard actions) answers the attack's
+   height, and its damage steps (class 9, 10, 11 and 15 only) never run. */
+static bool frame_attacking(unsigned state) { return state >= 3u && state <= 6u; }
 static bool frame_free(unsigned state) { return state <= 2u; }
-static bool frame_stunned(unsigned state) { return state >= 8u && state <= 13u; }
+static bool frame_stunned(unsigned state) { return state >= 7u && state <= 13u; }
 /* A plain reaction is one move held in one class from the contact to its end:
-   class 8, 10 or 11 for a hit, 9 for a guard. A chain of reactions (a guard
-   break, a knockdown and its get-up) changes the move id and passes through
-   12 and 13, and is not a frame advantage. */
-static bool frame_hit_stun(unsigned state) { return state == 8u || state == 10u || state == 11u; }
+   class 9 for an ordinary hit, 8 for a critical stun, 10 or 11 thrown or
+   launched, 7 for a guard. A chain of reactions (a knockdown and its get-up) changes the move
+   id and passes through 12 and 13, and is not a frame advantage. */
+static bool frame_hit_stun(unsigned state) { return state >= 8u && state <= 11u; }
 
 static void frame_publish(unsigned side)
 {
@@ -581,10 +601,11 @@ static void frame_finish(unsigned side, unsigned state)
     if (frame_watch.active && frame_watch.attacker == side && frame_watch.move == track->move &&
         frame_watch.attacker_free == 0u) {
         /* The move ended during the previous frame's state update; if this
-           sample is its idle, it is the first frame after it, which is the
-           attacker's first free frame. A move that ended in a hit reaction
-           (a trade) has none. */
-        if (frame_free(state)) frame_watch.attacker_free = frame_clock;
+           sample is its idle, the class changed on the frame before it, the
+           engine's frame for the attacker's first free frame (as frame_watch_tick
+           counts the defender's). A move that ended in a hit reaction (a
+           trade) has none. */
+        if (frame_free(state)) frame_watch.attacker_free = frame_clock > 0u ? frame_clock - 1u : 0u;
         else if (frame_stunned(state)) frame_watch_drop("attacker was struck out of the move");
     }
     if (frame_trace >= 1)
@@ -607,6 +628,7 @@ static void frame_begin(unsigned side, const RecompFrameDataSample *sample)
     /* The last move's result is shown until the next move starts; this move
        has none until it connects. */
     frame_move[side].outcome = RECOMP_FRAME_DATA_NONE;
+    frame_move[side].counter = 0u;
     frame_publish(side);
     if (frame_trace >= 1)
         fprintf(stderr, "recomp frame data: START s=%u move=%03x c=%u record=%u/%u/%u\n",
@@ -621,18 +643,24 @@ static void frame_watch_start(unsigned attacker, unsigned defender, uint16_t mov
     watch->attacker = (uint8_t)attacker;
     watch->defender = (uint8_t)defender;
     watch->kind = 0u;
+    watch->counter = 0u;
     watch->move = move;
     watch->frame0 = frame_clock;
     watch->attacker_free = watch->defender_free = 0u;
 }
 
 /* A contact by the attacker's tracked move starts (or, for another hit of the
-   same move, restarts) a measurement. Damage with no tracked move behind it (a
-   hazard, a throw's second half, a trade) spoils one armed for that defender. */
-static void frame_contact(unsigned attacker, unsigned defender)
+   same move, restarts) a measurement. `before` is the attacker's tracker as it
+   was before this sample's tracker pass: the hitbox met the defender during the
+   move that was running then, even if the pass has since ended it or begun a
+   cancel. A cancelled move was never free, so it has no measure to start.
+   Damage with no tracked move behind it (a hazard, a throw's second half, a
+   trade) spoils one armed for that defender. */
+static void frame_contact(unsigned attacker, unsigned defender, const FrameTracker *before, bool restarted)
 {
-    if (frame_track[attacker].tracking) {
-        frame_watch_start(attacker, defender, frame_track[attacker].move);
+    const FrameTracker *now = &frame_track[attacker];
+    if (before->tracking && !(now->tracking && (restarted || now->move != before->move))) {
+        frame_watch_start(attacker, defender, before->move);
     } else if (frame_watch.active && frame_watch.defender == defender) {
         frame_watch_drop("contact outside a tracked move");
     }
@@ -647,35 +675,43 @@ static void frame_watch_result(int outcome, const char *what)
     if (move->valid && move->move == watch->move) {
         move->outcome = outcome;
         move->advantage = 0;
+        move->counter = watch->counter;
     }
     if (frame_trace >= 1)
         fprintf(stderr, "recomp frame data: side %u move %03x hit result: %s\n", watch->attacker, watch->move, what);
     watch->active = false;
 }
 
-/* A contact is classified on the frame after it by the defender's class: a
-   guard leaves it in its guard-stun class (9), a hit in a hit class. The
-   game flags the contact on the attacker (0x87ae92) one frame before the
-   damage counter rises, but a guard raises the counter too, so the class is
-   what tells them apart. No reaction at all is a whiff, which is not frame
-   data. */
+/* A contact is classified on the frame after it by the defender's class: an
+   ordinary hit leaves it in class 9, a critical stun in 8, a throw or launch
+   in 10 or 11, a guard in 7. fighter_hit_frame_process flags the contact on
+   the defender (0x87ae86) one frame before the damage counter rises, and a
+   guard raises no damage at all, so a guard is a contact from the defender
+   entering class 7, or starting another reaction move in it, under a tracked
+   move. No reaction at all is a whiff, which is not frame
+   data. The defender's counter level is read here, once the game has
+   picked its reaction: 1 is a high counter hit, 2 and 4 are the counter hits
+   it announces, and 3 (a hit on a stunned fighter) is not a counter. */
 static void frame_watch_classify(const RecompFrameDataSample *sample)
 {
     FrameWatch *watch = &frame_watch;
     if (!watch->active || watch->kind != 0u || frame_clock == watch->frame0) return;
     const unsigned state = sample->state[watch->defender];
-    if (state == 9u) {
+    if (state == 7u) {
         watch->kind = 2u;
     } else if (frame_hit_stun(state)) {
         watch->kind = 1u;
+        const unsigned level = sample->counter[watch->defender];
+        watch->counter = level == 1u ? 2u : level == 2u || level == 4u ? 1u : 0u;
     } else {
         frame_watch_drop("the hitbox met nothing");
         return;
     }
     watch->defender_move = sample->move[watch->defender];
     if (frame_trace >= 1)
-        fprintf(stderr, "recomp frame data: side %u %s with move %03x at frame %u\n", watch->attacker,
-            watch->kind == 1u ? "hits" : "is guarded by", watch->move, watch->frame0);
+        fprintf(stderr, "recomp frame data: side %u %s with move %03x at frame %u class %u counter %u\n",
+            watch->attacker, watch->kind == 1u ? "hits" : "is guarded by", watch->move, watch->frame0, state,
+            sample->counter[watch->defender]);
     /* Thrown or launched (10, 11) or in a critical stun: the defender's recovery
        is not a stun to count, so there is no advantage to wait for. */
     if (watch->kind == 1u && (state == 10u || state == 11u))
@@ -692,6 +728,7 @@ static void frame_watch_finish(void)
     if (move->valid && move->move == watch->move) {
         move->outcome = watch->kind == 1u ? RECOMP_FRAME_DATA_HIT : RECOMP_FRAME_DATA_GUARD;
         move->advantage = advantage;
+        move->counter = watch->counter;
     }
     if (frame_trace >= 1)
         fprintf(stderr, "recomp frame data: side %u move %03x advantage on %s %+d\n", watch->attacker,
@@ -720,8 +757,8 @@ static void frame_watch_tick(const RecompFrameDataSample *sample)
         }
     }
     if (watch->defender_free == 0u) {
-        const bool in_stun = watch->kind == 2u ? defender_state == 9u
-            : watch->kind == 1u ? frame_hit_stun(defender_state) : defender_state >= 8u && defender_state <= 11u;
+        const bool in_stun = watch->kind == 2u ? defender_state == 7u
+            : watch->kind == 1u ? frame_hit_stun(defender_state) : defender_state >= 7u && defender_state <= 11u;
         if (frame_free(defender_state)) {
             /* The class changed during the previous frame's state update; the
                engine's frame for the change is that frame, not this sample. */
@@ -744,15 +781,43 @@ static void frame_watch_tick(const RecompFrameDataSample *sample)
         frame_watch_finish();
 }
 
-/* The side whose hitbox connected on a guarded hit: the side in an attack
-   class, else the side the game flagged. */
+/* The side whose hitbox connected with no damage rise: the game flags the
+   defender (0x87ae86), so when only one side is flagged the other is the
+   attacker; when both are flagged, fall back to the side in an attack class. */
 static unsigned frame_connected_side(const RecompFrameDataSample *sample)
 {
     const bool first = sample->connected[0] != 0u, second = sample->connected[1] != 0u;
+    if (first != second) return first ? 1u : 0u;
     if (frame_attacking(sample->state[0]) && !frame_attacking(sample->state[1])) return 0u;
     if (frame_attacking(sample->state[1]) && !frame_attacking(sample->state[0])) return 1u;
-    if (first != second) return first ? 0u : 1u;
     return 0xffu;
+}
+
+/* A watch the connected flag armed on the previous frame (or this one) that the
+   next frame has yet to classify: a second contact for the same pair would only
+   restart it. */
+static bool frame_watch_pending(unsigned attacker, unsigned defender)
+{
+    return frame_watch.active && frame_watch.kind == 0u && frame_watch.attacker == attacker &&
+        frame_watch.defender == defender && frame_clock - frame_watch.frame0 <= 1u;
+}
+
+/* A side's phase for the frame meter: a stun first (a struck side's move is
+   no longer tracked), then its tracked move's frame, then an attack class
+   (recovering) or free. Any other class is not a fight state: idle. */
+static RecompMeterPhase frame_meter_phase(unsigned side, unsigned state)
+{
+    if (state == 7u) return RECOMP_METER_GUARD_STUN;
+    if (state >= 10u && state <= 13u) return RECOMP_METER_KNOCKDOWN;
+    if (frame_hit_stun(state)) return RECOMP_METER_HIT_STUN;
+    const FrameTracker *track = &frame_track[side];
+    if (track->tracking) {
+        const RecompMeterPhase phase =
+            recomp_frame_meter_move_phase(track->frames, track->startup, track->active, track->recovery);
+        /* A move held past its record is still recovering. */
+        return phase == RECOMP_METER_IDLE ? RECOMP_METER_RECOVERY : phase;
+    }
+    return frame_attacking(state) ? RECOMP_METER_RECOVERY : RECOMP_METER_IDLE;
 }
 
 void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample)
@@ -773,6 +838,7 @@ void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample)
                 sample->connected[side]);
         frame_trace_state[side] = sample->state[side];
     }
+    const FrameTracker before[2] = {frame_track[0], frame_track[1]};
     for (unsigned side = 0u; side < 2u; ++side) {
         FrameTracker *track = &frame_track[side];
         const unsigned state = sample->state[side];
@@ -792,23 +858,40 @@ void recomp_combo_hud_frame_sample(const RecompFrameDataSample *sample)
         /* A start whose class is not an attack yet: the move is new when it is. */
         frame_last_move[side] = sample->started[side] != 0u && !attacking ? 0xffffu : sample->move[side];
     }
-    frame_started = 0u;
 
     if (frame_damage_known) {
-        /* The side whose damage counter rose was struck. */
+        /* The side whose damage counter rose was struck (skip if the connected
+           flag already armed this contact on the previous frame). */
         for (unsigned side = 0u; side < 2u; ++side)
-            if (sample->damage[side] > frame_damage[side]) frame_contact(1u - side, side);
+            if (sample->damage[side] > frame_damage[side] && !frame_watch_pending(1u - side, side))
+                frame_contact(1u - side, side, &before[1u - side], sample->started[1u - side] != 0u);
     }
     if (sample->connected[0] != 0u || sample->connected[1] != 0u) {
         const unsigned attacker = frame_connected_side(sample);
         if (attacker < 2u) {
             const unsigned side = 1u - attacker;
-            if (!(sample->damage[side] > frame_damage[side])) frame_contact(attacker, side);
+            if (!(sample->damage[side] > frame_damage[side]) && !frame_watch_pending(attacker, side))
+                frame_contact(attacker, side, &before[attacker], sample->started[attacker] != 0u);
         }
     }
-    for (unsigned side = 0u; side < 2u; ++side) frame_damage[side] = sample->damage[side];
+    /* A guard raises no damage: the defender entering class 7 is the contact,
+       and so is one already in it starting another reaction move (a guarded
+       string). Not on the first sample, and not when the connected flag armed
+       this contact already. */
+    for (unsigned side = 0u; side < 2u && frame_damage_known; ++side) {
+        const bool guarding = sample->state[side] == 7u &&
+            (frame_prev_state[side] != 7u || sample->started[side] != 0u || sample->move[side] != frame_prev_move[side]);
+        if (guarding && !frame_watch_pending(1u - side, side))
+            frame_contact(1u - side, side, &before[1u - side], sample->started[1u - side] != 0u);
+    }
+    for (unsigned side = 0u; side < 2u; ++side) {
+        frame_damage[side] = sample->damage[side];
+        frame_prev_state[side] = sample->state[side];
+        frame_prev_move[side] = sample->move[side];
+    }
     frame_damage_known = true;
     frame_watch_tick(sample);
+    recomp_frame_meter_push(frame_meter_phase(0u, sample->state[0]), frame_meter_phase(1u, sample->state[1]));
 }
 
 /* The hooks: a move start sets its side's bit for the next hit pass; a hit
@@ -842,9 +925,12 @@ static void frame_hit_pass(void)
         sample.started[side] = (frame_started & 1u << side) != 0u;
         frame_record(side, sample.move[side], sample.record[side]);
     }
+    /* The hit pass may start a move; that bit belongs to the next sample. */
+    frame_started = 0u;
     sub_00107170();
     for (unsigned side = 0u; side < 2u; ++side) {
         sample.connected[side] = *recomp_memory(FRAME_CONNECTED + FRAME_FIGHTER_STRIDE * side, 1u);
+        sample.counter[side] = *recomp_memory(FRAME_COUNTER + side, 1u);
         sample.critical[side] = *recomp_memory(CRITICAL + side, 1u) == 1u;
         sample.damage[side] = *recomp_memory_u16(FRAME_DAMAGE + FRAME_FIGHTER_STRIDE * side);
     }
@@ -864,6 +950,10 @@ static void frame_data_reset(void)
     frame_damage_known = false;
     frame_started = 0u;
     frame_last_move[0] = frame_last_move[1] = 0u;
+    frame_prev_state[0] = frame_prev_state[1] = 0u;
+    frame_prev_move[0] = frame_prev_move[1] = 0u;
+    frame_trace_state[0] = frame_trace_state[1] = 0u;
+    recomp_frame_meter_reset();
 }
 
 void recomp_combo_hud_set_frame_data(bool on)
@@ -893,16 +983,18 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
         snprintf(text->frames, sizeof text->frames, "P%u  No Move Yet", side + 1u);
         return;
     }
-    snprintf(text->frames, sizeof text->frames, "P%u  Startup %u  Active %u  Recovery %u",
+    snprintf(text->frames, sizeof text->frames, "P%u  Str %u  Act %u  Rcv %u",
         side + 1u, move->startup, move->active, move->recovery);
     if (move->outcome == RECOMP_FRAME_DATA_NONE) return;
+    const char *tag = move->counter == 2u ? " HCH" : move->counter == 1u ? " CH" : "";
     if (move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN || move->outcome == RECOMP_FRAME_DATA_CRITICAL) {
-        snprintf(text->value, sizeof text->value, "%s", move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN ? "KND" : "Cr");
+        snprintf(text->value, sizeof text->value, "%s%s",
+            move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN ? "KND" : "CR", tag);
         snprintf(text->outcome, sizeof text->outcome, "On Hit");
         return;
     }
-    if (move->advantage > 0) snprintf(text->value, sizeof text->value, "+%d", move->advantage);
-    else snprintf(text->value, sizeof text->value, "%d", move->advantage);
+    if (move->advantage > 0) snprintf(text->value, sizeof text->value, "+%d%s", move->advantage, tag);
+    else snprintf(text->value, sizeof text->value, "%d%s", move->advantage, tag);
     snprintf(text->outcome, sizeof text->outcome, "%s", move->outcome == RECOMP_FRAME_DATA_HIT ? "On Hit" : "On Guard");
     text->tone = move->advantage > 0 ? RECOMP_HUD_TEXT_POSITIVE
         : move->advantage < 0 ? RECOMP_HUD_TEXT_NEGATIVE : RECOMP_HUD_TEXT_VALUE;
@@ -914,7 +1006,9 @@ void recomp_combo_hud_frame_data_text(unsigned side, RecompFrameDataText *text)
    along the bottom. Each side is one row: its frames, then its result starting
    in a column a fixed distance along, so the result does not move as it comes
    and goes. */
-enum { FRAME_DATA_TOP = 80, FRAME_DATA_GAP = 14 };
+enum { FRAME_DATA_TOP = 80, FRAME_DATA_GAP = 12 };
+/* A little under the info bar's 0.9, so the panel reads as secondary to it. */
+static const float FRAME_DATA_SCALE = 0.75f;
 
 static void frame_data_draw(void)
 {
@@ -925,12 +1019,13 @@ static void frame_data_draw(void)
 
     RecompHudTextStyle style;
     recomp_hud_text_style(&style);
+    style.scale = FRAME_DATA_SCALE;
     const int line = recomp_hud_text_height(style.scale);
     /* The widest rows the panel usually shows set the columns, so a two-digit
        frame count or advantage does not move them; a longer row pushes the
        result along. */
-    int frames_w = recomp_hud_text_width("P1  Startup 99  Active 9  Recovery 99", RECOMP_HUD_TEXT_LABEL, &style);
-    const int outcome_w = recomp_hud_text_width("On Guard -99", RECOMP_HUD_TEXT_LABEL, &style);
+    int frames_w = recomp_hud_text_width("P1  Str 99  Act 9  Rcv 99", RECOMP_HUD_TEXT_LABEL, &style);
+    const int outcome_w = recomp_hud_text_width("On Hit -99 HCH", RECOMP_HUD_TEXT_LABEL, &style);
     RecompFrameDataText text[2];
     for (unsigned side = 0u; side < 2u; ++side) {
         recomp_combo_hud_frame_data_text(side, &text[side]);
@@ -950,6 +1045,8 @@ static void frame_data_draw(void)
         recomp_hud_text_row(text[side].outcome, text[side].value, left + frames_w + FRAME_DATA_GAP, y,
             result_w, text[side].tone, &style);
     }
+    /* The meter's bars and summary go under the two rows. */
+    recomp_frame_meter_draw(0, FRAME_DATA_TOP + 2 * (line + 2) + 4, 640);
 }
 
 /* The panel's text callback runs only while the panel is on and offline, so
@@ -970,18 +1067,14 @@ void recomp_combo_hud_install(void)
     memset(attack_damage, 0, sizeof attack_damage);
     life_entry = game_palette = own_palette = own_colours = 0u;
     own_rgb = 0xffffffffu;
-    memset(frame_track, 0, sizeof frame_track);
-    memset(frame_move, 0, sizeof frame_move);
-    frame_watch = (FrameWatch){0};
+    frame_data_reset();
     frame_clock = 0u;
     frame_damage[0] = frame_damage[1] = 0u;
-    frame_last_move[0] = frame_last_move[1] = 0u;
-    frame_damage_known = false;
-    frame_started = 0u;
     const char *trace = getenv("RECOMP_FRAME_DATA_TRACE");
     frame_trace = trace != NULL ? atoi(trace) : 0;
     frame_data_sync();
     damage_label_install();   /* the runner calls this after its asset area is reset */
+    recomp_frame_meter_install(); /* likewise: makes the meter's sprite, and resets it */
 }
 
 void recomp_combo_hud_set_enabled(bool on)

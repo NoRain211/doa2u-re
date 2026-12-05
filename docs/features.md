@@ -84,15 +84,22 @@ has the short version.
   **Stun Meter** or **Original** (the base game's HUD), online too; neither
   addition changes the fight's state or timing.
 - **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) adds a
-  panel in Sparring and Training, lettered like its info bar, with each side's
-  last move: its startup, active and recovery frames, taken from the game's
-  own per-move frame record, and the frame advantage on hit or on guard (blue
-  for plus, red for minus), followed from the live fighter state rather than a
-  table. A hit that throws or knocks the defender down shows **KND** (a launch
-  does too: the game's state does not tell them apart), and one that starts a
-  critical stun shows **Cr**, with no number, as Free Step Dodge's frame data
-  does. A number on hit and a strike knockdown have so far been seen only in
-  tests. It is off online.
+  panel in Sparring and Training, lettered like its info bar but a little
+  smaller, with each side's last move: its startup, active and recovery frames
+  (**Str**, **Act**, **Rcv**), taken from the game's
+  own per-move frame record, and the frame advantage on hit or on guard
+  (blue for plus, red for minus), followed from the live fighter state rather
+  than a table. A hit that throws or
+  knocks the defender down shows **KND** (a launch does too: the game's state
+  does not tell them apart), and one that starts a critical stun shows **CR**,
+  with no number, as Free Step Dodge's frame data does. A counter hit adds
+  **CH**, and a high counter hit **HCH**, after the result (**+3 CH**, **CR
+  HCH**), from the counter level the game itself keeps for the hit. Under
+  the panel, a frame meter shows the latest exchange as one bar of frames per
+  side, coloured by startup, active, recovery, stun or free, with a startup,
+  total and advantage line below. The hit and guard detection (including
+  guarded strings), the counter tags and the frame meter have so far been
+  checked only in tests, not in the running game. It is off online.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.

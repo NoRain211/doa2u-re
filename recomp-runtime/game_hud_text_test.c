@@ -28,6 +28,7 @@ enum {
     UI_TEXT_MEASURE = 0x000aef60u,
     UI_STATE_RESET = 0x0006baa0u,
     UI_LIST_DRAW = 0x000b0600u,
+    UI_SPRITE_DRAW = 0x000b1060u,
     SCORE_DIGITS = 0x000bb370u,
     DIGIT_STATE = 0x00692250u,
     FONT_LINE = 0x0088eec0u,
@@ -129,6 +130,13 @@ static unsigned resets, flushes;
 static uint32_t flush_tail, measure_flags;
 static unsigned measure_calls;
 static uint32_t tail_at_start;
+static struct {
+    unsigned calls;
+    uint16_t type, mode;
+    uint32_t id, flags, colour, result;
+    int x, y;
+    float scale_x, scale_y;
+} sprite;
 
 static void read_text(uint32_t address, char *out)
 {
@@ -191,6 +199,22 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         recomp_runtime.registers.eax = 1u;
         return;
     }
+    if (guest_address == UI_SPRITE_DRAW) {
+        const uint32_t descriptor = *recomp_memory_u32(argument);
+        ++sprite.calls;
+        sprite.type = *recomp_memory_u16(descriptor);
+        sprite.mode = *recomp_memory_u16(descriptor + 0x02u);
+        sprite.id = *recomp_memory_u32(descriptor + 0x04u);
+        sprite.x = (int16_t)*recomp_memory_u16(descriptor + 0x0cu);
+        sprite.y = (int16_t)*recomp_memory_u16(descriptor + 0x0eu);
+        sprite.flags = *recomp_memory_u32(descriptor + 0x10u);
+        memcpy(&sprite.scale_x, recomp_memory(descriptor + 0x14u, 4u), 4u);
+        memcpy(&sprite.scale_y, recomp_memory(descriptor + 0x18u, 4u), 4u);
+        sprite.colour = *recomp_memory_u32(descriptor + 0x1cu);
+        engine_writes(1u);
+        recomp_runtime.registers.eax = sprite.result;
+        return;
+    }
     if (guest_address == SCORE_DIGITS) {
         if (draw_count >= sizeof draws / sizeof draws[0]) abort();
         Draw *draw = &draws[draw_count++];
@@ -248,6 +272,8 @@ static void clear_guest(void)
     memset(data, 0, sizeof data);
     memset(draws, 0, sizeof draws);
     draw_count = 0u;
+    memset(&sprite, 0, sizeof sprite);
+    sprite.result = 1u;
     resets = 0u;
     flushes = 0u;
     flush_tail = 0u;
@@ -429,6 +455,33 @@ static void layout(void)
     expect("stack kept", recomp_runtime.registers.esp == esp);
     expect("eax kept", recomp_runtime.registers.eax == 0xcafe0001u);
     expect("ecx kept", recomp_runtime.registers.ecx == 0xcafe0002u);
+
+    /* A sprite: the pause menu's descriptor at 1/16 px, the layer in the flags'
+       low byte, and the same page state, registers and stack kept. */
+    const unsigned resets_before = resets;
+    expect("sprite", recomp_hud_sprite_draw(0x1234u, 16, 20) && sprite.calls == 1u);
+    expect("sprite descriptor", sprite.type == 0x20u && sprite.mode == 0x101u && sprite.id == 0x1234u);
+    expect("sprite position", sprite.x == 288 && sprite.y == 320);
+    expect("sprite flags", sprite.flags == (0x10000000u | RECOMP_HUD_TEXT_LAYER));
+    expect("sprite scale and colour", sprite.scale_x == 1.0f && sprite.scale_y == 1.0f && sprite.colour == 0xffffffffu);
+    expect("sprite resets the state once", resets == resets_before + 1u);
+    expect("sprite off the 1/16 px range", !recomp_hud_sprite_draw(1u, 4000, 0) && sprite.calls == 1u);
+    expect("sprite origin kept", *recomp_memory_u16(ORIGIN) == 0x1234u);
+    expect("sprite mode kept", *recomp_memory(SPRITE_MODE, 1u) == 7u);
+    expect("sprite clip depth kept", *recomp_memory_u32(CLIP_COUNT) == 3u);
+    expect("sprite stack kept", recomp_runtime.registers.esp == esp);
+    expect("sprite eax kept", recomp_runtime.registers.eax == 0xcafe0001u);
+    expect("sprite ecx kept", recomp_runtime.registers.ecx == 0xcafe0002u);
+    sprite.result = 0u;
+    expect("sprite reports a full queue", !recomp_hud_sprite_draw(0x1234u, 16, 20) && sprite.calls == 2u);
+    expect("sprite full queue keeps eax", recomp_runtime.registers.eax == 0xcafe0001u);
+    sprite.result = 1u;
+    *recomp_memory_u32(INIT_PENDING) = 1u;
+    expect("no sprite before the UI initialises", !recomp_hud_sprite_draw(1u, 0, 0) && sprite.calls == 2u);
+    *recomp_memory_u32(INIT_PENDING) = 0u;
+    memset(recomp_memory(FONT_LINE, 2u), 0, 2u);
+    expect("no sprite before the font", !recomp_hud_sprite_draw(1u, 0, 0) && sprite.calls == 2u);
+    memcpy(recomp_memory(FONT_LINE, 2u), &(const uint16_t){12u}, 2u);
 }
 
 static void rows(void)
@@ -659,6 +712,8 @@ static void hook_checks(void)
     const unsigned outside_draws = draw_count;
     expect("no draw outside", !recomp_hud_text_draw("A", 0, 0, RECOMP_HUD_TEXT_LABEL, &outside) &&
         !recomp_hud_text_row("A", "1", 0, 0, 10, RECOMP_HUD_TEXT_LABEL, &outside) && draw_count == outside_draws);
+    const unsigned sprites_before = sprite.calls;
+    expect("no sprite outside", !recomp_hud_sprite_draw(1u, 0, 0) && sprite.calls == sprites_before);
     recomp_runtime.fpu_top = 5u;
     *recomp_memory_u32(TEXT_VARS) = 0x77u;
     *recomp_memory_u32(NEWLINE_SCRATCH) = 0x66u;
