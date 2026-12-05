@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "d3d_ao.h"
 #include "d3d_draw_shader.h"
 
 #include <cmath>
@@ -212,6 +213,15 @@ int main()
     ok &= expect_flag("proj-shader", recomp_d3d_draw_shader_source(proj, shader_layout, source), true);
     ok &= expect_flag("proj-has-eye", source.find("projected_eye") != std::string::npos, true);
     ok &= expect_flag("proj-no-ifdef", source.find("#ifdef") == std::string::npos, true);
+
+    /* AO stays half-res up to 1440p and steps to quarter-res at 4K. */
+    uint32_t ao_w = 0u, ao_h = 0u;
+    recomp_ao_target_size(1440u, 1080u, ao_w, ao_h);
+    ok &= expect_flag("ao-1080p", ao_w == 720u && ao_h == 540u, true);
+    recomp_ao_target_size(1920u, 1440u, ao_w, ao_h);
+    ok &= expect_flag("ao-1440p", ao_w == 960u && ao_h == 720u, true);
+    recomp_ao_target_size(2880u, 2160u, ao_w, ao_h);
+    ok &= expect_flag("ao-4k", ao_w == 720u && ao_h == 540u, true);
 
     if (!ok) return 1;
     std::puts("PASS 2D texcoord clamp and draw shader variants");

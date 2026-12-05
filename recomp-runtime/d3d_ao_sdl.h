@@ -164,8 +164,8 @@ bool aoDepthCopySource(std::string &hlsl, bool reversed)
 
 bool ensureAo(RecompD3dPresenter *presenter)
 {
-    const uint32_t width = (mainWidth(presenter) + 1u) / 2u;
-    const uint32_t height = (mainHeight(presenter) + 1u) / 2u;
+    uint32_t width = 0u, height = 0u;
+    recomp_ao_target_size(mainWidth(presenter), mainHeight(presenter), width, height);
     const bool reversed = presenter->msaa_count > 1u && presenter->ao_copy_reversed;
     if (presenter->ao_occlusion_pipeline != nullptr && presenter->ao_width == width &&
         presenter->ao_height == height && presenter->ao_samples == presenter->msaa &&

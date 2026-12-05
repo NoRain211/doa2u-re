@@ -47,25 +47,25 @@
     " {-0.6030, -0.1067}, {0.5712, -0.3634}, {-0.1911, 0.7107}, {-0.3644, -0.7016},\n" \
     " {0.7906, 0.2887}, {-0.8224, 0.3395}, {0.3965, -0.8472}, {0.2930, 0.9341}};\n"
 
-/* Half-res linear view depth, one texel per full-res pixel c * 2; sky is 0.
+/* Downscaled linear view depth, one texel per AO grid cell; sky is 0.
    ao_proj holds 1/P00, 1/P11, P22 and 1/P32 of the row-vector projection, so
    1/z = (d - P22) / P32. The 65000 cap keeps it in R16_FLOAT. */
 #define RECOMP_AO_LINEAR_Z_HLSL \
     "float recompAoLinearZ(float4 position) {\n" \
     " int2 c = int2(position.xy);\n" \
     " int2 full = int2(ao_screen.xy);\n" \
-    " int2 p = clamp(c * 2, int2(0, 0), full - 1);\n" \
+    " int2 p = clamp(int2(float2(c) * (ao_screen.xy / ao_screen.zw)), int2(0, 0), full - 1);\n" \
     " float d = recompAoDepthAt(p);\n" \
     " if (d >= 0.9999) return 0.0;\n" \
     " float invz = (d - ao_proj.z) * ao_proj.w;\n" \
     " return min(1.0 / max(invz, 1.0e-6), 65000.0); }\n"
 
-/* recompAoHalfOcclusion over the half-res linear depth. The backend defines
+/* recompAoHalfOcclusion over the downscaled linear depth. The backend defines
    recompAoLinearZAt(int2) for its R16_FLOAT texture and includes RECOMP_AO_KERNEL_HLSL.
    Neighbours next to sky take the sky depth for normals and are skipped as taps. */
 #define RECOMP_AO_HALF_OCCLUSION_HLSL \
     "float3 recompAoHalfPosition(int2 c, float z) {\n" \
-    " int2 p = clamp(c * 2, int2(0, 0), int2(ao_screen.xy) - 1);\n" \
+    " int2 p = clamp(int2(float2(c) * (ao_screen.xy / ao_screen.zw)), int2(0, 0), int2(ao_screen.xy) - 1);\n" \
     " float2 uv = (float2(p) + 0.5) / ao_screen.xy;\n" \
     " return float3((uv.x * 2.0 - 1.0) * z * ao_proj.x, (1.0 - uv.y * 2.0) * z * ao_proj.y, z);\n" \
     "}\n" \
@@ -104,7 +104,7 @@
     "  n /= len;\n" \
     "  if (dot(n, P) > 0.0) n = -n;\n" \
     "  float pixels = clamp(world * (ao_screen.y * 0.5) / (ao_proj.y * max(P.z, 1.0e-3)), 2.0, 64.0);\n" \
-    "  float radius = pixels * 0.5;\n" \
+    "  float radius = max(pixels * (ao_screen.w / ao_screen.y), 1.5);\n" \
     "  float angle = frac(sin(dot(float2(c), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n" \
     "  float co = cos(angle), si = sin(angle);\n" \
     "  float occ = 0.0;\n" \
@@ -184,6 +184,18 @@ struct RecompAoConstants {
     /* x fog_depth[1]; yzw unused. */
     float fog_depth[4];
 };
+
+/* Caps the AO working target so 4K doesn't run 16-tap occlusion + bilateral
+   blur over 1.55M pixels. Up through 1440p this stays exact half-res; above
+   1500p (e.g. 4K 2880x2160) it steps to quarter-res (720x540), matching 1080p
+   AO density while cutting AO shader work by ~4x. */
+inline void recomp_ao_target_size(uint32_t main_width, uint32_t main_height,
+    uint32_t &ao_width, uint32_t &ao_height)
+{
+    const uint32_t div = main_height > 1500u ? 4u : 2u;
+    ao_width = (main_width + div - 1u) / div;
+    ao_height = (main_height + div - 1u) / div;
+}
 
 /* False when the projection cannot reconstruct view space: a matrix that
    mixes eye x/y into w, or zeros from a draw whose state was never captured. */
