@@ -15,6 +15,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 #define ReleaseSRWLockExclusive pthread_mutex_unlock
 #endif
 static uint8_t held[RECOMP_INPUT_KEY_COUNT], pending[RECOMP_INPUT_KEY_COUNT], sampled[RECOMP_INPUT_KEY_COUNT];
+static uint32_t generation;
 static char text[64];
 static size_t text_size;
 static bool text_wanted;
@@ -25,6 +26,7 @@ void recomp_input_keyboard_event(uint32_t key, bool down)
     AcquireSRWLockExclusive(&lock);
     if (down && !held[key]) pending[key] = 1u;
     held[key] = (uint8_t)down;
+    ++generation;
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -34,6 +36,7 @@ void recomp_input_keyboard_reset(void)
     memset(held, 0, sizeof held);
     memset(pending, 0, sizeof pending);
     text_size = 0u;
+    ++generation;
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -45,6 +48,14 @@ void recomp_input_keyboard_sample(uint8_t keys[RECOMP_INPUT_KEY_COUNT])
         pending[i] = 0u;
     }
     ReleaseSRWLockExclusive(&lock);
+}
+
+uint32_t recomp_input_keyboard_generation(void)
+{
+    AcquireSRWLockExclusive(&lock);
+    const uint32_t current = generation;
+    ReleaseSRWLockExclusive(&lock);
+    return current;
 }
 
 bool recomp_input_keyboard_sampled(uint32_t key)

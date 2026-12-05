@@ -42,7 +42,9 @@ static SDL_Gamepad *pads[RECOMP_INPUT_PORT_COUNT];
 static uint8_t keyboard[RECOMP_INPUT_KEY_COUNT];
 static uint32_t keyboard_port;
 static bool last_input_keyboard;
-static bool keyboard_sampled_on_port0;
+static uint32_t keyboard_snapshot_port;
+static uint32_t keyboard_snapshot_generation;
+static uint8_t keyboard_snapshot_seen;
 static bool keyboard_last_focused;
 
 #ifdef _WIN32
@@ -746,9 +748,11 @@ static bool sample_keyboard(void)
     if (!focused() && !test_focused()) {
         recomp_input_keyboard_reset();
         keyboard_last_focused = false;
+        keyboard_snapshot_generation = recomp_input_keyboard_generation();
         return false;
     }
     keyboard_last_focused = true;
+    keyboard_snapshot_generation = recomp_input_keyboard_generation();
     recomp_input_keyboard_sample(keyboard);
     int sources[RECOMP_INPUT_BIND_COUNT];
     snapshot_sources(false, sources);
@@ -775,16 +779,29 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad)
         if (pad_has_input(gamepad)) last_input_keyboard = false;
     }
     const uint32_t kb_port = recomp_input_host_keyboard_port();
-    if (port == 0u) {
-        sample_keyboard();
-        keyboard_sampled_on_port0 = kb_port != 0u;
-    } else if (port == kb_port) {
-        if (!keyboard_sampled_on_port0) sample_keyboard();
-        keyboard_sampled_on_port0 = false;
+    if (port == 0u || port == kb_port) {
+        /* Share one keyboard snapshot between port 0 (for host hotkeys) and a
+           nonzero kb_port within a polling pass, regardless of which port is
+           sampled first. Any repeated port, port change, focus change or new
+           key event starts a fresh snapshot. */
+        const uint8_t bit = (uint8_t)(1u << port);
+        const uint32_t gen = recomp_input_keyboard_generation();
+        const bool now_focused = focused() || test_focused();
+        if (kb_port == 0u || keyboard_snapshot_port != kb_port ||
+            keyboard_snapshot_seen == 0u || (keyboard_snapshot_seen & bit) != 0u ||
+            keyboard_snapshot_generation != gen || keyboard_last_focused != now_focused) {
+            sample_keyboard();
+            keyboard_snapshot_port = kb_port;
+            keyboard_snapshot_seen = kb_port == 0u ? 0u : bit;
+        } else {
+            keyboard_snapshot_seen |= bit;
+        }
     }
     if (port != kb_port) {
         if (port == 0u) trace_sample(gamepad, host, keyboard_last_focused);
-        return host != NULL;
+        /* Port 0 stays connected in input_adapter.c; return a zeroed sample
+           when no host pad is present so stale buttons do not linger. */
+        return port == 0u || host != NULL;
     }
     if (keyboard_last_focused) {
         gamepad->buttons |= keyboard_buttons.buttons;
