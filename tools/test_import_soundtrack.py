@@ -754,14 +754,34 @@ class XbeTests(unittest.TestCase):
             xdvdfs_image(iso, {"snd.afs": afs([voice, sound]), "SOUND/bgm_stream.xwb": b"DNBW"})
             disc = soundtrack.Xdvdfs(iso)
             try:
-                with mock.patch.object(disc, "read", side_effect=AssertionError("must not read whole snd.afs")):
+                disc_read_at = disc.read_at
+                disc_bytes = [0]
+
+                def count_disc_read(path, offset, length):
+                    chunk = disc_read_at(path, offset, length)
+                    disc_bytes[0] += len(chunk or b"")
+                    return chunk
+
+                with mock.patch.object(disc, "read", side_effect=AssertionError("must not read whole snd.afs")), \
+                        mock.patch.object(disc, "read_at", side_effect=count_disc_read):
                     self.assertEqual(soundtrack.find_doa4_sound_bank(disc), sound)
+                self.assertLess(disc_bytes[0], 4096)
             finally:
                 disc.close()
             Path(folder, "snd.afs").write_bytes(afs([voice, sound]))
             extracted = soundtrack.Folder(folder)
-            with mock.patch.object(extracted, "read", side_effect=AssertionError("must not read whole snd.afs")):
+            folder_read_at = extracted.read_at
+            folder_bytes = [0]
+
+            def count_folder_read(path, offset, length):
+                chunk = folder_read_at(path, offset, length)
+                folder_bytes[0] += len(chunk or b"")
+                return chunk
+
+            with mock.patch.object(extracted, "read", side_effect=AssertionError("must not read whole snd.afs")), \
+                    mock.patch.object(extracted, "read_at", side_effect=count_folder_read):
                 self.assertEqual(soundtrack.find_doa4_sound_bank(extracted), sound)
+            self.assertLess(folder_bytes[0], 4096)
 
     def test_doa4_with_encoder_levels_bgm_in_one_pass_and_preserves_order(self):
         sound = b"KBDSbgm_stream" + bytes(100)

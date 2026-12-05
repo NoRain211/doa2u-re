@@ -166,13 +166,16 @@ static int test_bad_chunk(void)
     return 0;
 }
 
-/* Full-scale alternating impulses force scale retries up to 0x8000 and exercise
-   both the interior fast path and the boundary blocks cleanly. */
+/* Full-scale alternating impulses on each channel force scale retries up to
+   0x8000 and exercise both the interior fast path and boundary blocks cleanly. */
 static int test_extremes(void)
 {
     enum { FRAMES = 256, RATE = 48000 };
     int16_t pcm[FRAMES * 2];
-    for (unsigned i = 0u; i < FRAMES * 2u; ++i) pcm[i] = (i & 1u) ? 32767 : -32768;
+    for (unsigned i = 0u; i < FRAMES; ++i) {
+        pcm[2u * i] = (i & 1u) ? 32767 : -32768;
+        pcm[2u * i + 1u] = (i & 1u) ? -32768 : 32767;
+    }
     size_t size = 0u;
     uint8_t *adx = recomp_adx_encode(pcm, FRAMES, 2u, RATE, 33, FRAMES, &size);
     CHECK(adx != NULL);
@@ -180,6 +183,9 @@ static int test_extremes(void)
     uint32_t at = recomp_adx_open(&decoder, adx, (uint32_t)size);
     const uint32_t lead = (uint32_t)adx[0x14] << 8 | adx[0x15];
     CHECK(at != 0u && lead == 31u && decoder.total_samples == FRAMES + lead);
+    /* Interior alternating frames must escalate scale well past normal residuals. */
+    const uint32_t interior_scale = ((uint32_t)adx[at + 36u] << 8 | adx[at + 37u]) + 1u;
+    CHECK(interior_scale > 8192u);
     uint32_t decoded = 0u;
     int16_t out[RECOMP_ADX_FRAME_SAMPLES * 2];
     for (uint32_t n; (n = recomp_adx_decode(&decoder, adx + at, out)) != 0u; at += 36u) decoded += n;

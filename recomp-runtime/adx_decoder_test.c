@@ -60,6 +60,19 @@ int main(void)
     CHECK(recomp_adx_open(&adx, bytes, sizeof bytes) == 0x24u);
     frames[0] = 0x80; frames[1] = 0x01;
     CHECK(recomp_adx_decode(&adx, frames, out) == 0u && adx.ended);
+
+    /* Mono decoding matches the same predictor and clamping rules. */
+    bytes[7] = 1u;
+    CHECK(recomp_adx_open(&adx, bytes, sizeof bytes) == 0x24u && adx.channels == 1u);
+    memset(frames, 0, sizeof frames);
+    frames[1] = 9;
+    frames[2] = 0x7f; /* +7, then -1 */
+    frames[3] = 0x80; /* -8, then 0 */
+    CHECK(recomp_adx_decode(&adx, frames, out) == 32u);
+    const int32_t m0 = 70;
+    const int32_t m1 = -10 + ((7400 * m0) >> 12);
+    const int32_t m2 = -80 + ((7400 * m1 - 3342 * m0) >> 12);
+    CHECK(out[0] == m0 && out[1] == m1 && out[2] == m2);
     return 0;
 }
 

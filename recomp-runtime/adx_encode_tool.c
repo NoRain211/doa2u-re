@@ -169,9 +169,11 @@ static int level(double target, int64_t loop_start, int64_t loop_end, bool loop_
         channels = decoder.channels;
         rate = decoder.sample_rate;
         const uint32_t block_bytes = RECOMP_ADX_FRAME_BYTES * channels;
-        const uint32_t file_frames = (((uint32_t)length - at) / block_bytes) * RECOMP_ADX_FRAME_SAMPLES;
-        const uint32_t alloc_frames = decoder.total_samples < file_frames ? decoder.total_samples : file_frames;
-        pcm = malloc(((size_t)alloc_frames + RECOMP_ADX_FRAME_SAMPLES) * channels * sizeof *pcm);
+        const uint64_t file_frames = ((uint64_t)length - at) / block_bytes * RECOMP_ADX_FRAME_SAMPLES;
+        const uint64_t alloc_frames = decoder.total_samples < file_frames ? (uint64_t)decoder.total_samples : file_frames;
+        const uint64_t alloc_samples = (alloc_frames + RECOMP_ADX_FRAME_SAMPLES) * channels;
+        if (alloc_samples > SIZE_MAX / sizeof *pcm) { free(data); return 1; }
+        pcm = malloc((size_t)alloc_samples * sizeof *pcm);
         if (pcm == NULL) { free(data); return 1; }
         while (at + block_bytes <= (uint32_t)length) {
             int16_t *dst = pcm + (size_t)frames * channels;
