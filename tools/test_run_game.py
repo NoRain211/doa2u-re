@@ -105,10 +105,22 @@ $keyDown = $type.GetMethod('OnKeyDown', $flags)
 function Press($key) { $keyDown.Invoke($form, @([Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::$key))) }
 $resolution = $type.GetField('resolution', $flags).GetValue($form)
 $resolution.Index = 2
-Press E; Press Right; Press Down
+# On an action row (Game -> Start Game), Left focuses the vertical rail, Down moves to Video, Right enters Video.
+Press Left
+$railFromAction = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.GetField('menu', $flags).GetValue($form))"
+Press Down; Press Right
+$enteredVideo = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.GetField('menu', $flags).GetValue($form))/$($type.GetField('row', $flags).GetValue($form))"
+# Inside Video, Right changes Resolution, Down moves to row 1, and Up wraps instead of jumping to the rail.
+Press Right; Press Down
 $afterDown = $type.GetField('row', $flags).GetValue($form)
-Press Up; Press Up; Press Right
-"$($resolution.Index) $afterDown $($type.GetField('inPage', $flags).GetValue($form)) $($type.GetField('menu', $flags).GetValue($form))"
+Press Up; Press Up
+$wrappedInPage = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.GetField('row', $flags).GetValue($form) -gt 0)"
+# Backspace returns to the vertical rail, where Down/Up move between pages vertically.
+Press Back; Press Down
+$afterRailDown = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.GetField('menu', $flags).GetValue($form))"
+Press Up; Press Up; Press Up
+$afterRailWrap = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.GetField('menu', $flags).GetValue($form))"
+"$railFromAction $enteredVideo $($resolution.Index) $afterDown $wrappedInPage $afterRailDown $afterRailWrap"
 '''
         with tempfile.TemporaryDirectory() as folder:
             build_launchers(Path(folder))
@@ -117,9 +129,10 @@ Press Up; Press Up; Press Right
                                      "-ExecutionPolicy", "Bypass", "-Command", script],
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
-            # E opened VIDEO, Right stepped 1080p to 1440p, Down moved to MSAA,
-            # Up twice reached the tabs, where Right turned to AUDIO.
-            self.assertEqual(result.stdout.split(), ["3", "1", "False", "2"])
+            self.assertEqual(
+                result.stdout.split(),
+                ["False/0", "True/1/0", "3", "1", "True/True", "False/2", "False/5"],
+            )
 
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
     def test_launcher_logs_show_the_home_folder_and_user_as_tilde(self):

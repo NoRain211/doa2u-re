@@ -884,13 +884,12 @@ struct Launcher {
     void move(int dx, int dy)
     {
         if (!in_page) {
-            if (dx != 0) { menu = wrapIndex(menu + dx, kPageCount); row = 0; scroll_px = 0; hover_row = -1; hover_seg = -1; reset_armed_page = -1; }
-            else if (dy > 0) accept();
+            if (dy != 0) switchPage(dy);
+            else if (dx > 0) accept();
         } else if (dx != 0) {
             if (!isButton(rows()[row])) change(rows()[row], dx);
-        } else if (dy < 0 && row == 0) {
-            in_page = false;
-        } else {
+            else if (dx < 0) in_page = false;
+        } else if (dy != 0) {
             row = wrapIndex(row + dy, static_cast<int>(rows().size()));
             clampScroll();
         }

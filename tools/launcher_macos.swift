@@ -565,10 +565,12 @@ final class LauncherView: NSView {
         }
     }
 
-    func change(_ delta: Int) {
+    @discardableResult
+    func change(_ delta: Int) -> Bool {
         let r = rows[row]
-        guard r.action == nil else { return }
+        guard r.action == nil else { return false }
         r.index = wrapIndex(r.index + delta, r.names.count)
+        return true
     }
 
     func waitForInstall() -> Bool {
@@ -688,13 +690,11 @@ final class LauncherView: NSView {
 
     func applyDirection(_ dx: Int, _ dy: Int) {
         if !inPage {
-            if dx != 0 { switchPage(dx) }
-            else if dy > 0 { accept() }
+            if dy != 0 { switchPage(dy) }
+            else if dx > 0 { accept() }
         } else if dx != 0 {
-            change(dx)
-        } else if dy < 0 && row == 0 {
-            inPage = false
-        } else {
+            if !change(dx) && dx < 0 { inPage = false }
+        } else if dy != 0 {
             row = wrapIndex(row + dy, rows.count)
             clampScroll()
         }

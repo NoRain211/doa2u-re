@@ -1639,14 +1639,24 @@ class LauncherForm : Form
         }
     }
 
-    void ChangeValue(int delta)
+    bool ChangeValue(int delta)
     {
-        if (!inPage) return;
+        if (!inPage) return false;
         Row[] rows = Rows;
-        if (row < 0 || row >= rows.Length) return;
+        if (row < 0 || row >= rows.Length) return false;
         Row r = rows[row];
-        if (r.Action == "toggle-advanced") { ToggleVideoAdvanced(); return; }
-        if (r.Names != null && r.Names.Length > 0) r.Index = Wrap(r.Index + delta, r.Names.Length);
+        if (r.Action == "toggle-advanced")
+        {
+            if (delta > 0 && !videoAdvancedOpen) { ToggleVideoAdvanced(); return true; }
+            if (delta < 0 && videoAdvancedOpen) { ToggleVideoAdvanced(); return true; }
+            return delta > 0;
+        }
+        if (r.Names != null && r.Names.Length > 0)
+        {
+            r.Index = Wrap(r.Index + delta, r.Names.Length);
+            return true;
+        }
+        return false;
     }
 
     void ToggleVideoAdvanced()
@@ -1747,7 +1757,7 @@ class LauncherForm : Form
         else if (canClose) Close();
     }
 
-    // Up and Down move between rows (Up from row 0 focuses the tab strip); Left and Right change a value or page.
+    // Up and Down move between rows (or pages on the left rail); Left and Right adjust a row or move between rail and page.
     void Press(Keys key, Keys modifiers, bool fromGamepad)
     {
         if (gamepadMode != fromGamepad) gamepadMode = fromGamepad;
@@ -1763,12 +1773,13 @@ class LauncherForm : Form
             case Keys.Left:
             case Keys.A:
                 if (key == Keys.A && !noMod) break;
-                if (inPage) ChangeValue(-1); else SwitchPage(-1);
+                if (inPage && !ChangeValue(-1)) inPage = false;
                 break;
             case Keys.Right:
             case Keys.D:
                 if (key == Keys.D && !noMod) break;
-                if (inPage) ChangeValue(1); else SwitchPage(1);
+                if (!inPage) Accept();
+                else ChangeValue(1);
                 break;
             case Keys.Q:
             case Keys.PageUp:
@@ -1783,12 +1794,13 @@ class LauncherForm : Form
             case Keys.Up:
             case Keys.W:
                 if (key == Keys.W && !noMod) break;
-                if (inPage) { if (row == 0) inPage = false; else { row--; ClampScroll(); } }
+                if (!inPage) SwitchPage(-1);
+                else { row = Wrap(row - 1, Rows.Length); ClampScroll(); }
                 break;
             case Keys.Down:
             case Keys.S:
                 if (key == Keys.S && !noMod) break;
-                if (!inPage) { inPage = true; row = 0; ClampScroll(); }
+                if (!inPage) SwitchPage(1);
                 else { row = Wrap(row + 1, Rows.Length); ClampScroll(); }
                 break;
             case Keys.Return:
