@@ -682,12 +682,14 @@ set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp overlay_text.c screenshot.c)
 if(WIN32)
     # Compile the presenter files shared by Direct3D 11 and SDL_GPU once.
+    # d3d_presenter_thread.cpp stays per presenter because SDL_GPU compiles it
+    # with RECOMP_PRESENTER_SDL_GPU to bind d3d_backend_replay_draw.
     add_library(recomp_d3d_presenter_common OBJECT
-        d3d_presenter_thread.cpp d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
+        d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter_common PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${imgui_SOURCE_DIR}")
     add_library(recomp_d3d_presenter STATIC
-        d3d_presenter_d3d11.cpp overlay_d3d11.cpp
+        d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp overlay_d3d11.cpp
         $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     # screenshot.c asks the shell for the Pictures folder.
@@ -695,7 +697,7 @@ if(WIN32)
         recomp_keyboard recomp_imgui)
     set(_sdl_gpu_presenter recomp_d3d_presenter_vulkan)
     # Vulkan runs on the Direct3D 11 presenter's worker thread; macOS keeps its window on the main thread.
-    set(_sdl_gpu_shared $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
+    set(_sdl_gpu_shared d3d_presenter_thread.cpp $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
 else()
     set(_sdl_gpu_presenter recomp_d3d_presenter)
     set(_sdl_gpu_shared d3d_presenter_inline.cpp d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
