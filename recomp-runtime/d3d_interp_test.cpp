@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "d3d_interp.h"
+#include "d3d_interp_runner.h"
 #include "d3d_draw_model.h"
+#include "d3d_motion.h"
 
 #include <array>
 #include <cmath>
@@ -44,7 +46,7 @@ void makeLookAtView(const float eye[3], float yaw_rad, float out[16])
 {
     float cam[16];
     makeRotYTrans(yaw_rad, eye[0], eye[1], eye[2], cam);
-    recomp_interp_invert4(cam, out);
+    recomp_motion_invert(cam, out);
 }
 
 void makePerspective(float fov_y, float aspect, float zn, float zf, float out[16])
@@ -82,7 +84,7 @@ RecompD3dPresenterCommand make3dDraw(uint64_t key, const float world[16],
     d.index_bytes = indices;
     d.has_transform = true;
     d.has_interp_transforms = true;
-    d.interp_key = key;
+    d.interp_source.vertex_address = static_cast<uint32_t>(key);
     d.viewport[2] = 720.0f;
     d.viewport[3] = 480.0f;
     d.viewport[5] = 1.0f;
@@ -165,7 +167,7 @@ int main()
         makePerspective(0.37f, 16.0f / 9.0f, 0.1f, 100.0f, p1);
         CHECK(recomp_interp_camera(v0, p0, v1, p1, 0.5f, vmid, pmid));
         float cam_mid[16];
-        CHECK(recomp_interp_invert4(vmid, cam_mid));
+        CHECK(recomp_motion_invert(vmid, cam_mid));
         CHECK(approx(cam_mid[12], 0.5f) && approx(cam_mid[13], 1.5f) && approx(cam_mid[14], -10.0f));
         CHECK(approx(pmid[5], 0.5f * (p0[5] + p1[5])));
 
@@ -354,7 +356,7 @@ int main()
             RecompD3dPresenterCommand cmd{};
             cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
             auto &d = cmd.data.draw;
-            d.interp_key = 0x55AA0001ull;
+            d.interp_source.vertex_address = 0x55AA0001u;
             d.fvf = 0x112u;
             d.primitive_type = 5u;
             d.vertex_count = 3u;
@@ -395,7 +397,7 @@ int main()
             RecompD3dPresenterCommand cmd{};
             cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
             auto &d = cmd.data.draw;
-            d.interp_key = 0x55AA0002ull;
+            d.interp_source.vertex_address = 0x55AA0002u;
             d.fvf = 0x112u;
             d.primitive_type = 5u;
             d.vertex_count = 3u;
@@ -429,7 +431,7 @@ int main()
             RecompD3dPresenterCommand cmd{};
             cmd.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
             auto &d = cmd.data.draw;
-            d.interp_key = 0x55AA0003ull;
+            d.interp_source.vertex_address = 0x55AA0003u;
             d.fvf = 0x112u;
             d.primitive_type = 5u;
             d.vertex_count = 3u;
@@ -691,7 +693,7 @@ int main()
             case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN: ++m.vis_begin; break;
             case RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END: ++m.vis_end; break;
             case RECOMP_D3D_PRESENTER_COMMAND_PRESENT:
-                if (cmd->data.present.intermediate) ++m.intermediate_presents;
+                if (cmd->data.present.pacing.intermediate) ++m.intermediate_presents;
                 else ++m.final_presents;
                 break;
             default: break;
@@ -747,12 +749,12 @@ int main()
         const auto f0 = buildFrame(w0);
         const auto f1 = buildFrame(w1);
         // Frame 0: no previous frame -> 1 pass (final only).
-        CHECK(runner.executePacket(f0, true, true, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(runner.executePacket(f0, true, host) == RECOMP_D3D_PRESENTER_OK);
         CHECK(mock.draws == 1u && mock.intermediate_presents == 0u && mock.final_presents == 1u);
 
         mock = {};
         // Frame 1: 4 subframes -> 4 draws, 3 intermediate + 1 final present, gated side-effects once.
-        CHECK(runner.executePacket(f1, true, true, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(runner.executePacket(f1, true, host) == RECOMP_D3D_PRESENTER_OK);
         CHECK(mock.draws == 4u);
         CHECK(mock.intermediate_presents == 3u && mock.final_presents == 1u);
         CHECK(mock.gammas == 1u && mock.vis_begin == 1u && mock.vis_end == 1u);
@@ -805,7 +807,7 @@ int main()
             d.index_bytes = lidx;
             d.has_transform = true;
             d.has_interp_transforms = true;
-            d.interp_key = 0x99999999ull; // identical key for all 4,000 raindrops
+            d.interp_source.vertex_address = 0x99999999u; // identical key for all 4,000 raindrops
             d.viewport[2] = 720.0f;
             d.viewport[3] = 480.0f;
             d.viewport[5] = 1.0f;
@@ -911,7 +913,7 @@ int main()
             if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW) {
                 s.draw_tx.push_back(cmd->data.draw.transform[12]);
             } else if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) {
-                s.pace_rates.push_back(cmd->data.present.pace_fps);
+                s.pace_rates.push_back(cmd->data.present.pacing.pace_fps);
                 s.clock_us += s.work_us + s.sleep_us;
                 s.pending_sleep_us += s.sleep_us;
             }
@@ -922,7 +924,7 @@ int main()
         D3dInterpRunner runner;
         runner.init();
         // Prime previous frame.
-        CHECK(runner.executePacket(f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(runner.executePacket(f0, false, host) == RECOMP_D3D_PRESENTER_OK);
 
         // (a) Locked 240 fps with VRR slot overshoot (3.0 ms work + 1.25 ms sleep = 4.25 ms/sub),
         //     plus a one-off 45 ms shader compile hitch: must stay at 4 subframes (240 fps)
@@ -930,18 +932,18 @@ int main()
         sim.sleep_us = 1250;
         for (int t = 0; t < 10; ++t) {
             sim.pace_rates.clear();
-            CHECK(runner.executePacket((t & 1) ? f0 : f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(runner.executePacket((t & 1) ? f0 : f1, false, host) == RECOMP_D3D_PRESENTER_OK);
             CHECK(sim.pace_rates.size() == 4u && sim.pace_rates.back() == 240u);
         }
         sim.work_us = 45000;
         sim.sleep_us = 0;
         sim.pace_rates.clear();
-        CHECK(runner.executePacket(f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(runner.executePacket(f0, false, host) == RECOMP_D3D_PRESENTER_OK);
         CHECK(sim.pace_rates.size() == 2u); // mid-tick shed protected the hitch tick
         sim.work_us = 3000;
         sim.sleep_us = 1200;
         sim.pace_rates.clear();
-        CHECK(runner.executePacket(f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(runner.executePacket(f1, false, host) == RECOMP_D3D_PRESENTER_OK);
         CHECK(sim.pace_rates.size() == 4u && sim.pace_rates.back() == 240u); // immediately back to 240
 
         // (b) 5.0 ms GPU-bound (0 sleep): the old guard failed to shed here and ran at 50 Hz.
@@ -952,7 +954,7 @@ int main()
         for (int t = 0; t < 3; ++t) {
             sim.pace_rates.clear();
             const int64_t t_before = sim.clock_us;
-            CHECK(runner.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(runner.executePacket((t & 1) ? f1 : f0, false, host) == RECOMP_D3D_PRESENTER_OK);
             CHECK(sim.pace_rates.size() == 3u);
             CHECK(sim.clock_us - t_before == 15000);
         }
@@ -968,7 +970,7 @@ int main()
 
         sim.pace_rates.clear();
         sim.draw_tx.clear();
-        CHECK(runner.executePacket(f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(runner.executePacket(f1, false, host) == RECOMP_D3D_PRESENTER_OK);
         CHECK(sim.pace_rates.size() == 3u);
         for (uint32_t rate : sim.pace_rates) CHECK(rate == 180u);
         CHECK(sim.draw_tx.size() == 3u);
@@ -981,12 +983,12 @@ int main()
         sim.sleep_us = 0;
         for (int t = 0; t < 3; ++t) {
             sim.pace_rates.clear();
-            CHECK(runner.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(runner.executePacket((t & 1) ? f1 : f0, false, host) == RECOMP_D3D_PRESENTER_OK);
             CHECK(sim.pace_rates.size() <= 3u);
         }
         sim.pace_rates.clear();
         sim.draw_tx.clear();
-        CHECK(runner.executePacket(f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(runner.executePacket(f1, false, host) == RECOMP_D3D_PRESENTER_OK);
         CHECK(sim.pace_rates.size() == 2u && sim.pace_rates[0] == 120u && sim.pace_rates[1] == 120u);
         CHECK(sim.draw_tx.size() == 2u && approx(sim.draw_tx[0], expectedTx(0.5f), 1e-3f) &&
             approx(sim.draw_tx[1], expectedTx(1.0f), 1e-3f));
@@ -996,7 +998,7 @@ int main()
         sim.sleep_us = 1500;
         for (int t = 0; t < 250; ++t) {
             sim.pace_rates.clear();
-            CHECK(runner.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(runner.executePacket((t & 1) ? f1 : f0, false, host) == RECOMP_D3D_PRESENTER_OK);
         }
         CHECK(sim.pace_rates.size() == 4u && sim.pace_rates[0] == 240u);
 
@@ -1005,14 +1007,14 @@ int main()
         sim.sleep_us = 0;
         for (int t = 0; t < 4; ++t) {
             sim.pace_rates.clear();
-            CHECK(runner.executePacket((t & 1) ? f0 : f1, true, false, host) == RECOMP_D3D_PRESENTER_OK);
+            CHECK(runner.executePacket((t & 1) ? f0 : f1, false, host) == RECOMP_D3D_PRESENTER_OK);
         }
         CHECK(sim.pace_rates.size() == 3u && sim.pace_rates[0] == 180u);
 
         auto runTick = [&](D3dInterpRunner &r, int t) {
             sim.pace_rates.clear();
             sim.draw_tx.clear();
-            return r.executePacket((t & 1) ? f1 : f0, true, false, host) == RECOMP_D3D_PRESENTER_OK;
+            return r.executePacket((t & 1) ? f1 : f0, false, host) == RECOMP_D3D_PRESENTER_OK;
         };
 
         // (f) Guest lag: the next tick drops one intermediate subframe but keeps the 240 Hz slot

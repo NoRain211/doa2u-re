@@ -87,19 +87,24 @@ typedef struct RecompD3dPresenterClearCommand {
     RecompD3dPresenterTarget target;
 } RecompD3dPresenterClearCommand;
 
+/* PRESENT fields the interpolation runner (d3d_interp_runner.h) fills on each
+   replayed sub-frame; the guest leaves them zero. */
+typedef struct RecompD3dPresentPacing {
+    /* True on intermediate interpolated sub-frames (alpha < 1): skips
+       front-buffer feedback copy and live pipeline/display reconfigurations. */
+    bool intermediate;
+    /* Present rate for this sub-frame (0 = 60). Adaptive interpolation steps
+       it down (e.g. 180 or 120 under a 240 fps target) so VRR spaces presents evenly. */
+    uint32_t pace_fps;
+} RecompD3dPresentPacing;
+
 typedef struct RecompD3dPresenterPresentCommand {
     uint32_t effective_flags;
     uint32_t swap_counter;
     /* Width over height the game drew its frame for: 4:3 or the widescreen
        shape; a netplay session may differ from the window. 0 is the window's. */
     float aspect;
-    /* True on intermediate interpolated sub-frames (alpha < 1): skips
-       front-buffer feedback copy and live pipeline/display reconfigurations. */
-    bool intermediate;
-    /* Effective present rate for this sub-frame (0 = active target_fps).
-       Set by adaptive interpolation when stepping sub-frames down (e.g. 180 or
-       120 under a 240 fps target) so VRR spaces presents evenly. */
-    uint32_t pace_fps;
+    RecompD3dPresentPacing pacing;
 } RecompD3dPresenterPresentCommand;
 
 /* Fixed-function vertex lighting: directional and point lights. DOA3 also
@@ -138,6 +143,11 @@ typedef struct RecompD3dVertexProgram {
 /* One indexed draw. Buffer contents stay in guest memory: the adapter passes
    host pointers and byte counts it has already bounds-checked, so the
    presenter never decodes guest addresses itself. */
+typedef struct RecompD3dInterpSource {
+    uint32_t vertex_address;
+    uint32_t index_address;
+} RecompD3dInterpSource;
+
 typedef struct RecompD3dPresenterDrawCommand {
     RecompD3dCullMode cull_mode;
     /* D24 depth-buffer units and slope factor, resolved by the adapter. */
@@ -350,9 +360,10 @@ typedef struct RecompD3dPresenterDrawCommand {
     float reflection_stage2_mip_lod_bias;
     float reflection_stage2_transform[16];
     RecompD3dPresenterTarget target;
-    /* Read-only draw identity for presenter frame interpolation (d3d_interp.h);
-       0 derives a fallback key from draw metadata. */
-    uint64_t interp_key;
+    /* Guest vertex and index buffer addresses, which with the draw metadata
+       identify a draw across frames for presenter interpolation (d3d_interp.h).
+       Zero when the draw has no guest source (synthetic tests). */
+    RecompD3dInterpSource interp_source;
     /* Uncomposed fixed-function transforms (d3d_interp.h): interp_view is VIEW,
        interp_world[0] is WORLD and [1..blend_weight_count] are vertex-blend
        world matrices. Copied by D3dCapturePacket only when has_interp_transforms. */

@@ -135,11 +135,11 @@ inline bool recomp_d3d_draw_uses_discard(const RecompD3dPresenterDrawCommand &dr
         (draw.stage1_alpha_mask && (draw.stage1_alpha_kill || draw.stage1_kill_only));
 }
 
-/* Whether a fixed-function FVF can carry directional lighting (untransformed,
-   has normal, no vertex diffuse). */
+/* Whether a fixed-function FVF can carry directional lighting (recomp_d3d_draw_lit_layout). */
 inline bool recomp_d3d_draw_fvf_supports_lighting(uint32_t fvf)
 {
-    return (fvf & 0x0eu) != 4u && (fvf & 0x10u) != 0u && (fvf & 0x40u) == 0u;
+    RecompD3dVertexLayout layout{};
+    return recomp_d3d_fvf_layout(fvf, &layout) && recomp_d3d_draw_lit_layout(layout);
 }
 
 /* Whether a draw should bind the per-pixel lighting shader variant. Unlit

@@ -3093,7 +3093,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
-    if (!present.intermediate) {
+    if (!present.pacing.intermediate) {
         presenter->motion_previous = presenter->motion_camera;
         if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
     }
@@ -3125,7 +3125,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         shown = applyGamma(presenter, commands, shown);
         pending_output_pass = false;
     }
-    const uint32_t desired_fps = present.pace_fps != 0u ? present.pace_fps : recomp_interp_current().target_fps;
+    const uint32_t desired_fps = present.pacing.pace_fps != 0u ? present.pacing.pace_fps : 60u;
     if (desired_fps != presenter->target_fps) {
         presenter->target_fps = desired_fps;
     }
@@ -3136,7 +3136,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         /* VRR shows a frame the moment it is presented, and MAILBOX does not block;
            present on the target_fps grid so sub-frames do not overwrite each other. */
         submitCommands(presenter);
-        presenter->vrr_slot_ns = recomp_d3d_vrr_slot_rate(presenter->vrr_slot_ns, steadyNs(), presenter->target_fps);
+        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, steadyNs(), presenter->target_fps);
         const int64_t sleep_t0 = presenter->performance_counter ? steadyNs() : 0;
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
         if (presenter->performance_counter) sleep_ns = std::max<int64_t>(0, steadyNs() - sleep_t0);
@@ -3176,7 +3176,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     }
     /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it.
        Mips are generated lazily when sampled. */
-    if (!present.intermediate && presenter->previous_frame != nullptr) {
+    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
         copyGuestBuffer(presenter, presenter->previous_frame, false);
         presenter->previous_frame_mips_valid = false;
     }
@@ -3211,7 +3211,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         presenter->subframe_start_ns = 0;
         reportPerformance(presenter);
     }
-    if (!present.intermediate) {
+    if (!present.pacing.intermediate) {
         applyQuality(presenter);
         applyDisplayMode(presenter);
         if (presenter->hdr.changed) updateHdr(presenter);
@@ -3753,7 +3753,6 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         }
     }
     if (want_vrr) std::fprintf(stderr, "recomp d3d presenter: vrr %s\n", created->vrr ? "on" : "unsupported");
-    created->target_fps = recomp_interp_current().target_fps;
     if (!createResources(created)) return fail("presenter resources");
     startHdr(created);
     std::fprintf(stderr, "recomp d3d presenter: %s target=%ux%u msaa=%u window=%ux%u\n",

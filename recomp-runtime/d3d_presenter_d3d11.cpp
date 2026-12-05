@@ -5,7 +5,6 @@
 #include "d3d_cas.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
-#include "d3d_interp.h"
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
 #include "d3d_vblank.h"
@@ -4457,7 +4456,6 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
    ponytail: other rates keep interval 1; only VRR can pace evenly there. */
 UINT fixedRefreshInterval(UINT hz, UINT target_fps)
 {
-    if (target_fps == 0u) target_fps = 60u;
     // Rates below the multiple cannot retire target_fps frames per second.
     const UINT k = (hz + target_fps / 2u) / target_fps;
     return (k == 2u || k == 4u) && hz >= target_fps * k && hz <= target_fps * k + 1u ? k : 1u;
@@ -4820,7 +4818,7 @@ RecompD3dPresenterError submitPresent(
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
     // This frame's camera is the next one's previous; a frame without one breaks the history.
-    if (!present.intermediate) {
+    if (!present.pacing.intermediate) {
         presenter->motion_previous = presenter->motion_camera;
         if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
     }
@@ -4849,7 +4847,7 @@ RecompD3dPresenterError submitPresent(
     capturePresentedFrame(presenter, frame, presenter->present_count + 1u);
     /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it.
        Mips are generated lazily when sampled with mips. */
-    if (!present.intermediate && presenter->previous_frame != nullptr) {
+    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
         unbindSrv(presenter, presenter->previous_frame_sample);
         copyGuestBuffer(presenter, presenter->previous_frame);
         presenter->previous_frame_mips_valid = false;
@@ -4874,7 +4872,7 @@ RecompD3dPresenterError submitPresent(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     const double present_start_ms = presenter->performance_counter ? clock_ms() : 0.0;
-    const uint32_t desired_fps = present.pace_fps != 0u ? present.pace_fps : recomp_interp_current().target_fps;
+    const uint32_t desired_fps = present.pacing.pace_fps != 0u ? present.pacing.pace_fps : 60u;
     if (desired_fps != presenter->target_fps) {
         presenter->target_fps = desired_fps;
         presenter->next_refresh_check = {};
@@ -4888,7 +4886,7 @@ RecompD3dPresenterError submitPresent(
            became 12-23 ms frames. Present on the target_fps grid. */
         const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
-        presenter->vrr_slot_ns = recomp_d3d_vrr_slot_rate(presenter->vrr_slot_ns, now, presenter->target_fps);
+        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now, presenter->target_fps);
         // Submit the frame's last commands now, so the GPU finishes them before the flip.
         presenter->context->Flush();
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
@@ -4979,7 +4977,7 @@ RecompD3dPresenterError submitPresent(
 
     const RecompD3dPresenterError first = reportFirstPresent(presenter, present_result);
     if (first != RECOMP_D3D_PRESENTER_OK) return first;
-    if (!present.intermediate) {
+    if (!present.pacing.intermediate) {
         applyQuality(presenter);
         applyDisplayMode(presenter);
     }
@@ -5115,7 +5113,6 @@ RecompD3dPresenterError d3d_backend_create(
         created->vrr = tearing != FALSE;
         std::fprintf(stderr, "recomp d3d presenter: vrr %s\n", created->vrr ? "on" : "unsupported");
     }
-    created->target_fps = recomp_interp_current().target_fps;
     if (const char *log = std::getenv("RECOMP_D3D_PRESENT_LOG")) {
         created->present_log = std::fopen(log, "w");
         if (created->present_log != nullptr) {

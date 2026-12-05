@@ -11,23 +11,33 @@
      240             4 subframes per guest tick (alpha = 0.25, 0.5, 0.75, 1.0)
 
    Stateless TRS/camera/vertex/shader math lives in d3d_interp_math.h. This
-   module owns per-frame matching (D3dFrameInterpolator) and the single packet
-   replay loop shared by the threaded and inline presenters (D3dInterpRunner). */
+   module owns per-frame draw matching (D3dFrameInterpolator); the VRR tier
+   policy is d3d_interp_pacing.h and the packet replay loop shared by the
+   threaded and inline presenters is d3d_interp_runner.h. */
 #ifndef DOA2U_RECOMP_D3D_INTERP_H
 #define DOA2U_RECOMP_D3D_INTERP_H
 
 #include "d3d_interp_math.h"
 #include "d3d_presenter_capture.h"
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
 
-/* Derives a fallback draw identity when the adapter did not attach interp_key
-   (for example, synthetic presenter tests submitting commands directly). */
-uint64_t recomp_interp_fallback_key(const RecompD3dPresenterDrawCommand &draw);
+// 240 fps: the most sub-frames presented per 60 Hz guest tick.
+constexpr uint32_t kRecompInterpMaxSubframes = 4u;
+
+struct RecompInterpSettings {
+    uint32_t target_fps = 60u;
+    uint32_t subframes = 1u;
+};
+
+RecompInterpSettings recomp_interp_parse_fps(const char *value);
+// Active runtime interpolation setting: recomp_d3d_presenter_set_fps if set, else RECOMP_D3D_FPS.
+RecompInterpSettings recomp_interp_current();
+// Publishes the latest measured display FPS for recomp_d3d_presenter_output_fps().
+void recomp_interp_publish_output_fps(uint32_t fps);
 
 /* Holds the previous 60 Hz frame's 3D draw transforms, cameras, programmable
    vertex shader constants, CPU-deformed vertex snapshots and 2D UI sprites,
@@ -40,7 +50,8 @@ public:
     void reset();
     bool hasPrevious() const { return has_previous_; }
 
-    // Matches curr_packet against the committed previous frame. Call once per 60 Hz packet.
+    // Classifies curr_packet's draws and matches them against the committed previous frame.
+    // Call once per 60 Hz packet; commit() calls it itself when the packet was not prepared.
     void prepare(const D3dCapturePacket &curr_packet);
 
     // Produces an interpolated copy of curr for command record `entry_index` at alpha in (0, 1).
@@ -54,7 +65,7 @@ public:
     void interpolateDraw(size_t entry_index, const RecompD3dPresenterDrawCommand &curr,
         float alpha, RecompD3dPresenterDrawCommand &out);
 
-    // Commits curr_packet as the new previous frame after alpha == 1.0 finishes.
+    // Commits the prepared curr_packet as the new previous frame after alpha == 1.0 finishes.
     void commit(const D3dCapturePacket &curr_packet);
 
 private:
@@ -102,11 +113,17 @@ private:
         bool valid;
     };
 
+    // Per-record classification from prepare(); commit() copies from it.
     struct MatchInfo {
         DrawKind kind = DrawKind::NONE;
+        uint64_t key = 0u;                          // draw identity (matching bucket)
+        uint64_t camera_key = 0u;                   // 3D only: target + viewport
+        float centroid[2] = {0.0f, 0.0f};           // UI only: screen-space centre
+        uint64_t index_hash = 0u;
+        uint64_t vertex_hash = 0u;
+        RecompInterpProgramLayout program_layout{};
         size_t prev_index = SIZE_MAX;               // SIZE_MAX if draw unmatched (camera-only interp)
         const PrevCamera *fallback_camera = nullptr; // resolved once in prepare() from prev_cameras_
-        RecompInterpProgramLayout program_layout{};
         bool interpolate_vertices = false;
         bool mark_dynamic_vb = false;               // propagated into PrevDraw::dynamic_vb on commit()
     };
@@ -124,8 +141,8 @@ private:
         float vp_interp[16];
     };
 
+    // Counted every frame; RECOMP_D3D_INTERP_LOG prints and clears them once per 60 frames.
     struct Telemetry {
-        bool enabled = false;
         uint32_t frames = 0u;
         uint32_t fixed_total = 0u, fixed_matched = 0u, fixed_cam_cut = 0u, fixed_world_cut = 0u;
         uint32_t fixed_vert_try = 0u, fixed_vert_ok = 0u, fixed_vert_cut = 0u, fixed_no_cam = 0u;
@@ -135,10 +152,22 @@ private:
         void tickAndLog();
     };
 
+    struct KeyBucket {
+        size_t head = SIZE_MAX;
+        uint32_t count = 0u;
+    };
+    // Caps per-key candidate chains so particle floods (e.g. thousands of rain lines sharing one key) stay O(1).
+    static constexpr uint32_t kMaxBucketMatch = 32u;
+
+    // Fills match.kind and its identity; returns false for a draw no interpolation path accepts.
+    static bool classify(const RecompD3dPresenterDrawCommand &draw, MatchInfo &match);
+    static uint64_t drawKey(const RecompD3dPresenterDrawCommand &draw);
     static uint64_t cameraKey(const RecompD3dPresenterDrawCommand &draw);
     static uint64_t uiSpriteKey(const RecompD3dPresenterDrawCommand &draw, uint64_t index_hash);
     static bool uiCentroid(const RecompD3dPresenterDrawCommand &draw, float out[2]);
-    static uint64_t hashBytes(const void *data, size_t size);
+
+    size_t findPrevious(const RecompD3dPresenterDrawCommand &draw, const MatchInfo &match,
+        const KeyBucket &bucket) const;
 
     bool interpCameraCached(const float prev_view[16], const float prev_proj[16],
         const float curr_view[16], const float curr_proj[16], float alpha,
@@ -154,15 +183,9 @@ private:
         const RecompD3dPresenterDrawCommand &curr, float alpha, RecompD3dPresenterDrawCommand &out);
 
     bool has_previous_ = false;
+    bool prepared_ = false;
     Telemetry telemetry_{};
     CamCache cam_cache_{};
-
-    struct KeyBucket {
-        size_t head = SIZE_MAX;
-        uint32_t count = 0u;
-    };
-    // Caps per-key candidate chains so particle floods (e.g. thousands of rain lines sharing one key) stay O(1).
-    static constexpr uint32_t kMaxBucketMatch = 32u;
 
     std::vector<PrevDraw> prev_draws_;
     std::vector<ProgramSnapshot> prev_programs_;
@@ -173,74 +196,6 @@ private:
     std::vector<MatchInfo> matches_;
     std::vector<uint8_t> vertex_scratch_;
     RecompD3dVertexProgram program_scratch_{};
-};
-
-/* Backend callbacks supplied by the threaded or inline presenter to execute a
-   captured packet through the single canonical D3dInterpRunner replay loop. */
-struct D3dInterpReplayHost {
-    void *context = nullptr;
-    RecompD3dPresenterError (*submit)(void *ctx, const RecompD3dPresenterCommand *cmd) = nullptr;
-    RecompD3dPresenterError (*release_memory)(void *ctx, uint32_t base, uint32_t size, bool release_heap) = nullptr;
-    RecompD3dPresenterError (*draw_coverage)(void *ctx, const RecompD3dPresenterDrawCommand *draw) = nullptr;
-    void (*pace_present)(void *ctx, uint32_t target_fps) = nullptr;
-    int64_t (*take_pace_sleep_us)(void *ctx) = nullptr;
-    int64_t (*now_us)(void *ctx) = nullptr;
-    // Returns and clears whether the guest waited for the previous packet (threaded presenter only).
-    bool (*consume_guest_lag)(void *ctx) = nullptr;
-    void (*report_textures)(void *ctx) = nullptr;
-    bool (*should_stop)(void *ctx) = nullptr;
-    void (*on_exception)(void *ctx, bool is_draw, const char *what) = nullptr;
-    // Returns true to abort the packet immediately, false to continue (e.g. declined draw).
-    bool (*on_error)(void *ctx, const D3dCapturePacket::Record &record,
-        const RecompD3dPresenterCommand *command, RecompD3dPresenterError error) = nullptr;
-};
-
-/* Owns live interpolation mode state, D3dFrameInterpolator, output-FPS metering
-   and the sub-frame packet replay / drop-guard loop shared by both presenters. */
-class D3dInterpRunner {
-public:
-    D3dInterpRunner() = default;
-    ~D3dInterpRunner();
-
-    void init();
-    bool modeChanged() const { return recomp_interp_current().subframes != settings_.subframes; }
-    void syncMode();
-    void reset();
-
-    RecompInterpSettings settings() const { return settings_; }
-    bool active() const { return settings_.subframes > 1u; }
-
-    RecompD3dPresenterError executePacket(const D3dCapturePacket &packet, bool allow_interp,
-        bool immediate_present, const D3dInterpReplayHost &host);
-
-private:
-    RecompD3dPresenterError executePass(const D3dCapturePacket &packet, uint32_t sub,
-        bool final_sub, float alpha, uint32_t pace_fps, size_t first_draw_index,
-        const D3dInterpReplayHost &host);
-    void notePresent(bool interpolating);
-    void resetAdaptive();
-    void noteTier(uint32_t from, uint32_t to, const char *why) const;
-
-    static constexpr uint32_t kMinHoldTicks = 90u;   // 1.5 s at 60 Hz before probing higher
-    static constexpr uint32_t kMaxHoldTicks = 360u;  // 6.0 s backoff cap when sustained GPU-bound
-    static constexpr uint32_t kProbeTicks = 12u;     // 0.2 s probation window after stepping up
-    static constexpr int64_t kShedProjectUs = 17000; // mid-tick projection limit (16.67 ms + slot jitter)
-
-    RecompInterpSettings settings_{};
-    D3dFrameInterpolator interpolator_{};
-    std::chrono::steady_clock::time_point present_window_start_{};
-    uint32_t present_count_ = 0u;
-    bool unpaced_ = false;
-    uint32_t active_subframes_ = 1u;
-    uint32_t hold_ticks_ = 0u;
-    uint32_t probe_ticks_ = 0u;
-    uint32_t backoff_ticks_[5]{};  // indexed by tier (subframes); a failed probe backs off only its own tier
-    uint32_t overrun_streak_ = 0u;
-    int64_t last_commit_us_ = 0;   // previous tick's commit(), charged to the next tick's budget
-    bool perf_log_ = false;        // RECOMP_PERF_COUNTER: tier changes and a 1 Hz shed/lag summary
-    uint32_t perf_ticks_ = 0u;
-    uint32_t perf_sheds_ = 0u;
-    uint32_t perf_lag_drops_ = 0u;
 };
 
 #endif

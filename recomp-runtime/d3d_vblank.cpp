@@ -236,6 +236,10 @@ void recomp_d3d_note_block(uint32_t return_address)
     present_waits = 0u;
 }
 
+/* Time this thread actually slept in recomp_d3d_sleep_until since the last
+   recomp_d3d_take_thread_sleep_us. Per thread, so the presenter worker's VRR
+   slot sleeps never mix with the guest's: the interpolation runner reads it to
+   tell slot headroom from GPU-bound work. */
 static thread_local int64_t thread_sleep_ns = 0;
 
 void recomp_d3d_sleep_until(long long steady_ns)
@@ -257,32 +261,21 @@ int64_t recomp_d3d_take_thread_sleep_us(void)
     return us;
 }
 
-void recomp_d3d_pace_present_rate(void (*flush)(RecompD3dPresenter *), RecompD3dPresenter *presenter, uint32_t fps)
+void recomp_d3d_pace_present(void (*flush)(RecompD3dPresenter *), RecompD3dPresenter *presenter, uint32_t fps)
 {
     /* The frame clock advances the guest one frame per Present, so a display
        that accepts presents faster than 60 Hz would run the guest fast. */
     if (!recomp_xapi_frame_clock_enabled() ||
         (recomp_xapi_fast_forward != nullptr && recomp_xapi_fast_forward())) return;
-    const long long step_ns = 1000000000LL / (fps != 0u ? fps : 60u);
     const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now().time_since_epoch()).count();
-    present_slot_ns = (std::max)(present_slot_ns + step_ns, now);
+    present_slot_ns = recomp_d3d_vrr_slot(present_slot_ns, now, fps);
     if (flush != nullptr && present_slot_ns > now) flush(presenter);
     recomp_d3d_sleep_until(present_slot_ns);
 }
 
-void recomp_d3d_pace_present(void (*flush)(RecompD3dPresenter *), RecompD3dPresenter *presenter)
-{
-    recomp_d3d_pace_present_rate(flush, presenter, 60u);
-}
-
-long long recomp_d3d_vrr_slot_rate(long long previous_ns, long long now_ns, uint32_t fps)
+long long recomp_d3d_vrr_slot(long long previous_ns, long long now_ns, uint32_t fps)
 {
     const long long step_ns = 1000000000LL / (fps != 0u ? fps : 60u);
     return (std::max)(previous_ns + step_ns, now_ns);
-}
-
-long long recomp_d3d_vrr_slot(long long previous_ns, long long now_ns)
-{
-    return recomp_d3d_vrr_slot_rate(previous_ns, now_ns, 60u);
 }

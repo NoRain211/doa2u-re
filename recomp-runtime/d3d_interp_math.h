@@ -8,38 +8,12 @@
 
 #include <cstdint>
 
-struct RecompInterpSettings {
-    uint32_t target_fps = 60u;
-    uint32_t subframes = 1u;
-};
-
-RecompInterpSettings recomp_interp_env();
-RecompInterpSettings recomp_interp_parse_fps(const char *value);
-RecompInterpSettings recomp_interp_settings_for_fps(uint32_t fps);
-// Active runtime interpolation setting: recomp_d3d_presenter_set_fps if set, else RECOMP_D3D_FPS.
-RecompInterpSettings recomp_interp_current();
-// Publishes the latest measured display FPS for recomp_d3d_presenter_output_fps().
-void recomp_interp_publish_output_fps(uint32_t fps);
-
-struct RecompInterpTrs {
-    float pos[3];
-    float quat[4];   // (x, y, z, w), unit length
-    float scale[3];  // scale[0] carries negative sign for reflections
-    bool valid;
-};
-
 // Cut / jump thresholds shared by matrix, shader and vertex interpolation.
 constexpr float kRecompInterpWorldPosCut = 2.0f;       // >2 units in 1/60s = teleport
 constexpr float kRecompInterpCameraPosCut = 3.5f;      // >3.5 world units in 1/60s = camera cut
 constexpr float kRecompInterpMaxVertexJump = 1.0f;     // >1.0 local unit in 1/60s = particle wrap
 constexpr float kRecompInterpMaxUiJumpPx = 160.0f;     // >160 logical px in 1/60s = menu switch
 
-// Decomposes a row-vector 4x4 affine matrix with orthogonal (or mirrored) basis.
-bool recomp_interp_decompose_world(const float m[16], RecompInterpTrs &out);
-// Recomposes a row-vector 4x4 matrix from TRS.
-void recomp_interp_compose_world(const RecompInterpTrs &trs, float out[16]);
-// Row-major 4x4 matrix inverse (delegates to canonical recomp_motion_invert).
-bool recomp_interp_invert4(const float m[16], float out[16]);
 // Row-major 4x4 multiply: out = left * right (safe if out aliases left or right).
 void recomp_interp_mul4(const float left[16], const float right[16], float out[16]);
 
@@ -84,13 +58,18 @@ struct RecompInterpProgramLayout {
 
 RecompInterpProgramLayout recomp_interp_classify_program(const RecompD3dPresenterDrawCommand &draw);
 
+struct RecompInterpProgramResult {
+    bool ok = false;        // constants were interpolated (out_program and out_proj written)
+    bool world_ok = true;   // false when the object world snapped to curr
+};
+
 // Interpolates constant registers (vc[96..119]) of a classified programmable vertex shader draw.
-// prev_c96_119 may be null for unmatched draws (camera-only interpolation); prev_proj must be non-null.
-// Writes modified constants into out_program (pre-copied from *curr.program) and updates out.projection.
-// Returns true when constants were interpolated, setting world_ok=false if the object world snapped.
-bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
+// prev_c96_119 may be null for unmatched draws (camera-only interpolation).
+// Writes modified constants into out_program (pre-copied from *curr.program) and the
+// interpolated projection into out_proj; neither is touched unless the result is ok.
+RecompInterpProgramResult recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
     const float (*prev_c96_119)[4], const float *prev_view, const float *prev_proj,
     const RecompD3dPresenterDrawCommand &curr, float alpha,
-    RecompD3dVertexProgram &out_program, RecompD3dPresenterDrawCommand &out, bool &world_ok);
+    RecompD3dVertexProgram &out_program, float out_proj[16]);
 
 #endif

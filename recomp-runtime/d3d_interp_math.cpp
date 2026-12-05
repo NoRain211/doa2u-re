@@ -4,18 +4,13 @@
 #include "d3d_motion.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 
 namespace {
 
 constexpr float kCameraRotCosHalf = 0.9238795f; // cos(45 deg / 2): >45 deg turn in 1/60s = camera cut
 constexpr float kCameraFovCutRatio = 0.25f;
-
-std::atomic<uint32_t> runtime_fps{0u};
-std::atomic<uint32_t> measured_output_fps{0u};
 
 bool finiteMatrix(const float m[16])
 {
@@ -135,123 +130,13 @@ void slerpQuat(const float q0[4], const float q1_in[4], float alpha, float out[4
     for (int i = 0; i < 4; ++i) out[i] *= inv;
 }
 
-bool interpVpConstants(unsigned vp_base, const float (*prev_c96_119)[4],
-    const float *prev_view, const float *prev_proj,
-    const RecompD3dPresenterDrawCommand &curr, float alpha,
-    float out_vp[16], float out_view[16], float out_proj[16], bool &have_view)
-{
-    have_view = false;
-    if (curr.program == nullptr) return false;
-    float curr_vp[16];
-    loadTransposed4(curr.program->constants, vp_base, curr_vp);
-    if (!finiteMatrix(curr_vp)) return false;
+struct Trs {
+    float pos[3];
+    float quat[4];   // (x, y, z, w), unit length
+    float scale[3];  // scale[0] carries negative sign for reflections
+};
 
-    if (curr.has_interp_transforms && prev_view != nullptr && prev_proj != nullptr) {
-        float dev_vp[16];
-        recomp_interp_mul4(curr.interp_view, curr.projection, dev_vp);
-        if (matricesClose(curr_vp, dev_vp)) {
-            if (!recomp_interp_camera(prev_view, prev_proj, curr.interp_view, curr.projection,
-                    alpha, out_view, out_proj)) {
-                return false;
-            }
-            recomp_interp_mul4(out_view, out_proj, out_vp);
-            have_view = true;
-            return true;
-        }
-    }
-    if (prev_c96_119 == nullptr || prev_proj == nullptr) return false;
-    float prev_vp[16], inv_prev_p[16], inv_curr_p[16];
-    loadTransposed4(prev_c96_119, vp_base - 96u, prev_vp);
-    if (!finiteMatrix(prev_vp) ||
-        !recomp_interp_invert4(prev_proj, inv_prev_p) ||
-        !recomp_interp_invert4(curr.projection, inv_curr_p)) {
-        return false;
-    }
-    float prev_v[16], curr_v[16];
-    recomp_interp_mul4(prev_vp, inv_prev_p, prev_v);
-    recomp_interp_mul4(curr_vp, inv_curr_p, curr_v);
-    if (!recomp_interp_camera(prev_v, prev_proj, curr_v, curr.projection, alpha, out_view, out_proj)) {
-        return false;
-    }
-    recomp_interp_mul4(out_view, out_proj, out_vp);
-    have_view = true;
-    return true;
-}
-
-} // namespace
-
-RecompInterpSettings recomp_interp_settings_for_fps(uint32_t fps)
-{
-    RecompInterpSettings settings{};
-    if (fps <= 60u) return settings;
-    const uint32_t clamped = (std::min)(fps, 240u);
-    const uint32_t subframes = (std::max)(2u, (std::min)(4u, (clamped + 30u) / 60u));
-    settings.subframes = subframes;
-    settings.target_fps = subframes * 60u;
-    return settings;
-}
-
-RecompInterpSettings recomp_interp_parse_fps(const char *value)
-{
-    RecompInterpSettings settings{};
-    if (value == nullptr || value[0] == '\0') return settings;
-    char *end = nullptr;
-    const long parsed = std::strtol(value, &end, 10);
-    if (end == value || *end != '\0' || parsed <= 60l) return settings;
-    return recomp_interp_settings_for_fps(static_cast<uint32_t>((std::min)(parsed, 240l)));
-}
-
-RecompInterpSettings recomp_interp_env()
-{
-    return recomp_interp_parse_fps(std::getenv("RECOMP_D3D_FPS"));
-}
-
-RecompInterpSettings recomp_interp_current()
-{
-    const uint32_t override_fps = runtime_fps.load(std::memory_order_relaxed);
-    return override_fps != 0u ? recomp_interp_settings_for_fps(override_fps) : recomp_interp_env();
-}
-
-void recomp_interp_publish_output_fps(uint32_t fps)
-{
-    measured_output_fps.store(fps, std::memory_order_relaxed);
-}
-
-extern "C" void recomp_d3d_presenter_set_fps(uint32_t fps)
-{
-    if (fps == 0u) {
-        runtime_fps.store(0u, std::memory_order_relaxed);
-        return;
-    }
-    const uint32_t target = recomp_interp_settings_for_fps(fps).target_fps;
-    runtime_fps.store(target, std::memory_order_relaxed);
-    if (target <= 60u) measured_output_fps.store(0u, std::memory_order_relaxed);
-}
-
-extern "C" uint32_t recomp_d3d_presenter_output_fps(void)
-{
-    return measured_output_fps.load(std::memory_order_relaxed);
-}
-
-bool recomp_interp_invert4(const float m[16], float out[16])
-{
-    return recomp_motion_invert(m, out);
-}
-
-void recomp_interp_mul4(const float left[16], const float right[16], float out[16])
-{
-    float tmp[16];
-    for (int row = 0; row < 4; ++row) {
-        for (int col = 0; col < 4; ++col) {
-            float sum = 0.0f;
-            for (int k = 0; k < 4; ++k) sum += left[row * 4 + k] * right[k * 4 + col];
-            tmp[row * 4 + col] = sum;
-        }
-    }
-    std::memcpy(out, tmp, sizeof tmp);
-}
-
-bool recomp_interp_decompose_world(const float m[16], RecompInterpTrs &out)
+bool decomposeWorld(const float m[16], Trs &out)
 {
     out = {};
     if (!finiteMatrix(m)) return false;
@@ -332,11 +217,10 @@ bool recomp_interp_decompose_world(const float m[16], RecompInterpTrs &out)
     out.quat[1] = y / qlen;
     out.quat[2] = z / qlen;
     out.quat[3] = w / qlen;
-    out.valid = true;
     return true;
 }
 
-void recomp_interp_compose_world(const RecompInterpTrs &trs, float out[16])
+void composeWorld(const Trs &trs, float out[16])
 {
     const float x = trs.quat[0], y = trs.quat[1], z = trs.quat[2], w = trs.quat[3];
     const float xx = x * x, yy = y * y, zz = z * z;
@@ -365,31 +249,97 @@ void recomp_interp_compose_world(const RecompInterpTrs &trs, float out[16])
     out[15] = 1.0f;
 }
 
-bool recomp_interp_world_matrix(const float prev[16], const float curr[16],
-    float alpha, float pos_cut, float out[16])
+/* Decomposes prev and curr, rejects a mirror flip, a move past pos_cut or a
+   turn below min_quat_dot, and composes the TRS blend at alpha into out. */
+bool interpTrs(const float prev[16], const float curr[16], float alpha,
+    float pos_cut, float min_quat_dot, float out[16])
 {
-    RecompInterpTrs t0{}, t1{};
-    if (!recomp_interp_decompose_world(prev, t0) || !recomp_interp_decompose_world(curr, t1) ||
+    Trs t0{}, t1{};
+    if (!decomposeWorld(prev, t0) || !decomposeWorld(curr, t1) ||
         (t0.scale[0] < 0.0f) != (t1.scale[0] < 0.0f)) {
-        std::memcpy(out, curr, 16u * sizeof(float));
         return false;
     }
     const float dx = t1.pos[0] - t0.pos[0];
     const float dy = t1.pos[1] - t0.pos[1];
     const float dz = t1.pos[2] - t0.pos[2];
-    if (dx * dx + dy * dy + dz * dz > pos_cut * pos_cut) {
-        std::memcpy(out, curr, 16u * sizeof(float));
-        return false;
-    }
-    RecompInterpTrs blended{};
+    if (dx * dx + dy * dy + dz * dz > pos_cut * pos_cut) return false;
+    const float qdot = std::fabs(t0.quat[0] * t1.quat[0] + t0.quat[1] * t1.quat[1] +
+        t0.quat[2] * t1.quat[2] + t0.quat[3] * t1.quat[3]);
+    if (qdot < min_quat_dot) return false;
+    Trs blended{};
     for (int i = 0; i < 3; ++i) {
         blended.pos[i] = t0.pos[i] + alpha * (t1.pos[i] - t0.pos[i]);
         blended.scale[i] = t0.scale[i] + alpha * (t1.scale[i] - t0.scale[i]);
     }
     slerpQuat(t0.quat, t1.quat, alpha, blended.quat);
-    blended.valid = true;
-    recomp_interp_compose_world(blended, out);
+    composeWorld(blended, out);
     return true;
+}
+
+bool interpVpConstants(unsigned vp_base, const float (*prev_c96_119)[4],
+    const float *prev_view, const float *prev_proj,
+    const RecompD3dPresenterDrawCommand &curr, float alpha,
+    float out_vp[16], float out_view[16], float out_proj[16], bool &have_view)
+{
+    have_view = false;
+    if (curr.program == nullptr) return false;
+    float curr_vp[16];
+    loadTransposed4(curr.program->constants, vp_base, curr_vp);
+    if (!finiteMatrix(curr_vp)) return false;
+
+    if (curr.has_interp_transforms && prev_view != nullptr && prev_proj != nullptr) {
+        float dev_vp[16];
+        recomp_interp_mul4(curr.interp_view, curr.projection, dev_vp);
+        if (matricesClose(curr_vp, dev_vp)) {
+            if (!recomp_interp_camera(prev_view, prev_proj, curr.interp_view, curr.projection,
+                    alpha, out_view, out_proj)) {
+                return false;
+            }
+            recomp_interp_mul4(out_view, out_proj, out_vp);
+            have_view = true;
+            return true;
+        }
+    }
+    if (prev_c96_119 == nullptr || prev_proj == nullptr) return false;
+    float prev_vp[16], inv_prev_p[16], inv_curr_p[16];
+    loadTransposed4(prev_c96_119, vp_base - 96u, prev_vp);
+    if (!finiteMatrix(prev_vp) ||
+        !recomp_motion_invert(prev_proj, inv_prev_p) ||
+        !recomp_motion_invert(curr.projection, inv_curr_p)) {
+        return false;
+    }
+    float prev_v[16], curr_v[16];
+    recomp_interp_mul4(prev_vp, inv_prev_p, prev_v);
+    recomp_interp_mul4(curr_vp, inv_curr_p, curr_v);
+    if (!recomp_interp_camera(prev_v, prev_proj, curr_v, curr.projection, alpha, out_view, out_proj)) {
+        return false;
+    }
+    recomp_interp_mul4(out_view, out_proj, out_vp);
+    have_view = true;
+    return true;
+}
+
+} // namespace
+
+void recomp_interp_mul4(const float left[16], const float right[16], float out[16])
+{
+    float tmp[16];
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) sum += left[row * 4 + k] * right[k * 4 + col];
+            tmp[row * 4 + col] = sum;
+        }
+    }
+    std::memcpy(out, tmp, sizeof tmp);
+}
+
+bool recomp_interp_world_matrix(const float prev[16], const float curr[16],
+    float alpha, float pos_cut, float out[16])
+{
+    if (interpTrs(prev, curr, alpha, pos_cut, 0.0f, out)) return true;
+    std::memcpy(out, curr, 16u * sizeof(float));
+    return false;
 }
 
 bool recomp_interp_camera(const float prev_view[16], const float prev_proj[16],
@@ -407,36 +357,13 @@ bool recomp_interp_camera(const float prev_view[16], const float prev_proj[16],
     }
     // Invert world-to-camera -> camera-to-world so orbiting cameras interpolate
     // smoothly along world eye position instead of wobbling in camera space.
-    float prev_cam[16], curr_cam[16];
-    if (!recomp_interp_invert4(prev_view, prev_cam) ||
-        !recomp_interp_invert4(curr_view, curr_cam)) {
+    float prev_cam[16], curr_cam[16], cam_interp[16];
+    if (!recomp_motion_invert(prev_view, prev_cam) ||
+        !recomp_motion_invert(curr_view, curr_cam) ||
+        !interpTrs(prev_cam, curr_cam, alpha, kRecompInterpCameraPosCut, kCameraRotCosHalf, cam_interp) ||
+        !recomp_motion_invert(cam_interp, out_view)) {
         return snap();
     }
-    RecompInterpTrs c0{}, c1{};
-    if (!recomp_interp_decompose_world(prev_cam, c0) ||
-        !recomp_interp_decompose_world(curr_cam, c1) ||
-        (c0.scale[0] < 0.0f) != (c1.scale[0] < 0.0f)) {
-        return snap();
-    }
-    const float dx = c1.pos[0] - c0.pos[0];
-    const float dy = c1.pos[1] - c0.pos[1];
-    const float dz = c1.pos[2] - c0.pos[2];
-    if (dx * dx + dy * dy + dz * dz > kRecompInterpCameraPosCut * kRecompInterpCameraPosCut) return snap();
-    const float qdot = std::fabs(c0.quat[0] * c1.quat[0] + c0.quat[1] * c1.quat[1] +
-        c0.quat[2] * c1.quat[2] + c0.quat[3] * c1.quat[3]);
-    if (qdot < kCameraRotCosHalf) return snap();
-
-    RecompInterpTrs blended{};
-    for (int i = 0; i < 3; ++i) {
-        blended.pos[i] = c0.pos[i] + alpha * (c1.pos[i] - c0.pos[i]);
-        blended.scale[i] = c0.scale[i] + alpha * (c1.scale[i] - c0.scale[i]);
-    }
-    slerpQuat(c0.quat, c1.quat, alpha, blended.quat);
-    blended.valid = true;
-
-    float cam_interp[16];
-    recomp_interp_compose_world(blended, cam_interp);
-    if (!recomp_interp_invert4(cam_interp, out_view)) return snap();
     for (int i = 0; i < 16; ++i) out_proj[i] = prev_proj[i] + alpha * (curr_proj[i] - prev_proj[i]);
     return true;
 }
@@ -539,24 +466,31 @@ RecompInterpProgramLayout recomp_interp_classify_program(const RecompD3dPresente
     RecompInterpProgramLayout layout{};
     if (draw.program == nullptr || draw.program_count == 0u || draw.program_count > RECOMP_D3D_BOOT_PROGRAM_TOKENS) return layout;
 
+    // NV2A vertex program token fields, as d3d_vertex_program.cpp decodes them.
+    constexpr uint32_t kInputShift = 9u, kConstShift = 13u, kMacShift = 21u; // token word 1
+    constexpr uint32_t kMuxBShift = 11u, kMuxAShift = 26u;                   // token word 2
+    constexpr uint32_t kMuxCShift = 28u;                                     // token word 3
+    constexpr uint32_t kMuxTemp = 1u, kMuxInput = 2u, kMuxConst = 3u;
+    constexpr uint32_t kMacAdd = 3u, kMacDp3 = 5u, kMacDp4 = 7u;
+
     uint32_t dp4_v0 = 0u, dp4_reg = 0u, dp3_reg = 0u;
     bool uses_eye_113 = false;
     for (uint32_t i = 0u; i < draw.program_count; ++i) {
         const uint32_t a = draw.program->tokens[i][1];
         const uint32_t b = draw.program->tokens[i][2];
         const uint32_t c = draw.program->tokens[i][3];
-        const uint32_t mac = (a >> 21u) & 15u;
-        const uint32_t attr = (a >> 9u) & 15u;
-        const uint32_t cnst = (a >> 13u) & 255u;
+        const uint32_t mac = (a >> kMacShift) & 15u;
+        const uint32_t attr = (a >> kInputShift) & 15u;
+        const uint32_t cnst = (a >> kConstShift) & 255u;
         if (cnst < 96u || cnst >= 120u) continue;
-        const uint32_t xm = (b >> 26u) & 3u, ym = (b >> 11u) & 3u, zm = (c >> 28u) & 3u;
+        const uint32_t xm = (b >> kMuxAShift) & 3u, ym = (b >> kMuxBShift) & 3u, zm = (c >> kMuxCShift) & 3u;
         const uint32_t bit = 1u << (cnst - 96u);
-        if (mac == 7u && (xm == 3u || ym == 3u)) {
-            if ((xm == 2u || ym == 2u) && attr == 0u) dp4_v0 |= bit;
-            else if (xm == 1u || ym == 1u) dp4_reg |= bit;
-        } else if (mac == 5u && (xm == 3u || ym == 3u) && (xm == 1u || ym == 1u)) {
+        if (mac == kMacDp4 && (xm == kMuxConst || ym == kMuxConst)) {
+            if ((xm == kMuxInput || ym == kMuxInput) && attr == 0u) dp4_v0 |= bit;
+            else if (xm == kMuxTemp || ym == kMuxTemp) dp4_reg |= bit;
+        } else if (mac == kMacDp3 && (xm == kMuxConst || ym == kMuxConst) && (xm == kMuxTemp || ym == kMuxTemp)) {
             dp3_reg |= bit;
-        } else if (mac == 3u && cnst == 113u && (xm == 3u || zm == 3u)) {
+        } else if (mac == kMacAdd && cnst == 113u && (xm == kMuxConst || zm == kMuxConst)) {
             uses_eye_113 = true;
         }
     }
@@ -579,13 +513,13 @@ RecompInterpProgramLayout recomp_interp_classify_program(const RecompD3dPresente
     return layout;
 }
 
-bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
+RecompInterpProgramResult recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
     const float (*prev_c96_119)[4], const float *prev_view, const float *prev_proj,
     const RecompD3dPresenterDrawCommand &curr, float alpha,
-    RecompD3dVertexProgram &out_program, RecompD3dPresenterDrawCommand &out, bool &world_ok)
+    RecompD3dVertexProgram &out_program, float out_proj[16])
 {
-    world_ok = true;
-    if (curr.program == nullptr) return false;
+    RecompInterpProgramResult result{};
+    if (curr.program == nullptr) return result;
     const auto &curr_c = curr.program->constants;
     auto &out_c = out_program.constants;
     if (layout.kind == RecompInterpProgramKind::WORLD_100_VP_96 ||
@@ -597,9 +531,9 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
         bool have_view = false;
         if (!interpVpConstants(vp_base, prev_c96_119, prev_view, prev_proj, curr, alpha,
                 vp_interp, view_interp, proj_interp, have_view)) {
-            return false;
+            return result;
         }
-        std::memcpy(out.projection, proj_interp, sizeof out.projection);
+        std::memcpy(out_proj, proj_interp, 16u * sizeof(float));
 
         float curr_w[16], world_interp[16];
         if (is_3x4) loadTransposed3x4(curr_c, world_base, curr_w);
@@ -608,7 +542,7 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
             float prev_w[16];
             if (is_3x4) loadTransposed3x4(prev_c96_119, world_base - 96u, prev_w);
             else loadTransposed4(prev_c96_119, world_base - 96u, prev_w);
-            world_ok = recomp_interp_world_matrix(prev_w, curr_w, alpha, kRecompInterpWorldPosCut, world_interp);
+            result.world_ok = recomp_interp_world_matrix(prev_w, curr_w, alpha, kRecompInterpWorldPosCut, world_interp);
         } else {
             std::memcpy(world_interp, curr_w, sizeof world_interp);
         }
@@ -629,7 +563,7 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
                 }
             } else if (have_view) {
                 float cam_interp[16];
-                if (recomp_interp_invert4(view_interp, cam_interp)) {
+                if (recomp_motion_invert(view_interp, cam_interp)) {
                     out_c[113u][0] = cam_interp[12];
                     out_c[113u][1] = cam_interp[13];
                     out_c[113u][2] = cam_interp[14];
@@ -639,26 +573,27 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
         if (layout.has_texproj_104 && prev_c96_119 != nullptr) {
             lerpConstantBlock(prev_c96_119, 104u - 96u, curr_c, 104u, 4u, alpha, out_c, 104u);
         }
-        return true;
+        result.ok = true;
+        return result;
     }
 
-    if (layout.kind != RecompInterpProgramKind::WVP_96) return false;
+    if (layout.kind != RecompInterpProgramKind::WVP_96) return result;
     float curr_wvp[16];
     loadTransposed4(curr_c, 96u, curr_wvp);
-    if (!finiteMatrix(curr_wvp)) return false;
+    if (!finiteMatrix(curr_wvp)) return result;
 
     bool ok = false;
     if (curr.has_interp_transforms && prev_view != nullptr && prev_proj != nullptr) {
         float curr_vp[16], inv_curr_vp[16], curr_w[16];
         recomp_interp_mul4(curr.interp_view, curr.projection, curr_vp);
-        RecompInterpTrs curr_trs{};
-        if (recomp_interp_invert4(curr_vp, inv_curr_vp)) {
+        Trs curr_trs{};
+        if (recomp_motion_invert(curr_vp, inv_curr_vp)) {
             recomp_interp_mul4(curr_wvp, inv_curr_vp, curr_w);
-            if (recomp_interp_decompose_world(curr_w, curr_trs)) {
+            if (decomposeWorld(curr_w, curr_trs)) {
                 float view_interp[16], proj_interp[16];
                 if (!recomp_interp_camera(prev_view, prev_proj, curr.interp_view, curr.projection,
                         alpha, view_interp, proj_interp)) {
-                    return false;
+                    return result;
                 }
                 float world_interp[16];
                 std::memcpy(world_interp, curr_w, sizeof world_interp);
@@ -666,9 +601,9 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
                     float prev_wvp[16], prev_vp[16], inv_prev_vp[16], prev_w[16];
                     loadTransposed4(prev_c96_119, 0u, prev_wvp);
                     recomp_interp_mul4(prev_view, prev_proj, prev_vp);
-                    if (finiteMatrix(prev_wvp) && recomp_interp_invert4(prev_vp, inv_prev_vp)) {
+                    if (finiteMatrix(prev_wvp) && recomp_motion_invert(prev_vp, inv_prev_vp)) {
                         recomp_interp_mul4(prev_wvp, inv_prev_vp, prev_w);
-                        world_ok = recomp_interp_world_matrix(
+                        result.world_ok = recomp_interp_world_matrix(
                             prev_w, curr_w, alpha, kRecompInterpWorldPosCut, world_interp);
                     }
                 }
@@ -676,7 +611,7 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
                 recomp_interp_mul4(view_interp, proj_interp, vp_interp);
                 recomp_interp_mul4(world_interp, vp_interp, wvp_interp);
                 storeTransposed4(wvp_interp, out_c, 96u);
-                std::memcpy(out.projection, proj_interp, sizeof out.projection);
+                std::memcpy(out_proj, proj_interp, 16u * sizeof(float));
                 ok = true;
             }
         }
@@ -686,8 +621,8 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
         float prev_wvp[16], inv_prev_p[16], inv_curr_p[16];
         loadTransposed4(prev_c96_119, 0u, prev_wvp);
         if (projectionContinuous(prev_proj, curr.projection) && finiteMatrix(prev_wvp) &&
-            recomp_interp_invert4(prev_proj, inv_prev_p) &&
-            recomp_interp_invert4(curr.projection, inv_curr_p)) {
+            recomp_motion_invert(prev_proj, inv_prev_p) &&
+            recomp_motion_invert(curr.projection, inv_curr_p)) {
             float prev_wv[16], curr_wv[16], wv_interp[16];
             recomp_interp_mul4(prev_wvp, inv_prev_p, prev_wv);
             recomp_interp_mul4(curr_wvp, inv_curr_p, curr_wv);
@@ -696,12 +631,13 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
                 for (int k = 0; k < 16; ++k) proj_interp[k] = prev_proj[k] + alpha * (curr.projection[k] - prev_proj[k]);
                 recomp_interp_mul4(wv_interp, proj_interp, wvp_interp);
                 storeTransposed4(wvp_interp, out_c, 96u);
-                std::memcpy(out.projection, proj_interp, sizeof out.projection);
+                std::memcpy(out_proj, proj_interp, 16u * sizeof(float));
                 ok = true;
             }
         }
     }
-    if (!ok) return false;
+    if (!ok) return result;
+    result.ok = true;
 
     if (prev_c96_119 != nullptr) {
         if (layout.has_texproj_100) {
@@ -727,5 +663,5 @@ bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,
             }
         }
     }
-    return true;
+    return result;
 }

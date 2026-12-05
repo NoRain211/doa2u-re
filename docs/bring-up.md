@@ -269,12 +269,13 @@ parity (MSAA above 8x) is separate work.
 Opt-in native high-frame-rate rendering (`RECOMP_D3D_FPS=120`, `180` or `240`;
 `--fps` in `tools/run_game.py`; **Frame Rate** in the launchers and the game's
 **PC SETTINGS** > **Display** page; off at `60` or unset) interpolates frames in
-the presenter (`d3d_interp.h`, `d3d_interp.cpp`) without AI/optical-flow frame
+the presenter (`d3d_interp.h`, `d3d_interp_pacing.h`, `d3d_interp_runner.h`) without AI/optical-flow frame
 generation, keeping guest simulation and draw submission untouched at 60 Hz so
 rollback netplay, SyncTest and replays see identical guest RAM.
 `d3d8_draw_adapter.c` attaches uncomposed `WORLD` / vertex-blend / `VIEW`
-matrices and a read-only draw identity (`interp_key`) to fixed-function 3D and
-programmable vertex shader draws. Both the worker-thread presenter
+matrices and the draw's guest vertex and index addresses (`interp_source`, from
+which the presenter keys draw identity) to fixed-function 3D and programmable
+vertex shader draws. Both the worker-thread presenter
 (`d3d_presenter_thread.cpp`) and the inline POSIX presenter
 (`d3d_presenter_inline.cpp`) buffer each frame until `PRESENT` (holding
 mid-frame `KickPushBuffer` flushes), match draws across the previous and current

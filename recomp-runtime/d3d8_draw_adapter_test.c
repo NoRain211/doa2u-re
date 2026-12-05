@@ -2166,7 +2166,7 @@ static int interp_snapshot_tests(void)
 {
     if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected interp stop: %s\n", stop_reason); return 1; }
     initialize();
-    /* 3D fixed-function draw captures uncomposed view/world and a stable nonzero key. */
+    /* 3D fixed-function draw captures uncomposed view/world and its guest buffers. */
     *recomp_memory_u32(DEVICE + 0x798u) = 0x112u;
     float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.5f, -10.0f, 1};
     float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2.0f, 0, 0, 1};
@@ -2174,15 +2174,17 @@ static int interp_snapshot_tests(void)
     recomp_guest_store(DEVICE + 0xde0u, world, sizeof world);
     invoke(0x348450u, 5u, 3u, INDICES, 0u);
     CHECK(submitted.data.draw.has_interp_transforms);
-    CHECK(submitted.data.draw.interp_key != 0u);
+    CHECK(submitted.data.draw.interp_source.vertex_address != 0u);
+    CHECK(submitted.data.draw.interp_source.index_address == INDICES);
     CHECK(memcmp(submitted.data.draw.interp_view, view, sizeof view) == 0);
     CHECK(memcmp(submitted.data.draw.interp_world[0], world, sizeof world) == 0);
-    const uint64_t key_same = submitted.data.draw.interp_key;
+    const RecompD3dInterpSource source_same = submitted.data.draw.interp_source;
     world[12] = 3.0f;
     recomp_guest_store(DEVICE + 0xde0u, world, sizeof world);
     invoke(0x348450u, 5u, 3u, INDICES, 0u);
     /* Moving the mesh keeps the same draw identity across frames. */
-    CHECK(submitted.data.draw.interp_key == key_same);
+    CHECK(submitted.data.draw.interp_source.vertex_address == source_same.vertex_address &&
+        submitted.data.draw.interp_source.index_address == source_same.index_address);
     /* Pretransformed 2D draw leaves has_interp_transforms false. */
     *recomp_memory_u32(DEVICE + 0x798u) = 0x144u;
     invoke(0x348450u, 5u, 3u, INDICES, 0u);

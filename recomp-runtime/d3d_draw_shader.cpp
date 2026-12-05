@@ -560,23 +560,17 @@ bool recomp_d3d_draw_shader_source(
         if (pipeline.per_pixel_lighting) {
             lighting += "        float n_len = length(n);\n"
                 "        output.pixel_normal = float4(n, n_len);\n"
-                "        output.pixel_world = world_pos;\n"
-                "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n"
-                "        if (raster_bias.w < 0.5f || n_len <= 0) {\n"
-                "            float3 rgb, spec;\n"
-                "            fixed_lights(n, world_pos, rgb, spec);\n"
-                "            output.color.rgb=saturate(rgb);\n"
-                "            output.lit_specular=saturate(spec);\n"
-                "        }\n"
-                "    }\n";
-        } else {
-            lighting += "        float3 rgb, spec;\n"
-                "        fixed_lights(n, world_pos, rgb, spec);\n"
-                "        output.color.rgb=saturate(rgb);\n"
-                "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n"
-                "        output.lit_specular=saturate(spec);\n"
-                "    }\n";
+                "        output.pixel_world = world_pos;\n";
         }
+        lighting += "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n";
+        // A per-pixel draw lights in ps_main unless raster_bias.w is off or its normal is zero.
+        lighting += pipeline.per_pixel_lighting ? "        if (raster_bias.w < 0.5f || n_len <= 0) {\n" : "        {\n";
+        lighting += "            float3 rgb, spec;\n"
+            "            fixed_lights(n, world_pos, rgb, spec);\n"
+            "            output.color.rgb=saturate(rgb);\n"
+            "            output.lit_specular=saturate(spec);\n"
+            "        }\n"
+            "    }\n";
         /* Per-pixel lighting (raster_bias.w) reruns these lights on the
            interpolated normal, rescaled to the interpolated vertex length. */
         const std::string lights = "void fixed_lights(float3 n, float3 world_pos, out float3 rgb, out float3 spec) {\n"

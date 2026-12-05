@@ -73,7 +73,7 @@ static bool testNativeInterpolation()
         draw.blend.color_write_mask = 15u;
         draw.has_transform = true;
         draw.has_interp_transforms = true;
-        draw.interp_key = 0x77771234ull;
+        draw.interp_source.vertex_address = 0x77771234u;
         draw.viewport[2] = 320.0f;
         draw.viewport[3] = 240.0f;
         draw.viewport[5] = 1.0f;
@@ -112,7 +112,7 @@ static bool testNativeInterpolation()
         pdraw.texture_byte_count = sizeof white_texel;
         pdraw.address_u = pdraw.address_v = 3u;
         pdraw.has_interp_transforms = true;
-        pdraw.interp_key = 0x77775678ull;
+        pdraw.interp_source.vertex_address = 0x77775678u;
         pdraw.viewport[2] = 320.0f;
         pdraw.viewport[3] = 240.0f;
         pdraw.viewport[5] = 1.0f;
