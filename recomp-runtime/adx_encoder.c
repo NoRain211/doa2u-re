@@ -23,69 +23,90 @@ static void coefficients(uint32_t rate, int32_t *coef1, int32_t *coef2)
 
 enum { RECIP_LUT_MAX = 1024 };
 
-static uint64_t scale_recip(int32_t scale, const uint64_t *recip_lut)
+typedef struct {
+    int32_t scale, min_d, pos_bias, neg_bias;
+    uint32_t span;
+    uint64_t recip;
+} ScaleQuant;
+
+static inline int32_t clamp_s16(int32_t v)
 {
-    if (recip_lut != NULL && (uint32_t)scale <= RECIP_LUT_MAX) return recip_lut[scale];
-    return ((1ULL << 40) + (uint64_t)scale - 1u) / (uint64_t)scale;
+    return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+}
+
+static inline int32_t initial_scale(int32_t peak)
+{
+    int32_t scale = (peak + 6) / 7;
+    return scale < 1 ? 1 : scale > 0x8000 ? 0x8000 : scale;
+}
+
+static inline int32_t next_scale(int32_t scale)
+{
+    scale += scale / 4 + 1;
+    return scale > 0x8000 ? 0x8000 : scale;
+}
+
+static inline ScaleQuant make_quant(int32_t scale, const uint64_t *recip_lut)
+{
+    const int32_t half = scale >> 1;
+    const int32_t pos_bias = 9 * scale + half;
+    const uint64_t recip = recip_lut != NULL && (uint32_t)scale <= RECIP_LUT_MAX
+        ? recip_lut[scale]
+        : ((1ULL << 40) + (uint64_t)scale - 1u) / (uint64_t)scale;
+    const ScaleQuant q = {
+        scale, -8 * scale - half, pos_bias, pos_bias - ((scale & 1) ^ 1),
+        (uint32_t)(15 * scale + 2 * half), recip
+    };
+    return q;
+}
+
+/* Quantises one sample against the decoder's reconstruction using a 40-bit
+   reciprocal multiply (exact for every scale in [1, 0x8000] and unclipped
+   residual). Returns false if the residual clips below the maximum scale. */
+static inline bool quant_step(int32_t input, int32_t coef1, int32_t coef2,
+    const ScaleQuant *q, int32_t *r0, int32_t *r1, int32_t *nibble)
+{
+    const int32_t predicted = (coef1 * *r0 + coef2 * *r1) >> 12;
+    const int32_t d = input - predicted;
+    int32_t n;
+    if ((uint32_t)(d - q->min_d) <= q->span) {
+        n = (int32_t)(((uint64_t)(uint32_t)(d + (d < 0 ? q->neg_bias : q->pos_bias)) * q->recip) >> 40) - 9;
+        if (n > 7) n = 7; else if (n < -8) n = -8;
+    } else {
+        if (q->scale < 0x8000) return false;
+        n = d > 0 ? 7 : -8;
+    }
+    *r1 = *r0;
+    *r0 = clamp_s16(n * q->scale + predicted);
+    *nibble = n;
+    return true;
 }
 
 /* Quantises one channel's 32 samples starting at scale, retrying with a larger
-   scale if a sample clips. Reciprocal multiplication with a 40-bit shift is
-   exact for every scale in [1, 0x8000] and every unclipped residual. */
+   scale if a sample clips. */
 static void encode_frame_from_scale(const int16_t *in, uint32_t stride, int32_t coef1, int32_t coef2,
     int32_t scale, const uint64_t *recip_lut, int32_t history[2], uint8_t frame[FRAME])
 {
     for (;;) {
         int32_t r0 = history[0], r1 = history[1];
-        const int32_t half = scale >> 1;
-        const int32_t min_d = -8 * scale - half;
-        const uint32_t span = (uint32_t)(15 * scale + 2 * half);
-        const int32_t pos_bias = 9 * scale + half;
-        const int32_t neg_bias = pos_bias - ((scale & 1) ^ 1);
-        const uint64_t recip = scale_recip(scale, recip_lut);
-        bool clipped = false;
+        const ScaleQuant q = make_quant(scale, recip_lut);
+        bool ok = true;
         put16(frame, (uint32_t)(scale - 1));
         for (uint32_t i = 0u; i < SAMPLES / 2u; ++i) {
             int32_t n0, n1;
-            {
-                const int32_t predicted = (coef1 * r0 + coef2 * r1) >> 12;
-                const int32_t d = in[(2u * i) * stride] - predicted;
-                if ((uint32_t)(d - min_d) <= span) {
-                    n0 = (int32_t)(((uint64_t)(uint32_t)(d + (d < 0 ? neg_bias : pos_bias)) * recip) >> 40) - 9;
-                    if (n0 > 7) n0 = 7; else if (n0 < -8) n0 = -8;
-                } else {
-                    if (scale < 0x8000) { clipped = true; break; }
-                    n0 = d > 0 ? 7 : -8;
-                }
-                int32_t sample = n0 * scale + predicted;
-                if (sample > 32767) sample = 32767; else if (sample < -32768) sample = -32768;
-                r1 = r0;
-                r0 = sample;
-            }
-            {
-                const int32_t predicted = (coef1 * r0 + coef2 * r1) >> 12;
-                const int32_t d = in[(2u * i + 1u) * stride] - predicted;
-                if ((uint32_t)(d - min_d) <= span) {
-                    n1 = (int32_t)(((uint64_t)(uint32_t)(d + (d < 0 ? neg_bias : pos_bias)) * recip) >> 40) - 9;
-                    if (n1 > 7) n1 = 7; else if (n1 < -8) n1 = -8;
-                } else {
-                    if (scale < 0x8000) { clipped = true; break; }
-                    n1 = d > 0 ? 7 : -8;
-                }
-                int32_t sample = n1 * scale + predicted;
-                if (sample > 32767) sample = 32767; else if (sample < -32768) sample = -32768;
-                r1 = r0;
-                r0 = sample;
+            if (!quant_step(in[(2u * i) * stride], coef1, coef2, &q, &r0, &r1, &n0) ||
+                !quant_step(in[(2u * i + 1u) * stride], coef1, coef2, &q, &r0, &r1, &n1)) {
+                ok = false;
+                break;
             }
             frame[2u + i] = (uint8_t)(((n0 & 15) << 4) | (n1 & 15));
         }
-        if (!clipped) {
+        if (ok) {
             history[0] = r0;
             history[1] = r1;
             return;
         }
-        scale += scale / 4 + 1;
-        if (scale > 0x8000) scale = 0x8000;
+        scale = next_scale(scale);
     }
 }
 
@@ -97,17 +118,13 @@ static void encode_frame(const int16_t *in, uint32_t stride, int32_t coef1, int3
     int32_t peak = 0, h0 = history[0], h1 = history[1];
     for (uint32_t i = 0u; i < SAMPLES; ++i) {
         const int32_t s = in[i * stride];
-        const int32_t predicted = (coef1 * h0 + coef2 * h1) >> 12;
-        const int32_t d = s - predicted;
+        const int32_t d = s - ((coef1 * h0 + coef2 * h1) >> 12);
         const int32_t ad = d < 0 ? -d : d;
         if (ad > peak) peak = ad;
         h1 = h0;
         h0 = s;
     }
-    int32_t scale = (peak + 6) / 7;
-    if (scale < 1) scale = 1;
-    if (scale > 0x8000) scale = 0x8000;
-    encode_frame_from_scale(in, stride, coef1, coef2, scale, recip_lut, history, frame);
+    encode_frame_from_scale(in, stride, coef1, coef2, initial_scale(peak), recip_lut, history, frame);
 }
 
 /* Interleaved stereo block: both channels advance together so the predictor's
@@ -128,71 +145,23 @@ static void encode_stereo_frame(const int16_t *in, int32_t coef1, int32_t coef2,
         hL1 = hL0; hL0 = sL;
         hR1 = hR0; hR0 = sR;
     }
-    int32_t scL = (peakL + 6) / 7; if (scL < 1) scL = 1; if (scL > 0x8000) scL = 0x8000;
-    int32_t scR = (peakR + 6) / 7; if (scR < 1) scR = 1; if (scR > 0x8000) scR = 0x8000;
-
+    const ScaleQuant qL = make_quant(initial_scale(peakL), recip_lut);
+    const ScaleQuant qR = make_quant(initial_scale(peakR), recip_lut);
     int32_t rL0 = hL[0], rL1 = hL[1], rR0 = hR[0], rR1 = hR[1];
-    const int32_t hlfL = scL >> 1, minL = -8 * scL - hlfL;
-    const uint32_t spL = (uint32_t)(15 * scL + 2 * hlfL);
-    const int32_t pbL = 9 * scL + hlfL, nbL = pbL - ((scL & 1) ^ 1);
-    const uint64_t rcL = scale_recip(scL, recip_lut);
-
-    const int32_t hlfR = scR >> 1, minR = -8 * scR - hlfR;
-    const uint32_t spR = (uint32_t)(15 * scR + 2 * hlfR);
-    const int32_t pbR = 9 * scR + hlfR, nbR = pbR - ((scR & 1) ^ 1);
-    const uint64_t rcR = scale_recip(scR, recip_lut);
-
-    put16(dst, (uint32_t)(scL - 1));
-    put16(dst + FRAME, (uint32_t)(scR - 1));
+    put16(dst, (uint32_t)(qL.scale - 1));
+    put16(dst + FRAME, (uint32_t)(qR.scale - 1));
     for (uint32_t i = 0u; i < SAMPLES / 2u; ++i) {
         int32_t nL0, nR0, nL1, nR1;
-        {
-            const int32_t pL = (coef1 * rL0 + coef2 * rL1) >> 12;
-            const int32_t pR = (coef1 * rR0 + coef2 * rR1) >> 12;
-            const int32_t dL = in[4u * i] - pL;
-            const int32_t dR = in[4u * i + 1u] - pR;
-            const bool cL = (uint32_t)(dL - minL) > spL;
-            const bool cR = (uint32_t)(dR - minR) > spR;
-            if (cL | cR) {
-                int32_t nextL = cL && scL < 0x8000 ? scL + scL / 4 + 1 : scL;
-                int32_t nextR = cR && scR < 0x8000 ? scR + scR / 4 + 1 : scR;
-                if (nextL > 0x8000) nextL = 0x8000;
-                if (nextR > 0x8000) nextR = 0x8000;
-                encode_frame_from_scale(in, 2u, coef1, coef2, nextL, recip_lut, hL, dst);
-                encode_frame_from_scale(in + 1, 2u, coef1, coef2, nextR, recip_lut, hR, dst + FRAME);
+        for (uint32_t pair = 0u; pair < 2u; ++pair) {
+            int32_t *nL = pair == 0u ? &nL0 : &nL1;
+            int32_t *nR = pair == 0u ? &nR0 : &nR1;
+            const bool okL = quant_step(in[4u * i + 2u * pair], coef1, coef2, &qL, &rL0, &rL1, nL);
+            const bool okR = quant_step(in[4u * i + 2u * pair + 1u], coef1, coef2, &qR, &rR0, &rR1, nR);
+            if (!okL || !okR) {
+                encode_frame_from_scale(in, 2u, coef1, coef2, okL ? qL.scale : next_scale(qL.scale), recip_lut, hL, dst);
+                encode_frame_from_scale(in + 1, 2u, coef1, coef2, okR ? qR.scale : next_scale(qR.scale), recip_lut, hR, dst + FRAME);
                 return;
             }
-            nL0 = (int32_t)(((uint64_t)(uint32_t)(dL + (dL < 0 ? nbL : pbL)) * rcL) >> 40) - 9;
-            nR0 = (int32_t)(((uint64_t)(uint32_t)(dR + (dR < 0 ? nbR : pbR)) * rcR) >> 40) - 9;
-            if (nL0 > 7) nL0 = 7; else if (nL0 < -8) nL0 = -8;
-            if (nR0 > 7) nR0 = 7; else if (nR0 < -8) nR0 = -8;
-            int32_t sL = nL0 * scL + pL; if (sL > 32767) sL = 32767; else if (sL < -32768) sL = -32768;
-            int32_t sR = nR0 * scR + pR; if (sR > 32767) sR = 32767; else if (sR < -32768) sR = -32768;
-            rL1 = rL0; rL0 = sL; rR1 = rR0; rR0 = sR;
-        }
-        {
-            const int32_t pL = (coef1 * rL0 + coef2 * rL1) >> 12;
-            const int32_t pR = (coef1 * rR0 + coef2 * rR1) >> 12;
-            const int32_t dL = in[4u * i + 2u] - pL;
-            const int32_t dR = in[4u * i + 3u] - pR;
-            const bool cL = (uint32_t)(dL - minL) > spL;
-            const bool cR = (uint32_t)(dR - minR) > spR;
-            if (cL | cR) {
-                int32_t nextL = cL && scL < 0x8000 ? scL + scL / 4 + 1 : scL;
-                int32_t nextR = cR && scR < 0x8000 ? scR + scR / 4 + 1 : scR;
-                if (nextL > 0x8000) nextL = 0x8000;
-                if (nextR > 0x8000) nextR = 0x8000;
-                encode_frame_from_scale(in, 2u, coef1, coef2, nextL, recip_lut, hL, dst);
-                encode_frame_from_scale(in + 1, 2u, coef1, coef2, nextR, recip_lut, hR, dst + FRAME);
-                return;
-            }
-            nL1 = (int32_t)(((uint64_t)(uint32_t)(dL + (dL < 0 ? nbL : pbL)) * rcL) >> 40) - 9;
-            nR1 = (int32_t)(((uint64_t)(uint32_t)(dR + (dR < 0 ? nbR : pbR)) * rcR) >> 40) - 9;
-            if (nL1 > 7) nL1 = 7; else if (nL1 < -8) nL1 = -8;
-            if (nR1 > 7) nR1 = 7; else if (nR1 < -8) nR1 = -8;
-            int32_t sL = nL1 * scL + pL; if (sL > 32767) sL = 32767; else if (sL < -32768) sL = -32768;
-            int32_t sR = nR1 * scR + pR; if (sR > 32767) sR = 32767; else if (sR < -32768) sR = -32768;
-            rL1 = rL0; rL0 = sL; rR1 = rR0; rR0 = sR;
         }
         dst[2u + i] = (uint8_t)(((nL0 & 15) << 4) | (nL1 & 15));
         dst[FRAME + 2u + i] = (uint8_t)(((nR0 & 15) << 4) | (nR1 & 15));

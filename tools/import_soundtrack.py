@@ -47,20 +47,41 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 
 from build_prerequisites import ffmpeg as fetch_ffmpeg, find_ffmpeg
+from disc_source import Folder, MAGIC, PARTITIONS, SECTOR, Xdvdfs, detect, disc_root, open_source
 import xbe_info
 from xact import afs_table, cue_tracks, wave_bank, xma1_riff
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUT = os.path.join(ROOT, "jukebox")
-SECTOR = 2048
 
 
 def worker_count(cap=None):
     count = max(1, os.cpu_count() or 4)
     return min(count, cap) if cap else count
+
+
+def iter_parallel(fn, items, max_workers, while_running=None):
+    """Yields (item, fn(item)) in completion order; runs while_running() on the main thread
+    while workers are active, cancelling pending work if anything raises."""
+    if len(items) <= 1:
+        for item in items:
+            yield item, fn(item)
+        if while_running is not None:
+            while_running()
+        return
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as pool:
+        pending = {pool.submit(fn, item): item for item in items}
+        try:
+            if while_running is not None:
+                while_running()
+            for future in as_completed(pending):
+                yield pending[future], future.result()
+        except BaseException:
+            for future in pending:
+                future.cancel()
+            raise
 
 
 def run_tool(argv, **kwargs):
@@ -71,180 +92,6 @@ def run_tool(argv, **kwargs):
         return subprocess.run(argv, **kwargs)
     except FileNotFoundError as error:
         raise FileNotFoundError(error.errno, error.strerror, argv[0]) from None
-
-
-# ---- Disc images ------------------------------------------------------------
-
-# Where the game partition starts: a trimmed image, then Xbox (XGD1) and
-# Xbox 360 (XGD2, XGD3) full images.
-PARTITIONS = (0, 0x18300000, 0xFD90000, 0x2080000)
-MAGIC = b"MICROSOFT*XBOX*MEDIA"
-
-
-class Xdvdfs:
-    """Reads files from an Xbox or Xbox 360 disc image without extracting it."""
-
-    def __init__(self, path):
-        self.file = open(path, "rb")
-        self._lock = threading.Lock()
-        self._dirs = {}
-        self.base = None
-        for base in PARTITIONS:
-            self.file.seek(base + 32 * SECTOR)
-            head = self.file.read(28)
-            if head[:20] == MAGIC:
-                self.base = base
-                self.root = struct.unpack_from("<II", head, 20)
-                break
-        if self.base is None:
-            self.file.close()
-            raise ValueError(f"{path} is not an Xbox or Xbox 360 disc image")
-
-    def close(self):
-        self.file.close()
-
-    def _read(self, sector, size, offset=0):
-        with self._lock:
-            self.file.seek(self.base + sector * SECTOR + offset)
-            return self.file.read(size)
-
-    def _entries(self, sector, size):
-        """{lower-case name: (sector, size, is_directory, name)} of one directory."""
-        key = (sector, size)
-        cached = self._dirs.get(key)
-        if cached is not None:
-            return cached
-        data = self._read(sector, size)
-        out, pending, seen = {}, [0], set()
-        while pending:
-            at = pending.pop()
-            if at in seen or at + 14 > len(data):
-                continue
-            seen.add(at)
-            left, right, start, length, attributes, name_length = struct.unpack_from("<HHIIBB", data, at)
-            if left == 0xFFFF and right == 0xFFFF:
-                continue  # padding
-            name = data[at + 14:at + 14 + name_length].decode("latin-1")
-            out[name.lower()] = (start, length, bool(attributes & 0x10), name)
-            for child in (left, right):
-                if child not in (0, 0xFFFF):
-                    pending.append(child * 4)
-        self._dirs[key] = out
-        return out
-
-    def find(self, path):
-        """(sector, size) of a file by its path from the root, any case; None if absent."""
-        sector, size = self.root
-        parts = [p for p in path.replace("\\", "/").split("/") if p]
-        for i, part in enumerate(parts):
-            entry = self._entries(sector, size).get(part.lower())
-            if entry is None or entry[2] != (i + 1 < len(parts)):
-                return None
-            sector, size = entry[0], entry[1]
-        return sector, size
-
-    def read(self, path):
-        found = self.find(path)
-        return None if found is None else self._read(*found)
-
-    def read_at(self, path, offset, length):
-        found = self.find(path)
-        if found is None or offset < 0 or offset > found[1]:
-            return None
-        return self._read(found[0], min(length, found[1] - offset), offset)
-
-    def list(self, path):
-        """A folder's file names, in any case; empty if it is not there."""
-        sector, size = self.root
-        for part in [p for p in path.replace("\\", "/").split("/") if p]:
-            entry = self._entries(sector, size).get(part.lower())
-            if entry is None or not entry[2]:
-                return []
-            sector, size = entry[0], entry[1]
-        return sorted((name for _start, _length, is_dir, name in self._entries(sector, size).values()
-                       if not is_dir), key=str.lower)
-
-
-class Folder:
-    """The same reads from an extracted disc folder."""
-
-    def __init__(self, path):
-        self.path = path
-
-    def close(self):
-        pass
-
-    def _resolve(self, path):
-        here = self.path
-        for part in [p for p in path.replace("\\", "/").split("/") if p]:
-            try:
-                names = {n.lower(): n for n in os.listdir(here)}
-            except OSError:
-                return None
-            if part.lower() not in names:
-                return None
-            here = os.path.join(here, names[part.lower()])
-        return here
-
-    def find(self, path):
-        found = self._resolve(path)
-        return None if found is None or not os.path.isfile(found) else (0, os.path.getsize(found))
-
-    def read(self, path):
-        found = self._resolve(path)
-        if found is None or not os.path.isfile(found):
-            return None
-        with open(found, "rb") as file:
-            return file.read()
-
-    def read_at(self, path, offset, length):
-        found = self._resolve(path)
-        if found is None or not os.path.isfile(found) or offset < 0:
-            return None
-        with open(found, "rb") as file:
-            file.seek(offset)
-            return file.read(length)
-
-    def list(self, path):
-        """A folder's file names; empty if it is not there."""
-        here = self._resolve(path)
-        if here is None or not os.path.isdir(here):
-            return []
-        return sorted((name for name in os.listdir(here)
-                       if os.path.isfile(os.path.join(here, name))), key=str.lower)
-
-
-def disc_root(folder):
-    """The folder the game's paths start from. A DOA2U extraction's DOA2 (or DOA1) folder is one
-    below it, and the bgm.afs in it is DOA2U's own music, not DOA3's."""
-    folder = os.path.abspath(folder)
-    if os.path.basename(folder).lower() in ("doa1", "doa2"):
-        return os.path.dirname(folder)
-    return folder
-
-
-def open_source(path):
-    if os.path.isdir(path):
-        return Folder(disc_root(path))
-    if os.path.isfile(path) and os.path.basename(path).lower() in ("bgm.afs", "bgm_stream.xwb", "snd.afs"):
-        return Folder(disc_root(os.path.dirname(os.path.abspath(path))))
-    return Xdvdfs(path)
-
-
-def detect(source):
-    """doa3, doa4, doa2u, doaxbv or None, from the files on the disc."""
-    if source.find("SOUND/bgm_stream.xwb") and source.find("snd.afs"):
-        return "doa4"
-    if source.find("DOA2/bgm.afs"):
-        return "doa2u"
-    # DOAXBV ships voice.afs too, so it goes first, on the one file DOA3 lacks.
-    if source.find("bgm.afs") and source.find("xtalkamp.bin"):
-        return "doaxbv"
-    # Neither DOA3 disc has DOAXBV's datahdd.afs: with it and no xtalkamp.bin the
-    # disc could be either, so it is refused rather than filed under the wrong album.
-    if source.find("bgm.afs") and source.find("voice.afs") and not source.find("datahdd.afs"):
-        return "doa3"
-    return None
 
 
 # ---- Names --------------------------------------------------------------------
@@ -594,18 +441,26 @@ def _run_level(encoder, args, track, scratch):
                     capture_output=True, text=True)
 
 
+def _take_level_result(name, track, scratch, result, levelled):
+    if result.returncode != 0:
+        print(f"  {name}: not levelled ({result.stderr.strip()})")
+        if os.path.exists(scratch):
+            os.remove(scratch)
+        return False
+    levelled.append((scratch, track))
+    print(f"  {name}: {result.stdout.strip()}", flush=True)
+    return True
+
+
 class AlbumLeveller:
     """Levels tracks into <track>.level scratch files in the background as they are extracted.
     Only when every submitted track succeeds does finish() mark tracks.txt and swap them in;
     a failure removes every scratch file and leaves the unlevelled tracks untouched."""
 
     def __init__(self, folder, encoder):
-        self.folder = folder
-        self.encoder = encoder
+        self.folder, self.encoder = folder, encoder
         self.pool = ThreadPoolExecutor(max_workers=worker_count()) if encoder else None
-        self.futures = {}
-        self.scratches = []
-        self.committed = False
+        self.futures, self.scratches, self.committed = {}, [], False
 
     def __enter__(self):
         return self
@@ -623,8 +478,7 @@ class AlbumLeveller:
             return
         scratch = track + ".level"
         self.scratches.append(scratch)
-        future = self.pool.submit(_run_level, self.encoder, list(args), track, scratch)
-        self.futures[future] = (name, track, scratch)
+        self.futures[self.pool.submit(_run_level, self.encoder, list(args), track, scratch)] = (name, track, scratch)
 
     def finish(self, title, tracks, already_levelled=False):
         if not self.encoder:
@@ -636,26 +490,17 @@ class AlbumLeveller:
         try:
             for future in as_completed(self.futures):
                 name, track, scratch = self.futures[future]
-                result = future.result()
-                if result.returncode != 0:
+                if not _take_level_result(name, track, scratch, future.result(), levelled):
                     failed = True
-                    print(f"  {name}: not levelled ({result.stderr.strip()})")
-                    if os.path.exists(scratch):
-                        os.remove(scratch)
-                    continue
-                levelled.append((scratch, track))
-                print(f"  {name}: {result.stdout.strip()}", flush=True)
         except BaseException:
-            # Always write tracks.txt beside already-extracted tracks before propagating
-            # (e.g. a stale --adx-encoder path raising FileNotFoundError).
+            # Always write tracks.txt beside already-extracted tracks before propagating.
             write_tracks(self.folder, title, tracks, level_mark=already_levelled)
             raise
         if failed and not already_levelled:
             write_tracks(self.folder, title, tracks)
             print(f"{os.path.basename(self.folder)}: not every track was levelled; the album is as it was.")
             return len(levelled)
-        mark = bool(levelled) or already_levelled or not tracks
-        write_tracks(self.folder, title, tracks, level_mark=mark)
+        write_tracks(self.folder, title, tracks, level_mark=bool(levelled) or already_levelled or not tracks)
         self.committed = True
         for scratch, track in levelled:
             swap_levelled(self.folder, scratch, track)
@@ -722,33 +567,12 @@ def level_album(folder, encoder):
         jobs.append((index, parts, track, scratch, loop, args))
     levelled, failed, committed = [], False, False
     try:
-        def record(job, result):
-            nonlocal failed
+        for job, result in iter_parallel(lambda j: _run_level(encoder, j[5], j[2], j[3]), jobs, worker_count()):
             index, parts, track, scratch, loop, _args = job
-            if result.returncode != 0:
+            if not _take_level_result(parts[0], track, scratch, result, levelled):
                 failed = True
-                print(f"  {parts[0]}: not levelled ({result.stderr.strip()})")
-                if os.path.exists(scratch):
-                    os.remove(scratch)
-                return
-            if loop is not None and loop[0] >= 0 and loop[1] > loop[0]:
+            elif loop is not None and loop[0] >= 0 and loop[1] > loop[0]:
                 lines[index] = "\t".join([parts[0], "-1", "-1", *parts[3:]])
-            levelled.append((scratch, track))
-            print(f"  {parts[0]}: {result.stdout.strip()}", flush=True)
-
-        if len(jobs) <= 1:
-            for job in jobs:
-                record(job, _run_level(encoder, job[5], job[2], job[3]))
-        else:
-            with ThreadPoolExecutor(max_workers=min(worker_count(), len(jobs))) as pool:
-                pending = {pool.submit(_run_level, encoder, job[5], job[2], job[3]): job for job in jobs}
-                try:
-                    for future in as_completed(pending):
-                        record(pending[future], future.result())
-                except BaseException:
-                    for future in pending:
-                        future.cancel()
-                    raise
         if failed:
             print(f"{os.path.basename(folder)}: not every track was levelled; the album is as it was.")
             return len(levelled)
@@ -871,24 +695,13 @@ def decode(ffmpeg, raw, channels, rate, samples, target=None):
     return pcm
 
 
-def wav_bytes_parts(parts, rate):
-    """16-bit stereo PCM chunks as RIFF WAVE bytes with a single allocation."""
+def wav_bytes(parts, rate):
+    """16-bit stereo PCM chunk(s) as RIFF WAVE bytes with a single allocation."""
     pcm_len = sum(len(part) for part in parts)
     fmt = struct.pack("<HHIIHH", 1, 2, rate, rate * 4, 4, 16)
     head = (b"RIFF" + struct.pack("<I", 36 + pcm_len) + b"WAVEfmt " +
             struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", pcm_len))
     return b"".join((head, *parts))
-
-
-def wav_bytes(pcm, rate):
-    """16-bit stereo PCM as RIFF WAVE bytes."""
-    return wav_bytes_parts((pcm,), rate)
-
-
-def write_wav(path, pcm, rate):
-    """16-bit stereo PCM as a WAV."""
-    with open(path, "wb") as file:
-        file.write(wav_bytes(pcm, rate))
 
 
 def find_encoder(given):
@@ -908,8 +721,7 @@ def resolve_ffmpeg(given=None):
     tool = given or find_ffmpeg(ROOT) or fetch_ffmpeg(ROOT)
     try:
         check = run_tool([tool, "-hide_banner", "-decoders"], check=True,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except subprocess.CalledProcessError as error:  # a broken ffmpeg is reported, not a traceback
         raise ValueError(f"{tool} could not list its decoders (exit {error.returncode})") from error
     except FileNotFoundError:
@@ -983,7 +795,7 @@ def import_doa4(source, out, ffmpeg, encoder=None):
             # Single pass: level and encode with the loop in the ADX header, avoiding a second ADX pass.
             loop_args = [str(start), str(end)] if loop is not None else ["-2", "-2"]
             run_tool([encoder, "--level", str(LEVEL_DB), *loop_args, "-", target],
-                     input=wav_bytes_parts(pcm, rate), stdout=subprocess.PIPE, check=True)
+                     input=wav_bytes(pcm, rate), stdout=subprocess.PIPE, check=True)
             if loop is not None:
                 start = end = -1
         else:
@@ -992,60 +804,19 @@ def import_doa4(source, out, ffmpeg, encoder=None):
                      input=b"".join(pcm), check=True, stderr=subprocess.DEVNULL)
         return slot, (name, start, end, label)
 
-    specs = []
-    for slot, ((intro, loop), cues) in enumerate(order):
-        name = f"{slot + 1:02d}_{safe_cue(cues[0])}.adx"
-        specs.append((slot, intro, loop, name, kept.get(name, group_name(cues))))
-
+    specs = [(slot, intro, loop, name := f"{slot + 1:02d}_{safe_cue(cues[0])}.adx", kept.get(name, group_name(cues)))
+             for slot, ((intro, loop), cues) in enumerate(order)]
     bgm_tracks = [None] * len(specs)
     movie_tracks = []
-    if encoder:
-        with AlbumLeveller(folder, encoder) as leveller:
-            if len(specs) <= 1:
-                for spec in specs:
-                    slot, track = encode_track(spec)
-                    bgm_tracks[slot] = track
-                    print(f"  {track[0]}: {track[3]}", flush=True)
-                import_movies(source, folder, "movie", kept, movie_tracks, on_track=leveller.submit)
-            else:
-                # Overlap reading/demuxing DOA4's large HD SFD movies on the main thread with BGM encode.
-                with ThreadPoolExecutor(max_workers=min(worker_count(8), len(specs))) as pool:
-                    pending = [pool.submit(encode_track, spec) for spec in specs]
-                    try:
-                        import_movies(source, folder, "movie", kept, movie_tracks, on_track=leveller.submit)
-                        for future in as_completed(pending):
-                            slot, track = future.result()
-                            bgm_tracks[slot] = track
-                            print(f"  {track[0]}: {track[3]}", flush=True)
-                    except BaseException:
-                        for future in pending:
-                            future.cancel()
-                        raise
-            tracks = bgm_tracks + movie_tracks
-            leveller.finish("Dead or Alive 4", tracks, already_levelled=bool(bgm_tracks))
-    else:
-        if len(specs) <= 1:
-            for spec in specs:
-                slot, track = encode_track(spec)
-                bgm_tracks[slot] = track
-                print(f"  {track[0]}: {track[3]}", flush=True)
-            import_movies(source, folder, "movie", kept, movie_tracks)
-        else:
-            with ThreadPoolExecutor(max_workers=min(worker_count(8), len(specs))) as pool:
-                pending = [pool.submit(encode_track, spec) for spec in specs]
-                try:
-                    import_movies(source, folder, "movie", kept, movie_tracks)
-                    for future in as_completed(pending):
-                        slot, track = future.result()
-                        bgm_tracks[slot] = track
-                        print(f"  {track[0]}: {track[3]}", flush=True)
-                except BaseException:
-                    for future in pending:
-                        future.cancel()
-                    raise
+    with AlbumLeveller(folder, encoder) as leveller:
+        def extract_movies():
+            import_movies(source, folder, "movie", kept, movie_tracks,
+                          on_track=leveller.submit if encoder else None)
+        for _spec, (slot, track) in iter_parallel(encode_track, specs, worker_count(8), extract_movies):
+            bgm_tracks[slot] = track
+            print(f"  {track[0]}: {track[3]}", flush=True)
         tracks = bgm_tracks + movie_tracks
-        write_tracks(folder, "Dead or Alive 4", tracks)
-        level_album(folder, None)
+        leveller.finish("Dead or Alive 4", tracks, already_levelled=bool(bgm_tracks))
     print(f"Dead or Alive 4: {len(tracks)} tracks in {folder}")
     return len(tracks)
 
