@@ -728,3 +728,44 @@ static bool testReplayCache()
     return passed;
 }
 #endif
+
+#ifndef RECOMP_TEST_WORKER
+static bool checkInlineVisibilityRollback(RecompD3dPresenter *presenter,
+    const RecompD3dPresenterCommand &begin, const RecompD3dPresenterCommand &end)
+{
+    // A failed or skipped VISIBILITY_END on the inline presenter rolls back its pending count.
+    bool complete = false;
+    uint32_t rolled_pixels = 0u;
+    bool passed = expect("rolled back existing visibility",
+        recomp_d3d_presenter_visibility_result(presenter, end.data.visibility_index, &complete, &rolled_pixels));
+    passed &= complete && rolled_pixels == 320u * 240u;
+
+    RecompD3dPresenterCommand fresh_end{RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END};
+    fresh_end.data.visibility_index = 99u;
+    passed &= expect("unbegun fresh end", recomp_d3d_presenter_submit(presenter, &fresh_end));
+    passed &= expect("unbegun fresh end fails", recomp_d3d_presenter_flush(presenter, true),
+        RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND);
+    passed &= expect("rolled back fresh visibility",
+        recomp_d3d_presenter_visibility_result(presenter, 99u, &complete, &rolled_pixels),
+        RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
+
+    auto bad_clear = clearCommand();
+    bad_clear.data.clear.z = 2.0f;
+    fresh_end.data.visibility_index = 98u;
+    passed &= expect("aborting clear", recomp_d3d_presenter_submit(presenter, &bad_clear));
+    passed &= expect("skipped begin", recomp_d3d_presenter_submit(presenter, &begin));
+    passed &= expect("skipped existing end", recomp_d3d_presenter_submit(presenter, &end));
+    passed &= expect("skipped fresh end", recomp_d3d_presenter_submit(presenter, &fresh_end));
+    passed &= expect("aborted packet fails", recomp_d3d_presenter_flush(presenter, true),
+        RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND);
+    complete = false;
+    rolled_pixels = 0u;
+    passed &= expect("skipped existing visibility rolled back",
+        recomp_d3d_presenter_visibility_result(presenter, end.data.visibility_index, &complete, &rolled_pixels));
+    passed &= complete && rolled_pixels == 320u * 240u;
+    passed &= expect("skipped fresh visibility rolled back",
+        recomp_d3d_presenter_visibility_result(presenter, 98u, &complete, &rolled_pixels),
+        RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
+    return passed;
+}
+#endif

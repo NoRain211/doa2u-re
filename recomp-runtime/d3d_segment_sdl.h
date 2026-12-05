@@ -343,8 +343,9 @@ bool uploadSegment(RecompD3dPresenter *presenter, Segment &segment, SDL_GPUComma
     const bool ready = uploadRing(presenter, copy, presenter->vertex_buffer, presenter->vertex_transfer,
             presenter->vertex_capacity, presenter->vertex_used, segment.vertex_data, vertex_base) &&
         uploadRing(presenter, copy, presenter->index_buffer, presenter->index_transfer,
-            presenter->index_capacity, presenter->index_used, segment.index_data, index_base) &&
-        uploadPacketGeometry(presenter, copy);
+            presenter->index_capacity, presenter->index_used, segment.index_data, index_base);
+    // A packet geometry failure marks it failed; record() then skips only its draws.
+    if (ready) (void)uploadPacketGeometry(presenter, copy);
     SDL_EndGPUCopyPass(copy);
     return ready;
 }
