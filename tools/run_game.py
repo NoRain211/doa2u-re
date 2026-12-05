@@ -319,6 +319,11 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
                         copy.join()
                 if seconds is not None:
                     break
+                if code == RELAUNCH:
+                    # Live Frame Rate changes save to launcher.json; keep them across soft resets.
+                    relaunch_fps = saved_settings().get("fps")
+                    if relaunch_fps is not None:
+                        env["RECOMP_D3D_FPS"] = str(relaunch_fps)
         except subprocess.TimeoutExpired:
             log.write("\nprobe timed out; child process terminated\n")
             code = 124

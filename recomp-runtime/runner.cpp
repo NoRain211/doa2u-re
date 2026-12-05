@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "host_diagnostics.h"
 #include "d3d8_adapter.h"
+#include "d3d_interp_math.h"
 #include "d3d_presenter.h"
 #include "d3d_presenter_backend.h"
 #include "dsound_api_adapter.h"
@@ -172,7 +173,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
     case RECOMP_PC_HOLD_FEEDBACK: if (!pcHudLocked) recomp_hold_feedback_set_enabled(choice == 1u); break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
-    case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(RECOMP_PC_FPS_VALUES[choice % 4u]); break;
+    case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(RECOMP_PC_FPS_VALUES[choice % std::size(RECOMP_PC_FPS_VALUES)]); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
@@ -295,7 +296,7 @@ static void installPcSettings(bool online)
     // and CPU costumes off for the session, so those rows keep the saved choice.
     choices[RECOMP_PC_UNLOCKS] = unlockAll ? 0u : 1u;
     if (const char *fps_env = std::getenv("RECOMP_D3D_FPS"); fps_env != nullptr && *fps_env != '\0') {
-        choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(std::strtol(fps_env, nullptr, 10));
+        choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(recomp_interp_parse_fps(fps_env).target_fps);
     }
     if (!online) {
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;
@@ -317,7 +318,7 @@ static void installPcSettings(bool online)
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
-    recomp_d3d_presenter_set_fps(RECOMP_PC_FPS_VALUES[choices[RECOMP_PC_FPS] % 4u]);
+    recomp_d3d_presenter_set_fps(RECOMP_PC_FPS_VALUES[choices[RECOMP_PC_FPS] % std::size(RECOMP_PC_FPS_VALUES)]);
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
         recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName};
     recomp_button_config_install(&rebind);

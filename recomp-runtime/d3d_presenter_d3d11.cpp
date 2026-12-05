@@ -4451,11 +4451,11 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
     return true;
 }
 
-/* The guest runs at 60 Hz. On a 120 or 240 Hz display, interval 1 shows its
-   frames for an uneven 1-3 or 3-5 refreshes (judder); hold each for exactly
-   refresh/60. Rechecked each second, as the window can change monitors.
-   ponytail: other rates keep interval 1; only VRR can pace 60 Hz evenly there. */
-UINT fixedRefreshInterval(UINT hz, UINT target_fps = 60u)
+/* On a display running at an exact 2x or 4x multiple of target_fps, interval 1
+   shows frames for uneven refreshes (judder); hold each for refresh/target_fps.
+   Rechecked each second, as the window can change monitors.
+   ponytail: other rates keep interval 1; only VRR can pace evenly there. */
+UINT fixedRefreshInterval(UINT hz, UINT target_fps)
 {
     if (target_fps == 0u) target_fps = 60u;
     // Rates below the multiple cannot retire target_fps frames per second.

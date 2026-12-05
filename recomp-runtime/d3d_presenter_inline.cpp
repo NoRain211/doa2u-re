@@ -97,10 +97,12 @@ RecompD3dPresenterError drainInlinePacket(InlinePresenter &state, bool allow_int
     };
     host.take_pace_sleep_us = [](void *) { return recomp_d3d_take_thread_sleep_us(); };
     host.report_textures = [](void *) { d3d_backend_report_draw_textures(); };
-    const auto error = state.interp.executePacket(state.packet, allow_interp,
+    struct ClearPacket {
+        D3dCapturePacket &packet;
+        ~ClearPacket() { packet.clear(); }
+    } clear_guard{state.packet};
+    return state.interp.executePacket(state.packet, allow_interp,
         immediate_present_flag.load(std::memory_order_relaxed), host);
-    state.packet.clear();
-    return error;
 }
 
 } // namespace
@@ -207,12 +209,14 @@ RecompD3dPresenterError recomp_d3d_presenter_invalidate_textures(
    interpolation on, mid-frame kicks stay buffered until PRESENT or a blocking flush. */
 RecompD3dPresenterError recomp_d3d_presenter_flush(RecompD3dPresenter *presenter, bool wait)
 {
-    const auto error = validate(presenter);
-    if (error != RECOMP_D3D_PRESENTER_OK) return error;
-    if ((active->interp.active() || active->packet.count() != 0u) && wait) {
-        return drainInlinePacket(*active, false);
-    }
-    return RECOMP_D3D_PRESENTER_OK;
+    return guardError([&]() -> RecompD3dPresenterError {
+        const auto error = validate(presenter);
+        if (error != RECOMP_D3D_PRESENTER_OK) return error;
+        if ((active->interp.active() || active->packet.count() != 0u) && wait) {
+            return drainInlinePacket(*active, true);
+        }
+        return RECOMP_D3D_PRESENTER_OK;
+    });
 }
 
 bool recomp_d3d_presenter_present_ready(RecompD3dPresenter *presenter)

@@ -827,7 +827,11 @@ RecompD3dPresenterError D3dInterpRunner::executePass(const D3dCapturePacket &pac
                 break;
             }
             case D3dCapturePacket::INVALIDATE:
-                if (sub == 0u) error = host.release_memory(host.context, record.base, record.size, false);
+                // Pre-draw invalidates apply to the whole packet (run once); mid-packet invalidates
+                // order draws before vs after an in-place rewrite, so replay them on every subframe.
+                if (first_draw_index != SIZE_MAX && i < first_draw_index ? sub == 0u : true) {
+                    error = host.release_memory(host.context, record.base, record.size, false);
+                }
                 break;
             case D3dCapturePacket::RELEASE:
                 if (first_draw_index != SIZE_MAX && i < first_draw_index ? sub == 0u : final_sub) {
@@ -862,6 +866,7 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
     bool allow_interp, bool immediate_present, const D3dInterpReplayHost &host)
 {
     if (!allow_interp || settings_.subframes <= 1u) {
+        if (host.consume_guest_lag != nullptr) (void)host.consume_guest_lag(host.context);
         const auto error = executePass(packet, 0u, true, 1.0f, 60u, SIZE_MAX, host);
         if (settings_.subframes > 1u) {
             interpolator_.reset();
@@ -881,6 +886,7 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
         else if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && first_draw == SIZE_MAX) first_draw = i;
     }
     if (presents != 1u || has_coverage) {
+        if (host.consume_guest_lag != nullptr) (void)host.consume_guest_lag(host.context);
         const auto error = executePass(packet, 0u, true, 1.0f, 60u, SIZE_MAX, host);
         interpolator_.reset();
         resetAdaptive();
@@ -982,6 +988,7 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
             }
         }
     } else {
+        if (host.consume_guest_lag != nullptr) (void)host.consume_guest_lag(host.context);
         error = executePass(packet, 0u, true, 1.0f, 60u, SIZE_MAX, host);
     }
 

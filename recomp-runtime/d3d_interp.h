@@ -5,7 +5,7 @@
    SyncTest and replays).
 
    Opt-in via RECOMP_D3D_FPS or recomp_d3d_presenter_set_fps():
-     unset / 0 / 60  off (1 subframe per guest tick)
+     unset / 60      off (1 subframe per guest tick); set_fps(0) reverts to RECOMP_D3D_FPS
      120             2 subframes per guest tick (alpha = 0.5, 1.0)
      180             3 subframes per guest tick (alpha = 1/3, 2/3, 1.0)
      240             4 subframes per guest tick (alpha = 0.25, 0.5, 0.75, 1.0)

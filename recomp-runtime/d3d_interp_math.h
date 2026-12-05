@@ -85,7 +85,7 @@ struct RecompInterpProgramLayout {
 RecompInterpProgramLayout recomp_interp_classify_program(const RecompD3dPresenterDrawCommand &draw);
 
 // Interpolates constant registers (vc[96..119]) of a classified programmable vertex shader draw.
-// prev_c96_119 and prev_proj may be null for unmatched draws (camera-only interpolation).
+// prev_c96_119 may be null for unmatched draws (camera-only interpolation); prev_proj must be non-null.
 // Writes modified constants into out_program (pre-copied from *curr.program) and updates out.projection.
 // Returns true when constants were interpolated, setting world_ok=false if the object world snapped.
 bool recomp_interp_program_constants(const RecompInterpProgramLayout &layout,

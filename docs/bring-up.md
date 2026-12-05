@@ -287,9 +287,10 @@ constants (water, floor mirror, stage bump/effects), and smoothly slide matched
 2D UI/menu quads (hashing texcoords so changing digits/glyphs never morph, and
 excluding offscreen/render-target post-process passes). Intermediate sub-frames
 skip visibility queries, `GetBackBuffer(-1)` copies and live target
-reconfigurations, guard against GPU budget overruns on 180/240 fps modes by
-jumping to the authoritative `alpha = 1.0` frame past 15 ms, apply
-`recomp_d3d_presenter_set_fps` live at frame boundaries, and pace onto the
+reconfigurations, adaptively shed sub-frames one at a time against a 17 ms
+projected tick budget (with per-tier step-down, probe/backoff holds and
+single-subframe guest-lag payback so 180/240 fps never drop the guest below
+60 Hz), apply `recomp_d3d_presenter_set_fps` live at frame boundaries, and pace onto the
 `1 / target_fps` grid (D3D11 fixed-refresh `syncInterval` and VRR / SDL_GPU
 `MAILBOX` / frame-clock pacing). Unit tests (`recomp-runtime-d3d-interp`,
 `recomp-runtime-pc-settings`, `recomp-runtime-pc-settings-store`,

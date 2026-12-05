@@ -49,7 +49,7 @@ const Row kRows[] = {
     {"AMBIENT OCCLUSION", 2, "Darkens creases and contact areas; off leaves the picture as the game drew it"},
     {"LIGHTING", 2, "Lights characters and stages per pixel; changes the original look"},
     {"SCREEN", static_cast<int>(std::size(kScreens)), "Widescreen widens the game's camera; its 16:9 menus keep their shape"},
-    {"FRAME RATE", static_cast<int>(std::size(kFpsValues)), "Native presenter frame interpolation (60 keeps original pacing; safe for netplay)"},
+    {"FRAME RATE", static_cast<int>(std::size(kFpsValues)), "Presenter frame interpolation; 60 keeps original pacing, netplay-safe"},
     {"OUTPUT", 2, "5.1 plays the game's own surround mix"},
     {"INTRO MOVIES", 2, "Skip goes straight to the title screen at boot"},
     {"UNLOCKS", 2, "Earn offers only what the profile earned; Everything is never saved"},

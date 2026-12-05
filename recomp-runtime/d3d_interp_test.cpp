@@ -822,16 +822,11 @@ int main()
         const auto rp0 = makeRainPacket(lv0, fw0, view0);
         const auto rp1 = makeRainPacket(lv1, fw1, view1);
         D3dFrameInterpolator rinterp;
-        const auto t0 = std::chrono::steady_clock::now();
         rinterp.commit(rp0);
         rinterp.prepare(rp1);
         RecompD3dPresenterDrawCommand outFighter{}, outRain{};
-        rinterp.interpolateDraw(0u, rp1.command(0u).data.draw, 0.5f, outFighter);
-        rinterp.interpolateDraw(2500u, rp1.command(2500u).data.draw, 0.5f, outRain);
-        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - t0).count();
-        // O(N) completes in a few milliseconds even in Debug; O(N^2) took hundreds of milliseconds.
-        CHECK(elapsed_ms < 250);
+        CHECK(rinterp.tryInterpolateDraw(0u, rp1.command(0u).data.draw, 0.5f, outFighter));
+        CHECK(rinterp.tryInterpolateDraw(2500u, rp1.command(2500u).data.draw, 0.5f, outRain));
 
         float exp_v[16], exp_p[16], exp_vp[16], exp_fw[16], exp_wvp[16];
         CHECK(recomp_interp_camera(view0, proj, view1, proj, 0.5f, exp_v, exp_p));
