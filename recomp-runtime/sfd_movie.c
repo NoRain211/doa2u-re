@@ -28,7 +28,6 @@ static void cond_destroy(Cond *c) { (void)c; }
 static void cond_broadcast(Cond *c) { WakeAllConditionVariable(c); }
 static void cond_wait(Cond *c, Lock *l) { SleepConditionVariableSRW(c, l, INFINITE, 0u); }
 static void cond_wait_ms(Cond *c, Lock *l, unsigned ms) { SleepConditionVariableSRW(c, l, ms, 0u); }
-static uint64_t host_ms(void) { return GetTickCount64(); }
 #else
 #include <pthread.h>
 typedef pthread_mutex_t Lock;
@@ -68,13 +67,6 @@ static void cond_wait_ms(Cond *c, Lock *l, unsigned ms)
     }
     pthread_cond_timedwait(c, l, &t);
 }
-static uint64_t host_ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
-}
->>>>>>> origin/norain/graphics-audit-perf-cleanup
 #endif
 static uint64_t host_ms(void) { return recomp_host_monotonic_ms_u64(); }
 
