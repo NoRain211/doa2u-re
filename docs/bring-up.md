@@ -1372,21 +1372,45 @@ centred in the 640x480 layer from y 80, just under the info bar, clear of the
 hold-feedback band and of the game's input display along the bottom. It tracks
 attack classes 2, 3, 5, 14 and 16, classifies contacts on the impact frame from
 `fighter_interaction_resolve` (`0x87ae70` new motion and `0x87ae72` hitbox
-overlap: class 7 guard stun, class 8 critical stun, class 9 with defender move
-ID `< 0xee` normal hit stun, class 9 with defender move ID `>= 0xee` or classes
-10/11/12/15 knockdown/launch/throw/hold), and measures advantage on the same
-frame clock using the defender's stun-end actionable flag (`0x87ae7c`). Each row
-has the move's frames in the bar's lettering, then a result column starting a
+overlap: class 7 guard stun, including a guarded string when a new reaction
+starts while already in class 7; class 8 critical stun; class 9 with defender
+move ID `< 0xee` normal hit stun; class 9 with defender move ID `>= 0xee` or
+classes 10/11/12/15 knockdown/launch/throw/hold), credits a move that ends free
+on the contact frame to the attacker's pre-pass tracker (`before[]`), and
+measures advantage on the same frame clock using the defender's stun-end
+actionable flag (`0x87ae7c`). The counter level is the byte at `0xdf3c30 + side`
+that `fighter_hit_reaction_select` (`0x112be0`) sets as it picks the reaction
+(1 high counter, 2 and 4 counter, 3 a hit on a stunned fighter, which is
+plain). Each row has the move's frames (`Str`, `Act`, `Rcv`) in the bar's
+lettering at scale 0.75 (the bar's is 0.9), then a result column starting a
 fixed distance along, so it does not move as a result comes and goes: the label
-("On Hit", "On Guard") then, one space on, the number or KND or Cr, blue for a
-plus, red for a minus, the bar's value colour for zero, KND and Cr. Earlier live
-checks on the panel lettering and layout (Sparring, Kasumi against Kasumi, 720p
-and 21:9 at 1080p) confirmed the bar's lettering and column alignment, and a
-SyncTest run (`loop`, 3 frames) with the panel's online gate lifted by a
-temporary edit drew it through 889 checks that all matched. The reworked class
-7/8/9 contact classification, `0x87ae7c` actionable-flag advantage, bounds
-checks and menu visibility gating are so far verified only against `DOA2.xbe`
-disassembly and in `combo_hud_test.c`, not yet in a live Sparring run.
+("On Hit", "On Guard") then, one space on, the number or KND or CR, then CH or
+HCH for a counter hit, blue for a plus, red for a minus, the bar's value colour
+for zero, KND and CR. Earlier live checks on the panel lettering and layout,
+before the labels were shortened and the scale lowered (Sparring, Kasumi
+against Kasumi, 720p and 21:9 at 1080p), confirmed the bar's lettering and
+column alignment, and a SyncTest run (`loop`, 3 frames) with the panel's online
+gate lifted by a temporary edit drew it through 889 checks that all matched.
+The reworked class 7/8/9 contact classification (including guarded strings),
+`0x87ae7c` actionable-flag advantage, counter tags, bounds checks and menu
+visibility gating are so far verified only against `DOA2.xbe` disassembly and
+in `combo_hud_test.c`, not yet in a live Sparring run.
+
+Under the two rows in Sparring and Training, a frame meter (`frame_meter.c`)
+draws one bar per side, a block per frame, coloured by that side's phase:
+startup, active, recovery, hit stun, guard stun, knockdown or free. Then comes
+a summary line ("P1  Startup 4F / Total 13F / Advantage +5F"). The panel's
+tracker feeds it each frame offline: a stun class first (ending guard and plain
+hit stun on `0x87ae7c` so visual tails read as free, matching the panel's
+advantage), then the tracked move's frame against its record, then an attack
+class (recovering) or free; any other class, such as 13 (wake-up/special), is
+free. It starts
+when either side leaves free, freezes once both have been free for 10 frames,
+and the next action clears it. Both bars are one 512x16 runner sprite (slot
+`RECOMP_RUNNER_SPRITE_FRAME_METER`), rewritten after a frame is added and drawn
+through `recomp_hud_sprite_draw`. The frame meter is off online (its state is
+not in the rollback ring, so a rollback replay never pushes duplicate frames to
+it). None of the frame meter has been run in the game.
 
 ## Input API contract
 

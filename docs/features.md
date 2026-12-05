@@ -86,20 +86,28 @@ has the short version.
   **Stun Meter** or **Original** (the base game's HUD), online too; neither
   addition changes the fight's state or timing.
 - **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) adds a
-  panel in Sparring and Training, lettered like its info bar, with each side's
-  last move: its startup, active and recovery frames, taken from the game's
-  own per-move frame record, and the frame advantage on hit or on guard (blue
-  for plus, red for minus), followed from the live fighter state (including the
-  engine's stun-end actionable flag so visual recovery tails do not inflate
-  advantage) rather than a table. A hit that throws, holds, launches or knocks
-  the defender down shows **KND**, and one that starts a critical stun shows
-  **Cr**, with no number, as Free Step Dodge's frame data does. The updated
-  class-based classification, actionable-flag advantage, hold/throw/launch KND
-  and menu hiding have so far been verified only against disassembly and
-  synthetic tests, not yet in a live Sparring run. It hides on menus and pauses
-  and resets on match or Sparring reset. In a DOA ONLINE Live rollback fight
-  the panel shows near the bottom of the screen, under the hold feedback; that
-  placement has not yet been checked in a real Live fight.
+  panel in Sparring and Training, lettered like its info bar but a little
+  smaller, with each side's last move: its startup, active and recovery frames
+  (**Str**, **Act**, **Rcv**), taken from the game's own per-move frame record,
+  and the frame advantage on hit or on guard (blue for plus, red for minus),
+  followed from the live fighter state (including the engine's stun-end
+  actionable flag so visual recovery tails do not inflate advantage) rather
+  than a table. A hit that throws, holds, launches or knocks the defender down
+  shows **KND**, and one that starts a critical stun shows **CR**, with no
+  number, as Free Step Dodge's frame data does. A counter hit adds **CH**, and
+  a high counter hit **HCH**, after the result (**+3 CH**, **CR HCH**), from
+  the counter level the game itself keeps for the hit. Under the panel in
+  Sparring and Training, a frame meter shows the latest exchange as one bar of
+  frames per side, coloured by startup, active, recovery, stun or free, with a
+  startup, total and advantage line below; the frame meter is off online. The
+  updated class-based classification (including guarded strings),
+  actionable-flag advantage, hold/throw/launch KND, counter tags, menu hiding
+  and frame meter have so far been verified only against disassembly and
+  synthetic tests, not yet in a live Sparring run. The panel hides on menus and
+  pauses and resets on match or Sparring reset. In a DOA ONLINE Live rollback
+  fight the panel shows near the bottom of the screen, under the hold feedback
+  (without the frame meter); that placement has not yet been checked in a real
+  Live fight.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.

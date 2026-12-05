@@ -175,6 +175,11 @@ void recomp_game_hud_text_install(void);
 bool recomp_hud_text_draw(const char *text, int x, int y, RecompHudTextTone tone,
     const RecompHudTextStyle *style);
 
+/* Draws one of the game's sprites (a runner sprite included) at its natural
+   size, its top-left corner at a 640x480 position, white, on the text's layer.
+   Same conditions as recomp_hud_text_draw. */
+bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y);
+
 /* A label and a value on one row spanning width pixels from the position the
    style gives (align says whether x is the row's left edge, centre or right
    edge; anchors work as for a run): the label at the row's left edge, the

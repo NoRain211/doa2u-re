@@ -25,7 +25,7 @@ uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment);
    12-byte rectangle {left, top, right, bottom, u16 index, u16 group} and
    0xaa9b0 its texture entry {texture, palette}. The game has 0x1a5 groups,
    which it loads and unloads by number, so the runner's are a group past them. */
-enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 18 };
+enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 19 };
 enum {
     RECOMP_RUNNER_SPRITE_PC_LABEL = 0,  /* the main menu's PC Settings label and pictures, with PC_WIDE */
     RECOMP_RUNNER_SPRITE_PC_PICTURE = 1,
@@ -45,6 +45,7 @@ enum {
     RECOMP_RUNNER_SPRITE_BONUS_WIDE = 15,
     RECOMP_RUNNER_SPRITE_SETTINGS_PICTURE = 16, /* the main menu's Settings category pictures (reuses native SETTINGS label) */
     RECOMP_RUNNER_SPRITE_SETTINGS_WIDE = 17,
+    RECOMP_RUNNER_SPRITE_FRAME_METER = 18, /* Sparring's frame meter bars */
 };
 static inline uint32_t recomp_runner_sprite_id(unsigned slot)
 {

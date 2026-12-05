@@ -17,7 +17,7 @@ extern "C" {
    or on guard, measured from the game's motion and hit state, never a table.
    A hit that throws, launches or knocks the defender down, or puts it in a
    critical stun, has no advantage to measure (Free Step Dodge's frame data
-   gives KND and Cr there), and shows that. */
+   gives KND and CR there), and shows that. */
 
 /* The last move measured for a side. Startup, active and recovery are the
    game's own frames from its per-move record (character data section 0x14).
@@ -25,7 +25,9 @@ extern "C" {
    knocked the defender down (KNOCKDOWN) or put it in a critical stun
    (CRITICAL), which have no advantage. `advantage` is the defender's
    remaining stun less the attacker's remaining recovery: positive is the
-   attacker's. The outcome is cleared when the side's next attack starts. */
+   attacker's. `counter` is how the game scored the hit: 0 a normal hit,
+   1 a counter hit (CH), 2 a high counter hit (HCH). The outcome and counter
+   are cleared when the side's next attack starts. */
 typedef struct RecompFrameDataMove {
     bool valid;
     uint16_t move;          /* the game's own move id (0x87ae62) */
@@ -37,16 +39,18 @@ typedef struct RecompFrameDataMove {
         RECOMP_FRAME_DATA_KNOCKDOWN = 3, RECOMP_FRAME_DATA_CRITICAL = 4
     } outcome;
     int advantage;
+    uint8_t counter;
 } RecompFrameDataMove;
 
 /* One side's panel row: the move's frames, then the one result that applies.
    The outcome label is empty until the move connects. `value` is its number
-   (or KND, Cr), drawn in `tone`: the game's blue for plus, red for minus, the
-   info bar's value colour for zero and for a knockdown or critical stun. */
+   (or KND, CR), then " CH" or " HCH" for a counter hit, drawn in `tone`: the
+   game's blue for plus, red for minus, the info bar's value colour for zero
+   and for a knockdown or critical stun. */
 typedef struct RecompFrameDataText {
-    char frames[96];        /* "P1  Startup 14  Active 2  Recovery 25" */
+    char frames[96];        /* "P1  Str 14  Act 2  Rcv 25" */
     char outcome[16];       /* "On Hit" or "On Guard"; empty when none */
-    char value[8];          /* "+9", "-8", "0", "KND" or "Cr"; empty when none */
+    char value[12];         /* "+9", "-8", "0", "KND" or "CR", then " CH" or " HCH"; empty when none */
     RecompHudTextTone tone;
 } RecompFrameDataText;
 
@@ -58,6 +62,7 @@ typedef struct RecompFrameDataSample {
     uint8_t new_motion[2];      /* 0x87ae70 + 0x94 side: a new motion started this frame */
     uint8_t hit_overlap[2];     /* 0x87ae72 + 0x94 side: this side's hitbox overlapped the opponent */
     uint8_t actionable[2];      /* 0x87ae7c + 0x94 side: stun ended; fighter can act during the tail */
+    uint8_t counter[2];         /* 0xdf3c30 + side: the hit the side took, 1 high counter, 2 or 4 counter */
     uint8_t started[2];         /* fighter_move_start ran for this side since the last hit pass */
     uint8_t started_state[2];   /* motion class set by fighter_move_start (for frame-1 hold/throw catch) */
     uint16_t started_move[2];   /* move id set by fighter_move_start */

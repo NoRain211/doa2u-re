@@ -4,6 +4,7 @@
 #include "d3d8_resource_adapter.h"
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
+#include "frame_meter.h"
 #include "runner_assets.h"
 
 #include <math.h>
@@ -482,6 +483,7 @@ void recomp_combo_hud_install(void)
     own_rgb = 0xffffffffu;
     recomp_frame_data_install();
     damage_label_install();   /* the runner calls this after its asset area is reset */
+    recomp_frame_meter_install(); /* likewise: makes the meter's sprite, and resets it */
 }
 
 void recomp_combo_hud_set_enabled(bool on)

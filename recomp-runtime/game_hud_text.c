@@ -39,6 +39,7 @@ enum {
     UI_TEXT_MEASURE = 0x000aef60u,  /* float ui_text_measure_width(state, scale) */
     UI_STATE_RESET = 0x0006baa0u,   /* void ui_draw_state_reset(void) */
     UI_LIST_DRAW = 0x000b0600u,     /* void ui_sprite_list_draw(void) */
+    UI_SPRITE_DRAW = 0x000b1060u,   /* int ui_draw_sprite(desc) */
     SCORE_DIGITS = 0x000bb370u,     /* int draw_score_digits(const char *) */
     UI_INIT_PENDING = 0x0068ebd4u,  /* u32 g_ui_init_pending: 1 until ui_system_init (0xafa10) has run */
     CHARSET_FONT_LINE = 0x0088eec0u, /* per-charset 12-byte metrics; ui_system_init sets charset 0's line height */
@@ -604,6 +605,38 @@ __attribute__((weak)) bool recomp_live_skip_hidden_draw(void) { return false; }
    into the list just before the flush draws it, then the game's flush, then
    put the list back. Every scene that draws 2D passes through here, fights
    and menus alike. With no callback it is the flush alone. */
+/* The pause menu's sprite descriptor (fight_menu.c): 0x20 type, 0x101 mode,
+   the id, 1/16 px position at +0xc, flags at +0x10 (0x10000000, the layer in
+   the low byte, unlike the text's bits 16-23), scales at +0x14, colour at +0x1c.
+   ui_draw_sprite returns the queued entry pointer, or 0 if the 2D queue or
+   node pool is full. */
+bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
+{
+    const int x16 = (int)((long)x * X_SCALE), y16 = (int)((long)y * Y_SCALE);
+    if (!frame.open || !recomp_hud_text_ready() || descriptor == 0u) return false;
+    if (x16 < -32768 || x16 > 32767 || y16 < -32768 || y16 > 32767) return false;
+    Context context;
+    context_save(&context);
+    state_save();
+    memset(recomp_memory(descriptor, DESCRIPTOR_BYTES), 0, DESCRIPTOR_BYTES);
+    put_u16(descriptor + 0x00u, 0x20u);
+    put_u16(descriptor + 0x02u, 0x101u);
+    put_u32(descriptor + 0x04u, sprite_id);
+    put_u16(descriptor + 0x0cu, (uint16_t)x16);
+    put_u16(descriptor + 0x0eu, (uint16_t)y16);
+    put_u32(descriptor + 0x10u, 0x10000000u | RECOMP_HUD_TEXT_LAYER);
+    put_f32(descriptor + 0x14u, 1.0f);
+    put_f32(descriptor + 0x18u, 1.0f);
+    put_u32(descriptor + 0x1cu, 0xffffffffu);
+    guest_call(UI_STATE_RESET, NULL, 0u);
+    const uint32_t arguments[1] = {descriptor};
+    guest_call(UI_SPRITE_DRAW, arguments, 1u);
+    const bool drawn = recomp_runtime.registers.eax != 0u;
+    state_restore();
+    context_restore(&context);
+    return drawn;
+}
+
 static void list_draw(void)
 {
     if (recomp_live_skip_hidden_draw()) {
