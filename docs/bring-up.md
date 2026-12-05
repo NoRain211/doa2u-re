@@ -1312,15 +1312,44 @@ module (`game_hud_text.c`) and has no host overlay of its own: while it is on
 and the game offline, it registers a draw callback, so an off panel or online
 play leaves the flush alone. In Sparring and Training it draws two rows
 centred in the 640x480 layer from y 80, just under the info bar, clear of the
-hold-feedback band and of the game's input display along the bottom. Each row has the move's frames in the
-bar's lettering, then a result column starting a fixed distance along, so it
-does not move as a result comes and goes: the label ("On Hit", "On Guard") then,
-one space on, the number or KND or Cr, blue for a plus, red for a minus,
-the bar's value colour for zero, KND and Cr. Checked on this build (Sparring,
-Kasumi against Kasumi, 720p and 21:9 at 1080p): a plus on guard (+1), a minus
-(-4), KND, Cr and "No Move Yet" read in the same lettering as the top bar. A
+hold-feedback band and of the game's input display along the bottom. Each row has the move's frames (`Str`, `Act`, `Rcv`) in the
+bar's lettering at scale 0.75 (the bar's is 0.9), then a result column starting a fixed distance along, so it
+does not move as a result comes and goes: the label ("On Hit", "On Guard") then, one
+space on, the number or KND or CR, then CH or HCH for a counter hit, blue for
+a plus, red for a minus, the bar's value colour for zero, KND and CR. A
+normal hit (the defender in class 9) is "On Hit" with a number; a guard is the
+defender entering class 7, the guard stun (`fighter_state_guard_stun`,
+0x114310; its reaction is picked in `0x112be0` from the guard state byte
+`0x87ae75`), with no damage rise, or starting a new reaction move while
+already in it (a guarded string); a contact with no reaction is dropped. A
+contact is credited to the move the attacker was in before that frame's
+tracker pass, so a move that ends on the contact frame gets the result, and a
+cancel into another move gives that move none. Both sides' first free frame
+is the engine frame of the class change, the sample before the one that shows
+it, so the advantage is the same count the frame meter makes. The
+counter level is the byte at `0xdf3c30 + side` that `0x112be0` sets as it
+picks the reaction (1 high counter, 2 and 4 counter, 3 a hit on a stunned
+fighter, which is plain). Checked before the labels were
+shortened and the scale lowered (Sparring, Kasumi against Kasumi, 720p and 21:9
+at 1080p): a plus (+1), a minus (-4), KND, Cr and "No Move Yet" read in the same lettering as the top bar. Those runs
+were taken when ordinary hits showed as guards, and the class model and the counter tags have
+not been run in the game since. A
 SyncTest run (`loop`, 3 frames) with the panel's online gate lifted by a
-temporary edit drew it through 889 checks that all matched.
+temporary edit drew the panel through 889 checks that all matched; that
+predates the frame meter, the guard-string detection and the advantage
+timing above, which have been checked only in tests.
+
+Under the two rows, a frame meter (`frame_meter.c`) draws one bar per side,
+a block per frame, coloured by that side's phase: startup, active, recovery,
+hit stun, guard stun, knockdown or free. Then comes a summary line
+("P1  Startup 4F / Total 13F / Advantage +5F"). The panel's tracker feeds it
+each frame: a stun class first, then the tracked move's frame against its
+record, then an attack class (recovering) or free; any other class, such as
+0x10, is free. It starts when either side leaves free, freezes
+once both have been free for 10 frames, and the next action clears it. Both
+bars are one 512x16 runner sprite (slot `RECOMP_RUNNER_SPRITE_FRAME_METER`),
+rewritten after a frame is added and drawn through `recomp_hud_sprite_draw`.
+None of this has been run in the game.
 
 ## Input API contract
 
