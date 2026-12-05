@@ -471,6 +471,38 @@ bool recomp_hud_text_row(const char *label, const char *value, int x, int y, int
     return drawn;
 }
 
+/* The pause menu's sprite descriptor (fight_menu.c): 0x20 type, 0x101 mode,
+   the id, 1/16 px position at +0xc, flags at +0x10 (0x10000000, the layer in
+   the low byte, unlike the text's bits 16-23), scales at +0x14, colour at +0x1c.
+   ui_draw_sprite returns the queued entry pointer, or 0 if the 2D queue or
+   node pool is full. */
+bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
+{
+    const int64_t x16 = (int64_t)x * X_SCALE, y16 = (int64_t)y * Y_SCALE;
+    if (!frame.open || !recomp_hud_text_ready() || descriptor == 0u) return false;
+    if (x16 < INT16_MIN || x16 > INT16_MAX || y16 < INT16_MIN || y16 > INT16_MAX) return false;
+    Context context;
+    context_save(&context);
+    state_save();
+    memset(recomp_memory(descriptor, DESCRIPTOR_BYTES), 0, DESCRIPTOR_BYTES);
+    put_u16(descriptor + 0x00u, 0x20u);
+    put_u16(descriptor + 0x02u, 0x101u);
+    put_u32(descriptor + 0x04u, sprite_id);
+    put_u16(descriptor + 0x0cu, (uint16_t)(int16_t)x16);
+    put_u16(descriptor + 0x0eu, (uint16_t)(int16_t)y16);
+    put_u32(descriptor + 0x10u, 0x10000000u | RECOMP_HUD_TEXT_LAYER);
+    put_f32(descriptor + 0x14u, 1.0f);
+    put_f32(descriptor + 0x18u, 1.0f);
+    put_u32(descriptor + 0x1cu, 0xffffffffu);
+    guest_call(UI_STATE_RESET, NULL, 0u);
+    const uint32_t arguments[1] = {descriptor};
+    guest_call(UI_SPRITE_DRAW, arguments, 1u);
+    const bool drawn = recomp_runtime.registers.eax != 0u;
+    state_restore();
+    context_restore(&context);
+    return drawn;
+}
+
 /* ---- Measurement -------------------------------------------------------- */
 
 int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const RecompHudTextStyle *style)
@@ -583,38 +615,6 @@ static void demo_draw(void)
    into the list just before the flush draws it, then the game's flush, then
    put the list back. Every scene that draws 2D passes through here, fights
    and menus alike. With no callback it is the flush alone. */
-/* The pause menu's sprite descriptor (fight_menu.c): 0x20 type, 0x101 mode,
-   the id, 1/16 px position at +0xc, flags at +0x10 (0x10000000, the layer in
-   the low byte, unlike the text's bits 16-23), scales at +0x14, colour at +0x1c.
-   ui_draw_sprite returns the queued entry pointer, or 0 if the 2D queue or
-   node pool is full. */
-bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
-{
-    const int x16 = (int)((long)x * X_SCALE), y16 = (int)((long)y * Y_SCALE);
-    if (!frame.open || !recomp_hud_text_ready() || descriptor == 0u) return false;
-    if (x16 < -32768 || x16 > 32767 || y16 < -32768 || y16 > 32767) return false;
-    Context context;
-    context_save(&context);
-    state_save();
-    memset(recomp_memory(descriptor, DESCRIPTOR_BYTES), 0, DESCRIPTOR_BYTES);
-    put_u16(descriptor + 0x00u, 0x20u);
-    put_u16(descriptor + 0x02u, 0x101u);
-    put_u32(descriptor + 0x04u, sprite_id);
-    put_u16(descriptor + 0x0cu, (uint16_t)x16);
-    put_u16(descriptor + 0x0eu, (uint16_t)y16);
-    put_u32(descriptor + 0x10u, 0x10000000u | RECOMP_HUD_TEXT_LAYER);
-    put_f32(descriptor + 0x14u, 1.0f);
-    put_f32(descriptor + 0x18u, 1.0f);
-    put_u32(descriptor + 0x1cu, 0xffffffffu);
-    guest_call(UI_STATE_RESET, NULL, 0u);
-    const uint32_t arguments[1] = {descriptor};
-    guest_call(UI_SPRITE_DRAW, arguments, 1u);
-    const bool drawn = recomp_runtime.registers.eax != 0u;
-    state_restore();
-    context_restore(&context);
-    return drawn;
-}
-
 static void list_draw(void)
 {
     const uint32_t swaps = recomp_d3d8_swap_counter();

@@ -403,6 +403,7 @@ int main(void)
     runner_area = true;
     begin(false);
     runner_area = false;
+    *recomp_memory(BATTLE_MODE, 1u) = 9u;
     recomp_combo_hud_set_frame_data(true);
     recomp_combo_hud_set_frame_data_online(false);
     RecompFrameDataSample s;
@@ -549,6 +550,13 @@ int main(void)
     panel_run_count = 0u;
     panel_draw();
     expect("frame data draws nothing outside Sparring", panel_run_count == 0u);
+    /* Outside modes 9 and 10 the meter resets and does not record stale exchanges. */
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x2a5u; s.state[0] = 3u;
+    s.record[0][0] = 10u; s.record[0][1] = 2u; s.record[0][2] = 20u;
+    SAMPLE();
+    expect("frame meter does not record outside Sparring", recomp_frame_meter_length() == 0u);
+    *recomp_memory(BATTLE_MODE, 1u) = 9u;
 
     /* Off, and online, the panel follows nothing and draws nothing. */
     recomp_combo_hud_set_frame_data(false);
@@ -740,10 +748,15 @@ int main(void)
         s.state[1] = 0u; SAMPLE();
         recomp_combo_hud_frame_data_text(0u, &text);
         const char *tag = level == 1u ? " HCH" : level == 2u || level == 4u ? " CH" : "";
+        const RecompFrameDataCounter want_counter = level == 1u ? RECOMP_FRAME_DATA_COUNTER_HCH
+            : level == 2u || level == 4u ? RECOMP_FRAME_DATA_COUNTER_CH
+            : RECOMP_FRAME_DATA_COUNTER_NORMAL;
         char want[16];
         snprintf(want, sizeof want, "+1%s", tag);
         expect("frame data: the counter level tags the hit",
-            recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_HIT && strcmp(text.value, want) == 0);
+            recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_HIT &&
+            recomp_combo_hud_frame_data(0u)->counter == want_counter &&
+            strcmp(text.value, want) == 0);
     }
 
     /* A critical stun and a knockdown carry the tag too. */
@@ -793,7 +806,11 @@ int main(void)
     /* Guard contacts. A guarded string: the defender is still in class 7 when
        the next move's hit is guarded, so only its new reaction move marks the
        contact, and the result is the second move's. */
-#define FRESH(side, move_id) do {         recomp_combo_hud_set_frame_data(false); recomp_combo_hud_set_frame_data(true);         memset(&s, 0, sizeof s);         s.started[side] = 1u; s.move[side] = (move_id); s.state[side] = 3u;         s.record[side][0] = 15u; s.record[side][1] = 3u; s.record[side][2] = 21u; } while (0)
+#define FRESH(side, move_id) do { \
+        recomp_combo_hud_set_frame_data(false); recomp_combo_hud_set_frame_data(true); \
+        memset(&s, 0, sizeof s); \
+        s.started[side] = 1u; s.move[side] = (move_id); s.state[side] = 3u; \
+        s.record[side][0] = 15u; s.record[side][1] = 3u; s.record[side][2] = 21u; } while (0)
     FRESH(1, 0x2b0u);
     SAMPLE();                                    /* frame 1 */
     s.state[0] = 7u; s.move[0] = 0x1f0u;
@@ -896,7 +913,7 @@ int main(void)
     expect("frame data: defender flag overrides attacking class on contact frame",
         recomp_combo_hud_frame_data(1u)->outcome == RECOMP_FRAME_DATA_HIT &&
         recomp_combo_hud_frame_data(1u)->advantage == 2 &&
-        recomp_combo_hud_frame_data(1u)->counter == 1u &&
+        recomp_combo_hud_frame_data(1u)->counter == RECOMP_FRAME_DATA_COUNTER_CH &&
         recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_NONE);
 
     /* Connected flag one frame before the damage counter rises: the damage rise
