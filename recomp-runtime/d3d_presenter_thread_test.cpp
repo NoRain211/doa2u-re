@@ -4398,8 +4398,7 @@ static bool testDxilShaders()
         }
         source = recomp_shader_draw_bindings(source);
         source = recomp_shader_keep_interpolants(source);
-        const bool lit_fvf = !layout.pretransformed &&
-            layout.normal_offset != RECOMP_D3D_FVF_ABSENT && layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT;
+        const bool lit_fvf = recomp_d3d_draw_lit_layout(layout);
         const uint32_t vs_buffers = layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT ? 4u : lit_fvf ? 3u : 1u;
         // The fragment shader reads the lighting buffer only for per-pixel lighting.
         const uint32_t ps_buffers = boot.projected_stages ? 4u : lit_fvf && key.per_pixel_lighting ? 3u : 1u;

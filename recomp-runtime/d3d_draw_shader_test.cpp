@@ -191,6 +191,7 @@ int main()
 
     /* Vertex lighting always runs in VS; per-pixel lighting adds the normal interpolant and the PS relight. */
     RecompD3dDrawShaderKey lit{0x012u, 0u, nullptr, false, false, false, false};
+    lit.per_pixel_lighting = true;
     ok &= expect_flag("lit-per-pixel", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("lit-per-pixel-relight", source.find("fixed_lights(normalize(input.pixel_normal") != std::string::npos, true);
     lit.per_pixel_lighting = false;
