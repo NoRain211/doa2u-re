@@ -173,6 +173,7 @@ struct TextureEntry {
     uint8_t palette[kPaletteBytes]{};
     uint64_t fingerprint = 0u;
     uint32_t scale = 1u;  // texture_upscale.h: the 2D art's redrawn copy
+    bool two_d = false;  // pretransformed 2D draw; only 2D draws apply button prompt art
     bool prompt_rule = false;  // texture key matched a playstation_buttons rule
     bool prompt_checked = false;  // whether playstation_buttons was checked for this entry
     uint32_t prompt_generation = 0u;  // button prompt art version when uploaded
@@ -1368,7 +1369,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         TextureEntry &entry = presenter->textures[it->second];
         if (entry.format_byte == desc.format_byte && entry.width == desc.width &&
             entry.height == desc.height && entry.volume_depth == desc.volume_depth &&
-            entry.mip_levels == levels && entry.scale == scale &&
+            entry.mip_levels == levels && entry.scale == scale && entry.two_d == two_d &&
             (!palettized || std::memcmp(entry.palette, sample.palette_bytes, kPaletteBytes) == 0)) {
             if (fingerprinted && entry.fingerprint != fingerprint) {
                 static unsigned reported;
@@ -1382,8 +1383,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
                 entry.used = false;
                 break;
             }
-            if (entry.prompt_generation != prompt_gen) {
-                if (!entry.prompt_checked && two_d && can_pack_key &&
+            if (two_d && entry.prompt_generation != prompt_gen) {
+                if (!entry.prompt_checked && can_pack_key &&
                     !recomp_texture_pack_dumping() && recomp_playstation_buttons_replacing()) {
                     cached_pack_key = computePackKey();
                     entry.prompt_checked = true;
@@ -1465,6 +1466,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         if (palettized) std::memcpy(entry.palette, sample.palette_bytes, kPaletteBytes);
         entry.fingerprint = fingerprint;
         entry.scale = scale;
+        entry.two_d = two_d;
         entry.prompt_rule = prompt_rule;
         entry.prompt_checked = prompt_checked;
         entry.prompt_generation = prompt_gen;

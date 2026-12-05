@@ -286,8 +286,18 @@ static int pad_sets(void)
     return 0;
 }
 
+static void disable_physical_pads(void)
+{
+    /* Only virtual gamepads may be visible to the tests. */
+    const char *drivers[] = {SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_JOYSTICK_RAWINPUT,
+        SDL_HINT_XINPUT_ENABLED, SDL_HINT_JOYSTICK_WGI, SDL_HINT_JOYSTICK_DIRECTINPUT,
+        SDL_HINT_JOYSTICK_GAMEINPUT};
+    for (size_t i = 0; i < sizeof drivers / sizeof drivers[0]; ++i) SDL_SetHint(drivers[i], "0");
+}
+
 int main(int argc, char **argv)
 {
+    disable_physical_pads();
     if (argc > 1) return strcmp(argv[1], "sets") == 0 ? pad_sets() : keymap();
     uint8_t keys[RECOMP_INPUT_KEY_COUNT];
     recomp_input_keyboard_reset();
@@ -314,11 +324,6 @@ int main(int argc, char **argv)
     recomp_input_keyboard_sample(keys);
     for (uint32_t i = 0; i < RECOMP_INPUT_KEY_COUNT; ++i) CHECK(!keys[i]);
 
-    /* Only the virtual gamepads below may be visible. */
-    const char *drivers[] = {SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_JOYSTICK_RAWINPUT,
-        SDL_HINT_XINPUT_ENABLED, SDL_HINT_JOYSTICK_WGI, SDL_HINT_JOYSTICK_DIRECTINPUT,
-        SDL_HINT_JOYSTICK_GAMEINPUT};
-    for (size_t i = 0; i < sizeof drivers / sizeof drivers[0]; ++i) SDL_SetHint(drivers[i], "0");
     CHECK(SDL_Init(SDL_INIT_GAMEPAD));
 
     SDL_JoystickID first_id, second_id;
