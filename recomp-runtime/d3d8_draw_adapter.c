@@ -1890,32 +1890,54 @@ static void prepare_draw_geometry(uint32_t count, uint32_t vertices, uint32_t in
     }
 }
 
+static uint32_t count_nonfinite(const float *values, uint32_t count)
+{
+    uint32_t nonfinite = 0u;
+    for (uint32_t i = 0u; i < count; ++i) nonfinite += !isfinite(values[i]);
+    return nonfinite;
+}
+
+/* Uncomposed VIEW and world matrices for presenter frame interpolation
+   (d3d_interp.h); worlds holds world_count consecutive 4x4 matrices. */
+static void attach_interp(const float view[16], const float *worlds, uint32_t world_count,
+    RecompD3dPresenterDrawCommand *draw)
+{
+    draw->has_interp_transforms = true;
+    memcpy(draw->interp_view, view, sizeof draw->interp_view);
+    memcpy(draw->interp_world, worlds, world_count * sizeof draw->interp_world[0]);
+}
+
 static bool attach_draw_transforms(uint32_t device, bool program,
     const RecompD3dVertexLayout *layout, RecompD3dPresenterDrawCommand *draw)
 {
+    if (layout->pretransformed) return true;
     /* The projection alone, for ambient occlusion: a composed
        world-view-projection cannot give back near and far. Program draws use
        the same device projection, so it is captured for them too. */
-    uint32_t projection_nonfinite = 0u;
-    if (!layout->pretransformed) {
-        recomp_guest_load(draw->projection, device + 0xca0u, sizeof draw->projection);
-        for (uint32_t i = 0u; i < 16u; ++i) projection_nonfinite += !isfinite(draw->projection[i]);
-        if (projection_nonfinite != 0u) memset(draw->projection, 0, sizeof draw->projection);
-    }
-    if (layout->pretransformed || program) return true;
-    float view[16], world[16], vp[16], blend[3][16];
+    recomp_guest_load(draw->projection, device + 0xca0u, sizeof draw->projection);
+    const uint32_t projection_nonfinite = count_nonfinite(draw->projection, 16u);
+    if (projection_nonfinite != 0u) memset(draw->projection, 0, sizeof draw->projection);
+    float view[16];
     recomp_guest_load(view, device + 0xc60u, sizeof view);
-    recomp_guest_load(world, device + 0xde0u, sizeof world);
+    if (program) {
+        /* A vertex program composes its own matrices; the interpolator assumes
+           the device VIEW still holds the camera the game set for it, under an
+           identity world, and checks that against the program's constants. */
+        if (projection_nonfinite == 0u && count_nonfinite(view, 16u) == 0u) {
+            static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            attach_interp(view, identity, 1u, draw);
+        }
+        return true;
+    }
+    float worlds[4][16];
+    recomp_guest_load(worlds[0], device + 0xde0u, sizeof worlds[0]);
     if (layout->blend_weight_count > 3u) recomp_stop(2, "d3d8:draw-vertex-blend");
-    recomp_guest_load(blend, device + 0xe20u, layout->blend_weight_count * sizeof blend[0]);
+    recomp_guest_load(worlds[1], device + 0xe20u, layout->blend_weight_count * sizeof worlds[1]);
     /* The game occasionally poses a mesh at a NaN position (seen after fights,
        ret 0x28708b). NV2A vertices then become NaN and are clipped, so the
        draw shows nothing; drop it instead of stopping. */
-    uint32_t nonfinite = projection_nonfinite;  // counted before the projection was zeroed
-    for (uint32_t i = 0u; i < 16u; ++i) {
-        nonfinite += !isfinite(view[i]) + !isfinite(world[i]);
-        for (uint32_t b = 0u; b < layout->blend_weight_count; ++b) nonfinite += !isfinite(blend[b][i]);
-    }
+    const uint32_t nonfinite = projection_nonfinite + count_nonfinite(view, 16u) +
+        count_nonfinite(worlds[0], 16u * (1u + layout->blend_weight_count));
     if (nonfinite != 0u) {
         static uint32_t dropped;
         ++dropped;
@@ -1924,16 +1946,20 @@ static bool attach_draw_transforms(uint32_t device, bool program,
                 dropped, nonfinite, *recomp_memory_u32(recomp_runtime.registers.esp));
         return false;
     }
+    float vp[16];
     multiply(view, draw->projection, vp, "view-projection");
     memcpy(draw->view_projection, vp, sizeof draw->view_projection);
-    multiply(world, vp, draw->transform, "world");
+    multiply(worlds[0], vp, draw->transform, "world");
     draw->has_transform = true;
     draw->blend_weight_count = layout->blend_weight_count;
     if (layout->blend_weight_count != 0u &&
         *recomp_memory_u32(0x355484u) != layout->blend_weight_count * 2u - 1u)
         recomp_stop(2, "d3d8:draw-vertex-blend");
     for (uint32_t i = 0u; i < layout->blend_weight_count; ++i)
-        multiply(blend[i], vp, draw->blend_transforms[i], "blend-world");
+        multiply(worlds[i + 1u], vp, draw->blend_transforms[i], "blend-world");
+    /* Point lists become sprite quads point_sprites() builds on the CPU from this
+       frame's world-view, so their transforms must not be interpolated again. */
+    if (draw->primitive_type != 1u) attach_interp(view, worlds[0], 1u + layout->blend_weight_count, draw);
     return true;
 }
 
@@ -2069,6 +2095,8 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
         if (unlit_projected && draw->projected_stage_count == 0u)
             recomp_stop(2, "d3d8:projected-stages-unrouted");
     }
+    draw->interp_source.vertex_address = vertices;
+    draw->interp_source.index_address = index_address;
     if (!program && !layout.pretransformed && *recomp_memory_u32(device + PIXEL_HANDLE) == 0u)
         attach_fog(device, draw);
     if (native_line) {

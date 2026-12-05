@@ -54,8 +54,12 @@ void copyRange(Draw &to, const Draw &from, size_t begin, size_t end)
 /* Fixed-function draws copy only the sections the presenter reads under their
    flags; skipped bytes stay uninitialized. Static asserts guard every skipped
    slice boundary so new fields in d3d_presenter.h cannot fall into a gap. */
-void copyCommand(RecompD3dPresenterCommand &to, const RecompD3dPresenterCommand &from)
+void copyDrawSlices(Draw &out, const Draw &draw)
 {
+    if (draw.program_count != 0u) {
+        out = draw;
+        return;
+    }
     using Lighting = RecompD3dDirectionalLighting;
     constexpr size_t kLightingOffset = offsetof(Draw, directional);
     constexpr size_t kSkippedLightingBytes =
@@ -86,17 +90,11 @@ void copyCommand(RecompD3dPresenterCommand &to, const RecompD3dPresenterCommand 
         kSkippedReflectionBytes,
         "unaccounted field in skipped reflection slice");
     static_assert(kLightingOffset + sizeof(Lighting) <= offsetof(Draw, reflection_world_view) &&
-        offsetof(Draw, reflection_stage2) <= sizeof(Draw),
+        offsetof(Draw, reflection_stage2) <= offsetof(Draw, interp_view) &&
+        offsetof(Draw, interp_view) + sizeof(Draw::interp_view) == offsetof(Draw, interp_world) &&
+        sizeof(Draw) - (offsetof(Draw, interp_world) + sizeof(Draw::interp_world)) < alignof(Draw),
         "draw command slices must remain ordered");
 
-    if ((from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW &&
-         from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE) || from.data.draw.program_count != 0u) {
-        to = from;
-        return;
-    }
-    const Draw &draw = from.data.draw;
-    Draw &out = to.data.draw;
-    to.type = from.type;
     copyRange(out, draw, 0u, kLightingOffset + (draw.directional.enabled
         ? sizeof(Lighting) : offsetof(Lighting, normal_transforms)));
     // Unlit stage_mode draws still read the stage selection.
@@ -106,10 +104,33 @@ void copyCommand(RecompD3dPresenterCommand &to, const RecompD3dPresenterCommand 
         draw.texgen_projected || draw.stage1_mask_transform) {
         copyRange(out, draw, offsetof(Draw, reflection_world_view), offsetof(Draw, reflection_stage2));
     }
-    copyRange(out, draw, offsetof(Draw, reflection_stage2), sizeof(Draw));
+    copyRange(out, draw, offsetof(Draw, reflection_stage2), offsetof(Draw, interp_view));
+    if (draw.has_interp_transforms) {
+        std::memcpy(out.interp_view, draw.interp_view, sizeof out.interp_view);
+        const uint32_t worlds = (std::min)(draw.blend_weight_count, 3u) + 1u;
+        std::memcpy(out.interp_world, draw.interp_world, worlds * sizeof out.interp_world[0]);
+    }
+}
+
+void copyCommand(RecompD3dPresenterCommand &to, const RecompD3dPresenterCommand &from)
+{
+    if (from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW &&
+        from.type != RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE) {
+        to = from;
+        return;
+    }
+    to.type = from.type;
+    copyDrawSlices(to.data.draw, from.data.draw);
 }
 
 } // namespace
+
+void recompD3dCopyDrawCommand(
+    RecompD3dPresenterDrawCommand &out,
+    const RecompD3dPresenterDrawCommand &draw)
+{
+    copyDrawSlices(out, draw);
+}
 
 RecompD3dPresenterError D3dCapturePacket::add(
     const RecompD3dPresenterCommand &command)

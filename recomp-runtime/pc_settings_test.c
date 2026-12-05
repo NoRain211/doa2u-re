@@ -362,14 +362,14 @@ int main(void)
     *recomp_memory(PROFILE + 0x1cu, 1u) = 100u;
     recomp_pc_settings_install(&host, choices);
     recomp_button_config_install(&rebind);
-    /* The layout: Display's 5 row records, 5 value records, then the end word. */
+    /* The layout: Display's 6 row records, 6 value records, then the end word. */
     uint32_t page = 19u;
     const uint32_t layout = hook(0x00090ad0u, &page, 1u);
-    expect("layout rows", rd32(layout) == (0x5du << 16 | 0x10au) && rd32(layout + 4u * 28u) == ((0x5du + 104u) << 16 | 0x10au));
-    expect("layout values", rd32(layout + 5u * 28u) == (0x5du << 16 | 0x1e0u) &&
-        rd32(layout + 5u * 28u + 0x14u) == 0x40001u && rd32(layout + 9u * 28u + 0x18u) == 0x883ec0u);
-    expect("layout end", rd32(layout + 10u * 28u) == 0u && layout >= XBOX_RUNNER_ASSET_BASE &&
-        layout + 10u * 28u + 4u <= XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE);
+    expect("layout rows", rd32(layout) == (0x5du << 16 | 0x10au) && rd32(layout + 5u * 28u) == ((0x5du + 130u) << 16 | 0x10au));
+    expect("layout values", rd32(layout + 6u * 28u) == (0x5du << 16 | 0x1e0u) &&
+        rd32(layout + 6u * 28u + 0x14u) == 0x40001u && rd32(layout + 11u * 28u + 0x18u) == 0x883ec0u);
+    expect("layout end", rd32(layout + 12u * 28u) == 0u && layout >= XBOX_RUNNER_ASSET_BASE &&
+        layout + 12u * 28u + 4u <= XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE);
     expect("page tables", rd32(0x0067af50u + 4u * 19u) != 0u && rd32(0x0067aff0u + 4u * 19u) != 0u &&
         rd32(0x0067afa0u + 4u * 19u) != 0u && rd32(0x0067af00u + 4u * 19u) != 0u &&
         rd32(0x0067b040u + 4u * 19u) != 0u);
@@ -385,7 +385,8 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_VOICE_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_NETPLAY_STATS) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_FRAME_DATA) == 2u &&
-        recomp_pc_settings_choices(RECOMP_PC_JUKEBOX_TOAST) == 2u && recomp_pc_settings_choices(99u) == 0u);
+        recomp_pc_settings_choices(RECOMP_PC_JUKEBOX_TOAST) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_FPS) == 4u && recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DEDICATION) && recomp_pc_settings_applies_now(RECOMP_PC_FIGHT_HUD) &&
@@ -394,6 +395,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_HOLD_FEEDBACK) &&
         recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_STATS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_LIGHTING) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_FPS) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -405,11 +407,11 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) && recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS));
 
-    /* Row counts: the top list is the game's, page 19 Display's five settings, others the game's. */
+    /* Row counts: the top list is the game's, page 19 Display's six settings, others the game's. */
     page = 0u;
     expect("top rows", hook(0x0011ac90u, &page, 1u) == 4u && hook(0x0011ad10u, &page, 1u) == 4u);
     page = 19u;
-    expect("pc rows", hook(0x0011ac90u, &page, 1u) == 5u);
+    expect("pc rows", hook(0x0011ac90u, &page, 1u) == 6u);
     page = 8u;
     expect("game rows", hook(0x0011ac90u, &page, 1u) == 4u);
 
@@ -458,12 +460,14 @@ int main(void)
     expect("categories", label_calls == 2u && label_list_counts[0] == 6u && ascii(label_lists[0][0]) == 'D' &&
         ascii(label_lists[0][1]) == 'G' && ascii(label_lists[0][4]) == 'H' && ascii(label_lists[0][5]) == 'C' &&
         label_cursors[0] == 0u && mark_cursors[0] == 0u);
-    expect("categories drawn left", text_count == 11u && texts[0].x == 0x1d4u - 0x10au + 0x24u &&
+    expect("categories drawn left", text_count == 12u && texts[0].x == 0x1d4u - 0x10au + 0x24u &&
         texts[5].x == texts[0].x && texts[6].x == 0x1d4u);
-    expect("display settings", label_list_counts[1] == 5u && ascii(label_lists[1][0]) == 'D' &&
-        ascii(label_lists[1][1]) == 'R' && label_cursors[1] == 0xffffu && mark_cursors[1] == 0xffffu);
-    expect("display values", value_count == 5u && ascii(values[0]) == 'B' && ascii(values[1]) == '1'); /* Borderless, 1080p */
-    expect("cursor marks", cursor_marks == 2u && layout_walked == 10u && cursor_visible == 1u);
+    expect("display settings", label_list_counts[1] == 6u && ascii(label_lists[1][0]) == 'D' &&
+        ascii(label_lists[1][1]) == 'R' && ascii(label_lists[1][5]) == 'F' &&
+        label_cursors[1] == 0xffffu && mark_cursors[1] == 0xffffu);
+    expect("display values", value_count == 6u && ascii(values[0]) == 'B' && ascii(values[1]) == '1' &&
+        ascii(values[5]) == '6'); /* Borderless, 1080p, 60 fps */
+    expect("cursor marks", cursor_marks == 2u && layout_walked == 12u && cursor_visible == 1u);
     const uint32_t category_layout_page = 19u;
     expect("labels only while drawing", hook(0x000910a0u, (uint32_t[2]){19u, 0u}, 2u) == 0x9900u &&
         hook(0x00090ad0u, &category_layout_page, 1u) == layout);
@@ -861,8 +865,8 @@ int main(void)
     plates = chosen_plates = titles = descriptions = left_texts = centred_texts = right_texts = 0u;
     recomp_pc_settings_quick_draw();
     const int category_x = chosen_x;
-    expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 5u && titles == 1u &&
-        title_width > 0x1000u && descriptions == 1u && left_texts == 5u && centred_texts == 6u && right_texts == 5u &&
+    expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 6u && titles == 1u &&
+        title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 6u && right_texts == 6u &&
         sounds == 0u);
     quick_press(0x2u);   /* Down: the next category, drawn with its five settings */
     plates = 0u;
@@ -878,7 +882,7 @@ int main(void)
     right_x_max = 0;
     quick_press(0x8u);   /* Right goes in */
     recomp_pc_settings_quick_draw();
-    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 6u + 5u && descriptions == 1u);
+    expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 6u + 6u && descriptions == 1u);
     expect("values end inside the plate", right_x_max == chosen_x + 0x17c0 - 0x100);
     const unsigned mode = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
     changed_setting = 99u;
