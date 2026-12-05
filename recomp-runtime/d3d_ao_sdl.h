@@ -182,7 +182,8 @@ void aoPrecompile(RecompD3dPresenter *presenter)
     if (presenter->precompile.joinable()) presenter->precompile.join();
     presenter->precompile_stop = false;
     try {
-        presenter->precompile = std::thread(precompileDrawShaders, presenter, presenter->scale != 1.0f,
+        presenter->precompile = std::thread(precompileDrawShaders, presenter,
+            presenter->scale != 1.0f && !presenter->native_depth_bias,
             presenter->msaa_count, (presenter->ao || presenter->motion.vectors) && presenter->msaa_count > 1u);
     } catch (const std::system_error &) {
         // They then compile on first use.

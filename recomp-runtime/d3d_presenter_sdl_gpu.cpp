@@ -499,6 +499,8 @@ struct RecompD3dPresenter {
     SDL_GPUTextureFormat smaa_stencil_format = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUGraphicsPipeline *gamma_pipeline = nullptr;
     SDL_GPUTexture *gamma_target = nullptr;
+    SDL_GPUGraphicsPipeline *msaa_copy_pipeline = nullptr;
+    SDL_GPUSampleCount msaa_copy_samples = SDL_GPU_SAMPLECOUNT_1;
 
     // Per-presenter quality request state (copied from pending_quality_request on creation).
     std::mutex quality_lock;
@@ -1034,6 +1036,8 @@ bool createMainTargets(RecompD3dPresenter *presenter, uint32_t width, uint32_t h
 
 void blitPicture(RecompD3dPresenter *presenter, SDL_GPUTexture *source, uint32_t source_width,
     uint32_t source_height, SDL_GPUTexture *destination, uint32_t width, uint32_t height);
+void seedMsaaTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source,
+    SDL_GPUTexture *render, SDL_GPUTexture *resolve, uint32_t width, uint32_t height);
 
 RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
     const RecompD3dPresenterTarget &target, BoundTarget &bound)
@@ -1119,8 +1123,8 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
                     }
                 }
                 if (!had_clear) {
-                    blitPicture(presenter, entry->resolve, entry->host_width, entry->host_height,
-                        resolve, entry->host_width, entry->host_height);
+                    seedMsaaTarget(presenter, entry->resolve, render, resolve,
+                        entry->host_width, entry->host_height);
                 }
                 if (entry->resolve != nullptr && entry->resolve != entry->render) {
                     retireTexture(presenter, entry->resolve);
@@ -2959,9 +2963,11 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         : draw.slope_scaled_depth_bias;
     SDL_GPUGraphicsPipeline *pipeline = lookupPipeline(presenter, state);
     if (pipeline == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
-    // Only a draw that writes the main depth writes ambient occlusion's.
+    // Only depth-writing draws without stencil tests write ambient occlusion's depth.
     SDL_GPUGraphicsPipeline *replay_pipeline = nullptr;
-    if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable && draw.depth.depth_write_enable) {
+    const bool stencil_tested = draw.depth.stencil_enable && draw.depth.stencil_func != RECOMP_D3D_COMPARE_ALWAYS;
+    if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable &&
+        draw.depth.depth_write_enable && !stencil_tested) {
         PipelineState replay_state = state;
         replay_state.shaders = lookupShaders(presenter, depthOnlyKey(shader_key), kOutputDepthOnly, 1u);
         replay_state.depth_only = true;
@@ -3770,6 +3776,10 @@ void releasePresenter(RecompD3dPresenter *presenter)
         if (sampler != nullptr) SDL_ReleaseGPUSampler(presenter->device, sampler);
     }
     releaseGamma(presenter);
+    if (presenter->msaa_copy_pipeline != nullptr) {
+        SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->msaa_copy_pipeline);
+        presenter->msaa_copy_pipeline = nullptr;
+    }
     releaseAo(presenter);
     releaseAoCopy(presenter);
     releaseMotion(presenter);
@@ -3856,6 +3866,42 @@ void blitPicture(RecompD3dPresenter *presenter, SDL_GPUTexture *source, uint32_t
     blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
     blit.filter = SDL_GPU_FILTER_LINEAR;
     SDL_BlitGPUTexture(commandBuffer(presenter), &blit);
+}
+
+/* Copies a 1x target into all samples of a newly upgraded MSAA target and its
+   resolve texture so a subsequent LOADOP_LOAD segment preserves old pixels. */
+void seedMsaaTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source,
+    SDL_GPUTexture *render, SDL_GPUTexture *resolve, uint32_t width, uint32_t height)
+{
+    if (presenter->msaa_copy_pipeline == nullptr || presenter->msaa_copy_samples != presenter->msaa) {
+        if (presenter->msaa_copy_pipeline != nullptr)
+            SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->msaa_copy_pipeline);
+        static const char kMsaaCopy[] =
+            "[[vk::binding(0, 2)]] Texture2D<float4> src_tex : register(t0);\n"
+            "[[vk::binding(0, 2)]] SamplerState src_smp : register(s0);\n"
+            RECOMP_FULLSCREEN_TRIANGLE_VS
+            "float4 ps_main(float4 p : SV_Position) : SV_Target { return src_tex.Load(int3(int2(p.xy), 0)); }\n";
+        presenter->msaa_copy_pipeline = createFullscreenPipeline(presenter, kMsaaCopy, 1u, 0u,
+            SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, nullptr, presenter->msaa);
+        presenter->msaa_copy_samples = presenter->msaa;
+    }
+    SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
+    if (presenter->msaa_copy_pipeline == nullptr || commands == nullptr) {
+        blitPicture(presenter, source, width, height, resolve, width, height);
+        return;
+    }
+    SDL_GPUColorTargetInfo color{};
+    color.texture = render;
+    color.resolve_texture = resolve;
+    color.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    color.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+    if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &color, 1u, nullptr)) {
+        SDL_BindGPUGraphicsPipeline(pass, presenter->msaa_copy_pipeline);
+        const SDL_GPUTextureSamplerBinding binding{source, presenter->point_sampler};
+        SDL_BindGPUFragmentSamplers(pass, 0u, &binding, 1u);
+        SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
+        SDL_EndGPURenderPass(pass);
+    }
 }
 
 /* The window for the picture: its size, at most the screen's, and whether it
@@ -4058,6 +4104,10 @@ void applyQuality(RecompD3dPresenter *presenter)
     releaseMotion(presenter);
     presenter->motion_previous = {};  // its viewport is in the old target's pixels
     releaseGamma(presenter);
+    if (presenter->msaa_copy_pipeline != nullptr) {
+        SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->msaa_copy_pipeline);
+        presenter->msaa_copy_pipeline = nullptr;
+    }
     if (presenter->gamma_enabled && !ensureGammaPass(presenter)) presenter->gamma_enabled = false;
     releaseSmaa(presenter);
     for (VisibilityQuery &query : presenter->visibility_free) releaseQuery(presenter, query);
