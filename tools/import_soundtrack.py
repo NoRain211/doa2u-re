@@ -633,18 +633,24 @@ class AlbumLeveller:
             self.committed = True
             return 0
         levelled, failed = [], False
-        for future in as_completed(self.futures):
-            name, track, scratch = self.futures[future]
-            result = future.result()
-            if result.returncode != 0:
-                failed = True
-                print(f"  {name}: not levelled ({result.stderr.strip()})")
-                if os.path.exists(scratch):
-                    os.remove(scratch)
-                continue
-            levelled.append((scratch, track))
-            print(f"  {name}: {result.stdout.strip()}", flush=True)
-        if failed:
+        try:
+            for future in as_completed(self.futures):
+                name, track, scratch = self.futures[future]
+                result = future.result()
+                if result.returncode != 0:
+                    failed = True
+                    print(f"  {name}: not levelled ({result.stderr.strip()})")
+                    if os.path.exists(scratch):
+                        os.remove(scratch)
+                    continue
+                levelled.append((scratch, track))
+                print(f"  {name}: {result.stdout.strip()}", flush=True)
+        except BaseException:
+            # Always write tracks.txt beside already-extracted tracks before propagating
+            # (e.g. a stale --adx-encoder path raising FileNotFoundError).
+            write_tracks(self.folder, title, tracks, level_mark=already_levelled)
+            raise
+        if failed and not already_levelled:
             write_tracks(self.folder, title, tracks)
             print(f"{os.path.basename(self.folder)}: not every track was levelled; the album is as it was.")
             return len(levelled)
@@ -653,6 +659,8 @@ class AlbumLeveller:
         self.committed = True
         for scratch, track in levelled:
             swap_levelled(self.folder, scratch, track)
+        if failed:
+            print(f"{os.path.basename(self.folder)}: some movie tracks could not be levelled and stayed unlevelled.")
         return len(levelled)
 
 

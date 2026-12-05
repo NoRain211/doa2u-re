@@ -793,6 +793,63 @@ class XbeTests(unittest.TestCase):
         self.assertEqual(lines[3], "01_bgm_aya.adx\t-1\t-1\tAyane")
         self.assertEqual(lines[4], "02_bgm_zac.adx\t-2\t-2\tZack")
 
+    def test_pipelined_import_still_writes_tracks_txt_when_encoder_raises(self):
+        adx = b"\x80\x00\x00\x20" + bytes(100)
+        with tempfile.TemporaryDirectory() as folder:
+            disc = Path(folder, "disc")
+            disc.mkdir()
+            (disc / "bgm.afs").write_bytes(afs([adx + b"1", adx + b"2"]))
+            (disc / "voice.afs").write_bytes(b"AFS\0")
+            out = os.path.join(folder, "out")
+            missing = os.path.join(folder, "no-such-encoder.exe")
+            with self.assertRaises(FileNotFoundError):
+                soundtrack.import_doa3(soundtrack.Folder(str(disc)), out, missing)
+            album = Path(out, "doa3")
+            text = (album / "tracks.txt").read_text(encoding="utf-8")
+            self.assertNotIn("#level", text)
+            self.assertIn("01.adx\t-1\t-1\tKasumi", text)
+            self.assertEqual(sorted(p.name for p in album.iterdir()),
+                             ["01.adx", "02.adx", "tracks.txt"])
+
+    def test_doa4_movie_failure_keeps_album_marked_so_bgm_is_not_relevelled(self):
+        adx = b"\x80\x00\x00\x20" + bytes(100)
+        sound = b"KBDSbgm_stream" + bytes(100)
+        with tempfile.TemporaryDirectory() as folder:
+            disc = Path(folder, "disc")
+            (disc / "SOUND").mkdir(parents=True)
+            (disc / "movie").mkdir()
+            (disc / "snd.afs").write_bytes(afs([sound]))
+            (disc / "SOUND" / "bgm_stream.xwb").write_bytes(b"bank")
+            (disc / "movie" / "good.sfd").write_bytes(movie_image(adx + b"g"))
+            (disc / "movie" / "silent.sfd").write_bytes(movie_image(adx + b"s"))
+
+            def fake_run(args, **kwargs):
+                if args[-2] == "-":
+                    Path(args[-1]).write_bytes(b"bgm-levelled")
+                    return SimpleNamespace(returncode=0, stdout="-12.0 dB -> -17.0 dB (-5.0 dB)\n", stderr="")
+                if args[-2].endswith("m_silent.adx"):
+                    return SimpleNamespace(returncode=1, stdout="", stderr="silent")
+                Path(args[-1]).write_bytes(b"movie-levelled")
+                return SimpleNamespace(returncode=0, stdout="-20.0 dB -> -17.0 dB (+3.0 dB)\n", stderr="")
+
+            with mock.patch.object(soundtrack, "wave_bank", return_value=[(0, 4, 2, 48000, 100)]), \
+                    mock.patch.object(soundtrack, "cue_tracks", return_value=[("bgm_aya", 0, None, False)]), \
+                    mock.patch.object(soundtrack, "decode", return_value=bytes(400)), \
+                    mock.patch.object(soundtrack.subprocess, "run", side_effect=fake_run):
+                self.assertEqual(soundtrack.import_doa4(soundtrack.Folder(str(disc)), folder, "ffmpeg", "encoder"), 3)
+            album = Path(folder, "doa4")
+            text = (album / "tracks.txt").read_text(encoding="utf-8")
+            self.assertIn(soundtrack.LEVEL_MARK, text)
+            self.assertEqual((album / "01_bgm_aya.adx").read_bytes(), b"bgm-levelled")
+            self.assertEqual((album / "m_good.adx").read_bytes(), b"movie-levelled")
+            self.assertEqual((album / "m_silent.adx").read_bytes(), adx + b"s")
+            self.assertEqual(sorted(p.name for p in album.iterdir()),
+                             ["01_bgm_aya.adx", "m_good.adx", "m_silent.adx", "tracks.txt"])
+            # A later --level run must not re-level the already-levelled BGM tracks.
+            with mock.patch.object(soundtrack.subprocess, "run") as rerun:
+                self.assertEqual(soundtrack.level_album(str(album), "encoder"), 0)
+            rerun.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
