@@ -512,6 +512,7 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *gamma_target = nullptr;
     SDL_GPUGraphicsPipeline *msaa_copy_pipeline = nullptr;
     SDL_GPUSampleCount msaa_copy_samples = SDL_GPU_SAMPLECOUNT_1;
+    bool msaa_copy_failed = false;
     // Fused CAS + gamma directly into the SDR swapchain when 1:1 (skips gamma_target + blit).
     SDL_GPUGraphicsPipeline *present_output_pipeline = nullptr;
     SDL_GPUTextureFormat present_output_format = SDL_GPU_TEXTUREFORMAT_INVALID;
