@@ -69,7 +69,7 @@ static void push_n(unsigned n, RecompMeterPhase a, RecompMeterPhase b)
 }
 
 /* P1: startup 4, active 2, recovery 7 (13 frames). P2 stands for the startup,
-   then is hit for 12 frames from the first active frame. P2 is free 5 frames
+   then is hit for 14 frames from the first active frame. P2 is free 5 frames
    after P1 (the hit on frame 5 lasts until frame 18, P1 free on frame 14). */
 static void exchange(void)
 {
@@ -256,6 +256,54 @@ int main(void)
     expect("zero advantage", recomp_frame_meter_summary(&s) && s.has_advantage && s.advantage == 0 &&
         recomp_frame_meter_text(text, sizeof text, &tone) && strcmp(text, "P1  Startup 2F / Total 2F / Advantage 0F") == 0 &&
         tone == RECOMP_HUD_TEXT_VALUE);
+
+    /* An already-active defender stun is not this move's contact, even if P1
+       whiffs while P2 is still stunned. */
+    recomp_frame_meter_reset();
+    push_n(2u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    push_n(3u, RECOMP_METER_STARTUP, RECOMP_METER_HIT_STUN);
+    push_n(1u, RECOMP_METER_ACTIVE, RECOMP_METER_HIT_STUN);
+    push_n(4u, RECOMP_METER_RECOVERY, RECOMP_METER_HIT_STUN);
+    push_n(3u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("pre-existing defender stun is not a contact", recomp_frame_meter_summary(&s) &&
+        s.startup == 3u && s.has_total && s.total == 8u && !s.has_advantage);
+
+    /* A pre-existing defender stun that ends before a new hit still reports
+       the new hit's advantage. */
+    recomp_frame_meter_reset();
+    push_n(2u, RECOMP_METER_STARTUP, RECOMP_METER_KNOCKDOWN);
+    push_n(1u, RECOMP_METER_STARTUP, RECOMP_METER_IDLE);
+    push_n(1u, RECOMP_METER_ACTIVE, RECOMP_METER_HIT_STUN);
+    push_n(2u, RECOMP_METER_RECOVERY, RECOMP_METER_HIT_STUN);
+    push_n(3u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("new stun after pre-existing stun reports advantage", recomp_frame_meter_summary(&s) &&
+        s.startup == 3u && s.has_total && s.total == 6u && s.has_advantage && s.advantage == 3);
+
+    /* Exchanges longer than 80 frames keep the first 80 blocks but still report
+       Total and Advantage once the exchange ends. */
+    recomp_frame_meter_reset();
+    push_n(10u, RECOMP_METER_STARTUP, RECOMP_METER_IDLE);
+    push_n(2u, RECOMP_METER_ACTIVE, RECOMP_METER_HIT_STUN);
+    push_n(78u, RECOMP_METER_RECOVERY, RECOMP_METER_HIT_STUN);
+    push_n(5u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("long exchange past 80 frames keeps total and advantage",
+        recomp_frame_meter_length() == RECOMP_FRAME_METER_FRAMES &&
+        recomp_frame_meter_summary(&s) && s.startup == 10u && s.has_total && s.total == 90u &&
+        s.has_advantage && s.advantage == 5);
+
+    recomp_frame_meter_reset();
+    push_n(4u, RECOMP_METER_STARTUP, RECOMP_METER_IDLE);
+    push_n(2u, RECOMP_METER_ACTIVE, RECOMP_METER_KNOCKDOWN);
+    push_n(14u, RECOMP_METER_RECOVERY, RECOMP_METER_KNOCKDOWN);
+    push_n(70u, RECOMP_METER_IDLE, RECOMP_METER_KNOCKDOWN);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("defender stun past 80 frames keeps advantage",
+        recomp_frame_meter_length() == RECOMP_FRAME_METER_FRAMES &&
+        recomp_frame_meter_summary(&s) && s.startup == 4u && s.has_total && s.total == 20u &&
+        s.has_advantage && s.advantage == 70);
 
     recomp_frame_meter_reset();
     push_n(RECOMP_FRAME_METER_FRAMES + 20u, RECOMP_METER_RECOVERY, RECOMP_METER_IDLE);

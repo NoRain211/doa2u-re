@@ -573,6 +573,7 @@ int main(void)
     runner_area = true;
     begin(false);
     runner_area = false;
+    *recomp_memory(BATTLE_MODE, 1u) = 9u;
     recomp_combo_hud_set_frame_data(true);
     recomp_combo_hud_set_frame_data_online(false);
     RecompFrameDataSample s;
@@ -762,6 +763,12 @@ int main(void)
     panel_run_count = 0u; meter_sprite_draws = 0u; panel_draw();
     expect("frame data draws nothing outside Sparring", panel_run_count == 0u && meter_sprite_draws == 0u &&
         !recomp_combo_hud_frame_data(1u)->valid && recomp_frame_meter_length() == 0u);
+    /* Outside modes 9 and 10 the meter resets and does not record stale exchanges. */
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x2a5u; s.state[0] = 3u;
+    s.record[0][0] = 10u; s.record[0][1] = 2u; s.record[0][2] = 20u;
+    SAMPLE();
+    expect("frame meter does not record outside Sparring", recomp_frame_meter_length() == 0u);
     /* Re-populate and verify leaving match (GAME_MODE_STATE != 5) resets too. */
     set_sparring_fight();
     s.started[1] = 1u; s.move[1] = 0x2b0u; s.state[1] = 3u;
@@ -877,6 +884,7 @@ int main(void)
     expect("the next Live fight starts clean", !recomp_combo_hud_frame_data(0u)->valid && panel_run_count == 0u);
     rollback_active = false;
     recomp_combo_hud_set_frame_data_online(false);
+    set_sparring_fight(); /* the Live fight left battle mode 4; the meter records only in Sparring */
 
     /* A measurement ends without a result when it stops meaning its move's
        frame data: the attacker starting another move, the defender leaving
@@ -1051,10 +1059,15 @@ int main(void)
         s.actionable[1] = 1u; SAMPLE();
         recomp_combo_hud_frame_data_text(0u, &text);
         const char *tag = level == 1u ? " HCH" : level == 2u || level == 4u ? " CH" : "";
+        const RecompFrameDataCounter want_counter = level == 1u ? RECOMP_FRAME_DATA_COUNTER_HCH
+            : level == 2u || level == 4u ? RECOMP_FRAME_DATA_COUNTER_CH
+            : RECOMP_FRAME_DATA_COUNTER_NORMAL;
         char want[16];
         snprintf(want, sizeof want, "+1%s", tag);
         expect("frame data: the counter level tags the hit",
-            recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_HIT && strcmp(text.value, want) == 0);
+            recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_HIT &&
+            recomp_combo_hud_frame_data(0u)->counter == want_counter &&
+            strcmp(text.value, want) == 0);
     }
 
     /* A critical stun and a knockdown carry the tag too; a guard never does. */

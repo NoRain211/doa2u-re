@@ -3,6 +3,7 @@
 #include "d3d8_adapter.h"
 #include "runtime.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -468,6 +469,9 @@ static void layout(void)
     expect("sprite scale and colour", sprite.scale_x == 1.0f && sprite.scale_y == 1.0f && sprite.colour == 0xffffffffu);
     expect("sprite resets the state once", resets == resets_before + 1u);
     expect("sprite off the 1/16 px range", !recomp_hud_sprite_draw(1u, 4000, 0) && sprite.calls == 1u);
+    expect("sprite 32-bit multiply overflow rejected",
+        !recomp_hud_sprite_draw(1u, 0, 0x10000000) && !recomp_hud_sprite_draw(1u, INT_MAX, INT_MIN) &&
+        sprite.calls == 1u);
     expect("sprite origin kept", *recomp_memory_u16(ORIGIN) == 0x1234u);
     expect("sprite mode kept", *recomp_memory(SPRITE_MODE, 1u) == 7u);
     expect("sprite clip depth kept", *recomp_memory_u32(CLIP_COUNT) == 3u);

@@ -102,10 +102,15 @@ static unsigned latched_hits[2];
 static unsigned attack_damage[2], single_damage[2], single_frames[2];
 static bool single_open[2];
 
-static bool fight_hud(void)
+static bool sparring_mode(void)
 {
     const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
-    return enabled && mode != 9u && mode != 10u;
+    return mode == 9u || mode == 10u;
+}
+
+static bool fight_hud(void)
+{
+    return enabled && !sparring_mode();
 }
 
 static bool damage_on(void) { return (hud_choice & RECOMP_FIGHT_HUD_DAMAGE) != 0u && fight_hud(); }

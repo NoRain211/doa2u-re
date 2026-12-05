@@ -93,7 +93,7 @@ typedef struct FrameTracker {
 typedef struct FrameWatch {
     bool active, attacker_done, defender_done;
     uint8_t attacker, defender, kind; /* 1 hit (class 9 < 0xee), 2 guard (class 7) */
-    uint8_t counter;                  /* 0 normal, 1 CH, 2 HCH */
+    RecompFrameDataCounter counter;
     uint16_t move, defender_move;
     uint32_t seq, frame0, attacker_free, defender_free;
 } FrameWatch;
@@ -248,12 +248,14 @@ static void frame_watch_drop(FrameWatch *watch, const char *why)
     watch->active = false;
 }
 
-static uint8_t frame_counter_tag(uint8_t level)
+static RecompFrameDataCounter frame_counter_tag(uint8_t level)
 {
-    return level == 1u ? 2u : level == 2u || level == 4u ? 1u : 0u;
+    return level == 1u ? RECOMP_FRAME_DATA_COUNTER_HCH
+        : level == 2u || level == 4u ? RECOMP_FRAME_DATA_COUNTER_CH
+        : RECOMP_FRAME_DATA_COUNTER_NORMAL;
 }
 
-static void frame_set_result(unsigned attacker, uint16_t move_id, uint32_t seq, int outcome, uint8_t counter,
+static void frame_set_result(unsigned attacker, uint16_t move_id, uint32_t seq, int outcome, RecompFrameDataCounter counter,
     const char *what)
 {
     RecompFrameDataMove *move = &frame_move[attacker];
@@ -311,7 +313,7 @@ static void frame_begin(unsigned side, const RecompFrameDataSample *sample)
        has none until it connects. */
     frame_move[side].outcome = RECOMP_FRAME_DATA_NONE;
     frame_move[side].advantage = 0;
-    frame_move[side].counter = 0u;
+    frame_move[side].counter = RECOMP_FRAME_DATA_COUNTER_NORMAL;
     frame_publish(side);
     if (frame_trace >= 1)
         fprintf(stderr, "recomp frame data: START s=%u move=%03x cls=%u c=%u record=%u/%u/%u\n",
@@ -329,7 +331,7 @@ static void frame_contact(unsigned attacker, unsigned defender, const FrameTrack
     FrameWatch *watch = &frame_watch[attacker];
     const unsigned state = sample->state[defender];
     const uint16_t def_move = sample->move[defender];
-    const uint8_t counter = frame_counter_tag(sample->counter[defender]);
+    const RecompFrameDataCounter counter = frame_counter_tag(sample->counter[defender]);
 
     if (state == 8u) {
         watch->active = false;
@@ -353,7 +355,7 @@ static void frame_contact(unsigned attacker, unsigned defender, const FrameTrack
     watch->attacker = (uint8_t)attacker;
     watch->defender = (uint8_t)defender;
     watch->kind = kind;
-    watch->counter = kind == 1u ? counter : 0u;
+    watch->counter = kind == 1u ? counter : RECOMP_FRAME_DATA_COUNTER_NORMAL;
     watch->move = track->move;
     watch->defender_move = def_move;
     watch->seq = track->seq;
@@ -527,7 +529,7 @@ void recomp_frame_data_sample(const RecompFrameDataSample *sample)
                 move->recovery = rec[2];
                 move->outcome = RECOMP_FRAME_DATA_NONE;
                 move->advantage = 0;
-                move->counter = 0u;
+                move->counter = RECOMP_FRAME_DATA_COUNTER_NORMAL;
                 frame_move_seq[attacker] = frame_next_seq;
                 catch_move = move->move;
                 catch_seq = frame_next_seq;
@@ -570,9 +572,15 @@ void recomp_frame_data_sample(const RecompFrameDataSample *sample)
         frame_watch_tick(&frame_watch[side], sample);
 
     /* The frame meter is offline-only: its state is not in the rollback ring,
-       so a Live rollback replay must never push duplicate frames to it. */
-    if (!frame_data_online)
-        recomp_frame_meter_push(frame_meter_phase(0u, sample), frame_meter_phase(1u, sample));
+       so a Live rollback replay must never push duplicate frames to it.
+       Outside Sparring and Training, where it is not drawn, it resets so it
+       never shows a stale exchange. */
+    if (!frame_data_online) {
+        if (frame_sparring_mode())
+            recomp_frame_meter_push(frame_meter_phase(0u, sample), frame_meter_phase(1u, sample));
+        else
+            recomp_frame_meter_reset();
+    }
 }
 
 /* The hooks: a move start sets its side's bit for the next hit pass; a hit
@@ -755,7 +763,8 @@ void recomp_frame_data_text(unsigned side, RecompFrameDataText *text)
     snprintf(text->frames, sizeof text->frames, "P%u  Str %u  Act %u  Rcv %u",
         side + 1u, move->startup, move->active, move->recovery);
     if (move->outcome == RECOMP_FRAME_DATA_NONE) return;
-    const char *tag = move->counter == 2u ? " HCH" : move->counter == 1u ? " CH" : "";
+    const char *tag = move->counter == RECOMP_FRAME_DATA_COUNTER_HCH ? " HCH"
+        : move->counter == RECOMP_FRAME_DATA_COUNTER_CH ? " CH" : "";
     if (move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN || move->outcome == RECOMP_FRAME_DATA_CRITICAL) {
         snprintf(text->value, sizeof text->value, "%s%s",
             move->outcome == RECOMP_FRAME_DATA_KNOCKDOWN ? "KND" : "CR", tag);
