@@ -2801,6 +2801,7 @@ ID3D11ShaderResourceView *lookupTexture(
         return nullptr;
     }
     const uint32_t scale = two_d && !volume && !compressed && !linear_bgra && !desc.linear &&
+            !recomp_texture_upscale_excluded(desc.data) &&
             hostTextureFormat(desc.format_byte) == DXGI_FORMAT_B8G8R8A8_UNORM &&
             desc.width * 4u <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
             desc.height * 4u <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -5350,6 +5351,17 @@ void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
 void d3d_backend_wait_upscales(RecompD3dPresenter *presenter)
 {
     presenter->upscaler.wait();
+}
+
+uint32_t d3d_backend_texture_scale(const RecompD3dPresenter *presenter, uint32_t data)
+{
+    const auto range = presenter->texture_index.equal_range(data);
+    return range.first != range.second ? presenter->textures[range.first->second].scale : 0u;
+}
+
+uint64_t d3d_backend_upscale_jobs(const RecompD3dPresenter *presenter)
+{
+    return presenter->upscaler.submitted();
 }
 
 bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2])

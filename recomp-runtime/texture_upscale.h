@@ -2,8 +2,26 @@
 #ifndef DOA2U_RECOMP_TEXTURE_UPSCALE_H
 #define DOA2U_RECOMP_TEXTURE_UPSCALE_H
 
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Keeps the texture whose texels start at guest_address out of the upscaler,
+   for art whose pixels change every frame. Safe to call from any thread; returns
+   true when guest_address is added or already present, and false when it is 0
+   or the set is full. The presenter reads the set as it draws, so a change
+   applies to draws not yet presented: change it at boot, or flush the presenter
+   first. */
+bool recomp_texture_upscale_exclude(uint32_t guest_address);
+/* Lets an excluded address be upscaled again, as when its owner moves. */
+void recomp_texture_upscale_include(uint32_t guest_address);
+bool recomp_texture_upscale_excluded(uint32_t guest_address);
+#ifdef __cplusplus
+}
+
 #include <condition_variable>
-#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -49,6 +67,8 @@ public:
     void cancel(uint64_t job);
     /* For tests: returns once every queued job has finished. */
     void wait();
+    /* For tests: how many jobs have been submitted to this upscaler. */
+    uint64_t submitted() const;
     /* For tests: called on the upscaler's thread after a job has been scaled
        and before its pixels are published, so a test can cancel it while it
        runs. */
@@ -63,7 +83,7 @@ private:
     void run();
     void finish(Job &job, unsigned threads);
 
-    std::mutex lock_;
+    mutable std::mutex lock_;
     std::condition_variable wake_, idle_;
     std::deque<Job> queue_;
     std::unordered_map<uint64_t, std::vector<uint8_t>> done_;
@@ -75,5 +95,7 @@ private:
     bool stop_ = false;
     std::thread thread_;
 };
+
+#endif /* __cplusplus */
 
 #endif

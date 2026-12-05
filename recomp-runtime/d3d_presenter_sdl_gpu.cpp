@@ -1196,6 +1196,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         return nullptr;
     }
     const uint32_t scale = two_d && !volume && !compressed && !linear_bgra && !desc.linear &&
+            !recomp_texture_upscale_excluded(desc.data) &&
             hostTextureFormat(desc.format_byte) == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM &&
             desc.width * 4u <= kMaxTextureSize && desc.height * 4u <= kMaxTextureSize
         ? recomp_texture_upscale_factor(desc.width, desc.height) : 1u;

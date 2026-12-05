@@ -1349,7 +1349,11 @@ record, then an attack class (recovering) or free; any other class, such as
 once both have been free for 10 frames, and the next action clears it. Both
 bars are one 512x16 runner sprite (slot `RECOMP_RUNNER_SPRITE_FRAME_METER`),
 rewritten after a frame is added and drawn through `recomp_hud_sprite_draw`.
-None of this has been run in the game.
+Its texels are kept out of the xBRZ upscaler (`recomp_texture_upscale_exclude`,
+checked by both presenters): they change every frame of an exchange, and
+smoothing would blur the blocks. Each boot's install releases the previous
+boot's address first. The exclusion set, the install and both presenters'
+checks are covered by tests; none of this has been run in the game.
 
 ## Input API contract
 

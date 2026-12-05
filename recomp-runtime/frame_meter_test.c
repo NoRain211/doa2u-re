@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "frame_meter.h"
 #include "runner_assets.h"
+#include "texture_upscale.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,20 @@ uint32_t recomp_runner_palette(uint32_t *colours) { *colours = 0u; return palett
 void recomp_runner_sprite(unsigned slot, unsigned lw, unsigned lh, uint32_t palette)
 { (void)slot; (void)lw; (void)lh; (void)palette; }
 void recomp_runner_sprite_size(unsigned slot, int w, int h) { (void)slot; (void)w; (void)h; }
+uint32_t recomp_runner_sprite_texels(unsigned slot) { return slot == RECOMP_RUNNER_SPRITE_FRAME_METER ? 0x4000u : 0u; }
+static uint32_t excluded, last_included;
+static bool exclude_fail;
+bool recomp_texture_upscale_exclude(uint32_t address)
+{
+    if (address == 0u || exclude_fail) return false;
+    excluded = address;
+    return true;
+}
+void recomp_texture_upscale_include(uint32_t address)
+{
+    last_included = address;
+    if (address != 0u && address == excluded) excluded = 0u;
+}
 
 static unsigned uploads;
 static uint8_t texels[16][512];
@@ -130,7 +145,22 @@ int main(void)
     recomp_frame_meter_draw(0, 100, 640);
     expect("no draw before install", sprites_drawn == 0u && uploads == 0u);
     palette_result = 0x1000u;
+    expect("failed install excludes nothing", excluded == 0u);
     recomp_frame_meter_install();
+    expect("install excludes the texels", excluded == 0x4000u);
+    /* A failed reinstall releases the last boot's texels. */
+    palette_result = 0u;
+    recomp_frame_meter_install();
+    expect("reinstall releases the texels", excluded == 0u);
+    /* A full exclusion set clears excluded_texels so the next boot does not release it. */
+    palette_result = 0x1000u;
+    exclude_fail = true;
+    recomp_frame_meter_install();
+    expect("full exclusion set keeps nothing excluded", excluded == 0u);
+    exclude_fail = false;
+    last_included = 0xdeadbeefu;
+    recomp_frame_meter_install();
+    expect("failed exclude clears excluded_texels", last_included == 0u && excluded == 0x4000u);
     recomp_frame_meter_draw(0, 100, 640);
     expect("install forgets the exchange", sprites_drawn == 0u);
     exchange();

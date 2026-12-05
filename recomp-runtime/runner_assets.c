@@ -108,6 +108,11 @@ void recomp_runner_sprite_pixels(unsigned slot, const uint8_t *pixels)
     recomp_d3d8_invalidate_textures(sprites[slot].pixels, width * height);
 }
 
+uint32_t recomp_runner_sprite_texels(unsigned slot)
+{
+    return slot < RECOMP_RUNNER_SPRITE_SLOTS && sprites[slot].rectangle != 0u ? sprites[slot].pixels : 0u;
+}
+
 bool recomp_game_sprite(uint32_t id, int height, RecompGameSprite *sprite)
 {
     const uint32_t group = id >> 16;
