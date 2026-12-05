@@ -382,6 +382,25 @@ bool runnerHostOverheadCountsAgainstTick()
     return true;
 }
 
+bool runnerPartialPacketKeepsPacerTier()
+{
+    RunnerFixture f;
+    CHECK(f.prime());
+    CHECK(dropTo120(f));
+    D3dCapturePacket coverage_pkt;
+    RecompD3dPresenterCommand cov = f.scene.triangle(0x8888u, 0.0f);
+    cov.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE;
+    coverage_pkt.add(cov);
+    coverage_pkt.seal();
+    // A coverage probe between frames must keep both the stepped-down 120 Hz tier and previous frame.
+    CHECK(f.sim.tick(f.runner, coverage_pkt));
+    CHECK(f.sim.pace_rates.empty());
+    CHECK(f.tick(true));
+    CHECK(f.sim.pace_rates == std::vector<uint32_t>({120u, 120u}));
+    CHECK(f.alphasAre({0.5f, 1.0f}));
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -408,6 +427,7 @@ int main(int argc, char **argv)
         {"runner_projects_at_slot_rate", runnerProjectsAtSlotRate},
         {"runner_backoff_is_per_tier", runnerBackoffIsPerTier},
         {"runner_host_overhead_counts_against_tick", runnerHostOverheadCountsAgainstTick},
+        {"runner_partial_packet_keeps_pacer_tier", runnerPartialPacketKeepsPacerTier},
     };
     return runTests("d3d interpolation pacing", tests, argc, argv);
 }

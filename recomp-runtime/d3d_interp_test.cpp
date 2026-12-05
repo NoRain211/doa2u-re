@@ -693,6 +693,76 @@ bool runnerGatesCommands()
     return true;
 }
 
+// Partial packets (coverage probes, 0-present flushes) must not wipe interpolation history.
+bool runnerPartialPacketKeepsHistory()
+{
+    struct MockHost {
+        uint32_t coverage = 0u;
+        uint32_t intermediate_presents = 0u, final_presents = 0u;
+        std::vector<float> draw_tx;
+    } mock{};
+
+    D3dInterpReplayHost host{};
+    host.context = &mock;
+    host.submit = [](void *p, const RecompD3dPresenterCommand *cmd) {
+        auto &m = *static_cast<MockHost *>(p);
+        if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_DRAW) {
+            m.draw_tx.push_back(cmd->data.draw.transform[12]);
+        } else if (cmd->type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT) {
+            if (cmd->data.present.pacing.intermediate) ++m.intermediate_presents;
+            else ++m.final_presents;
+        }
+        return RECOMP_D3D_PRESENTER_OK;
+    };
+    host.release_memory = [](void *, uint32_t, uint32_t, bool) { return RECOMP_D3D_PRESENTER_OK; };
+    host.draw_coverage = [](void *p, const RecompD3dPresenterDrawCommand *) {
+        ++static_cast<MockHost *>(p)->coverage;
+        return RECOMP_D3D_PRESENTER_OK;
+    };
+
+    const Scene scene;
+    D3dCapturePacket coverage_pkt;
+    RecompD3dPresenterCommand cov = scene.triangle(0xabcdu, 0.0f);
+    cov.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE;
+    coverage_pkt.add(cov);
+    coverage_pkt.seal();
+
+    D3dCapturePacket flush_pkt;
+    RecompD3dPresenterCommand clear{};
+    clear.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
+    flush_pkt.add(clear);
+    flush_pkt.seal();
+
+    const auto f0 = scene.frame(0xabcdu, 0.0f);
+    const auto f1 = scene.frame(0xabcdu, 1.0f);
+    const auto f2 = scene.frame(0xabcdu, 2.0f);
+
+    FpsOverride fps(120u);
+    D3dInterpRunner runner;
+    runner.init();
+    CHECK(runner.executePacket(f0, true, host) == RECOMP_D3D_PRESENTER_OK);
+
+    // Coverage probe before frame 1 must keep frame 0's history so frame 1 interpolates.
+    mock = {};
+    CHECK(runner.executePacket(coverage_pkt, true, host) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(mock.coverage == 1u && mock.intermediate_presents == 0u && mock.final_presents == 0u);
+    CHECK(runner.executePacket(f1, true, host) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(mock.intermediate_presents == 1u && mock.final_presents == 1u);
+    CHECK(mock.draw_tx.size() == 2u);
+    CHECK(approx(mock.draw_tx[0], scene.transformX(0.5f), 1e-3f));
+    CHECK(approx(mock.draw_tx[1], scene.transformX(1.0f), 1e-3f));
+
+    // A 0-present blocking flush before frame 2 must also preserve frame 1's history.
+    mock = {};
+    CHECK(runner.executePacket(flush_pkt, true, host) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(runner.executePacket(f2, true, host) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(mock.intermediate_presents == 1u && mock.final_presents == 1u);
+    CHECK(mock.draw_tx.size() == 2u);
+    CHECK(approx(mock.draw_tx[0], scene.transformX(1.5f), 1e-3f));
+    CHECK(approx(mock.draw_tx[1], scene.transformX(2.0f), 1e-3f));
+    return true;
+}
+
 // Particle / rain flood (4,000 identical-key LINELIST draws): must stay O(N) and still interpolate camera.
 bool rainFloodLines()
 {
@@ -797,6 +867,8 @@ int main(int argc, char **argv)
         {"dynamic_vb_across_pause", dynamicVbAcrossPause},
 
         {"runner_gates_commands", runnerGatesCommands},
+
+        {"runner_partial_packet_keeps_history", runnerPartialPacketKeepsHistory},
 
         {"rain_flood_lines", rainFloodLines},
 

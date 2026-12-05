@@ -242,12 +242,10 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
         else if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE) has_coverage = true;
         else if (type == RECOMP_D3D_PRESENTER_COMMAND_DRAW && first_draw == SIZE_MAX) first_draw = i;
     }
-    // Interpolate only whole frames: a partial packet (kick, coverage probe, drain) replays once.
+    // Interpolate only whole frames: a partial packet (kick, coverage probe, drain) replays once
+    // without discarding the previous frame or the adaptive pacer's tier/backoff.
     if (presents != 1u || has_coverage) {
-        const auto error = executeDirect(packet, host);
-        interpolator_.reset();
-        pacer_.reset(settings_.subframes);
-        return error;
+        return executeDirect(packet, host);
     }
 
     const auto error = interpolator_.hasPrevious()
