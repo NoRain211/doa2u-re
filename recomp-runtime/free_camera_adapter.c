@@ -400,18 +400,21 @@ static bool any_key(void)
    comes apart from the pad, since the input host keeps it from the game. */
 static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
 {
+    const uint32_t kb_port = recomp_input_host_keyboard_port();
     /* A driving pad that went away hands the camera back to port 0, in photo
        mode or after it, so the keyboard can still leave. */
-    if (state.port != 0u && !recomp_input_host_pad_connected(state.port)) {
+    if (state.port != 0u && state.port != kb_port && !recomp_input_host_pad_connected(state.port)) {
         state.port = 0u;
-        state.photo_b_held = state.key_b_held;
-        state.key_b_held = false;
+        if (kb_port == 0u) {
+            state.photo_b_held = state.key_b_held;
+            state.key_b_held = false;
+        }
     }
     if (port != state.port) {
-        /* Port 0 carries the keyboard: with another pad driving, the key
-           bound to B still leaves photo mode, and stays from the game while
-           held after. */
-        if (port == 0u) {
+        /* The keyboard's port carries its buttons: with another pad driving,
+           the key bound to B still leaves photo mode, and stays from the game
+           while held after. */
+        if (port == kb_port) {
             RecompInputGamepad keys;
             recomp_input_host_keyboard_buttons(&keys);
             const bool key_b = pressed(&keys, RECOMP_INPUT_ANALOG_B);
@@ -425,9 +428,9 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
         if (state.active) memset(g, 0, sizeof *g);
         return;
     }
-    /* Not flying, the game still gets the keys' buttons. Only port 0 has them. */
+    /* Not flying, the game still gets the keys' buttons. Only the keyboard's port has them. */
     RecompInputGamepad raw = *g;
-    if (port == 0u) leave_out_keys(g);
+    if (port == kb_port) leave_out_keys(g);
     const bool r3 = (stick_clicks & XBOX_RIGHT_THUMB) != 0u;
     bool any_pad = g->buttons != 0u || stick_clicks != 0u || stick(g->thumb_lx) || stick(g->thumb_ly) ||
         stick(g->thumb_rx) || stick(g->thumb_ry);
@@ -512,8 +515,10 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
         if (state.photo_b_held) raw.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
         else if (state.port != 0u) {
             state.port = 0u;
-            state.photo_b_held = state.key_b_held; /* a key B still down stays from the game */
-            state.key_b_held = false;
+            if (kb_port == 0u) {
+                state.photo_b_held = state.key_b_held; /* a key B still down stays from the game */
+                state.key_b_held = false;
+            }
         }
         *g = raw;
         return;
@@ -579,9 +584,11 @@ static void frozen_frame(uint32_t frame)
 {
     (void)frame;
     RecompInputGamepad pad;
+    const uint32_t kb_port = recomp_input_host_keyboard_port();
     recomp_input_host_sample(state.port, &pad);
-    /* The keyboard rides on port 0's sample, and finds an unplugged driver. */
-    if (state.port != 0u) recomp_input_host_sample(0u, &pad);
+    /* The keyboard rides on its own port's sample; port 0 also finds an unplugged driver. */
+    if (kb_port != state.port) recomp_input_host_sample(kb_port, &pad);
+    if (state.port != 0u && kb_port != 0u) recomp_input_host_sample(0u, &pad);
     hint_panel();
 }
 

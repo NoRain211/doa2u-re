@@ -27,6 +27,8 @@ static RecompInputCaptureHook capture_hook;
 void recomp_input_host_set_capture_hook(RecompInputCaptureHook hook) { capture_hook = hook; }
 static RecompInputGamepad key_buttons;
 void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed) { *pressed = key_buttons; }
+static uint32_t kb_port;
+uint32_t recomp_input_host_keyboard_port(void) { return kb_port; }
 static int b_key = 'X';
 int recomp_input_host_bound(unsigned binding, bool pad) { return binding == RECOMP_INPUT_BIND_B && !pad ? b_key : -1; }
 const char *recomp_input_host_source_name(bool pad, int source)
@@ -249,6 +251,68 @@ static void photo_tests(void)
     build();
     connected[2] = true;
     sample(0u, 0u);
+
+    /* Keyboard assigned to port 1: port 1's B key leaves photo mode while
+       port 0 drives, port 0 keeps its own pad buttons unstripped, and port 1
+       driving strips keyboard aliases without needing a physical pad on port 1. */
+    kb_port = 1u;
+    check(recomp_free_camera_enter_photo(false, 0u), "enter from port 0 with keyboard on port 1");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
+    sample_on(1u, 0xffu);
+    build();
+    check(!recomp_free_camera_photo_active(), "keyboard B on port 1 leaves while port 0 drives");
+    sample_on(1u, 0xffu);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u, "held B key on port 1 stays from the game");
+    sample(0xffu, 0u);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu, "port 0 B is not blocked by port 1 key hold");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+    sample_on(1u, 0u);
+    sample_on(1u, 0xffu);
+    check(game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0xffu, "port 1 B reaches the game after release");
+    sample_on(1u, 0u);
+
+    /* Port 0 driving with keyboard on port 1: keyboard X/Y aliases do not strip port 0's pad. */
+    keys[RECOMP_INPUT_HOST_KEY_W] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_W] = false;
+    check(recomp_free_camera_enter_photo(false, 0u), "enter from port 0 to check leave_out_keys");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_X] = 0xffu;
+    memset(&game_pad, 0, sizeof game_pad);
+    game_pad.analog_buttons[RECOMP_INPUT_ANALOG_X] = 0xffu;
+    capture_hook(0u, &game_pad, 0u);
+    recomp_free_camera_enter_photo(false, 0u);
+    recomp_overlay_take(&shown);
+    check(strstr(shown.hint, "Sticks fly") != NULL,
+        "port 0 pad X is not stripped by keyboard X when keyboard is on port 1");
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    build();
+    sample(0u, 0u);
+
+    /* Port 1 driving with keyboard on port 1 and no physical pad: stays on port 1
+       and strips keyboard X/Y aliases so they do not act as pad buttons. */
+    connected[1] = false;
+    keys[RECOMP_INPUT_HOST_KEY_W] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_W] = false;
+    check(recomp_free_camera_enter_photo(false, 1u), "enter from port 1 with keyboard on port 1");
+    memset(&game_pad, 0, sizeof game_pad);
+    game_pad.analog_buttons[RECOMP_INPUT_ANALOG_X] = 0xffu;
+    capture_hook(1u, &game_pad, 0u);
+    recomp_free_camera_enter_photo(false, 1u);
+    recomp_overlay_take(&shown);
+    check(strstr(shown.hint, "WASD fly") != NULL,
+        "port 1 strips keyboard X alias when keyboard is on port 1");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_X] = 0u;
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
+    sample_on(1u, 0xffu);
+    build();
+    check(!recomp_free_camera_photo_active(), "port 1 keyboard B leaves when port 1 drives");
+    key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0u;
+    sample_on(1u, 0u);
+    connected[1] = true;
+    kb_port = 0u;
 
     /* RECOMP_FREE_CAMERA_PHOTO_EXIT_AT leaves at that presented frame. */
     check(recomp_free_camera_enter_photo(true, 0u), "enter for the test hook");
