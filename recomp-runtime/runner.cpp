@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "host_diagnostics.h"
 #include "d3d8_adapter.h"
-#include "d3d_interp_math.h"
+#include "d3d_interp.h"
 #include "d3d_presenter.h"
 #include "d3d_presenter_backend.h"
 #include "dsound_api_adapter.h"
