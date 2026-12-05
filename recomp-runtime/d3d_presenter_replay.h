@@ -14,6 +14,14 @@
 // recomp_d3d_presenter_set_immediate_present; adaptive interpolation pacing is off while it is set.
 inline std::atomic<bool> recomp_d3d_replay_immediate_present{false};
 
+/* D3dCapturePacket::setLineBatchMin for presenter packets: line runs merge past
+   the interpolator's bucket cap. RECOMP_D3D_BATCH_LINES=0 keeps one command per
+   line draw for A/B checks. */
+inline uint32_t recompD3dReplayLineBatchMin()
+{
+    return recompD3dEnvFlag("RECOMP_D3D_BATCH_LINES", true) ? D3dFrameInterpolator::kMaxBucketMatch + 1u : 0u;
+}
+
 // host.context of backendReplayHost(); owner is the presenter's own state for its extra callbacks.
 struct BackendReplayContext {
     RecompD3dPresenter *backend = nullptr;

@@ -272,6 +272,7 @@ void D3dFrameInterpolator::reset()
     has_previous_ = false;
     prepared_ = false;
     cam_cache_.populated = false;
+    transform_cache_.valid = false;
     prev_draws_.clear();
     prev_programs_.clear();
     prev_vertices_.clear();
@@ -361,6 +362,7 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
 {
     prepared_ = true;
     cam_cache_.populated = false;
+    transform_cache_.valid = false;
     matches_.assign(curr_packet.count(), MatchInfo{});
     if (has_previous_) {
         telemetry_.tickAndLog();
@@ -432,7 +434,7 @@ bool D3dFrameInterpolator::interpolateUi2d(const MatchInfo &match, const PrevDra
         ++telemetry_.ui_cut;
         return false;
     }
-    recompD3dCopyDrawCommand(out, curr);
+    recompD3dCopyDrawCommandForSubmit(out, curr);
     out.vertex_bytes = vertex_scratch_.data();
     ++telemetry_.ui_moved;
     return true;
@@ -459,7 +461,7 @@ bool D3dFrameInterpolator::interpolateProgram3d(const MatchInfo &match, const Pr
     }
     ++telemetry_.prog_ok;
 
-    recompD3dCopyDrawCommand(out, curr);
+    recompD3dCopyDrawCommandForSubmit(out, curr);
     std::memcpy(out.projection, interp_proj, sizeof out.projection);
     out.program = &program_scratch_;
     if (prev == nullptr || !result.world_ok || !match.interpolate_vertices || curr.vertex_bytes == nullptr) return true;
@@ -516,10 +518,20 @@ bool D3dFrameInterpolator::interpolateFixed3d(const MatchInfo &match, const Prev
     }
     const float (*const worlds)[16] = any_world_moved ? world_interp : curr.interp_world;
 
-    recompD3dCopyDrawCommand(out, curr);
+    recompD3dCopyDrawCommandForSubmit(out, curr);
     std::memcpy(out.projection, proj_interp, sizeof out.projection);
     std::memcpy(out.view_projection, vp_interp, sizeof out.view_projection);
-    recomp_interp_mul4(worlds[0], vp_interp, out.transform);
+    // Consecutive draws often share a world (identity for rain and particles) under one camera.
+    if (transform_cache_.valid && std::memcmp(transform_cache_.world, worlds[0], 64u) == 0 &&
+        std::memcmp(transform_cache_.vp, vp_interp, 64u) == 0) {
+        std::memcpy(out.transform, transform_cache_.transform, 64u);
+    } else {
+        recomp_interp_mul4(worlds[0], vp_interp, out.transform);
+        std::memcpy(transform_cache_.world, worlds[0], 64u);
+        std::memcpy(transform_cache_.vp, vp_interp, 64u);
+        std::memcpy(transform_cache_.transform, out.transform, 64u);
+        transform_cache_.valid = true;
+    }
     for (uint32_t b = 1u; b < count; ++b) {
         recomp_interp_mul4(worlds[b], vp_interp, out.blend_transforms[b - 1u]);
     }
@@ -626,13 +638,16 @@ void D3dFrameInterpolator::commit(const D3dCapturePacket &curr_packet)
         const MatchInfo &match = matches_[i];
         if (match.kind == DrawKind::NONE) continue;
         const auto &draw = curr_packet.command(i).data.draw;
+        // A line batch counts as its lines, so key buckets and camera picks match unbatched lines.
+        const uint32_t merged = curr_packet.mergedDraws(i);
 
         if (match.kind != DrawKind::UI_2D && draw.has_interp_transforms) {
             PrevCamera &cam = *cameras.get(match.camera_key, [this](uint64_t key) { return &prev_cameras_[key]; });
-            if (!cam.valid || draw.index_count > cam.indices) {
+            const uint32_t indices = draw.index_count / merged;
+            if (!cam.valid || indices > cam.indices) {
                 std::memcpy(cam.view, draw.interp_view, sizeof cam.view);
                 std::memcpy(cam.projection, draw.projection, sizeof cam.projection);
-                cam.indices = draw.index_count;
+                cam.indices = indices;
                 cam.valid = true;
             }
         }
@@ -640,7 +655,8 @@ void D3dFrameInterpolator::commit(const D3dCapturePacket &curr_packet)
         // Particle floods (e.g. thousands of rain lines) share one key; stop chaining past kMaxBucketMatch
         // so both commit() and prepare() stay strictly O(N) while still interpolating camera motion.
         KeyBucket &bucket = *buckets.get(match.key, [this](uint64_t key) { return &prev_by_key_[key]; });
-        if (++bucket.count > kMaxBucketMatch) continue;
+        bucket.count += merged;
+        if (bucket.count > kMaxBucketMatch) continue;
 
         PrevDraw entry{};
         entry.kind = match.kind;

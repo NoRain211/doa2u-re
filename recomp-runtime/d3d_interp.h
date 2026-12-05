@@ -45,6 +45,11 @@ void recomp_interp_publish_output_fps(uint32_t fps);
    interpolated draw commands for each sub-frame alpha in (0, 1). */
 class D3dFrameInterpolator {
 public:
+    /* Caps per-key candidate chains so particle floods (e.g. thousands of rain
+       lines sharing one key) stay O(1): a key that held more draws the frame
+       before matches none and takes its viewport's fallback camera. */
+    static constexpr uint32_t kMaxBucketMatch = 32u;
+
     D3dFrameInterpolator() = default;
 
     void reset();
@@ -54,7 +59,8 @@ public:
     // Call once per 60 Hz packet; commit() calls it itself when the packet was not prepared.
     void prepare(const D3dCapturePacket &curr_packet);
 
-    // Produces an interpolated copy of curr for command record `entry_index` at alpha in (0, 1).
+    // Produces an interpolated copy of curr for command record `entry_index` at alpha in (0, 1),
+    // without interp_view and interp_world, which submit never reads.
     // Returns false without touching `out` when the draw should be submitted unchanged.
     // When vertices or program constants are interpolated, pointers in `out` alias internal
     // scratch storage valid until the next tryInterpolateDraw()/interpolateDraw()/reset() call.
@@ -65,7 +71,8 @@ public:
     void interpolateDraw(size_t entry_index, const RecompD3dPresenterDrawCommand &curr,
         float alpha, RecompD3dPresenterDrawCommand &out);
 
-    // Commits the prepared curr_packet as the new previous frame after alpha == 1.0 finishes.
+    // Commits the prepared curr_packet as the new previous frame once its interpolated sub-frames are done.
+    // A line batch (D3dCapturePacket::mergedDraws) counts as its lines for key buckets and camera choice.
     void commit(const D3dCapturePacket &curr_packet);
 
 private:
@@ -156,8 +163,14 @@ private:
         size_t head = SIZE_MAX;
         uint32_t count = 0u;
     };
-    // Caps per-key candidate chains so particle floods (e.g. thousands of rain lines sharing one key) stay O(1).
-    static constexpr uint32_t kMaxBucketMatch = 32u;
+
+    // The last fixed-function world[0] * vp_interp product: transform is a pure function of both.
+    struct TransformCache {
+        bool valid = false;
+        float world[16];
+        float vp[16];
+        float transform[16];
+    };
 
     // Fills match.kind and its identity; returns false for a draw no interpolation path accepts.
     static bool classify(const RecompD3dPresenterDrawCommand &draw, MatchInfo &match);
@@ -186,6 +199,7 @@ private:
     bool prepared_ = false;
     Telemetry telemetry_{};
     CamCache cam_cache_{};
+    TransformCache transform_cache_{};
 
     std::vector<PrevDraw> prev_draws_;
     std::vector<ProgramSnapshot> prev_programs_;

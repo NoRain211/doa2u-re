@@ -574,6 +574,8 @@ add_test(NAME recomp-runtime-unpaced COMMAND "${CMAKE_COMMAND}" -E env
     RECOMP_UNPACED=1 "$<TARGET_FILE:recomp_d3d_vblank_test>")
 add_executable(recomp_d3d_capture_test d3d_presenter_capture_test.cpp d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-capture COMMAND recomp_d3d_capture_test)
+add_executable(recomp_d3d_capture_line_batch_test d3d_capture_line_batch_test.cpp d3d_presenter_capture.cpp)
+add_test(NAME recomp-runtime-d3d-capture-line-batch COMMAND recomp_d3d_capture_line_batch_test)
 add_executable(recomp_d3d_interp_test d3d_interp_test.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_presenter_capture.cpp d3d_draw_model.c)
 add_test(NAME recomp-runtime-d3d-interp COMMAND recomp_d3d_interp_test)

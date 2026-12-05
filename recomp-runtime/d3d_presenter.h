@@ -96,6 +96,11 @@ typedef struct RecompD3dPresentPacing {
     /* Present rate for this sub-frame (0 = 60). Adaptive interpolation steps
        it down (e.g. 180 or 120 under a 240 fps target) so VRR spaces presents evenly. */
     uint32_t pace_fps;
+    /* Optional steady_clock target time in nanoseconds for this sub-frame's
+       VRR/MAILBOX pace sleep (0 = advance the backend's relative pace_fps grid).
+       Adaptive interpolation sets it to anchor sub-frames to the 60 Hz guest
+       tick so a heavier first pass does not push the final pass past 16.67 ms. */
+    int64_t pace_deadline_ns;
 } RecompD3dPresentPacing;
 
 typedef struct RecompD3dPresenterPresentCommand {

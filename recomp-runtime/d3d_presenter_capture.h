@@ -2,9 +2,9 @@
 #define DOAXBV_RECOMP_D3D_PRESENTER_CAPTURE_H
 
 #include "d3d_presenter.h"
+#include "d3d_presenter_common.h"
 
 #include <cstddef>
-#include <new>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -28,7 +28,11 @@ public:
           resident_used_(std::exchange(other.resident_used_, 0u)),
           resident_live_(std::exchange(other.resident_live_, 0u)),
           resident_added_(std::exchange(other.resident_added_, 0u)),
-          sealed_(std::exchange(other.sealed_, false)) {}
+          sealed_(std::exchange(other.sealed_, false)),
+          line_batch_min_(other.line_batch_min_),
+          batch_run_(std::exchange(other.batch_run_, 0u)),
+          batch_vertices_(std::move(other.batch_vertices_)),
+          batch_indices_(std::move(other.batch_indices_)) {}
     D3dCapturePacket &operator=(D3dCapturePacket &&other) noexcept
     {
         entries_ = std::move(other.entries_);
@@ -43,8 +47,21 @@ public:
         resident_live_ = std::exchange(other.resident_live_, 0u);
         resident_added_ = std::exchange(other.resident_added_, 0u);
         sealed_ = std::exchange(other.sealed_, false);
+        line_batch_min_ = other.line_batch_min_;
+        batch_run_ = std::exchange(other.batch_run_, 0u);
+        batch_vertices_ = std::move(other.batch_vertices_);
+        batch_indices_ = std::move(other.batch_indices_);
         return *this;
     }
+
+    /* Merges a run of untransformed LINELIST draws that match in state,
+       matrices, interpolation transforms and shape into one draw (rain sends
+       thousands) once the run reaches min_draws lines; 0 (the default) keeps
+       one command per draw. Presenters pass D3dFrameInterpolator::kMaxBucketMatch
+       + 1: the interpolator matches no draw of a key that held more draws the
+       frame before, so a steady run that long takes the same fallback camera
+       merged or not. mergedDraws() names how many draws a command holds. */
+    void setLineBatchMin(uint32_t min_draws) { line_batch_min_ = min_draws; }
 
     RecompD3dPresenterError add(const RecompD3dPresenterCommand &command);
     RecompD3dPresenterError addRelease(uint32_t base, uint32_t size);
@@ -59,31 +76,13 @@ public:
     size_t count() const;
     const Record &record(size_t index) const;
     const RecompD3dPresenterCommand &command(size_t index) const;
+    // Source draws in command record `index`: 1 unless line batching merged more.
+    uint32_t mergedDraws(size_t index) const;
     void clear();
     // Copied commands, records, this fill's payload and newly standing bytes.
     uint64_t bytes() const;
 
 private:
-    // Default-initializes instead of zeroing; Debug builds rebind to proxy types.
-    template <typename T>
-    struct NoInitAllocator : std::allocator<T> {
-        using std::allocator<T>::allocator;
-        template <typename U>
-        struct rebind { using other = NoInitAllocator<U>; };
-
-        template <typename U>
-        void construct(U *pointer)
-        {
-            ::new (static_cast<void *>(pointer)) U;
-        }
-
-        template <typename U, typename... Args>
-        void construct(U *pointer, Args &&...args)
-        {
-            ::new (static_cast<void *>(pointer)) U(std::forward<Args>(args)...);
-        }
-    };
-
     struct Entry { Record record; size_t command_index; };
     struct CapturedCommand {
         CapturedCommand() {} // Skip zeroing: add() writes every field it uses.
@@ -92,6 +91,7 @@ private:
         size_t program_offset;
         // Which offsets name resident bytes rather than this fill's payload.
         uint8_t resident_mask;
+        uint32_t merged;  // source draws this command holds (line batching)
     };
     // offset == SIZE_MAX marks an empty slot.
     struct Span { uint64_t key; size_t size; size_t offset; };
@@ -116,6 +116,10 @@ private:
     uint64_t residentKey(uint32_t address, const void *bytes, size_t size) const;
     size_t residentReuse(uint64_t key, uint32_t address, const void *bytes, size_t size);
     void clearResident();
+    size_t runHead() const;
+    bool extendsLineRun(const RecompD3dPresenterDrawCommand &draw, const uint64_t (&sizes)[8]) const;
+    bool mergeLine(const RecompD3dPresenterDrawCommand &draw);
+    void flushLineBatch();
 
     std::vector<Entry> entries_;
     std::vector<CapturedCommand> commands_;
@@ -134,6 +138,14 @@ private:
     size_t resident_live_ = 0u;
     size_t resident_added_ = 0u;
     bool sealed_ = false;
+    uint32_t line_batch_min_ = 0u;
+    /* The last batch_run_ lines added form a run later lines may extend: one
+       command each until the run merges, then commands_.back() alone. 0: no run. */
+    uint32_t batch_run_ = 0u;
+    /* The merged run's geometry, staged until the run ends; empty until it
+       merges, while its lines keep the bytes add() captured. */
+    std::vector<uint8_t, NoInitAllocator<uint8_t>> batch_vertices_;
+    std::vector<uint16_t, NoInitAllocator<uint16_t>> batch_indices_;
 };
 
 /* Copies only the active slices of a draw command under its flags (matching
@@ -142,5 +154,18 @@ private:
 void recompD3dCopyDrawCommand(
     RecompD3dPresenterDrawCommand &out,
     const RecompD3dPresenterDrawCommand &draw);
+
+/* As recompD3dCopyDrawCommand without interp_view and interp_world, which no
+   backend submit reads: an interpolated draw's copy (d3d_interp.h). */
+void recompD3dCopyDrawCommandForSubmit(
+    RecompD3dPresenterDrawCommand &out,
+    const RecompD3dPresenterDrawCommand &draw);
+
+/* Whether two fixed-function draws match in every field a presenter reads
+   besides their geometry (vertex and index bytes and counts) and their
+   transform, projection, view_projection and blend_transforms matrices. */
+bool recompD3dSameDrawState(const RecompD3dPresenterDrawCommand &a, const RecompD3dPresenterDrawCommand &b);
+// Whether the matrices recompD3dSameDrawState leaves out match.
+bool recompD3dSameDrawMatrices(const RecompD3dPresenterDrawCommand &a, const RecompD3dPresenterDrawCommand &b);
 
 #endif

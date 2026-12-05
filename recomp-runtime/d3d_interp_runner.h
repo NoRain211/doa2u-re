@@ -33,6 +33,11 @@ struct D3dInterpReplayHost {
        record is a draw the backend declined (any error but CLOSED). */
     void (*on_error)(void *ctx, const D3dCapturePacket::Record &record,
         const RecompD3dPresenterCommand *command, RecompD3dPresenterError error) = nullptr;
+    /* Names the next DRAW submit as record `index` of the packet replayed over
+       several passes as `serial`, so a backend can reuse what its first pass
+       resolved. packet_geometry is false when the submit's vertices are an
+       interpolated copy. Optional; RECOMP_D3D_REPLAY_CACHE=0 stops the calls. */
+    void (*replay_draw)(void *ctx, uint64_t serial, uint32_t index, bool packet_geometry) = nullptr;
 };
 
 /* Owns live interpolation mode state, D3dFrameInterpolator, D3dVrrPacer,
@@ -61,6 +66,8 @@ private:
         float alpha = 1.0f;
         uint32_t pace_fps = 60u;
         size_t first_draw = SIZE_MAX;  // SIZE_MAX: no draw splits the packet's invalidates/releases
+        int64_t pace_deadline_ns = 0;  // RecompD3dPresentPacing::pace_deadline_ns
+        uint64_t replay_serial = 0u;   // 0: no host.replay_draw calls
 
         // Whether a record other than a draw or PRESENT replays on this pass.
         bool runsOnPass(const D3dCapturePacket::Record &record,
@@ -82,6 +89,8 @@ private:
     std::chrono::steady_clock::time_point present_window_start_{};
     uint32_t present_count_ = 0u;
     bool unpaced_ = false;
+    bool replay_cache_ = true;  // RECOMP_D3D_REPLAY_CACHE=0: no host.replay_draw calls
+    uint64_t replay_serial_ = 0u;
 };
 
 #endif

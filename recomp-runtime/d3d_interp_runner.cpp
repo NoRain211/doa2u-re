@@ -45,6 +45,7 @@ void D3dInterpRunner::init()
     const char *unpaced_env = std::getenv("RECOMP_UNPACED");
     unpaced_ = unpaced_env != nullptr && unpaced_env[0] != '\0' && unpaced_env[0] != '0';
     pacer_.setPerfLog(recompD3dEnvFlag("RECOMP_PERF_COUNTER", false));
+    replay_cache_ = recompD3dEnvFlag("RECOMP_D3D_REPLAY_CACHE", true);
     reset();
     if (settings_.subframes > 1u) {
         std::fprintf(stderr, "recomp d3d presenter: native interpolation %u fps (%ux)\n",
@@ -141,17 +142,22 @@ RecompD3dPresenterError D3dInterpRunner::executeRecord(const D3dCapturePacket &p
     case RECOMP_D3D_PRESENTER_COMMAND_DRAW_COVERAGE:
         return host.draw_coverage != nullptr
             ? host.draw_coverage(host.context, &command.data.draw) : host.submit(host.context, &command);
-    case RECOMP_D3D_PRESENTER_COMMAND_DRAW:
-        if (!plan.final_sub &&
-            interpolator_.tryInterpolateDraw(index, command.data.draw, plan.alpha, scratch.data.draw)) {
-            scratch.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
-            return host.submit(host.context, &scratch);
+    case RECOMP_D3D_PRESENTER_COMMAND_DRAW: {
+        const bool interpolated = !plan.final_sub &&
+            interpolator_.tryInterpolateDraw(index, command.data.draw, plan.alpha, scratch.data.draw);
+        if (plan.replay_serial != 0u) {
+            host.replay_draw(host.context, plan.replay_serial, static_cast<uint32_t>(index),
+                !interpolated || scratch.data.draw.vertex_bytes == command.data.draw.vertex_bytes);
         }
-        return host.submit(host.context, &command);
+        if (!interpolated) return host.submit(host.context, &command);
+        scratch.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
+        return host.submit(host.context, &scratch);
+    }
     case RECOMP_D3D_PRESENTER_COMMAND_PRESENT: {
         scratch = command;
         scratch.data.present.pacing.intermediate = !plan.final_sub;
         scratch.data.present.pacing.pace_fps = plan.pace_fps;
+        scratch.data.present.pacing.pace_deadline_ns = plan.pace_deadline_ns;
         if (host.pace_present != nullptr) host.pace_present(host.context, plan.pace_fps);
         const auto error = host.submit(host.context, &scratch);
         if (error == RECOMP_D3D_PRESENTER_OK) notePresent(settings_.subframes > 1u);
@@ -203,11 +209,14 @@ RecompD3dPresenterError D3dInterpRunner::executeDirect(const D3dCapturePacket &p
 RecompD3dPresenterError D3dInterpRunner::executeInterpolated(const D3dCapturePacket &packet,
     size_t first_draw, bool immediate_present, const D3dInterpReplayHost &host)
 {
-    const int64_t tick_now_us = nowUs(host);
+    const int64_t prep_start_us = nowUs(host);
     interpolator_.prepare(packet);
+    const int64_t prep_end_us = nowUs(host);
     const bool guest_lag = consumeGuestLag(host);
     pacer_.beginTick(immediate_present || unpaced_ ? D3dVrrPacer::Mode::DISABLED : D3dVrrPacer::Mode::ADAPTIVE,
-        tick_now_us, guest_lag);
+        prep_start_us, prep_end_us, guest_lag);
+    const uint64_t replay_serial = replay_cache_ && host.replay_draw != nullptr && pacer_.subframes() > 1u
+        ? ++replay_serial_ : 0u;
     RecompD3dPresenterError error = RECOMP_D3D_PRESENTER_OK;
     for (uint32_t sub = 0u; sub < pacer_.subframes(); ++sub) {
         if (stopped(host)) break;
@@ -218,10 +227,20 @@ RecompD3dPresenterError D3dInterpRunner::executeInterpolated(const D3dCapturePac
         plan.alpha = plan.final_sub ? 1.0f : static_cast<float>(sub + 1u) / static_cast<float>(pacer_.subframes());
         plan.pace_fps = pacer_.paceFps();
         plan.first_draw = first_draw;
+        plan.replay_serial = replay_serial;
+        if (plan.final_sub) {
+            /* The final pass submits the packet's own commands and never reads the
+               interpolator, so commit() runs in its slot, not ahead of the next sub-0. */
+            const int64_t commit_start_us = nowUs(host);
+            interpolator_.commit(packet);
+            pacer_.noteCommit(nowUs(host) - commit_start_us);
+        }
+        plan.pace_deadline_ns = pacer_.paceDeadlineNs(sub);
+        const int64_t pass_start_us = nowUs(host);
         error = executePass(packet, plan, host);
         if (error != RECOMP_D3D_PRESENTER_OK) break;
         const int64_t pass_end_us = nowUs(host);
-        pacer_.endPass(sub, pass_end_us, takeSleepUs(host));
+        pacer_.endPass(sub, pass_start_us, pass_end_us, takeSleepUs(host));
     }
     if (error == RECOMP_D3D_PRESENTER_OK && !stopped(host)) pacer_.endTick(nowUs(host));
     return error;
@@ -250,13 +269,9 @@ RecompD3dPresenterError D3dInterpRunner::executePacket(const D3dCapturePacket &p
         return error;
     }
 
-    const auto error = interpolator_.hasPrevious()
-        ? executeInterpolated(packet, first_draw, immediate_present, host)
-        : executeDirect(packet, host);
-    if (error == RECOMP_D3D_PRESENTER_OK && !stopped(host)) {
-        const int64_t commit_start_us = nowUs(host);
-        interpolator_.commit(packet);
-        pacer_.noteCommit(nowUs(host) - commit_start_us);
-    }
+    // An interpolated packet commits inside its final sub-frame; a tick aborted before it keeps the previous frame.
+    if (interpolator_.hasPrevious()) return executeInterpolated(packet, first_draw, immediate_present, host);
+    const auto error = executeDirect(packet, host);
+    if (error == RECOMP_D3D_PRESENTER_OK && !stopped(host)) interpolator_.commit(packet);
     return error;
 }

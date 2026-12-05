@@ -3136,7 +3136,10 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         /* VRR shows a frame the moment it is presented, and MAILBOX does not block;
            present on the target_fps grid so sub-frames do not overwrite each other. */
         submitCommands(presenter);
-        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, steadyNs(), presenter->target_fps);
+        const long long pace_now = steadyNs();
+        presenter->vrr_slot_ns = present.pacing.pace_deadline_ns > 0
+            ? (std::max)(static_cast<long long>(present.pacing.pace_deadline_ns), pace_now)
+            : recomp_d3d_vrr_slot(presenter->vrr_slot_ns, pace_now, presenter->target_fps);
         const int64_t sleep_t0 = presenter->performance_counter ? steadyNs() : 0;
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
         if (presenter->performance_counter) sleep_ns = std::max<int64_t>(0, steadyNs() - sleep_t0);

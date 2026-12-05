@@ -19,6 +19,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 
@@ -32,6 +34,30 @@ constexpr uint32_t kRecompD3dPresentDefaultFlags = 5u;
    shortcut: retain at most 64 MiB of guest target storage; add suballocation
    retirement if scene targets exhaust this budget. Host storage scales with AA/resolution. */
 constexpr uint64_t kRecompD3dTargetByteLimit = 64u * 1024u * 1024u;
+/* Index cap for a merged LINELIST draw (D3dCapturePacket line batching): the
+   antialiased line expansion emits up to 18 vertices per line and SDL_GPU
+   declines a draw past 65535, so 3640 lines (7280 indices) always fit. */
+constexpr uint32_t kRecompD3dMaxAaLineIndices = 7280u;
+
+// Default-initializes instead of zeroing; Debug builds rebind to proxy types.
+template <typename T>
+struct NoInitAllocator : std::allocator<T> {
+    using std::allocator<T>::allocator;
+    template <typename U>
+    struct rebind { using other = NoInitAllocator<U>; };
+
+    template <typename U>
+    void construct(U *pointer)
+    {
+        ::new (static_cast<void *>(pointer)) U;
+    }
+
+    template <typename U, typename... Args>
+    void construct(U *pointer, Args &&...args)
+    {
+        ::new (static_cast<void *>(pointer)) U(std::forward<Args>(args)...);
+    }
+};
 
 #define RECOMP_FULLSCREEN_TRIANGLE_FN_HLSL \
     "void recompFullscreenTriangle(uint id, out float4 pos, out float2 uv) {\n" \
