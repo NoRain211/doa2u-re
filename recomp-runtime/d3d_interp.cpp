@@ -280,6 +280,8 @@ void D3dFrameInterpolator::reset()
     prev_cameras_.clear();
     prev_used_.clear();
     matches_.clear();
+    contested_draws_.clear();
+    match_pairs_.clear();
 }
 
 bool D3dFrameInterpolator::interpCameraCached(const float prev_view[16], const float prev_proj[16],
@@ -315,62 +317,110 @@ bool D3dFrameInterpolator::interpCameraCached(const float prev_view[16], const f
     return cam_cache_.ok;
 }
 
-size_t D3dFrameInterpolator::findPrevious(const RecompD3dPresenterDrawCommand &draw,
-    const MatchInfo &match, const KeyBucket &bucket) const
+bool D3dFrameInterpolator::matchScore(const RecompD3dPresenterDrawCommand &draw,
+    const MatchInfo &match, const PrevDraw &cand, bool multi_instance, float &out_score) const
 {
-    size_t best = SIZE_MAX;
-    float best_dist2 = 1.0e30f;
-    const uint32_t target_id = logicalTargetId(draw);
-    for (size_t idx = bucket.head; idx != SIZE_MAX; idx = prev_draws_[idx].next_same_key) {
-        if (prev_used_[idx] != 0u) continue;
-        const PrevDraw &cand = prev_draws_[idx];
-        if (cand.kind != match.kind || cand.target_data != target_id || cand.fvf != draw.fvf ||
-            cand.primitive_type != draw.primitive_type || cand.vertex_count != draw.vertex_count ||
-            cand.vertex_stride != draw.vertex_stride || cand.index_count != draw.index_count ||
-            cand.blend_weight_count != draw.blend_weight_count || cand.program_count != draw.program_count) {
-            continue;
-        }
-        float dist2 = 0.0f;
-        if (match.kind == DrawKind::FIXED_3D) {
-            const float dx = draw.interp_world[0][12] - cand.world[0][12];
-            const float dy = draw.interp_world[0][13] - cand.world[0][13];
-            const float dz = draw.interp_world[0][14] - cand.world[0][14];
-            dist2 = dx * dx + dy * dy + dz * dz;
-        } else if (match.kind == DrawKind::UI_2D) {
-            const float dx = match.centroid[0] - cand.centroid[0];
-            const float dy = match.centroid[1] - cand.centroid[1];
-            dist2 = dx * dx + dy * dy;
-            if (dist2 > kRecompInterpMaxUiJumpPx * kRecompInterpMaxUiJumpPx) continue;
-        } else if (cand.program_snapshot != SIZE_MAX) {
-            const float (*pc)[4] = prev_programs_[cand.program_snapshot].c;
-            const unsigned pos_slot =
-                match.program_layout.kind == RecompInterpProgramKind::WORLD_100_VP_96 ? 100u : 96u;
-            const float dx = draw.program->constants[pos_slot][3] - pc[pos_slot - 96u][3];
-            const float dy = draw.program->constants[pos_slot + 1u][3] - pc[pos_slot - 96u + 1u][3];
-            const float dz = draw.program->constants[pos_slot + 2u][3] - pc[pos_slot - 96u + 2u][3];
-            dist2 = dx * dx + dy * dy + dz * dz;
-        }
-        if (best == SIZE_MAX || dist2 < best_dist2) {
-            best = idx;
-            best_dist2 = dist2;
-        }
+    if (cand.kind != match.kind || cand.target_data != logicalTargetId(draw) || cand.fvf != draw.fvf ||
+        cand.primitive_type != draw.primitive_type || cand.vertex_count != draw.vertex_count ||
+        cand.vertex_stride != draw.vertex_stride || cand.index_count != draw.index_count ||
+        cand.blend_weight_count != draw.blend_weight_count || cand.program_count != draw.program_count) {
+        return false;
     }
-    return best;
+    constexpr float kWorldPosCutSq = kRecompInterpWorldPosCut * kRecompInterpWorldPosCut;
+    // For a pure rotation by theta, Frobenius cosine similarity of the 3x3 basis is (1 + 2 cos(theta)) / 3;
+    // 0.35 (~88 deg) blocks opposite-side frustum-culled instances at a shared pivot from cross-matching.
+    constexpr float kMultiInstanceBasisCosMin = 0.35f;
+
+    float score = 0.0f;
+    if (match.kind == DrawKind::FIXED_3D) {
+        for (uint32_t b = 0u; b <= draw.blend_weight_count; ++b) {
+            const float *cw = draw.interp_world[b];
+            const float *pw = cand.world[b];
+            const float dx = cw[12] - pw[12];
+            const float dy = cw[13] - pw[13];
+            const float dz = cw[14] - pw[14];
+            const float pos_d2 = dx * dx + dy * dy + dz * dz;
+            if (!std::isfinite(pos_d2) || pos_d2 > kWorldPosCutSq) return false;
+
+            float basis_d2 = 0.0f, basis_dot = 0.0f, n_curr = 0.0f, n_prev = 0.0f;
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    const float a = cw[r * 4 + c];
+                    const float p = pw[r * 4 + c];
+                    const float d = a - p;
+                    basis_d2 += d * d;
+                    basis_dot += a * p;
+                    n_curr += a * a;
+                    n_prev += p * p;
+                }
+            }
+            if (!std::isfinite(basis_d2)) return false;
+            if (multi_instance && n_curr > 1e-12f && n_prev > 1e-12f &&
+                basis_dot < kMultiInstanceBasisCosMin * std::sqrt(n_curr * n_prev)) {
+                return false;
+            }
+            score += pos_d2 + basis_d2;
+        }
+    } else if (match.kind == DrawKind::UI_2D) {
+        const float dx = match.centroid[0] - cand.centroid[0];
+        const float dy = match.centroid[1] - cand.centroid[1];
+        score = dx * dx + dy * dy;
+        if (!std::isfinite(score) || score > kRecompInterpMaxUiJumpPx * kRecompInterpMaxUiJumpPx) return false;
+    } else if (cand.program_snapshot != SIZE_MAX) {
+        const float (*pc)[4] = prev_programs_[cand.program_snapshot].c;
+        const bool is_wvp = match.program_layout.kind == RecompInterpProgramKind::WVP_96;
+        const unsigned pos_slot =
+            match.program_layout.kind == RecompInterpProgramKind::WORLD_100_VP_96 ? 100u : 96u;
+        const float dx = draw.program->constants[pos_slot][3] - pc[pos_slot - 96u][3];
+        const float dy = draw.program->constants[pos_slot + 1u][3] - pc[pos_slot - 96u + 1u][3];
+        const float dz = draw.program->constants[pos_slot + 2u][3] - pc[pos_slot - 96u + 2u][3];
+        const float pos_d2 = dx * dx + dy * dy + dz * dz;
+        if (!std::isfinite(pos_d2) || (!is_wvp && pos_d2 > kWorldPosCutSq)) return false;
+
+        float basis_d2 = 0.0f, basis_dot = 0.0f, n_curr = 0.0f, n_prev = 0.0f;
+        for (unsigned r = 0u; r < 3u; ++r) {
+            for (unsigned c = 0u; c < 3u; ++c) {
+                const float a = draw.program->constants[pos_slot + r][c];
+                const float p = pc[pos_slot - 96u + r][c];
+                const float d = a - p;
+                basis_d2 += d * d;
+                basis_dot += a * p;
+                n_curr += a * a;
+                n_prev += p * p;
+            }
+        }
+        if (!std::isfinite(basis_d2)) return false;
+        if (multi_instance && !is_wvp && n_curr > 1e-12f && n_prev > 1e-12f &&
+            basis_dot < kMultiInstanceBasisCosMin * std::sqrt(n_curr * n_prev)) {
+            return false;
+        }
+        score = pos_d2 + basis_d2;
+    }
+    out_score = score;
+    return true;
 }
 
 void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
 {
+    const bool re_preparing = prepared_;
     prepared_ = true;
     cam_cache_.populated = false;
     transform_cache_.valid = false;
     matches_.assign(curr_packet.count(), MatchInfo{});
+    contested_draws_.clear();
     if (has_previous_) {
         telemetry_.tickAndLog();
         prev_used_.assign(prev_draws_.size(), 0u);
+        if (re_preparing) {
+            for (auto &kv : prev_by_key_) {
+                kv.second.first_curr = SIZE_MAX;
+                kv.second.contested = false;
+            }
+        }
     }
-    LastKeyMemo<const KeyBucket> buckets;
+    LastKeyMemo<KeyBucket> buckets;
     LastKeyMemo<const PrevCamera> cameras;
-    const auto findBucket = [this](uint64_t key) -> const KeyBucket * {
+    const auto findBucket = [this](uint64_t key) -> KeyBucket * {
         const auto found = prev_by_key_.find(key);
         return found != prev_by_key_.end() ? &found->second : nullptr;
     };
@@ -379,6 +429,9 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
         return found != prev_cameras_.end() && found->second.valid ? &found->second : nullptr;
     };
 
+    // Pass 1: classify draws and match uncontested 1-to-1 buckets directly;
+    // defer multi-instance or contested buckets so newly unculled instances cannot
+    // greedily steal an exact match from a later draw.
     for (size_t i = 0u; i < curr_packet.count(); ++i) {
         if (curr_packet.record(i).kind != D3dCapturePacket::COMMAND) continue;
         const auto &command = curr_packet.command(i);
@@ -393,16 +446,104 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
         }
         if (match.kind == DrawKind::NONE) continue;
 
-        const KeyBucket *bucket = buckets.get(match.key, findBucket);
-        const size_t best = bucket != nullptr && bucket->count <= kMaxBucketMatch
-            ? findPrevious(draw, match, *bucket) : SIZE_MAX;
-        const PrevDraw *prev = best != SIZE_MAX ? &prev_draws_[best] : nullptr;
+        KeyBucket *bucket = buckets.get(match.key, findBucket);
+        if (bucket == nullptr || bucket->count > kMaxBucketMatch) continue;
+        const uint32_t merged = curr_packet.mergedDraws(i);
+        if (bucket->count == 1u && merged == 1u && !bucket->contested) {
+            if (bucket->first_curr == SIZE_MAX) {
+                bucket->first_curr = i;
+                float score = 0.0f;
+                if (matchScore(draw, match, prev_draws_[bucket->head], false, score)) {
+                    prev_used_[bucket->head] = 1u;
+                    match.prev_index = bucket->head;
+                }
+            } else {
+                bucket->contested = true;
+                const size_t first = bucket->first_curr;
+                if (matches_[first].prev_index != SIZE_MAX) {
+                    prev_used_[matches_[first].prev_index] = 0u;
+                    matches_[first].prev_index = SIZE_MAX;
+                }
+                contested_draws_.push_back(first);
+                contested_draws_.push_back(i);
+            }
+        } else {
+            if (!bucket->contested && bucket->first_curr != SIZE_MAX) {
+                bucket->contested = true;
+                const size_t first = bucket->first_curr;
+                if (matches_[first].prev_index != SIZE_MAX) {
+                    prev_used_[matches_[first].prev_index] = 0u;
+                    matches_[first].prev_index = SIZE_MAX;
+                }
+                contested_draws_.push_back(first);
+            }
+            contested_draws_.push_back(i);
+        }
+    }
+
+    // Pass 2: globally closest pair assignment per multi-instance / contested bucket,
+    // breaking ties by exact index/vertex hash and FIFO draw order.
+    if (!contested_draws_.empty()) {
+        std::sort(contested_draws_.begin(), contested_draws_.end(), [this](size_t a, size_t b) {
+            return matches_[a].key != matches_[b].key ? matches_[a].key < matches_[b].key : a < b;
+        });
+        for (size_t g = 0u; g < contested_draws_.size();) {
+            const uint64_t key = matches_[contested_draws_[g]].key;
+            size_t end = g + 1u;
+            uint32_t curr_merged = curr_packet.mergedDraws(contested_draws_[g]);
+            while (end < contested_draws_.size() && matches_[contested_draws_[end]].key == key) {
+                curr_merged += curr_packet.mergedDraws(contested_draws_[end]);
+                ++end;
+            }
+            const KeyBucket *bucket = findBucket(key);
+            if (bucket != nullptr && curr_merged <= kMaxBucketMatch) {
+                const bool multi = bucket->count > 1u || curr_merged > 1u;
+                match_pairs_.clear();
+                for (size_t c = g; c < end; ++c) {
+                    const size_t curr_idx = contested_draws_[c];
+                    const auto &draw = curr_packet.command(curr_idx).data.draw;
+                    const MatchInfo &match = matches_[curr_idx];
+                    for (size_t prev_idx = bucket->head; prev_idx != SIZE_MAX;
+                         prev_idx = prev_draws_[prev_idx].next_same_key) {
+                        const PrevDraw &cand = prev_draws_[prev_idx];
+                        float score = 0.0f;
+                        if (!matchScore(draw, match, cand, multi, score)) continue;
+                        const uint8_t penalty = static_cast<uint8_t>(
+                            (cand.index_hash != match.index_hash ? 2u : 0u) |
+                            (cand.vertex_hash != match.vertex_hash ? 1u : 0u));
+                        match_pairs_.push_back({score, penalty, curr_idx, prev_idx});
+                    }
+                }
+                std::sort(match_pairs_.begin(), match_pairs_.end(),
+                    [](const MatchCandidate &a, const MatchCandidate &b) {
+                        if (a.score != b.score) return a.score < b.score;
+                        if (a.hash_penalty != b.hash_penalty) return a.hash_penalty < b.hash_penalty;
+                        if (a.curr_index != b.curr_index) return a.curr_index < b.curr_index;
+                        return a.prev_index < b.prev_index;
+                    });
+                for (const MatchCandidate &pair : match_pairs_) {
+                    if (matches_[pair.curr_index].prev_index == SIZE_MAX && prev_used_[pair.prev_index] == 0u) {
+                        matches_[pair.curr_index].prev_index = pair.prev_index;
+                        prev_used_[pair.prev_index] = 1u;
+                    }
+                }
+            }
+            g = end;
+        }
+    }
+
+    if (!has_previous_) return;
+
+    // Pass 3: resolve fallback cameras and CPU vertex mutation flags.
+    for (size_t i = 0u; i < matches_.size(); ++i) {
+        MatchInfo &match = matches_[i];
+        if (match.kind == DrawKind::NONE) continue;
+        const auto &draw = curr_packet.command(i).data.draw;
+        const PrevDraw *prev = match.prev_index != SIZE_MAX ? &prev_draws_[match.prev_index] : nullptr;
         if (match.kind != DrawKind::UI_2D && (prev == nullptr || !prev->has_interp_transforms)) {
             match.fallback_camera = cameras.get(match.camera_key, findCamera);
         }
         if (prev == nullptr) continue;
-        prev_used_[best] = 1u;
-        match.prev_index = best;
 
         const size_t vb_len = vertexBytes(draw);
         if (draw.vertex_bytes == nullptr || vb_len == 0u || prev->index_hash != match.index_hash) continue;
@@ -704,8 +845,10 @@ void D3dFrameInterpolator::commit(const D3dCapturePacket &curr_packet)
         }
 
         const size_t idx = prev_draws_.size();
-        entry.next_same_key = bucket.head;
-        bucket.head = idx;
+        entry.next_same_key = SIZE_MAX;
+        if (bucket.tail != SIZE_MAX) prev_draws_[bucket.tail].next_same_key = idx;
+        else bucket.head = idx;
+        bucket.tail = idx;
         prev_draws_.push_back(entry);
     }
     matches_.clear();
