@@ -166,9 +166,31 @@ static int test_bad_chunk(void)
     return 0;
 }
 
+/* Full-scale alternating impulses force scale retries up to 0x8000 and exercise
+   both the interior fast path and the boundary blocks cleanly. */
+static int test_extremes(void)
+{
+    enum { FRAMES = 256, RATE = 48000 };
+    int16_t pcm[FRAMES * 2];
+    for (unsigned i = 0u; i < FRAMES * 2u; ++i) pcm[i] = (i & 1u) ? 32767 : -32768;
+    size_t size = 0u;
+    uint8_t *adx = recomp_adx_encode(pcm, FRAMES, 2u, RATE, 33, FRAMES, &size);
+    CHECK(adx != NULL);
+    RecompAdxDecoder decoder;
+    uint32_t at = recomp_adx_open(&decoder, adx, (uint32_t)size);
+    const uint32_t lead = (uint32_t)adx[0x14] << 8 | adx[0x15];
+    CHECK(at != 0u && lead == 31u && decoder.total_samples == FRAMES + lead);
+    uint32_t decoded = 0u;
+    int16_t out[RECOMP_ADX_FRAME_SAMPLES * 2];
+    for (uint32_t n; (n = recomp_adx_decode(&decoder, adx + at, out)) != 0u; at += 36u) decoded += n;
+    CHECK(decoded == FRAMES + lead);
+    free(adx);
+    return 0;
+}
+
 int main(void)
 {
-    if (test_looped() || test_unlooped() || test_wav() || test_bad_chunk()) return 1;
+    if (test_looped() || test_unlooped() || test_wav() || test_bad_chunk() || test_extremes()) return 1;
     printf("ADX encoder: ok\n");
     return 0;
 }

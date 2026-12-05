@@ -5,21 +5,26 @@
 /* recomp_adx_encode in.wav out.adx [loop start] [loop end]: a WAV as the ADX
    the game plays, with adx_encoder.c. tools/import_soundtrack.py uses it for
    DOA4's music; loop points are in samples, end exclusive, and override the
-   WAV's own smpl loop.
+   WAV's own smpl loop. Pass "-" as the input to read from stdin.
 
-   recomp_adx_encode --level dB [loop start] [loop end] in.adx out.adx: the ADX
-   again, its loudness (RMS over the whole track) brought to dB (dBFS), keeping
-   its loop: the given samples as tracks.txt holds them, else its own header's
-   loop (-1) or none (-2). Peaks the gain would push past -1 dBFS are rounded
-   off rather than clipped. It prints the gain it applied. import_soundtrack.py
-   levels every album with it so they play as loud as DOA2U's own music, and a
-   loop only tracks.txt knows (a DOA4 album ffmpeg encoded before the game was
-   built) reaches the game through its ADX header this way. */
+   recomp_adx_encode --level dB [loop start] [loop end] in out.adx: an ADX or
+   WAV file (or "-" from stdin), its loudness (RMS over the whole track)
+   brought to dB (dBFS), keeping its loop: the given samples as tracks.txt
+   holds them, else its own header's loop (-1) or none (-2). Peaks the gain
+   would push past -1 dBFS are rounded off rather than clipped. It prints the
+   gain it applied. import_soundtrack.py levels every album with it so they
+   play as loud as DOA2U's own music, and a loop only tracks.txt knows (a DOA4
+   album ffmpeg encoded before the game was built) reaches the game through its
+   ADX header this way. */
 #include "adx_decoder.h"
 #include "adx_encoder.h"
 #include "atomic_file.h"
 
 #include <errno.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -27,22 +32,69 @@
 #include <string.h>
 
 static uint32_t be32(const unsigned char *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint32_t le32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
-static unsigned char *read_file(const char *path, long *length)
+static unsigned char *read_stdin(size_t *length)
 {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    size_t capacity = 262144u, used = 0u;
+    unsigned char *data = malloc(capacity);
+    if (data == NULL) return NULL;
+    bool reserved = false;
+    for (;;) {
+        if (used == capacity) {
+            if (capacity > SIZE_MAX / 2u) { free(data); return NULL; }
+            capacity *= 2u;
+            unsigned char *bigger = realloc(data, capacity);
+            if (bigger == NULL) { free(data); return NULL; }
+            data = bigger;
+        }
+        const size_t n = fread(data + used, 1u, capacity - used, stdin);
+        used += n;
+        if (n == 0u) break;
+        /* A piped RIFF WAVE states its size up front: reserve once instead of doubling. */
+        if (!reserved && used >= 12u) {
+            reserved = true;
+            if (memcmp(data, "RIFF", 4u) == 0 && memcmp(data + 8, "WAVE", 4u) == 0) {
+                const uint64_t hinted = (uint64_t)le32(data + 4) + 8u;
+                if (hinted > capacity && hinted <= 512u * 1024u * 1024u) {
+                    unsigned char *bigger = realloc(data, (size_t)hinted);
+                    if (bigger != NULL) {
+                        data = bigger;
+                        capacity = (size_t)hinted;
+                    }
+                }
+            }
+        }
+    }
+    if (ferror(stdin) || used == 0u) {
+        fprintf(stderr, "-: cannot read\n");
+        free(data);
+        return NULL;
+    }
+    *length = used;
+    return data;
+}
+
+static unsigned char *read_input(const char *path, size_t *length)
+{
+    if (strcmp(path, "-") == 0) return read_stdin(length);
     FILE *in = fopen(path, "rb");
     if (in == NULL) { perror(path); return NULL; }
     fseek(in, 0, SEEK_END);
-    *length = ftell(in);
+    const long size = ftell(in);
     fseek(in, 0, SEEK_SET);
-    unsigned char *data = *length > 0 ? malloc((size_t)*length) : NULL;
-    if (data == NULL || fread(data, 1u, (size_t)*length, in) != (size_t)*length) {
+    unsigned char *data = size > 0 ? malloc((size_t)size) : NULL;
+    if (data == NULL || fread(data, 1u, (size_t)size, in) != (size_t)size) {
         fprintf(stderr, "%s: cannot read\n", path);
         fclose(in);
         free(data);
         return NULL;
     }
     fclose(in);
+    *length = (size_t)size;
     return data;
 }
 
@@ -56,6 +108,14 @@ static int write_file(const char *path, const unsigned char *data, size_t size)
     return recomp_atomic_commit(out, temporary, path, written) ? 1 : 0;
 }
 
+static int16_t level_sample(int32_t sample, double gain, double knee)
+{
+    double v = (double)sample * gain;
+    const double mag = fabs(v);
+    if (mag > knee) v = (v < 0 ? -1.0 : 1.0) * (knee + (32767.0 - knee) * tanh((mag - knee) / (32767.0 - knee)));
+    return (int16_t)lrint(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
+}
+
 /* Tracks' loop points in tracks.txt's terms: a start of -1 keeps the header's own
    loop, -2 (or any other negative) plays once, and samples given as >= 0 win.
    Points the caller gave (loop_given) must fit the track: one that does not is an
@@ -64,47 +124,80 @@ static int write_file(const char *path, const unsigned char *data, size_t size)
 static int level(double target, int64_t loop_start, int64_t loop_end, bool loop_given,
     const char *from, const char *to)
 {
-    long length = 0;
-    unsigned char *data = read_file(from, &length);
+    size_t length = 0u;
+    unsigned char *data = read_input(from, &length);
     if (data == NULL) return 1;
-    RecompAdxDecoder decoder;
-    uint32_t at = recomp_adx_open(&decoder, data, (uint32_t)length);
-    if (at == 0u) { fprintf(stderr, "%s: not an ADX file the game plays\n", from); free(data); return 1; }
     bool from_header = false;
-    if (loop_start == -1) {
-        loop_end = -1; /* -1 without a header loop is no loop, not half the caller's pair */
-        const uint32_t loop = data[0x12] == 3u ? 0x18u : data[0x12] == 4u ? 0x24u : 0u;
-        if (loop != 0u && loop + 0x14u <= at && be32(data + loop) != 0u) {
-            loop_start = be32(data + loop + 4u);
-            loop_end = be32(data + loop + 12u);
-            from_header = true;
+    uint32_t frames = 0u, channels = 0u, rate = 0u;
+    int16_t *pcm = NULL;
+    uint64_t sum = 0u;
+    if (length >= 12u && memcmp(data, "RIFF", 4u) == 0 && memcmp(data + 8, "WAVE", 4u) == 0) {
+        int64_t wav_start = -1, wav_end = -1;
+        pcm = recomp_wav_read(data, length, &frames, &channels, &rate, &wav_start, &wav_end);
+        free(data);
+        if (pcm == NULL) { fprintf(stderr, "%s: not a mono or stereo PCM WAV\n", from); return 1; }
+        if (loop_start == -1) {
+            loop_end = -1;
+            if (wav_start >= 0 && wav_end > wav_start) {
+                loop_start = wav_start;
+                loop_end = wav_end;
+                from_header = true;
+            }
+        } else if (loop_start < 0) {
+            loop_start = loop_end = -1;
         }
-    } else if (loop_start < 0) {
-        loop_start = loop_end = -1; /* -2: no loop */
+        const size_t total = (size_t)frames * channels;
+        for (size_t i = 0u; i < total; ++i) {
+            const int64_t s = pcm[i];
+            sum += (uint64_t)(s * s);
+        }
+    } else {
+        RecompAdxDecoder decoder;
+        uint32_t at = length <= UINT32_MAX ? recomp_adx_open(&decoder, data, (uint32_t)length) : 0u;
+        if (at == 0u) { fprintf(stderr, "%s: not an ADX file the game plays\n", from); free(data); return 1; }
+        if (loop_start == -1) {
+            loop_end = -1; /* -1 without a header loop is no loop, not half the caller's pair */
+            const uint32_t loop = data[0x12] == 3u ? 0x18u : data[0x12] == 4u ? 0x24u : 0u;
+            if (loop != 0u && loop + 0x14u <= at && be32(data + loop) != 0u) {
+                loop_start = be32(data + loop + 4u);
+                loop_end = be32(data + loop + 12u);
+                from_header = true;
+            }
+        } else if (loop_start < 0) {
+            loop_start = loop_end = -1; /* -2: no loop */
+        }
+        channels = decoder.channels;
+        rate = decoder.sample_rate;
+        const uint32_t block_bytes = RECOMP_ADX_FRAME_BYTES * channels;
+        const uint32_t file_frames = (((uint32_t)length - at) / block_bytes) * RECOMP_ADX_FRAME_SAMPLES;
+        const uint32_t alloc_frames = decoder.total_samples < file_frames ? decoder.total_samples : file_frames;
+        pcm = malloc(((size_t)alloc_frames + RECOMP_ADX_FRAME_SAMPLES) * channels * sizeof *pcm);
+        if (pcm == NULL) { free(data); return 1; }
+        while (at + block_bytes <= (uint32_t)length) {
+            int16_t *dst = pcm + (size_t)frames * channels;
+            const uint32_t count = recomp_adx_decode(&decoder, data + at, dst);
+            if (count == 0u) break;
+            at += block_bytes;
+            const uint32_t samples = count * channels;
+            for (uint32_t i = 0u; i < samples; ++i) {
+                const int64_t s = dst[i];
+                sum += (uint64_t)(s * s);
+            }
+            frames += count;
+        }
+        free(data);
     }
-    const uint32_t channels = decoder.channels, rate = decoder.sample_rate;
-    int16_t *pcm = malloc(((size_t)decoder.total_samples + RECOMP_ADX_FRAME_SAMPLES) * channels * sizeof *pcm);
-    if (pcm == NULL) { free(data); return 1; }
-    uint32_t frames = 0u;
-    double sum = 0.0;
-    int16_t block[RECOMP_ADX_FRAME_SAMPLES * RECOMP_ADX_MAX_CHANNELS];
-    while (at + RECOMP_ADX_FRAME_BYTES * channels <= (uint32_t)length) {
-        const uint32_t count = recomp_adx_decode(&decoder, data + at, block);
-        if (count == 0u) break;
-        at += RECOMP_ADX_FRAME_BYTES * channels;
-        memcpy(pcm + (size_t)frames * channels, block, (size_t)count * channels * sizeof *pcm);
-        for (uint32_t i = 0u; i < count * channels; ++i) sum += (double)block[i] * block[i];
-        frames += count;
-    }
-    free(data);
-    if (frames == 0u || sum == 0.0) { fprintf(stderr, "%s: silent\n", from); free(pcm); return 1; }
-    const double rms = 20.0 * log10(sqrt(sum / ((double)frames * channels)) / 32768.0);
+    if (frames == 0u || sum == 0u) { fprintf(stderr, "%s: silent\n", from); free(pcm); return 1; }
+    const size_t total = (size_t)frames * channels;
+    const double rms = 20.0 * log10(sqrt((double)sum / (double)total) / 32768.0);
     const double gain = pow(10.0, (target - rms) / 20.0), knee = 0.891 * 32767.0; /* -1 dBFS */
-    for (size_t i = 0u; i < (size_t)frames * channels; ++i) {
-        double v = pcm[i] * gain;
-        const double size = fabs(v);
-        if (size > knee) v = (v < 0 ? -1.0 : 1.0) * (knee + (32767.0 - knee) * tanh((size - knee) / (32767.0 - knee)));
-        pcm[i] = (int16_t)lrint(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
+    int16_t *lut = total > 65536u ? malloc(65536u * sizeof *lut) : NULL;
+    if (lut != NULL) {
+        for (int32_t s = -32768; s <= 32767; ++s) lut[(uint16_t)(int16_t)s] = level_sample(s, gain, knee);
+        for (size_t i = 0u; i < total; ++i) pcm[i] = lut[(uint16_t)pcm[i]];
+        free(lut);
+    } else {
+        for (size_t i = 0u; i < total; ++i) pcm[i] = level_sample(pcm[i], gain, knee);
     }
     const int64_t wanted_start = loop_start, wanted_end = loop_end;
     if (loop_start >= 0) {
@@ -135,7 +228,7 @@ static int level(double target, int64_t loop_start, int64_t loop_end, bool loop_
 static int usage(const char *program)
 {
     fprintf(stderr, "usage: %s in.wav out.adx [loop_start loop_end]\n"
-        "       %s --level dB [loop_start loop_end] in.adx out.adx\n", program, program);
+        "       %s --level dB [loop_start loop_end] in out.adx\n", program, program);
     return 2;
 }
 
@@ -174,12 +267,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s: loop points are whole samples, not %s and %s\n", argv[0], argv[3], argv[4]);
         return 2;
     }
-    long length = 0;
-    unsigned char *data = read_file(argv[1], &length);
+    size_t length = 0u;
+    unsigned char *data = read_input(argv[1], &length);
     if (data == NULL) return 1;
     uint32_t frames, channels, rate;
     int64_t loop_start, loop_end;
-    int16_t *pcm = recomp_wav_read(data, (size_t)length, &frames, &channels, &rate, &loop_start, &loop_end);
+    int16_t *pcm = recomp_wav_read(data, length, &frames, &channels, &rate, &loop_start, &loop_end);
     free(data);
     if (pcm == NULL) { fprintf(stderr, "%s: not a mono or stereo PCM WAV\n", argv[1]); return 1; }
     if (argc == 5 && (given_start < 0 || given_end <= given_start || given_end > (int64_t)frames)) {
