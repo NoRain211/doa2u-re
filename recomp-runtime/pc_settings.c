@@ -119,7 +119,7 @@ extern void sub_000978E0(void);
 #define COUNT(list) (sizeof (list) / sizeof (list)[0])
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
     COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
-    101u, 101u, 101u, 2u, 2u, 2u, 2u, 10u, 2u, 4u};
+    101u, 101u, 101u, 2u, 2u, 2u, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES)};
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -132,11 +132,12 @@ static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_NETPLAY_DELAY] = true,
     [RECOMP_PC_REMEMBER_PICKS] = true,
     [RECOMP_PC_KEYBOARD_PORT] = true,
+    [RECOMP_PC_FPS] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
 static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
     {RECOMP_PC_DISPLAY_MODE, RECOMP_PC_RESOLUTION, RECOMP_PC_SCREEN, RECOMP_PC_RENDERER, RECOMP_PC_VRR,
-     -1, -1},
+     RECOMP_PC_FPS, -1},
     {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_AO, RECOMP_PC_LIGHTING, -1, -1},
     {RECOMP_PC_AUDIO, RECOMP_PC_MUSIC_VOLUME, RECOMP_PC_EFFECTS_VOLUME, RECOMP_PC_VOICE_VOLUME,
      RECOMP_PC_HIT_VOICES, RECOMP_PC_JUKEBOX_TOAST, -1},
@@ -167,6 +168,7 @@ typedef struct Language {
 #define RENDERERS u"Direct3D 11", u"Vulkan", u"Direct3D 12"
 #define NETPLAY_DELAYS(auto_label) auto_label, u"0 F", u"1 F", u"2 F", u"3 F", u"4 F", u"5 F", u"6 F", u"7 F", u"8 F"
 #define PLAYER_PORTS u"P1", u"P2", u"P3", u"P4"
+#define FPS_LABELS u"60 fps", u"120 fps", u"180 fps", u"240 fps"
 
 /* English, French, German, Italian and Spanish; Japanese shows English. */
 static const Language LANGUAGES[5] = {
@@ -174,7 +176,7 @@ static const Language LANGUAGES[5] = {
       u"Intro Movies", u"Unlocks", u"CPU Costumes", u"Free Camera", u"Dedication",
       u"Life Bar", u"Fight HUD", u"Hit Voices", u"KO Replay", u"Display Mode",
       u"Music Volume", u"S.E. Volume", u"Voice Volume", u"Netplay Stats", u"Frame Data", u"Hold Feedback", u"Jukebox Toast",
-      u"Input Delay", u"Remember Picks", u"Keyboard"},
+      u"Input Delay", u"Remember Picks", u"Keyboard", u"Frame Rate"},
      {{RESOLUTIONS}, {SAMPLES(u"Off")}, {u"Off", u"On"}, {SHARPEN(u"Off", u"Low", u"Medium", u"High")}, {u"Off", u"On"}, {u"Original", u"Per-pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Off", u"On"}, {u"Stereo", u"5.1 Surround"}, {u"Play", u"Skip"}, {u"Everything", u"Earn"},
@@ -182,12 +184,12 @@ static const Language LANGUAGES[5] = {
       {u"Default", u"Red", u"Orange", u"Gold", u"Yellow", u"Lime", u"Green", u"Teal", u"Cyan",
        u"Sky Blue", u"Blue", u"Indigo", u"Purple", u"Magenta", u"Pink", u"White", u"Silver", u"Custom"}, {u"Original", u"Damage", u"Stun Meter", u"Both"}, {u"Off", u"Quiet", u"Normal", u"Loud"}, {u"Original", u"Dynamic"}, {u"Windowed", u"Borderless", u"Fullscreen"},
       {0}, {0}, {0}, {u"Off", u"On"}, {u"Off", u"On"}, {u"Off", u"On"}, {u"Off", u"On"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"Off", u"On"}, {PLAYER_PORTS}},
+      {NETPLAY_DELAYS(u"Auto")}, {u"Off", u"On"}, {PLAYER_PORTS}, {FPS_LABELS}},
      {u"Takes effect immediately.",
       u"Takes effect the next time the game starts.",
       u"Takes effect when you leave DOA ONLINE."},
      {u"Display", u"Graphics", u"Audio", u"Gameplay", u"HUD", u"Controllers"},
-     {u"Display mode, resolution, screen shape and renderer.",
+     {u"Display mode, resolution, screen shape, renderer, VRR and frame rate.",
       u"Anti-aliasing, sharpening, ambient occlusion and lighting.",
       u"Audio output, volumes, hit voices and the Jukebox toast.",
       u"Unlocks, CPU costumes, free camera, KO replay, intro, dedication and remembered picks.",
@@ -198,7 +200,7 @@ static const Language LANGUAGES[5] = {
       u"Vid\u00e9os d'intro", u"D\u00e9blocages", u"Costumes CPU", u"Cam\u00e9ra libre", u"D\u00e9dicace",
       u"Barre de vie", u"Affichage combat", u"Voix des coups", u"Replay K.O.", u"Mode d'affichage",
       u"Volume musique", u"Volume effets", u"Volume voix", u"Stats r\u00e9seau", u"Donn\u00e9es d'images", u"Retour des contres", u"Info Jukebox",
-      u"D\u00e9lai d'entr\u00e9e", u"M\u00e9moriser choix", u"Clavier"},
+      u"D\u00e9lai d'entr\u00e9e", u"M\u00e9moriser choix", u"Clavier", u"Images par seconde"},
      {{RESOLUTIONS}, {SAMPLES(u"Non")}, {u"Non", u"Oui"}, {SHARPEN(u"Non", u"Faible", u"Moyenne", u"\u00c9lev\u00e9e")}, {u"Non", u"Oui"}, {u"Original", u"Par pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Non", u"Oui"}, {u"St\u00e9r\u00e9o", u"5.1 Surround"}, {u"Lire", u"Passer"},
@@ -206,11 +208,11 @@ static const Language LANGUAGES[5] = {
       {u"Normale", u"Rouge", u"Orange", u"Or", u"Jaune", u"Citron vert", u"Verte", u"Sarcelle", u"Cyan",
        u"Bleu ciel", u"Bleue", u"Indigo", u"Violette", u"Magenta", u"Rose", u"Blanche", u"Argent", u"Perso."}, {u"Original", u"D\u00e9g\u00e2ts", u"\u00c9tourdissement", u"Les deux"}, {u"Non", u"Faible", u"Normal", u"Fort"}, {u"Original", u"Dynamique"}, {u"Fen\u00eatr\u00e9", u"Sans bordure", u"Plein \u00e9cran"},
       {0}, {0}, {0}, {u"Non", u"Oui"}, {u"Non", u"Oui"}, {u"Non", u"Oui"}, {u"Non", u"Oui"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"Non", u"Oui"}, {PLAYER_PORTS}},
+      {NETPLAY_DELAYS(u"Auto")}, {u"Non", u"Oui"}, {PLAYER_PORTS}, {FPS_LABELS}},
      {u"Pris en compte imm\u00e9diatement.", u"Pris en compte au prochain lancement du jeu.",
       u"Pris en compte en quittant DOA ONLINE."},
      {u"Affichage", u"Graphismes", u"Audio", u"Jeu", u"Interface", u"Manettes"},
-     {u"Mode d'affichage, r\u00e9solution, format et rendu.",
+     {u"Mode d'affichage, r\u00e9solution, format, rendu, VRR et images par seconde.",
       u"Anticr\u00e9nelage, nettet\u00e9, occlusion ambiante et \u00e9clairage.",
       u"Sortie audio, volumes, voix des coups et info du Jukebox.",
       u"D\u00e9blocages, costumes CPU, cam\u00e9ra libre, replay K.O., intro, d\u00e9dicace et choix m\u00e9moris\u00e9s.",
@@ -221,7 +223,7 @@ static const Language LANGUAGES[5] = {
       u"Intro-Videos", u"Freischaltungen", u"CPU-Kost\u00fcme", u"Freie Kamera", u"Widmung",
       u"Lebensleiste", u"Kampfanzeige", u"Treffer-Stimmen", u"K.O.-Wiederholung", u"Anzeigemodus",
       u"Musiklautst\u00e4rke", u"Effektlautst\u00e4rke", u"Sprachlautst\u00e4rke", u"Netzwerk-Statistik", u"Frame-Daten", u"Konter-Feedback", u"Jukebox-Hinweis",
-      u"Eingabeverz\u00f6gerung", u"Auswahl merken", u"Tastatur"},
+      u"Eingabeverz\u00f6gerung", u"Auswahl merken", u"Tastatur", u"Bildrate"},
      {{RESOLUTIONS}, {SAMPLES(u"Aus")}, {u"Aus", u"Ein"}, {SHARPEN(u"Aus", u"Niedrig", u"Mittel", u"Hoch")}, {u"Aus", u"Ein"}, {u"Original", u"Pro Pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"Aus", u"Ein"}, {u"Stereo", u"5.1 Surround"}, {u"Abspielen", u"\u00dcberspringen"},
@@ -229,11 +231,11 @@ static const Language LANGUAGES[5] = {
       {u"Standard", u"Rot", u"Orange", u"Gold", u"Gelb", u"Hellgr\u00fcn", u"Gr\u00fcn", u"Petrol", u"Cyan",
        u"Himmelblau", u"Blau", u"Indigo", u"Lila", u"Magenta", u"Rosa", u"Wei\u00df", u"Silber", u"Eigene"}, {u"Original", u"Schaden", u"Bet\u00e4ubung", u"Beides"}, {u"Aus", u"Leise", u"Normal", u"Laut"}, {u"Original", u"Dynamisch"}, {u"Fenster", u"Rahmenlos", u"Vollbild"},
       {0}, {0}, {0}, {u"Aus", u"Ein"}, {u"Aus", u"Ein"}, {u"Aus", u"Ein"}, {u"Aus", u"Ein"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"Aus", u"Ein"}, {PLAYER_PORTS}},
+      {NETPLAY_DELAYS(u"Auto")}, {u"Aus", u"Ein"}, {PLAYER_PORTS}, {FPS_LABELS}},
      {u"Wirkt sofort.", u"Wirkt beim n\u00e4chsten Spielstart.",
       u"Wirkt beim Verlassen von DOA ONLINE."},
      {u"Anzeige", u"Grafik", u"Audio", u"Spiel", u"HUD", u"Controller"},
-     {u"Anzeigemodus, Aufl\u00f6sung, Bildformat und Renderer.",
+     {u"Anzeigemodus, Aufl\u00f6sung, Bildformat, Renderer, VRR und Bildrate.",
       u"Kantengl\u00e4ttung, Sch\u00e4rfe, Umgebungsverdeckung und Beleuchtung.",
       u"Audioausgabe, Lautst\u00e4rken, Treffer-Stimmen und Jukebox-Hinweis.",
       u"Freischaltungen, CPU-Kost\u00fcme, freie Kamera, K.O.-Wiederholung, Intro, Widmung und Auswahl merken.",
@@ -244,7 +246,7 @@ static const Language LANGUAGES[5] = {
       u"Filmati iniziali", u"Sblocchi", u"Costumi CPU", u"Telecamera libera", u"Dedica",
       u"Barra vita", u"HUD combattimento", u"Voci dei colpi", u"Replay K.O.", u"Modalit\u00e0 schermo",
       u"Musica", u"Effetti", u"Voci", u"Statistiche rete", u"Dati frame", u"Feedback prese", u"Avviso Jukebox",
-      u"Ritardo input", u"Ricorda scelte", u"Tastiera"},
+      u"Ritardo input", u"Ricorda scelte", u"Tastiera", u"Frequenza fotogrammi"},
      {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ec"}, {SHARPEN(u"No", u"Bassa", u"Media", u"Alta")}, {u"No", u"S\u00ec"}, {u"Originale", u"Per pixel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"No", u"S\u00ec"}, {u"Stereo", u"5.1 Surround"}, {u"Riproduci", u"Salta"},
@@ -252,12 +254,12 @@ static const Language LANGUAGES[5] = {
       {u"Predefinita", u"Rossa", u"Arancione", u"Oro", u"Gialla", u"Lime", u"Verde", u"Verde acqua", u"Ciano",
        u"Azzurra", u"Blu", u"Indaco", u"Viola", u"Magenta", u"Rosa", u"Bianca", u"Argento", u"Personale"}, {u"Originale", u"Danni", u"Stordimento", u"Entrambi"}, {u"No", u"Basso", u"Normale", u"Alto"}, {u"Originale", u"Dinamico"}, {u"Finestra", u"Senza bordi", u"Schermo intero"},
       {0}, {0}, {0}, {u"No", u"S\u00ec"}, {u"No", u"S\u00ec"}, {u"No", u"S\u00ec"}, {u"No", u"S\u00ec"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"No", u"S\u00ec"}, {PLAYER_PORTS}},
+      {NETPLAY_DELAYS(u"Auto")}, {u"No", u"S\u00ec"}, {PLAYER_PORTS}, {FPS_LABELS}},
      {u"Effettivo immediatamente.",
       u"Effettivo al prossimo avvio del gioco.",
       u"Effettivo all'uscita da DOA ONLINE."},
      {u"Schermo", u"Grafica", u"Audio", u"Gioco", u"HUD", u"Controller"},
-     {u"Modalit\u00e0 schermo, risoluzione, formato e renderer.",
+     {u"Modalit\u00e0 schermo, risoluzione, formato, renderer, VRR e fotogrammi.",
       u"Antialiasing, nitidezza, occlusione ambientale e illuminazione.",
       u"Uscita audio, volumi, voci dei colpi e avviso Jukebox.",
       u"Sblocchi, costumi CPU, telecamera libera, replay K.O., filmati, dedica e scelte ricordate.",
@@ -268,7 +270,7 @@ static const Language LANGUAGES[5] = {
       u"V\u00eddeos de inicio", u"Desbloqueos", u"Trajes CPU", u"C\u00e1mara libre", u"Dedicatoria",
       u"Barra de vida", u"HUD de combate", u"Voces de golpes", u"Repetici\u00f3n K.O.", u"Modo de pantalla",
       u"Volumen m\u00fasica", u"Volumen E.S.", u"Volumen voz", u"Estad\u00edsticas de red", u"Datos de fotogramas", u"Aviso de agarres", u"Aviso Jukebox",
-      u"Retraso de entrada", u"Recordar selecci\u00f3n", u"Teclado"},
+      u"Retraso de entrada", u"Recordar selecci\u00f3n", u"Teclado", u"Fotogramas"},
      {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ed"}, {SHARPEN(u"No", u"Baja", u"Media", u"Alta")}, {u"No", u"S\u00ed"}, {u"Original", u"Por p\u00edxel"},
       {SHAPES(u"21:9")}, {RENDERERS},
       {u"No", u"S\u00ed"}, {u"Est\u00e9reo", u"5.1 Surround"}, {u"Reproducir", u"Saltar"},
@@ -276,12 +278,12 @@ static const Language LANGUAGES[5] = {
       {u"Normal", u"Roja", u"Naranja", u"Oro", u"Amarilla", u"Lima", u"Verde", u"Verde azulado", u"Cian",
        u"Celeste", u"Azul", u"\u00cdndigo", u"Morada", u"Magenta", u"Rosa", u"Blanca", u"Plata", u"Propia"}, {u"Original", u"Da\u00f1o", u"Aturdimiento", u"Ambos"}, {u"No", u"Bajo", u"Normal", u"Alto"}, {u"Original", u"Din\u00e1mica"}, {u"Ventana", u"Sin bordes", u"Pantalla completa"},
       {0}, {0}, {0}, {u"No", u"S\u00ed"}, {u"No", u"S\u00ed"}, {u"No", u"S\u00ed"}, {u"No", u"S\u00ed"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"No", u"S\u00ed"}, {PLAYER_PORTS}},
+      {NETPLAY_DELAYS(u"Auto")}, {u"No", u"S\u00ed"}, {PLAYER_PORTS}, {FPS_LABELS}},
      {u"Se aplica de inmediato.",
       u"Se aplica la pr\u00f3xima vez que inicies el juego.",
       u"Se aplica al salir de DOA ONLINE."},
      {u"Pantalla", u"Gr\u00e1ficos", u"Audio", u"Juego", u"HUD", u"Mandos"},
-     {u"Modo de pantalla, resoluci\u00f3n, formato y renderizador.",
+     {u"Modo de pantalla, resoluci\u00f3n, formato, renderizador, VRR y fotogramas.",
       u"Antialiasing, nitidez, oclusi\u00f3n ambiental e iluminaci\u00f3n.",
       u"Salida de audio, vol\u00famenes, voces de golpes y aviso del Jukebox.",
       u"Desbloqueos, trajes CPU, c\u00e1mara libre, repetici\u00f3n K.O., inicio, dedicatoria y recordar selecci\u00f3n.",
@@ -300,7 +302,7 @@ static const Language *language_text(unsigned language)
    one after another, then the help lines, the categories and their help, and
    what a controller row shows when it has no name. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 2 + 2 + 2 + 10 + 2 + 4,
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 2 + 2 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES),
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_HELP = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORIES = MSG_HELP + HELPS, MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,

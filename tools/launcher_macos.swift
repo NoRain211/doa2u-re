@@ -20,6 +20,7 @@ let screens = ["4:3", "16:9", "16:10", "21:9", "32:9"]
 let sharpens = ["off", "low", "medium", "high"]
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
+let fpsValues = [60, 120, 180, 240]
 
 var settings: [String: Any] = [:]
 var settingsReadable = true
@@ -150,6 +151,8 @@ final class LauncherView: NSView {
                           displayModes.firstIndex(of: stringSetting("displayMode", "borderless")) ?? 1, defaultIndex: 1)
     let screen = Row("Aspect Ratio", "Widescreen widens the game's camera; 16:9 menus keep their original proportions", screens,
                      screens.firstIndex(of: screenSetting()) ?? 3, defaultIndex: 1)
+    let fps = Row("Frame Rate", "Presenter frame interpolation; 60 keeps original pacing, netplay-safe",
+                  fpsValues.map { "\($0) fps" }, fpsValues.firstIndex(of: intSetting("fps", 60)) ?? 0, defaultIndex: 0)
     let msaa = Row("MSAA", "Smooths polygon edges; falls back to the GPU's highest supported sample count",
                    samples.map { $0 == 1 ? "Off" : "\($0)x" }, samples.lastIndex(where: { $0 <= intSetting("msaa", 8) }) ?? 0,
                    defaultIndex: samples.count - 1, section: "Image Quality")
@@ -196,8 +199,8 @@ final class LauncherView: NSView {
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, or builds it from your own Disc 2 ISO",
              rows: [playRow, chooseGame, buildRow], hasDefaults: false),
-        Page(name: "Video", info: "Display, anti-aliasing, post-processing, and aspect ratio settings",
-             rows: [resolution, displayMode, screen, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
+        Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
+             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
         Page(name: "Audio", info: "Surround output and imported DOA4 hit voice volume",
              rows: [surround, hitVoices], hasDefaults: true),
         Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard port",
@@ -319,6 +322,7 @@ final class LauncherView: NSView {
             "lighting": lighting.index == 1 ? "per-pixel" : "original",
             "widescreen": screen.index != 0,
             "screen": screen.index == 3 ? ultrawideShape() : screens[screen.index],
+            "fps": fpsValues[fps.index],
             "skipIntro": intro.index == 1,
             "surround": surround.index == 1,
             "hitVoices": hitVoices.index != 0,

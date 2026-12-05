@@ -252,12 +252,32 @@ void recomp_d3d_note_block(uint32_t return_address)
     present_waits = 0u;
 }
 
+/* Time this thread actually slept in recomp_d3d_sleep_until since the last
+   recomp_d3d_take_thread_sleep_us. Per thread, so the presenter worker's VRR
+   slot sleeps never mix with the guest's: the interpolation runner reads it to
+   tell slot headroom from GPU-bound work. */
+static thread_local int64_t thread_sleep_ns = 0;
+
 void recomp_d3d_sleep_until(long long steady_ns)
 {
-    sleepUntil(Clock::time_point(std::chrono::nanoseconds(steady_ns)), Clock::now);
+    const auto start = Clock::now();
+    const auto target = Clock::time_point(std::chrono::nanoseconds(steady_ns));
+    if (target <= start) return;
+    sleepUntil(target, Clock::now);
+    const auto end = Clock::now();
+    if (end > start) {
+        thread_sleep_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+    }
 }
 
-void recomp_d3d_pace_present(void (*flush)(RecompD3dPresenter *), RecompD3dPresenter *presenter)
+int64_t recomp_d3d_take_thread_sleep_us(void)
+{
+    const int64_t us = thread_sleep_ns / 1000;
+    thread_sleep_ns = 0;
+    return us;
+}
+
+void recomp_d3d_pace_present(void (*flush)(RecompD3dPresenter *), RecompD3dPresenter *presenter, uint32_t fps)
 {
     /* The frame clock advances the guest one frame per Present, so a display
        that accepts presents faster than 60 Hz would run the guest fast. */
@@ -265,12 +285,13 @@ void recomp_d3d_pace_present(void (*flush)(RecompD3dPresenter *), RecompD3dPrese
         (recomp_xapi_fast_forward != nullptr && recomp_xapi_fast_forward())) return;
     const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now().time_since_epoch()).count();
-    present_slot_ns = (std::max)(present_slot_ns + kRefreshIntervalNs, now);
+    present_slot_ns = recomp_d3d_vrr_slot(present_slot_ns, now, fps);
     if (flush != nullptr && present_slot_ns > now) flush(presenter);
     recomp_d3d_sleep_until(present_slot_ns);
 }
 
-long long recomp_d3d_vrr_slot(long long previous_ns, long long now_ns)
+long long recomp_d3d_vrr_slot(long long previous_ns, long long now_ns, uint32_t fps)
 {
-    return (std::max)(previous_ns + kRefreshIntervalNs, now_ns);
+    const long long step_ns = 1000000000LL / (fps != 0u ? fps : 60u);
+    return (std::max)(previous_ns + step_ns, now_ns);
 }

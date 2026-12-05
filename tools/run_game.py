@@ -102,6 +102,8 @@ def saved_settings():
         options["sharpen"] = saved["sharpen"]
     if saved.get("lighting") in ("original", "per-pixel"):
         options["lighting"] = saved["lighting"]
+    if saved.get("fps") in (60, 120, 180, 240):
+        options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
         options["dump_textures"] = saved["textureDump"]
     for key, option in (("ambientOcclusion", "ao"), ("smaa", "smaa"), ("widescreen", "widescreen"),
@@ -120,6 +122,34 @@ def saved_settings():
         except ValueError:
             pass
     return options
+
+
+def settings_env(env, cli, saved):
+    """env with the runner's settings variables: the explicit (command line) choices in cli,
+    over launcher.json's when saved. run() calls it again at each soft reset, so choices the
+    game's PC SETTINGS page saved apply there while explicit ones stay."""
+    options = {name: value for name, value in saved_settings().items() if name in cli} if saved else {}
+    options.update((name, value) for name, value in cli.items() if value is not None)
+    env = dict(env)
+    for name, option in (("RECOMP_D3D_WIDESCREEN", "widescreen"),
+                         ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"), ("RECOMP_D3D_AO", "ao"),
+                         ("RECOMP_AUDIO_SURROUND", "surround"), ("RECOMP_D3D_VRR", "vrr"),
+                         ("RECOMP_FREE_CAMERA", "free_camera"),
+                         ("RECOMP_RANDOM_CPU_COSTUMES", "random_cpu_costumes")):
+        value = options.get(option)
+        if value is not None:
+            env[name] = value if isinstance(value, str) else str(int(value))
+    if "dump_textures" in options:
+        env["RECOMP_TEXTURE_DUMP"] = options["dump_textures"]
+    if "sharpen" in options:
+        env["RECOMP_D3D_SHARPEN"] = {"off": "0", "low": "0.3", "medium": "0.6", "high": "1.0"}[options["sharpen"]]
+    if "lighting" in options:
+        env["RECOMP_D3D_LIGHTING"] = options["lighting"]
+    if "fps" in options:
+        env["RECOMP_D3D_FPS"] = str(options["fps"])
+    if "resolution" in options:
+        env["RECOMP_D3D_SCALE"] = str(options["resolution"] / 480)
+    return env
 
 
 def open_launcher():
@@ -181,7 +211,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None):
+        dump_textures=None, lighting=None, fps=None, saved=False):
+    """saved: settings left as None take launcher.json's choices (settings_env)."""
     if seconds is not None and seconds <= 0:
         raise ValueError("Probe duration must be positive")
     if msaa is not None and msaa not in (1, 2, 4, 8):
@@ -190,26 +221,17 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("Sharpen must be off, low, medium or high")
     if lighting is not None and lighting not in ("original", "per-pixel"):
         raise ValueError("Lighting must be original or per-pixel")
+    if fps is not None and fps not in (60, 120, 180, 240):
+        raise ValueError("FPS must be 60, 120, 180 or 240")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
+    cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, ao=ao, resolution=resolution,
+               surround=surround, vrr=vrr, free_camera=free_camera, random_cpu_costumes=random_cpu_costumes,
+               dump_textures=dump_textures, lighting=lighting, fps=fps)
     env = os.environ.copy()
     # Direct3D 12 is a choice of SDL_GPU's driver, set for this child only.
     if d3d12 and sys.platform == "win32":
         env["SDL_GPU_DRIVER"] = "direct3d12"
-    for name, value in (("RECOMP_D3D_WIDESCREEN", widescreen),
-                        ("RECOMP_D3D_MSAA", msaa), ("RECOMP_D3D_SMAA", smaa), ("RECOMP_D3D_AO", ao),
-                        ("RECOMP_AUDIO_SURROUND", surround), ("RECOMP_D3D_VRR", vrr),
-                        ("RECOMP_FREE_CAMERA", free_camera), ("RECOMP_RANDOM_CPU_COSTUMES", random_cpu_costumes)):
-        if value is not None:
-            env[name] = value if isinstance(value, str) else str(int(value))
-    if dump_textures is not None:
-        env["RECOMP_TEXTURE_DUMP"] = dump_textures
-    if sharpen is not None:
-        env["RECOMP_D3D_SHARPEN"] = {"off": "0", "low": "0.3", "medium": "0.6", "high": "1.0"}[sharpen]
-    if lighting is not None:
-        env["RECOMP_D3D_LIGHTING"] = lighting
-    if resolution is not None:
-        env["RECOMP_D3D_SCALE"] = str(resolution / 480)
     # The game's Rebind screen (Options, Controller) saves both files here.
     env["RECOMP_KEYBOARD_SETTINGS"] = str(ROOT / "private/keyboard.json")
     env["RECOMP_CONTROLLER_SETTINGS"] = str(ROOT / "private/controller.json")
@@ -303,7 +325,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
             # The game's soft reset relaunches its own XBE; a fresh runner is that cold boot.
             while code == RELAUNCH:
                 with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                      env=env, encoding="utf-8", errors="surrogateescape") as child:
+                                      env=settings_env(env, cli, saved), encoding="utf-8", errors="surrogateescape") as child:
                     copy = threading.Thread(target=lambda: log.writelines(map(redact_private, child.stdout)))
                     copy.start()
                     try:
@@ -346,6 +368,8 @@ if __name__ == "__main__":
                         help="Output 5.1 through the game's own surround mix")
     parser.add_argument("--vrr", action=argparse.BooleanOptionalAction, default=None,
                         help="Present for a G-SYNC or FreeSync display")
+    parser.add_argument("--fps", type=int, choices=(60, 120, 180, 240),
+                        help="Target display frame rate via native presenter interpolation (60 disables)")
     parser.add_argument("--random-cpu-costumes", action=argparse.BooleanOptionalAction, default=None,
                         help="Dress CPU opponents in random unlocked costumes (offline)")
     parser.add_argument("--vulkan", action=argparse.BooleanOptionalAction, default=None,
@@ -380,28 +404,23 @@ if __name__ == "__main__":
     try:
         if args.launcher and not open_launcher():
             raise SystemExit(0)
-        saved = saved_settings() if args.saved or args.launcher else {}
-        def pick(name, value):
-            return value if value is not None else saved.get(name)
+        use_saved = args.saved or args.launcher
+        saved = saved_settings() if use_saved else {}
+        # run() merges the settings it forwards to the runner over launcher.json itself (settings_env).
         raise SystemExit(run(None if args.play else args.seconds, args.input_start_pulse_at,
                              args.input_a_pulse_at, args.isolated, args.input_buttons_pulse_at,
                              args.input_analog_pulse_at,
-                             args.screen if args.screen is not None else pick("widescreen", args.widescreen),
-                             pick("msaa", args.msaa), pick("smaa", args.smaa), pick("sharpen", args.sharpen),
-                             pick("ao", args.ao),
-                             pick("resolution", args.resolution), args.story_finale,
+                             args.screen if args.screen is not None else args.widescreen,
+                             args.msaa, args.smaa, args.sharpen, args.ao, args.resolution, args.story_finale,
                              args.skip_intro or saved.get("skip_intro", False),
                              args.unlock_all and saved.get("unlock_all", True),
-                             pick("surround", args.surround), pick("vrr", args.vrr),
-                             bool(pick("vulkan", args.vulkan)),
+                             args.surround, args.vrr,
+                             bool(args.vulkan if args.vulkan is not None else saved.get("vulkan")),
                              # An explicit --vulkan or --no-vulkan replaces a saved Direct3D 12 choice.
                              bool(args.d3d12 if args.d3d12 is not None
                                   else args.vulkan is None and saved.get("d3d12")),
-                             pick("free_camera", args.free_camera),
-                             pick("random_cpu_costumes", args.random_cpu_costumes),
-                             args.no_dedication_card,
-                             pick("dump_textures", args.dump_textures),
-                             lighting=pick("lighting", args.lighting)))
+                             args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
+                             args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         raise SystemExit(1)

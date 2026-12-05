@@ -2686,10 +2686,8 @@ static bool testVisibility()
     bool complete = true;
     uint32_t pixels[2]{};
     passed &= expect("queued result", recomp_d3d_presenter_visibility_result(presenter, 7u, &complete, &pixels[0]));
-#ifdef RECOMP_TEST_WORKER
-    // The render thread publishes nothing before the flush.
+    // Neither the worker nor the inline presenter publishes queued work before a flush.
     passed &= !complete;
-#endif
     passed &= expect("unknown index", recomp_d3d_presenter_visibility_result(presenter, 9u, &complete, &pixels[0]),
         RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
     passed &= expect("publish visibility", recomp_d3d_presenter_flush(presenter, false));
@@ -2738,15 +2736,44 @@ static bool testVisibility()
             passed = false;
         }
     }
-#ifdef RECOMP_TEST_WORKER
-    // An END the worker cannot match to a BEGIN fails the presenter.
+    // An END the backend cannot match to a BEGIN fails when the packet replays.
     passed &= expect("unbegun end", recomp_d3d_presenter_submit(presenter, &end));
     passed &= expect("unbegun end fails", recomp_d3d_presenter_flush(presenter, true),
         RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND);
-#else
-    // The inline presenter rejects an END without a BEGIN when it is submitted.
-    passed &= expect("unbegun end", recomp_d3d_presenter_submit(presenter, &end),
+#ifndef RECOMP_TEST_WORKER
+    // A failed or skipped VISIBILITY_END on the inline presenter rolls back its pending count.
+    uint32_t rolled_pixels = 0u;
+    complete = false;
+    passed &= expect("rolled back existing visibility",
+        recomp_d3d_presenter_visibility_result(presenter, end.data.visibility_index, &complete, &rolled_pixels));
+    passed &= complete && rolled_pixels == 320u * 240u;
+
+    RecompD3dPresenterCommand fresh_end{RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END};
+    fresh_end.data.visibility_index = 99u;
+    passed &= expect("unbegun fresh end", recomp_d3d_presenter_submit(presenter, &fresh_end));
+    passed &= expect("unbegun fresh end fails", recomp_d3d_presenter_flush(presenter, true),
         RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND);
+    passed &= expect("rolled back fresh visibility",
+        recomp_d3d_presenter_visibility_result(presenter, 99u, &complete, &rolled_pixels),
+        RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
+
+    auto bad_clear = clearCommand();
+    bad_clear.data.clear.z = 2.0f;
+    fresh_end.data.visibility_index = 98u;
+    passed &= expect("aborting clear", recomp_d3d_presenter_submit(presenter, &bad_clear));
+    passed &= expect("skipped begin", recomp_d3d_presenter_submit(presenter, &begin));
+    passed &= expect("skipped existing end", recomp_d3d_presenter_submit(presenter, &end));
+    passed &= expect("skipped fresh end", recomp_d3d_presenter_submit(presenter, &fresh_end));
+    passed &= expect("aborted packet fails", recomp_d3d_presenter_flush(presenter, true),
+        RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND);
+    complete = false;
+    rolled_pixels = 0u;
+    passed &= expect("skipped existing visibility rolled back",
+        recomp_d3d_presenter_visibility_result(presenter, end.data.visibility_index, &complete, &rolled_pixels));
+    passed &= complete && rolled_pixels == 320u * 240u;
+    passed &= expect("skipped fresh visibility rolled back",
+        recomp_d3d_presenter_visibility_result(presenter, 98u, &complete, &rolled_pixels),
+        RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
 #endif
     recomp_d3d_presenter_destroy(&presenter);
     if (passed) std::puts("PASS occlusion counts partially hidden and unoccluded quads");
@@ -4705,6 +4732,7 @@ static bool testVisibilityRetiredResources()
 #ifndef RECOMP_TEST_D3D11
 #include "d3d_presenter_hdr_test.h"
 #endif
+#include "d3d_presenter_interp_test.h"
 
 int main(int argc, char **argv)
 {
@@ -4874,6 +4902,7 @@ int main(int argc, char **argv)
         {"ambient_occlusion_live", [] { return testAmbientOcclusion(true); }, false},
         {"motion_vectors", [] { return testMotionVectors(false); }, false},
         {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
+        {"native_interpolation", [] { return testNativeInterpolation(); }, false},
     };
 
     unsigned ran = 0u;

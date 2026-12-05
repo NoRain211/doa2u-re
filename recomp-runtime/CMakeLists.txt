@@ -664,11 +664,18 @@ add_test(NAME recomp-runtime-unpaced COMMAND "${CMAKE_COMMAND}" -E env
     RECOMP_UNPACED=1 "$<TARGET_FILE:recomp_d3d_vblank_test>")
 add_executable(recomp_d3d_capture_test d3d_presenter_capture_test.cpp d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-capture COMMAND recomp_d3d_capture_test)
+add_executable(recomp_d3d_interp_test d3d_interp_test.cpp d3d_interp.cpp d3d_interp_math.cpp
+    d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_presenter_capture.cpp d3d_draw_model.c)
+add_test(NAME recomp-runtime-d3d-interp COMMAND recomp_d3d_interp_test)
+add_executable(recomp_d3d_interp_pacing_test d3d_interp_pacing_test.cpp d3d_interp.cpp d3d_interp_math.cpp
+    d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_presenter_capture.cpp d3d_draw_model.c)
+add_test(NAME recomp-runtime-d3d-interp-pacing COMMAND recomp_d3d_interp_pacing_test)
 # The draw shader and constants are shared; the rest of the presenter is
 # Direct3D 11 on Windows and SDL_GPU elsewhere. Windows also builds the SDL_GPU
 # presenter as its Vulkan renderer.
 set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_model.c
-    d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp)
+    d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
+    d3d_interp_pacing.cpp d3d_interp_runner.cpp)
 # Both presenters draw the runtime's overlay text and save screenshots.
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp overlay_text.c screenshot.c)
 if(WIN32)
@@ -689,7 +696,7 @@ if(WIN32)
     set(_sdl_gpu_shared $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
 else()
     set(_sdl_gpu_presenter recomp_d3d_presenter)
-    set(_sdl_gpu_shared d3d_presenter_inline.cpp ${RECOMP_PRESENTER_SHARED})
+    set(_sdl_gpu_shared d3d_presenter_inline.cpp d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
 endif()
 add_library(${_sdl_gpu_presenter} STATIC
     d3d_presenter_sdl_gpu.cpp d3d_shader_compiler.cpp overlay_sdl_gpu.cpp

@@ -16,6 +16,7 @@
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
 #include "d3d_hdr_state.h"
+#include "d3d_interp.h"
 #include "d3d_motion.h"
 #include "d3d_sdl_gpu_state.h"
 #include "d3d_shader_compiler.h"
@@ -285,6 +286,7 @@ struct QueuedDraw {
     bool extra_vs = false;
     bool extra_ps = false;
     SDL_GPUGraphicsPipeline *replay_pipeline = nullptr;  // its depth into ao_replay_depth (aoReplayDepth)
+    bool replay_fragment = true;  // the replay fragment reads samplers and uniforms (alpha discard)
     SDL_FColor blend_constants{};
     float sampler_bias[4]{};  // Metal applies sampler LOD bias in the shader
     uint8_t stencil_ref = 0u;
@@ -369,6 +371,7 @@ struct RecompD3dPresenter {
     SDL_GPUFence *present_fences[2] = {};
     bool vrr = false;           // RECOMP_D3D_VRR=1: the game's 60 Hz timer paces a VRR display
     long long vrr_slot_ns = 0;  // steady_clock time of the last VRR present slot
+    uint32_t target_fps = 60u;  // RECOMP_D3D_FPS: 60, 120, 180 or 240
     bool widescreen = false;
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
     float scale = 1.0f;
@@ -429,6 +432,13 @@ struct RecompD3dPresenter {
     std::unordered_set<ShaderKey, ShaderKeyHash, ShaderKeyEqual> shaders_in_flight;
     std::unordered_map<ShaderKey, ShaderPair, ShaderKeyHash, ShaderKeyEqual> shaders;
     std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline *, PipelineKeyHash, PipelineKeyEqual> pipelines;
+    // Owner-thread 1-entry-per-slot fast caches (precompileDrawShaders bypasses last_shader_*).
+    bool last_shader_valid[5]{};
+    ShaderKey last_shader_key[5]{};
+    ShaderPair last_shader_pair[5]{};
+    bool last_pipeline_valid[3]{};  // shaded, count, depth only
+    PipelineKey last_pipeline_key[3]{};
+    SDL_GPUGraphicsPipeline *last_pipeline[3]{};
     std::thread precompile;
     std::atomic<bool> precompile_stop{false};
 
@@ -506,6 +516,9 @@ struct RecompD3dPresenter {
     SDL_GPUGraphicsPipeline *msaa_copy_pipeline = nullptr;
     SDL_GPUSampleCount msaa_copy_samples = SDL_GPU_SAMPLECOUNT_1;
     bool msaa_copy_failed = false;
+    // Fused CAS + gamma directly into the SDR swapchain when 1:1 (skips gamma_target + blit).
+    SDL_GPUGraphicsPipeline *present_output_pipeline = nullptr;
+    SDL_GPUTextureFormat present_output_format = SDL_GPU_TEXTUREFORMAT_INVALID;
 
     // Per-presenter quality request state (copied from pending_quality_request on creation).
     std::mutex quality_lock;
@@ -1001,7 +1014,7 @@ SDL_GPUSampler *lookupDrawSampler(RecompD3dPresenter *presenter, uint32_t addres
 {
     const SDL_GPUSamplerAddressMode u = hostAddressMode(address_u), v = hostAddressMode(address_v),
         w = hostAddressMode(address_w);
-    const int32_t bias_q8 = static_cast<int32_t>(std::lround(bias * 256.0f));
+    const int32_t bias_q8 = bias == 0.0f ? 0 : static_cast<int32_t>(std::lround(bias * 256.0f));
     const float quantized_bias = static_cast<float>(bias_q8) / 256.0f;
     if (u == SDL_GPU_SAMPLERADDRESSMODE_REPEAT && v == SDL_GPU_SAMPLERADDRESSMODE_REPEAT &&
         w == SDL_GPU_SAMPLERADDRESSMODE_REPEAT && !point_min_filter && !point_mag_filter &&
@@ -1713,7 +1726,7 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
     };
     const auto record = [&](SDL_GPURenderPass *render, const RecordPass &config) {
         SDL_GPUGraphicsPipeline *pipeline = nullptr;
-        uint32_t uniforms = UINT32_MAX, program = UINT32_MAX;
+        uint32_t uniforms = UINT32_MAX, fragment_uniforms = UINT32_MAX, program = UINT32_MAX;
         uint32_t lighting_vs = UINT32_MAX, lighting_ps = UINT32_MAX;
         uint32_t extra_vs = UINT32_MAX, extra_ps = UINT32_MAX;
         SDL_GPUTextureSamplerBinding bound[4]{};
@@ -1758,11 +1771,17 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                 const SDL_GPUBufferBinding binding{presenter->index_buffer, index_offset};
                 SDL_BindGPUIndexBuffer(render, &binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
             }
+            // An opaque replay draw's empty fragment takes no samplers or uniforms.
+            const bool fragment_resources = config.color || draw.replay_fragment;
             if (draw.uniform_offset != uniforms) {
                 uniforms = draw.uniform_offset;
-                const float *data = segment.uniform_data.data() + uniforms;
-                SDL_PushGPUVertexUniformData(commands, 0u, data, kCoreFloats * sizeof(float));
-                SDL_PushGPUFragmentUniformData(commands, 0u, data, kCoreFloats * sizeof(float));
+                SDL_PushGPUVertexUniformData(commands, 0u, segment.uniform_data.data() + uniforms,
+                    kCoreFloats * sizeof(float));
+            }
+            if (fragment_resources && draw.uniform_offset != fragment_uniforms) {
+                fragment_uniforms = draw.uniform_offset;
+                SDL_PushGPUFragmentUniformData(commands, 0u, segment.uniform_data.data() + fragment_uniforms,
+                    kCoreFloats * sizeof(float));
             }
             if (draw.program_offset != UINT32_MAX && draw.program_offset != program) {
                 program = draw.program_offset;
@@ -1787,19 +1806,20 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                     SDL_PushGPUVertexUniformData(commands, 3u, segment.uniform_data.data() + extra_vs,
                         kExtraFloats * sizeof(float));
                 }
-                if (draw.extra_ps && draw.extra_offset != extra_ps) {
+                if (draw.extra_ps && fragment_resources && draw.extra_offset != extra_ps) {
                     extra_ps = draw.extra_offset;
                     SDL_PushGPUFragmentUniformData(commands, 3u, segment.uniform_data.data() + extra_ps,
                         kExtraFloats * sizeof(float));
                 }
             }
             bool rebind = false;
-            for (unsigned slot = 0u; slot < 4u; ++slot) {
+            for (unsigned slot = 0u; fragment_resources && slot < 4u; ++slot) {
                 rebind |= bound[slot].texture != draw.textures[slot] || bound[slot].sampler != draw.samplers[slot];
                 bound[slot] = {draw.textures[slot], draw.samplers[slot]};
             }
             if (rebind) SDL_BindGPUFragmentSamplers(render, 0u, bound, 4u);
-            if (push_bias && std::memcmp(draw.sampler_bias, sampler_bias, sizeof sampler_bias) != 0) {
+            if (fragment_resources && push_bias &&
+                std::memcmp(draw.sampler_bias, sampler_bias, sizeof sampler_bias) != 0) {
                 std::memcpy(sampler_bias, draw.sampler_bias, sizeof sampler_bias);
                 SDL_PushGPUFragmentUniformData(commands, 1u, sampler_bias, sizeof sampler_bias);
             }
@@ -2051,7 +2071,7 @@ struct DrawBindings {
 void queueDraw(Segment &segment, SDL_GPUGraphicsPipeline *pipeline, uint8_t merge_mode, uint32_t stride,
     const void *vertices, uint32_t vertex_bytes, const void *indices, uint32_t index_count,
     const RecompD3dDrawConstants &constants, const DrawBindings &bindings, uint8_t stencil_ref,
-    uint32_t ps_buffers, SDL_GPUGraphicsPipeline *replay_pipeline = nullptr)
+    uint32_t ps_buffers, SDL_GPUGraphicsPipeline *replay_pipeline = nullptr, bool replay_fragment = true)
 {
     /* Deduplicate each split constant block independently against the previous
        draw: consecutive meshes frequently share lighting or program constants
@@ -2148,6 +2168,7 @@ void queueDraw(Segment &segment, SDL_GPUGraphicsPipeline *pipeline, uint8_t merg
     QueuedDraw queued;
     queued.pipeline = pipeline;
     queued.replay_pipeline = replay_pipeline;
+    queued.replay_fragment = replay_fragment;
     queued.vertex_offset = appendAligned(segment.vertex_data, vertices, vertex_bytes);
     queued.vertex_count = vertex_count;
     queued.vertex_stride = stride;
@@ -2292,13 +2313,19 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     const RecompD3dDrawShaderKey shader_key{shader_fvf, draw.program_count,
         draw.program_count != 0u && draw.program != nullptr ? draw.program->tokens : nullptr, false, scaled_bias,
         scaled_bias && presenter->msaa_count > 1u, draw.projected_stage_count != 0u,
-        recomp_d3d_draw_uses_discard(draw), recomp_d3d_draw_per_pixel_lighting()};
+        recomp_d3d_draw_uses_discard(draw), recomp_d3d_draw_uses_per_pixel_lighting(draw)};
     const ShaderPair shaders = lookupShaders(presenter, shader_key, kOutputShaded, presenter->msaa_count);
     if (shaders.vertex == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
 
     BoundTarget bound;
     const RecompD3dPresenterError target_error = bindTarget(presenter, draw.target, bound);
     if (target_error != RECOMP_D3D_PRESENTER_OK) return target_error;
+    if (presenter->performance_counter && bound.entry != nullptr && !bound.entry->draw_logged) {
+        bound.entry->draw_logged = true;
+        std::fprintf(stderr, "recomp d3d presenter: render target 0x%08X %ux%u msaa=%u depth=%d\n",
+            bound.entry->desc.data, bound.entry->desc.width, bound.entry->desc.height,
+            1u << static_cast<unsigned>(bound.samples), bound.depth != nullptr ? 1 : 0);
+    }
     SDL_Rect scissor{0, 0, static_cast<int>(bound.host_width), static_cast<int>(bound.host_height)};
     if (draw.has_scissor) {
         if (draw.scissor[0] < 0 || draw.scissor[1] < 0 ||
@@ -2443,6 +2470,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     if (pipeline == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     // Only depth-writing draws without stencil tests write ambient occlusion's depth.
     SDL_GPUGraphicsPipeline *replay_pipeline = nullptr;
+    bool replay_fragment = true;
     const bool stencil_tested = draw.depth.stencil_enable && draw.depth.stencil_func != RECOMP_D3D_COMPARE_ALWAYS;
     if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable &&
         draw.depth.depth_write_enable && !stencil_tested) {
@@ -2452,6 +2480,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         replay_state.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
         replay_state.depth_format = presenter->ao_replay_format;
         replay_state.samples = SDL_GPU_SAMPLECOUNT_1;
+        replay_fragment = replay_state.shaders.ps_buffers != 0u;
         if (replay_state.shaders.vertex != nullptr) replay_pipeline = lookupPipeline(presenter, replay_state);
         if (replay_pipeline == nullptr) dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Replay);
     }
@@ -2549,7 +2578,8 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         flushAllSegments(presenter);
     }
     queueDraw(presenter->segment, pipeline, merge_mode, stride, vertices, vertex_bytes, indices, index_count,
-        constants, bindings, static_cast<uint8_t>(draw.depth.stencil_ref), drawn.ps_buffers, replay_pipeline);
+        constants, bindings, static_cast<uint8_t>(draw.depth.stencil_ref), drawn.ps_buffers, replay_pipeline,
+        replay_fragment);
     if (presenter->segment.depth_copy != nullptr && draw.depth.depth_test_enable && draw.depth.depth_write_enable) {
         presenter->depth_copy_state = DepthCopyState::Dirty;
     }
@@ -2910,8 +2940,27 @@ void releaseGamma(RecompD3dPresenter *presenter)
 {
     if (presenter->gamma_pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->gamma_pipeline);
     if (presenter->gamma_target != nullptr) SDL_ReleaseGPUTexture(presenter->device, presenter->gamma_target);
+    if (presenter->present_output_pipeline != nullptr)
+        SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->present_output_pipeline);
     presenter->gamma_pipeline = nullptr;
     presenter->gamma_target = nullptr;
+    presenter->present_output_pipeline = nullptr;
+    presenter->present_output_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+}
+
+bool ensurePresentOutputPass(RecompD3dPresenter *presenter)
+{
+    const SDL_GPUTextureFormat format = presenter->hdr.window_format;
+    if (format == SDL_GPU_TEXTUREFORMAT_INVALID) return false;
+    if (presenter->present_output_pipeline != nullptr && presenter->present_output_format == format) return true;
+    if (presenter->present_output_pipeline != nullptr) {
+        SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->present_output_pipeline);
+        presenter->present_output_pipeline = nullptr;
+        presenter->present_output_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    }
+    presenter->present_output_pipeline = createFullscreenPipeline(presenter, kGammaShader, 1u, 1u, format);
+    if (presenter->present_output_pipeline != nullptr) presenter->present_output_format = format;
+    return presenter->present_output_pipeline != nullptr;
 }
 
 bool ensureGammaPass(RecompD3dPresenter *presenter)
@@ -2983,9 +3032,12 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
 #include "d3d_motion_sdl.h"
 
 /* Blits the picture to the window's acquired image in the game's aspect and
-   draws the overlay over it. */
+   draws the overlay over it. When apply_output_pass is true and the picture
+   maps 1:1 to an SDR swapchain, runs CAS sharpening + gamma directly into the
+   swapchain to skip the intermediate gamma_target pass and blit. */
 void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, SDL_GPUTexture *shown,
-    float aspect, SDL_GPUTexture *swapchain, Uint32 swap_width, Uint32 swap_height)
+    float aspect, SDL_GPUTexture *swapchain, Uint32 swap_width, Uint32 swap_height,
+    bool apply_output_pass = false)
 {
     if (swapchain != nullptr && swap_width != 0u && swap_height != 0u) {
         // The picture keeps the game's aspect, which a netplay session may set apart from the window's.
@@ -3003,6 +3055,35 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
         // buffer, which the game reads back as its front buffer.
         RecompOverlayText overlay;
         recomp_overlay_take(&overlay);
+        const uint32_t main_w = mainWidth(presenter), main_h = mainHeight(presenter);
+        if (apply_output_pass && !hdrActive(presenter) &&
+            static_cast<uint32_t>(width) == main_w && static_cast<uint32_t>(height) == main_h &&
+            ensurePresentOutputPass(presenter)) {
+            const bool full = x == 0 && y == 0 &&
+                static_cast<Uint32>(width) == swap_width && static_cast<Uint32>(height) == swap_height;
+            SDL_GPUColorTargetInfo target{};
+            target.texture = swapchain;
+            target.load_op = full ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_CLEAR;
+            target.clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
+            target.store_op = SDL_GPU_STOREOP_STORE;
+            if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr)) {
+                const SDL_GPUViewport vp{static_cast<float>(x), static_cast<float>(y),
+                    static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+                SDL_SetGPUViewport(pass, &vp);
+                SDL_BindGPUGraphicsPipeline(pass, presenter->present_output_pipeline);
+                const SDL_GPUTextureSamplerBinding pixels{shown, presenter->point_sampler};
+                SDL_BindGPUFragmentSamplers(pass, 0u, &pixels, 1u);
+                const RecompOutputPass constants = recomp_output_pass(presenter->gamma_ramp, presenter->gamma_enabled,
+                    presenter->sharpen, main_w, main_h, static_cast<float>(x), static_cast<float>(y));
+                SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
+                SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
+                SDL_EndGPURenderPass(pass);
+            }
+            recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
+                swapchain, swap_width, swap_height, &overlay);
+            return;
+        }
+        if (apply_output_pass) shown = applyGamma(presenter, commands, shown);
         const SDL_GPUBlitRegion source = presentSource(presenter, commands, shown,
             static_cast<uint32_t>(width), static_cast<uint32_t>(height));
         if (hdrActive(presenter) && recomp_overlay_empty(&overlay)) {
@@ -3064,9 +3145,11 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
-    presenter->motion_previous = presenter->motion_camera;
+    if (!present.pacing.intermediate) {
+        presenter->motion_previous = presenter->motion_camera;
+        if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
+    }
     presenter->motion_camera = {};
-    if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
     resolveMain(presenter);
     SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
     if (commands == nullptr) {
@@ -3077,21 +3160,35 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     if (presenter->smaa && presenter->smaa_pipelines[0] == nullptr && !createSmaa(presenter)) {
         presenter->smaa = false;
     }
+    bool pending_output_pass = false;
     if (presenter->smaa) {
         const bool fuse_gamma = presenter->gamma_enabled && !(presenter->sharpen > 0.0f);
         shown = runSmaa(presenter, commands, shown, fuse_gamma);
-        if (!fuse_gamma) shown = applyGamma(presenter, commands, shown);
+        if (!fuse_gamma) pending_output_pass = presenter->gamma_enabled || presenter->sharpen > 0.0f;
     } else {
+        pending_output_pass = presenter->gamma_enabled || presenter->sharpen > 0.0f;
+    }
+    const bool take_screenshot = recomp_screenshot_take_request();
+    char burst[1024];
+    const char *dump_path = frameDumpPath(presenter, presenter->present_count + 1u, burst);
+    const bool need_offscreen_output = take_screenshot || dump_path != nullptr ||
+        presenter->draw_log_active || hdrActive(presenter);
+    if (pending_output_pass && need_offscreen_output) {
         shown = applyGamma(presenter, commands, shown);
+        pending_output_pass = false;
+    }
+    const uint32_t desired_fps = present.pacing.pace_fps != 0u ? present.pacing.pace_fps : 60u;
+    if (desired_fps != presenter->target_fps) {
+        presenter->target_fps = desired_fps;
     }
     int64_t sleep_ns = 0, wait_ns = 0;
-    if (presenter->vrr) {
-        /* VRR shows a frame the moment it is presented; present on the guest's
-           1/60 s grid, as the D3D11 backend does. SDL presents when the
-           swapchain's command buffer is submitted, so the frame renders during
-           the sleep and only the blit to the window follows it. */
+    if (presenter->vrr || (recomp_interp_current().target_fps > 60u &&
+            !immediate_present.load(std::memory_order_relaxed) && !recompD3dUnpacedRun() &&
+            presentMode(presenter) == SDL_GPU_PRESENTMODE_MAILBOX)) {
+        /* VRR shows a frame the moment it is presented, and MAILBOX does not block;
+           present on the target_fps grid so sub-frames do not overwrite each other. */
         submitCommands(presenter);
-        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, steadyNs());
+        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, steadyNs(), presenter->target_fps);
         const int64_t sleep_t0 = presenter->performance_counter ? steadyNs() : 0;
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
         if (presenter->performance_counter) sleep_ns = std::max<int64_t>(0, steadyNs() - sleep_t0);
@@ -3104,13 +3201,12 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, presenter->window, &swapchain, &swap_width, &swap_height);
     if (presenter->performance_counter) wait_ns += std::max<int64_t>(0, steadyNs() - acq_t0);
     if (acquired) {
-        showPicture(presenter, commands, shown, present.aspect, swapchain, swap_width, swap_height);
+        showPicture(presenter, commands, shown, present.aspect, swapchain, swap_width, swap_height, pending_output_pass);
     }
-    if (recomp_screenshot_take_request()) saveScreenshot(presenter, shown);
+    if (take_screenshot) saveScreenshot(presenter, shown);
     // Capture what the window shows, at the main target size, as the D3D11 backend does.
-    char burst[1024];
-    if (const char *path = frameDumpPath(presenter, presenter->present_count + 1u, burst)) {
-        dumpTexture(presenter, shown, mainWidth(presenter), mainHeight(presenter), path);
+    if (dump_path != nullptr) {
+        dumpTexture(presenter, shown, mainWidth(presenter), mainHeight(presenter), dump_path);
     }
     if (presenter->draw_log_active) {
         char path[1024];
@@ -3132,7 +3228,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     }
     /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it.
        Mips are generated lazily when sampled. */
-    if (presenter->previous_frame != nullptr) {
+    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
         copyGuestBuffer(presenter, presenter->previous_frame, false);
         presenter->previous_frame_mips_valid = false;
     }
@@ -3167,10 +3263,12 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         presenter->subframe_start_ns = 0;
         reportPerformance(presenter);
     }
-    applyQuality(presenter);
-    applyDisplayMode(presenter);
-    if (presenter->hdr.changed) updateHdr(presenter);
-    applyPresentMode(presenter);
+    if (!present.pacing.intermediate) {
+        applyQuality(presenter);
+        applyDisplayMode(presenter);
+        if (presenter->hdr.changed) updateHdr(presenter);
+        applyPresentMode(presenter);
+    }
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -3207,10 +3305,12 @@ void releasePresenter(RecompD3dPresenter *presenter)
     for (auto &entry : presenter->pipelines) {
         if (entry.second != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, entry.second);
     }
+    std::fill(std::begin(presenter->last_pipeline_valid), std::end(presenter->last_pipeline_valid), false);
     for (auto &entry : presenter->shaders) {
         if (entry.second.vertex != nullptr) SDL_ReleaseGPUShader(presenter->device, entry.second.vertex);
         if (entry.second.fragment != nullptr) SDL_ReleaseGPUShader(presenter->device, entry.second.fragment);
     }
+    std::fill(std::begin(presenter->last_shader_valid), std::end(presenter->last_shader_valid), false);
     for (SamplerSlot &entry : presenter->samplers) {
         if (entry.sampler != nullptr) SDL_ReleaseGPUSampler(presenter->device, entry.sampler);
     }
@@ -4065,7 +4165,9 @@ void d3d_backend_set_immediate_present(bool enabled)
 
 bool d3d_backend_paces_present(RecompD3dPresenter *presenter)
 {
-    return immediate_present.load(std::memory_order_relaxed) || presenter->vrr;
+    const uint32_t fps = recomp_interp_current().target_fps;
+    return immediate_present.load(std::memory_order_relaxed) || presenter->vrr ||
+        (fps > 60u && !recompD3dUnpacedRun() && presentMode(presenter) == SDL_GPU_PRESENTMODE_MAILBOX);
 }
 
 void d3d_backend_flush(RecompD3dPresenter *presenter)
@@ -4143,7 +4245,7 @@ bool d3d_backend_present_ready(RecompD3dPresenter *presenter)
         resolveMain(presenter);
         submitCommands(presenter);
         const long long now = steadyNs();
-        if (recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now) - now > 2000000) return false;
+        if (recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now, presenter->target_fps) - now > 2000000) return false;
     }
     return presenter->present_fences[1] == nullptr ||
         SDL_QueryGPUFence(presenter->device, presenter->present_fences[1]);

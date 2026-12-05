@@ -477,6 +477,7 @@ struct RecompD3dPresenter {
     std::chrono::steady_clock::time_point next_refresh_check{};
     bool vrr = false;           // RECOMP_D3D_VRR=1: the game's 60 Hz timer paces a VRR display
     long long vrr_slot_ns = 0;  // steady_clock time of the last VRR present slot
+    uint32_t target_fps = 60u;  // RECOMP_D3D_FPS: 60, 120, 180 or 240
     bool first_present_reported = false;
     unsigned frame_dump_count = 0u;
     uint64_t next_frame_dump_ms = 0u;
@@ -3694,7 +3695,7 @@ RecompD3dPresenterError submitDraw(
     }
 
     const bool alpha_discard = recomp_d3d_draw_uses_discard(draw);
-    const bool per_pixel_lighting = recomp_d3d_draw_per_pixel_lighting();
+    const bool per_pixel_lighting = recomp_d3d_draw_uses_per_pixel_lighting(draw);
     const DrawPipeline *pipeline = lookupDrawPipeline(presenter, draw.fvf, &draw, coverage_only,
         alpha_discard, per_pixel_lighting);
     if (pipeline == nullptr) {
@@ -4500,15 +4501,15 @@ bool renderOutput(RecompD3dPresenter *presenter, ID3D11RenderTargetView *output)
     return true;
 }
 
-/* The guest runs at 60 Hz. On a 120 or 240 Hz display, interval 1 shows its
-   frames for an uneven 1-3 or 3-5 refreshes (judder); hold each for exactly
-   refresh/60. Rechecked each second, as the window can change monitors.
-   ponytail: other rates keep interval 1; only VRR can pace 60 Hz evenly there. */
-UINT fixedRefreshInterval(UINT hz)
+/* On a display running at an exact 2x or 4x multiple of target_fps, interval 1
+   shows frames for uneven refreshes (judder); hold each for refresh/target_fps.
+   Rechecked each second, as the window can change monitors.
+   ponytail: other rates keep interval 1; only VRR can pace evenly there. */
+UINT fixedRefreshInterval(UINT hz, UINT target_fps)
 {
-    // Rates below the multiple cannot retire sixty frames per second.
-    const UINT k = (hz + 30u) / 60u;
-    return (k == 2u || k == 4u) && hz >= 60u * k && hz <= 60u * k + 1u ? k : 1u;
+    // Rates below the multiple cannot retire target_fps frames per second.
+    const UINT k = (hz + target_fps / 2u) / target_fps;
+    return (k == 2u || k == 4u) && hz >= target_fps * k && hz <= target_fps * k + 1u ? k : 1u;
 }
 
 UINT syncInterval(RecompD3dPresenter *presenter)
@@ -4523,7 +4524,7 @@ UINT syncInterval(RecompD3dPresenter *presenter)
         UINT interval = 1u;
         if (GetMonitorInfoW(MonitorFromWindow(presenter->window, MONITOR_DEFAULTTONEAREST), &monitor) &&
             EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
-            interval = fixedRefreshInterval(mode.dmDisplayFrequency);
+            interval = fixedRefreshInterval(mode.dmDisplayFrequency, presenter->target_fps);
         }
         presenter->sync_interval = interval;
     }
@@ -4868,9 +4869,11 @@ RecompD3dPresenterError submitPresent(
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
     // This frame's camera is the next one's previous; a frame without one breaks the history.
-    presenter->motion_previous = presenter->motion_camera;
+    if (!present.pacing.intermediate) {
+        presenter->motion_previous = presenter->motion_camera;
+        if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
+    }
     presenter->motion_camera = {};
-    if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
     if (!renderOutput(presenter, drawn ? presenter->vrr_target_view : presenter->present_target_view)) {
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
@@ -4895,7 +4898,7 @@ RecompD3dPresenterError submitPresent(
     capturePresentedFrame(presenter, frame, presenter->present_count + 1u);
     /* Keep the presented guest frame for GetBackBuffer(-1) once a draw has used it.
        Mips are generated lazily when sampled with mips. */
-    if (presenter->previous_frame != nullptr) {
+    if (!present.pacing.intermediate && presenter->previous_frame != nullptr) {
         unbindSrv(presenter, presenter->previous_frame_sample);
         copyGuestBuffer(presenter, presenter->previous_frame);
         presenter->previous_frame_mips_valid = false;
@@ -4920,16 +4923,21 @@ RecompD3dPresenterError submitPresent(
             std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     const double present_start_ms = presenter->performance_counter ? clock_ms() : 0.0;
+    const uint32_t desired_fps = present.pacing.pace_fps != 0u ? present.pacing.pace_fps : 60u;
+    if (desired_fps != presenter->target_fps) {
+        presenter->target_fps = desired_fps;
+        presenter->next_refresh_check = {};
+    }
     const bool immediate = immediatePresent(presenter);
     const UINT sync_interval = immediate || presenter->vrr ? 0u : syncInterval(presenter);
     const UINT present_flags = immediate ? DXGI_PRESENT_DO_NOT_WAIT
         : presenter->vrr ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     if (presenter->vrr) {
         /* VRR shows a frame the moment it is presented, so render-time jitter
-           became 12-23 ms frames. Present on the guest's exact 1/60 s grid. */
+           became 12-23 ms frames. Present on the target_fps grid. */
         const long long now = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
-        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now);
+        presenter->vrr_slot_ns = recomp_d3d_vrr_slot(presenter->vrr_slot_ns, now, presenter->target_fps);
         // Submit the frame's last commands now, so the GPU finishes them before the flip.
         presenter->context->Flush();
         recomp_d3d_sleep_until(presenter->vrr_slot_ns);
@@ -5020,8 +5028,10 @@ RecompD3dPresenterError submitPresent(
 
     const RecompD3dPresenterError first = reportFirstPresent(presenter, present_result);
     if (first != RECOMP_D3D_PRESENTER_OK) return first;
-    applyQuality(presenter);
-    applyDisplayMode(presenter);
+    if (!present.pacing.intermediate) {
+        applyQuality(presenter);
+        applyDisplayMode(presenter);
+    }
     return RECOMP_D3D_PRESENTER_OK;
 }
 

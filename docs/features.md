@@ -17,10 +17,16 @@ has the short version.
   SMAA Ultra, AMD FidelityFX CAS sharpening and an opt-in screen-space ambient
   occlusion pass. Water reflections render at the output resolution; bloom and
   lighting follow the game's own passes.
-- **Xbox-like pacing.** Frames flip on the next refresh as on the Xbox, at
-  60 fps, including heavy rain-stage fights at 4K. **VRR: On** is for G-SYNC
-  or FreeSync displays and tears on fixed-refresh ones; it is not yet verified
-  on a VRR monitor.
+- **Xbox-like pacing and native high-FPS interpolation.** Frames flip on the
+  next refresh as on the Xbox, at 60 fps, including heavy rain-stage fights at
+  4K. **VRR: On** is for G-SYNC or FreeSync displays and tears on fixed-refresh
+  ones; it is not yet verified on a VRR monitor. Opt-in **Frame Rate** (`120`,
+  `180` or `240` fps, off at `60`) renders interpolated sub-frames in the
+  presenter (cameras, rigid and skinned transforms, CPU-deformed cloth/hair
+  vertices, programmable vertex shaders and sliding 2D menus) while keeping the
+  guest simulation untouched at 60 Hz for rollback netplay; verified in unit
+  and GPU presenter tests on Direct3D 11 and Vulkan, not yet in live game
+  playthroughs.
 - **Audio and movies.** Music and voices through XAudio2, with 3D voices
   through the game's HRTF tables and I3DL2 reverb, in stereo or the game's
   own 5.1 surround mix. The intro and story movies play.
@@ -32,7 +38,8 @@ has the short version.
   a **PHOTO MODE** entry in the game's own pause menu while the free camera
   is on. Turn it on in the launcher; see [free camera](free-camera.md).
 - **Launcher.** `Launcher.exe` picks resolution, anti-aliasing, sharpening,
-  ambient occlusion, per-pixel lighting, widescreen, the renderer, VRR, an
+  ambient occlusion, per-pixel lighting, widescreen, the renderer, VRR, frame
+  rate, an
   optional intro-movie skip, 5.1 surround, the unlock setting, random CPU
   costumes, the free camera and the staff-roll dedication card, and remembers
   them. `DOA2U.exe` plays with the same choices. On release
@@ -53,7 +60,7 @@ has the short version.
   **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**,
   **Hold Feedback**, **Hit Voices**, **KO Replay**, **Music Volume**,
   **S.E. Volume**, **Voice Volume**, **Netplay Stats**, **Input Delay**,
-  **Jukebox Toast** and **Remember Picks** change at once, and so do **Resolution**, **MSAA**,
+  **Jukebox Toast**, **Remember Picks** and **Frame Rate** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
   renderer; the others say they apply the next time the game starts. The three
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they

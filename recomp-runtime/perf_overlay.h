@@ -23,8 +23,9 @@ typedef struct RecompPerfMeter {
    or not. Returns the line to draw, or NULL while hidden or before the first
    second has passed. */
 const char *recomp_perf_meter_frame(RecompPerfMeter *meter, double now_ms, bool f3_down);
-/* The runner's overlay hook: counts and draws the meter once per shown frame. */
-void recomp_perf_overlay(const RecompD3dPresenterTarget *target);
+/* The runner's overlay hook: counts and draws the meter once per shown frame,
+   prefixing the measured interpolated display FPS when output_fps > 0. */
+void recomp_perf_overlay(const RecompD3dPresenterTarget *target, unsigned output_fps);
 
 #ifdef __cplusplus
 }

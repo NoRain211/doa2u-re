@@ -454,6 +454,7 @@ class LauncherForm : Form
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
+    static readonly int[] FpsValues = { 60, 120, 180, 240 };
     const int GamePage = 0, VideoPage = 1, AudioPage = 2, GameplayPage = 3, JukeboxPage = 4, UpdatePage = 5;
     const string DiscordUrl = "https://discord.gg/56TGGxZnE3";
     // The Discord mark in a 24-unit box: one outline of cubic Bezier segments, the eyes cut out below.
@@ -473,7 +474,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, dedication, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -611,6 +612,9 @@ class LauncherForm : Form
             Names = new[] { "D3D 11", "Vulkan", "D3D 12" }, Default = 0,
             Index = !Game.Bool(settings, "vulkan", false) ? 0 : Game.Bool(settings, "d3d12", false) ? 2 : 1 };
         vrr = Choice("VRR", "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled", new[] { "Off", "On" }, Game.Bool(settings, "vrr", false), 0, true, null, true);
+        fps = new Row { Label = "Frame Rate", Info = "Presenter frame interpolation; 60 keeps original pacing, netplay-safe",
+            Names = FpsValues.Select(value => value + " fps").ToArray(), Default = 0,
+            Index = Math.Max(0, Array.IndexOf(FpsValues, Game.Int(settings, "fps", 60))) };
 
         surround = Choice("Output", "5.1 plays the game's native surround mix", new[] { "Stereo", "5.1" }, Game.Bool(settings, "surround", false), 0, false, "Sound");
         bool hitVoices = Game.Bool(settings, "hitVoices", true);
@@ -643,8 +647,8 @@ class LauncherForm : Form
             new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
                 chooseGame, buildRow } },
-            new Page { Name = "Video", HasDefaults = true, Info = "Display, anti-aliasing, post-processing, and graphics backend settings",
-                Rows = new[] { resolution, displayModeRow, screen, msaa, smaa, sharpen, ao, lighting, advancedRow, renderer, vrr } },
+            new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
+                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
                 Rows = new[] { surround, voiceSetting,
                     new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; existing clip selections are kept", Action = "voices" },
@@ -862,6 +866,7 @@ class LauncherForm : Form
         merged["vulkan"] = renderer.Index != 0;
         merged["d3d12"] = renderer.Index == 2;
         merged["vrr"] = vrr.Index == 1;
+        merged["fps"] = FpsValues[fps.Index];
         merged["skipIntro"] = intro.Index == 1;
         merged["surround"] = surround.Index == 1;
         merged["unlockAll"] = unlock.Index == 0;

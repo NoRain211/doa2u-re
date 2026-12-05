@@ -558,31 +558,43 @@ bool recomp_d3d_draw_shader_source(
         }
         lighting += "        if (directional_flags.y > 0.5f && dot(n,n)>0) n *= rsqrt(dot(n,n));\n";
         if (pipeline.per_pixel_lighting) {
-            lighting += "        output.pixel_normal = float4(n, length(n));\n"
+            lighting += "        float n_len = length(n);\n"
+                "        output.pixel_normal = float4(n, n_len);\n"
                 "        output.pixel_world = world_pos;\n";
         }
-        lighting += "        float3 rgb, spec;\n"
-            "        fixed_lights(n, world_pos, rgb, spec);\n"
-            "        output.color.rgb=saturate(rgb);\n"
-            "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n"
-            "        output.lit_specular=saturate(spec);\n"
+        lighting += "        if (directional_flags.w > 0.5f) output.color.a=directional_material.a;\n";
+        // A per-pixel draw lights in ps_main unless raster_bias.w is off or its normal is zero.
+        lighting += pipeline.per_pixel_lighting ? "        if (raster_bias.w < 0.5f || n_len <= 0) {\n" : "        {\n";
+        lighting += "            float3 rgb, spec;\n"
+            "            fixed_lights(n, world_pos, rgb, spec);\n"
+            "            output.color.rgb=saturate(rgb);\n"
+            "            output.lit_specular=saturate(spec);\n"
+            "        }\n"
             "    }\n";
         /* Per-pixel lighting (raster_bias.w) reruns these lights on the
            interpolated normal, rescaled to the interpolated vertex length. */
         const std::string lights = "void fixed_lights(float3 n, float3 world_pos, out float3 rgb, out float3 spec) {\n"
             "        rgb=directional_base.rgb; spec=0;\n"
-            "        for (uint i=0; i<(uint)directional_flags.z; ++i) {\n"
+            "        uint count=(uint)directional_flags.z;\n"
+            "        bool want_spec=light_view.w > 0;\n"
+            "        for (uint i=0; i<count; ++i) {\n"
             "            float3 l = directional_directions[i].xyz; float atten = 1;\n"
             "            if (light_positions[i].w > 0.5f) {\n"
             "                l = light_positions[i].xyz - world_pos;\n"
-            "                float d = length(l);\n"
-            "                float denominator = dot(light_attenuation[i].xyz,float3(1,d,d*d));\n"
-            "                atten = d <= light_attenuation[i].w && denominator > 0 ? 1/denominator : 0;\n"
-            "                l = d > 0 ? l/d : float3(0,0,0);\n"
+            "                float d2 = dot(l, l);\n"
+            "                float d = sqrt(d2);\n"
+            "                float denominator = dot(light_attenuation[i].xyz,float3(1,d,d2));\n"
+            "                atten = d <= light_attenuation[i].w && denominator > 0 ? rcp(denominator) : 0;\n"
+            "                l = d > 0 ? l * rcp(d) : float3(0,0,0);\n"
             "            }\n"
-            "            rgb += (directional_material.rgb * directional_colors[i].rgb * max(0,dot(n,l)) + light_ambient[i].rgb) * atten;\n"
-            "            if (light_view.w > 0 && dot(n,l) > 0)\n"
-            "                spec += atten*light_specular[i].rgb*pow(max(dot(n,normalize(l+light_view.xyz)),1e-6f),light_view.w);\n"
+            "            float ndl = dot(n,l);\n"
+            "            rgb += (directional_material.rgb * directional_colors[i].rgb * max(0.0f,ndl) + light_ambient[i].rgb) * atten;\n"
+            "            if (want_spec && ndl > 0.0f && any(light_specular[i].rgb > 0.0f)) {\n"
+            "                float3 h = l + light_view.xyz;\n"
+            "                float h2 = dot(h, h);\n"
+            "                float ndh = h2 > 0.0f ? dot(n, h) * rsqrt(h2) : 0.0f;\n"
+            "                if (ndh > 0.0f) spec += atten*light_specular[i].rgb*pow(ndh,light_view.w);\n"
+            "            }\n"
             "        }\n"
             "}\n";
         const auto uv = compiled_source.find("    output.texcoord =");

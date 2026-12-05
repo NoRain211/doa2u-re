@@ -52,11 +52,14 @@ int main()
     fast_forward = false;
     recomp_xapi_fast_forward = nullptr;
     recomp_xapi_frame_clock_set_enabled(false);
-    // A VRR present waits for its 1/60 s slot; a late one presents now and moves the grid.
+    // A VRR present waits for its 1/fps slot; a late one presents now and moves the grid.
     if (recomp_d3d_vrr_slot(1000000000, 1000000001) != 1016666666 ||
         recomp_d3d_vrr_slot(1016666666, 1040000000) != 1040000000 ||
-        recomp_d3d_vrr_slot(1040000000, 1040000000) != 1056666666) {
-        std::fprintf(stderr, "vrr: present slots left the 1/60 s grid\n");
+        recomp_d3d_vrr_slot(1040000000, 1040000000) != 1056666666 ||
+        recomp_d3d_vrr_slot(1000000000, 1000000001, 120u) != 1008333333 ||
+        recomp_d3d_vrr_slot(1000000000, 1000000001, 180u) != 1005555555 ||
+        recomp_d3d_vrr_slot(1000000000, 1000000001, 240u) != 1004166666) {
+        std::fprintf(stderr, "vrr: present slots left the 1/fps grid\n");
         return 1;
     }
     // Under the frame clock, Swap is the vblank: a wait each frame must not

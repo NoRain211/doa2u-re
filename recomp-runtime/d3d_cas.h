@@ -14,7 +14,7 @@
 
 /* HLSL for float4 outputPixel(float4 position) and applyGammaRamp(float4 c).
    Needs cbuffer RECOMP_OUTPUT_PASS_FIELDS laid out as RecompOutputPass. */
-#define RECOMP_OUTPUT_PASS_FIELDS "uint4 ramp[64]; float4 output_pass;"
+#define RECOMP_OUTPUT_PASS_FIELDS "uint4 ramp[64]; float4 output_pass; float4 output_origin;"
 #define RECOMP_GAMMA_RAMP_HLSL \
     "float rampValue(uint index, uint shift) {\n" \
     " return float((ramp[index >> 2][index & 3u] >> shift) & 255u) / 255.0; }\n" \
@@ -29,7 +29,7 @@
     "float3 casLoad(int2 p, int2 offset, int2 last) {\n" \
     " return pixels.Load(int3(clamp(p + offset, int2(0, 0), last), 0)).rgb; }\n" \
     "float4 outputPixel(float4 position) {\n" \
-    " int2 p = int2(position.xy);\n" \
+    " int2 p = int2(position.xy - output_origin.xy);\n" \
     " float4 c = pixels.Load(int3(p, 0));\n" \
     " if (output_pass.x != 0.0) {\n" \
     "  int2 last = int2(output_pass.zw);\n" \
@@ -50,10 +50,12 @@
 /* The output pass's constants. The ramp packs one 0x00BBGGRR word per entry:
    SDL_GPU's Vulkan backend binds only 4 KiB of a uniform buffer. pass holds
    CAS's peak (0 for off), 1 to apply the ramp, and the picture's last column
-   and row. */
+   and row. origin holds the destination viewport origin (0, 0 for offscreen
+   targets, or the letterbox/pillarbox offset when fused into swapchain present). */
 struct RecompOutputPass {
     uint32_t ramp[256];
     float pass[4];
+    float origin[4];
 };
 
 /* CAS's peak weight for a sharpness from 0 to 1 (CasSetup); 0 turns it off. */
@@ -65,7 +67,7 @@ inline float recomp_cas_peak(float sharpness)
 
 /* ramp holds each channel's 0-1 value per entry, as the presenters keep it. */
 inline RecompOutputPass recomp_output_pass(const float (&ramp)[256][4], bool gamma, float sharpness,
-    uint32_t width, uint32_t height)
+    uint32_t width, uint32_t height, float origin_x = 0.0f, float origin_y = 0.0f)
 {
     RecompOutputPass constants{};
     for (unsigned i = 0u; i < 256u; ++i) {
@@ -78,6 +80,8 @@ inline RecompOutputPass recomp_output_pass(const float (&ramp)[256][4], bool gam
     constants.pass[1] = gamma ? 1.0f : 0.0f;
     constants.pass[2] = static_cast<float>(width) - 1.0f;
     constants.pass[3] = static_cast<float>(height) - 1.0f;
+    constants.origin[0] = origin_x;
+    constants.origin[1] = origin_y;
     return constants;
 }
 

@@ -39,6 +39,7 @@ const char *const kScreens[] = {"4:3", "16:9", "16:10", "21:9", "32:9"};
 const char *const kSharpens[] = {"off", "low", "medium", "high"};
 const char *const kDumps[] = {"off", "png", "dds"};
 const char *const kDisplayModes[] = {"windowed", "borderless", "fullscreen"};
+const int kFpsValues[] = {60, 120, 180, 240};
 const char *const kSharpenLabels[] = {"Off", "Low", "Medium", "High"};
 const char *const kDumpLabels[] = {"Off", "PNG", "DDS"};
 const char *const kDisplayLabels[] = {"Windowed", "Borderless", "Fullscreen"};
@@ -46,7 +47,7 @@ const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
 const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
 enum Item {
-    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN,
+    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN, FPS,
     SURROUND, HIT_VOICES,
     SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
@@ -64,6 +65,7 @@ const Row kRows[] = {
     {"Ambient Occlusion", 2, true, nullptr, "Darkens creases and contact areas; Off leaves original look"},
     {"Lighting", 2, false, nullptr, "Lights characters and stages per pixel; changes Xbox look"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the camera; 16:9 menus keep their shape"},
+    {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "Presenter frame interpolation; 60 keeps original pacing, netplay-safe"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
     {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices; offline only"},
     {"Intro Movies", 2, false, "Experience", "Skip jumps straight to the title screen at boot"},
@@ -84,8 +86,8 @@ static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows; };
 const Page kPages[] = {
     {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO, BUILD}},
-    {"Video", "Display, anti-aliasing, post-processing, and aspect ratio", true,
-        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
+    {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio", true,
+        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
     {"Audio", "Surround output and imported DOA4 hit voice volume", true,
         {SURROUND, HIT_VOICES}},
     {"Gameplay", "Boot behavior, unlocks, costumes, free camera, dumps, and keyboard", true,
@@ -105,6 +107,7 @@ struct Settings {
     bool ao = false;
     bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
+    int fps = 60; // 60, 120, 180 or 240
     bool surround = false;
     bool hit_voices = true;
     std::string hit_voice_volume = "normal"; // "quiet", "normal" or "loud"
@@ -291,6 +294,7 @@ Settings loadSettings(const std::string &path)
     settings.per_pixel_lighting = entryStr(entries, "lighting", "original") == "per-pixel";
     // Settings saved before 16:10 hold only a widescreen flag.
     settings.screen = entryStr(entries, "screen", entryBool(entries, "widescreen", true) ? "16:9" : "4:3");
+    settings.fps = entryInt(entries, "fps", 60);
     settings.surround = entryBool(entries, "surround", false);
     settings.hit_voices = entryBool(entries, "hitVoices", true);
     settings.hit_voice_volume = entryStr(entries, "hitVoiceVolume", "normal");
@@ -336,6 +340,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("lighting", settings.per_pixel_lighting ? "\"per-pixel\"" : "\"original\"");
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
     put("screen", std::string("\"") + settings.screen + "\"");
+    put("fps", std::to_string(settings.fps));
     put("skipIntro", settings.skip_intro ? "true" : "false");
     put("checkUpdates", settings.check_updates ? "true" : "false");
     put("unlockAll", settings.unlock_all ? "true" : "false");
@@ -524,6 +529,7 @@ struct Launcher {
         case AO: return value ? "On" : "Off";
         case LIGHTING: return value ? "Per-pixel" : "Original";
         case WIDESCREEN: return kScreens[value];
+        case FPS: return std::to_string(kFpsValues[value]) + " fps";
         case SURROUND: return value ? "5.1" : "Stereo";
         case HIT_VOICES: return kHitVoiceLabels[value];
         case SKIP_INTRO: return value ? "Skip" : "Play";
@@ -1278,6 +1284,7 @@ int main(int argc, char **argv)
     launcher.defaults[AO] = 0;
     launcher.defaults[LIGHTING] = 0;
     launcher.defaults[WIDESCREEN] = 1; // 16:9
+    launcher.defaults[FPS] = 0; // 60 fps
     launcher.defaults[SURROUND] = 0;
     launcher.defaults[HIT_VOICES] = 2; // normal
     launcher.defaults[SKIP_INTRO] = 0;
@@ -1301,6 +1308,8 @@ int main(int argc, char **argv)
     launcher.choice[WIDESCREEN] = 3; // a saved 21:9 "W:H"
     for (int i = 0; i < static_cast<int>(std::size(kScreens)); ++i)
         if (settings.screen == kScreens[i]) launcher.choice[WIDESCREEN] = i;
+    for (int i = 0; i < static_cast<int>(std::size(kFpsValues)); ++i)
+        if (settings.fps == kFpsValues[i]) launcher.choice[FPS] = i;
     launcher.choice[SURROUND] = settings.surround ? 1 : 0;
     launcher.choice[HIT_VOICES] = !settings.hit_voices ? 0
         : settings.hit_voice_volume == "quiet" ? 1 : settings.hit_voice_volume == "loud" ? 3 : 2;
@@ -1531,6 +1540,7 @@ int main(int argc, char **argv)
             settings.hit_voice_volume = launcher.choice[HIT_VOICES] == 1 ? "quiet"
                 : launcher.choice[HIT_VOICES] == 3 ? "loud" : "normal";
         }
+        settings.fps = kFpsValues[launcher.choice[FPS]];
         settings.skip_intro = launcher.choice[SKIP_INTRO] != 0;
         settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;
         settings.unlock_all = launcher.choice[UNLOCKS] == 0;
