@@ -4400,7 +4400,9 @@ static bool testResampledMsaaTarget()
     return passed;
 }
 
+#ifndef RECOMP_TEST_D3D11
 #include "d3d_presenter_targets_test.h"
+#endif
 
 #if defined(_WIN32) && !defined(RECOMP_TEST_D3D11)
 /* Direct3D 12 takes only DXIL, so the shaders the game's first frames use and
@@ -4865,7 +4867,6 @@ int main(int argc, char **argv)
         {"linear_bgra_mid_frame_update", [] { return testLinearBgraMidFrameUpdate(); }, false},
         {"visibility_retired_resources", [] { return testVisibilityRetiredResources(); }, false},
         {"resampled_msaa_target", [] { return testResampledMsaaTarget(); }, false},
-        {"upgraded_msaa_target", [] { return testUpgradedMsaaTarget(); }, false},
         {"widescreen_aa_off", [] { return testWidescreenAntialiasing(false, false); }, false},
         {"widescreen_aa_msaa", [] { return testWidescreenAntialiasing(true, false); }, false},
         {"widescreen_aa_smaa", [] { return testWidescreenAntialiasing(false, true); }, false},
@@ -4924,6 +4925,7 @@ int main(int argc, char **argv)
         {"scaled_msaa_depth_bias", [] { return testScaledMsaaDepthBias(); }, false},
         {"program_max_slt", [] { return testProgramMaxSlt(); }, false},
 #ifndef RECOMP_TEST_D3D11
+        {"upgraded_msaa_target", [] { return testUpgradedMsaaTarget(); }, false},
         {"native_depth_bias", [] { return testNativeDepthBias(); }, false},
         {"boot_program_shaders", [] { return testBootProgramShaders(false); }, false},
         {"boot_program_shaders_msaa", [] { return testBootProgramShaders(true); }, false},
