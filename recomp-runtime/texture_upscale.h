@@ -2,8 +2,25 @@
 #ifndef DOA2U_RECOMP_TEXTURE_UPSCALE_H
 #define DOA2U_RECOMP_TEXTURE_UPSCALE_H
 
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Keeps the texture whose texels start at guest_address out of the upscaler,
+   for art whose pixels change every frame. Safe to call from any thread; a
+   handful of addresses fit and the rest are ignored. The presenter reads the
+   set as it draws, so a change applies to draws not yet presented: change it
+   at boot, or flush the presenter first. */
+void recomp_texture_upscale_exclude(uint32_t guest_address);
+/* Lets an excluded address be upscaled again, as when its owner moves. */
+void recomp_texture_upscale_include(uint32_t guest_address);
+bool recomp_texture_upscale_excluded(uint32_t guest_address);
+#ifdef __cplusplus
+}
+
 #include <condition_variable>
-#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -75,5 +92,7 @@ private:
     bool stop_ = false;
     std::thread thread_;
 };
+
+#endif /* __cplusplus */
 
 #endif

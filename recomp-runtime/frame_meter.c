@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "frame_meter.h"
 #include "runner_assets.h"
+#include "texture_upscale.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -38,6 +39,7 @@ static const uint32_t COLOURS[PALETTE_EMPTY + 1] = {
 static RecompMeterPhase rows[2][RECOMP_FRAME_METER_FRAMES];
 static unsigned length, free_run;
 static bool frozen, dirty, installed, uploaded;
+static uint32_t excluded_texels; /* the sprite's texels kept out of the upscaler */
 static uint8_t image[TEXTURE_HEIGHT][TEXTURE_WIDTH];
 
 RecompMeterPhase recomp_frame_meter_move_phase(unsigned frame, unsigned startup, unsigned active,
@@ -154,10 +156,16 @@ void recomp_frame_meter_install(void)
     const uint32_t palette = recomp_runner_palette(&colours);
     recomp_frame_meter_reset();
     installed = uploaded = false;
+    /* The asset area was reset, so the last boot's texels may now be another sprite's. */
+    recomp_texture_upscale_include(excluded_texels);
+    excluded_texels = 0u;
     if (palette == 0u) return;
     for (unsigned i = 0u; i < sizeof COLOURS / sizeof COLOURS[0]; ++i) *recomp_memory_u32(colours + 4u * i) = COLOURS[i];
     recomp_runner_sprite(RECOMP_RUNNER_SPRITE_FRAME_METER, TEXTURE_LOG_WIDTH, TEXTURE_LOG_HEIGHT, palette);
     recomp_runner_sprite_size(RECOMP_RUNNER_SPRITE_FRAME_METER, BAR_WIDTH, BAR_HEIGHT);
+    /* Its pixels change every frame of an exchange, and smoothing blurs the blocks. */
+    excluded_texels = recomp_runner_sprite_texels(RECOMP_RUNNER_SPRITE_FRAME_METER);
+    recomp_texture_upscale_exclude(excluded_texels);
     installed = true;
 }
 
@@ -172,7 +180,7 @@ static void upload(void)
                 memset(&next[side * ROW_STEP + y][i * BLOCK_STEP], index, BLOCK_WIDTH);
         }
     dirty = false;
-    /* An upload re-swizzles 8 KiB and re-creates the GPU texture (and its upscale), so skip one that changes nothing. */
+    /* An upload re-swizzles 8 KiB and re-creates the GPU texture, so skip one that changes nothing. */
     if (uploaded && memcmp(next, image, sizeof image) == 0) return;
     memcpy(image, next, sizeof image);
     uploaded = true;

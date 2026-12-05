@@ -4,11 +4,44 @@
 #include "xbrz.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <mutex>
 #include <system_error>
 #include <thread>
+
+static std::atomic<uint32_t> excluded_addresses[4]; // 0 is never a texture's address
+// Writers take this so two excluding one address cannot fill two slots; readers stay lock-free.
+static std::mutex excluded_writers;
+
+void recomp_texture_upscale_exclude(uint32_t guest_address)
+{
+    std::lock_guard<std::mutex> guard(excluded_writers);
+    if (guest_address == 0u || recomp_texture_upscale_excluded(guest_address)) return;
+    for (auto &slot : excluded_addresses) {
+        uint32_t empty = 0u;
+        if (slot.compare_exchange_strong(empty, guest_address)) return;
+    }
+}
+
+void recomp_texture_upscale_include(uint32_t guest_address)
+{
+    std::lock_guard<std::mutex> guard(excluded_writers);
+    if (guest_address == 0u) return;
+    for (auto &slot : excluded_addresses) {
+        uint32_t expected = guest_address;
+        slot.compare_exchange_strong(expected, 0u);
+    }
+}
+
+bool recomp_texture_upscale_excluded(uint32_t guest_address)
+{
+    for (const auto &slot : excluded_addresses)
+        if (slot.load() == guest_address && guest_address != 0u) return true;
+    return false;
+}
 
 uint32_t recomp_texture_upscale_factor(uint32_t width, uint32_t height)
 {

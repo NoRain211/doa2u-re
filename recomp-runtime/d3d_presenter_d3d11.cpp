@@ -2801,6 +2801,7 @@ ID3D11ShaderResourceView *lookupTexture(
         return nullptr;
     }
     const uint32_t scale = two_d && !volume && !compressed && !linear_bgra && !desc.linear &&
+            !recomp_texture_upscale_excluded(desc.data) &&
             hostTextureFormat(desc.format_byte) == DXGI_FORMAT_B8G8R8A8_UNORM &&
             desc.width * 4u <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
             desc.height * 4u <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION

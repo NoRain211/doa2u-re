@@ -141,6 +141,9 @@ void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height
     (void)log_height;
     (void)palette;
 }
+uint32_t recomp_runner_sprite_texels(unsigned slot) { (void)slot; return 0u; }
+void recomp_texture_upscale_exclude(uint32_t address) { (void)address; }
+void recomp_texture_upscale_include(uint32_t address) { (void)address; }
 void recomp_runner_sprite_size(unsigned slot, int width, int height)
 {
     (void)slot;

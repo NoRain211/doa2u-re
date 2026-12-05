@@ -52,6 +52,8 @@ void recomp_runner_sprite_size(unsigned slot, int width, int height);
 void recomp_runner_sprite_palette(unsigned slot, uint32_t palette);
 /* Writes row-major palette indices over a sprite's texels and tells the presenter. */
 void recomp_runner_sprite_pixels(unsigned slot, const uint8_t *pixels);
+/* The guest address of a sprite's texels, or 0 for an unset slot. */
+uint32_t recomp_runner_sprite_texels(unsigned slot);
 
 /* One of the game's own P8 sprites, which the runner cuts letters from. */
 typedef struct RecompGameSprite {
