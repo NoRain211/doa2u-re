@@ -26,7 +26,8 @@
    recompAoDepthAt and recompAoSampleAt load a texel of each. Depth is loaded
    with sample 0 under RECOMP_AO_MSAA. */
 #define RECOMP_AO_FIELDS \
-    "float4 ao_proj; float4 ao_params; float4 ao_screen; float4 ao_blur_step; float4 ao_fog; float4 ao_fog_depth;"
+    "float4 ao_proj; float4 ao_params; float4 ao_screen; float4 ao_blur_step; float4 ao_fog; float4 ao_fog_depth;" \
+    " float4 ao_depth_map;"
 
 #define RECOMP_AO_DEPTH_HLSL \
     "float recompAoDepthAt(int2 p) {\n" \
@@ -47,26 +48,27 @@
     " {-0.6030, -0.1067}, {0.5712, -0.3634}, {-0.1911, 0.7107}, {-0.3644, -0.7016},\n" \
     " {0.7906, 0.2887}, {-0.8224, 0.3395}, {0.3965, -0.8472}, {0.2930, 0.9341}};\n"
 
-/* Half-res linear view depth, one texel per full-res pixel c * 2; sky is 0.
+/* Downscaled linear view depth, one texel per AO grid cell; sky is 0.
    ao_proj holds 1/P00, 1/P11, P22 and 1/P32 of the row-vector projection, so
-   1/z = (d - P22) / P32. The 65000 cap keeps it in R16_FLOAT. */
-#define RECOMP_AO_LINEAR_Z_HLSL \
+   1/z = (d - P22) / P32. The 65000 cap keeps it in R16_FLOAT. ao_depth_map
+   maps a cell to its ao_depth texel (recomp_ao_depth_source). */
+#define RECOMP_AO_DEPTH_TEXEL_HLSL \
+    "int2 recompAoDepthTexel(int2 c) {\n" \
+    " return min(int2(float2(c) * ao_depth_map.xy), int2(ao_depth_map.zw) - 1); }\n"
+#define RECOMP_AO_LINEAR_Z_HLSL RECOMP_AO_DEPTH_TEXEL_HLSL \
     "float recompAoLinearZ(float4 position) {\n" \
-    " int2 c = int2(position.xy);\n" \
-    " int2 full = int2(ao_screen.xy);\n" \
-    " int2 p = clamp(c * 2, int2(0, 0), full - 1);\n" \
-    " float d = recompAoDepthAt(p);\n" \
+    " float d = recompAoDepthAt(recompAoDepthTexel(int2(position.xy)));\n" \
     " if (d >= 0.9999) return 0.0;\n" \
     " float invz = (d - ao_proj.z) * ao_proj.w;\n" \
     " return min(1.0 / max(invz, 1.0e-6), 65000.0); }\n"
 
-/* recompAoHalfOcclusion over the half-res linear depth. The backend defines
+/* recompAoHalfOcclusion over the downscaled linear depth. The backend defines
    recompAoLinearZAt(int2) for its R16_FLOAT texture and includes RECOMP_AO_KERNEL_HLSL.
-   Neighbours next to sky take the sky depth for normals and are skipped as taps. */
-#define RECOMP_AO_HALF_OCCLUSION_HLSL \
+   Neighbours next to sky take the sky depth for normals and are skipped as taps.
+   A cell sits at the centre of the depth texel recompAoLinearZ read for it. */
+#define RECOMP_AO_HALF_OCCLUSION_HLSL RECOMP_AO_DEPTH_TEXEL_HLSL \
     "float3 recompAoHalfPosition(int2 c, float z) {\n" \
-    " int2 p = clamp(c * 2, int2(0, 0), int2(ao_screen.xy) - 1);\n" \
-    " float2 uv = (float2(p) + 0.5) / ao_screen.xy;\n" \
+    " float2 uv = (float2(recompAoDepthTexel(c)) + 0.5) / ao_depth_map.zw;\n" \
     " return float3((uv.x * 2.0 - 1.0) * z * ao_proj.x, (1.0 - uv.y * 2.0) * z * ao_proj.y, z);\n" \
     "}\n" \
     "float recompAoFogFactor(float z) {\n" \
@@ -104,7 +106,7 @@
     "  n /= len;\n" \
     "  if (dot(n, P) > 0.0) n = -n;\n" \
     "  float pixels = clamp(world * (ao_screen.y * 0.5) / (ao_proj.y * max(P.z, 1.0e-3)), 2.0, 64.0);\n" \
-    "  float radius = pixels * 0.5;\n" \
+    "  float radius = max(pixels * (ao_screen.w / ao_screen.y), 1.5);\n" \
     "  float angle = frac(sin(dot(float2(c), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;\n" \
     "  float co = cos(angle), si = sin(angle);\n" \
     "  float occ = 0.0;\n" \
@@ -150,6 +152,7 @@
 #define RECOMP_AO_APPLY_HLSL \
     "float4 recompAoApply(float2 uv) {\n" \
     " float ao = ao_value.Sample(ao_sampler, uv).r;\n" \
+    " if (ao >= 0.9999) discard;\n" \
     " return float4(ao, ao, ao, 1.0); }\n"
 
 /* Table fog captured from the scene's fixed-function draws so AO fades with
@@ -171,7 +174,7 @@ struct RecompAoFog {
 struct RecompAoConstants {
     /* 1/P00, 1/P11, P22 and 1/P32 of the projection's last two rows. */
     float depth[4];
-    /* Radius per view-space unit, strength, normal bias. */
+    /* Radius per view-space unit, strength, normal bias; w unused. */
     float params[4];
     /* Full-resolution width and height, then the occlusion target's. */
     float screen[4];
@@ -182,7 +185,21 @@ struct RecompAoConstants {
     float fog[4];
     /* x fog_depth[1]; yzw unused. */
     float fog_depth[4];
+    /* The depth texture's texels per occlusion cell, then its size. */
+    float depth_map[4];
 };
+
+/* Caps the AO working target so 4K doesn't run 16-tap occlusion + bilateral
+   blur over 1.55M pixels. Up through 1440p this stays exact half-res; above
+   1500p (e.g. 4K 2880x2160) it steps to quarter-res (720x540), matching 1080p
+   AO density while cutting AO shader work by ~4x. */
+inline void recomp_ao_target_size(uint32_t main_width, uint32_t main_height,
+    uint32_t &ao_width, uint32_t &ao_height)
+{
+    const uint32_t div = main_height > 1500u ? 4u : 2u;
+    ao_width = (main_width + div - 1u) / div;
+    ao_height = (main_height + div - 1u) / div;
+}
 
 /* False when the projection cannot reconstruct view space: a matrix that
    mixes eye x/y into w, or zeros from a draw whose state was never captured. */
@@ -195,6 +212,17 @@ inline bool recomp_ao_projection(const float projection[16])
     // clip.w must be the eye depth: the fourth column is (0, 0, 1, 0).
     return std::fabs(projection[3]) <= 1.0e-4f && std::fabs(projection[7]) <= 1.0e-4f &&
         std::fabs(projection[11] - 1.0f) <= 1.0e-4f && std::fabs(projection[15]) <= 1.0e-4f;
+}
+
+/* The depth the occlusion reads: depth_width by depth_height texels over the
+   occlusion target. The full-resolution depth is the default; the SDL_GPU
+   depth replay rasterizes it at the occlusion size, one texel per cell. */
+inline void recomp_ao_depth_source(RecompAoConstants &constants, uint32_t depth_width, uint32_t depth_height)
+{
+    constants.depth_map[0] = static_cast<float>(depth_width) / constants.screen[2];
+    constants.depth_map[1] = static_cast<float>(depth_height) / constants.screen[3];
+    constants.depth_map[2] = static_cast<float>(depth_width);
+    constants.depth_map[3] = static_cast<float>(depth_height);
 }
 
 inline RecompAoConstants recomp_ao_constants(const float projection[16],
@@ -218,6 +246,7 @@ inline RecompAoConstants recomp_ao_constants(const float projection[16],
     constants.screen[1] = static_cast<float>(height);
     constants.screen[2] = static_cast<float>(occlusion_width);
     constants.screen[3] = static_cast<float>(occlusion_height);
+    recomp_ao_depth_source(constants, width, height);
     if (fog.mode == 1u && std::isfinite(fog.start) && std::isfinite(fog.end) &&
         fog.end != fog.start && std::isfinite(fog.depth[0]) && std::isfinite(fog.depth[1])) {
         constants.fog[0] = 1.0f;

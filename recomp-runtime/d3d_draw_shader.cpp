@@ -110,7 +110,7 @@ int buildDrawShaderSource(
         layout.diffuse_offset != RECOMP_D3D_FVF_ABSENT;
     const bool has_texcoord =
         layout.texcoord_offset != RECOMP_D3D_FVF_ABSENT;
-    const bool has_lit = !has_program && has_normal && !layout.pretransformed && !has_diffuse;
+    const bool has_lit = !has_program && recomp_d3d_draw_lit_layout(layout);
     const bool has_texgen = has_texcoord && !layout.pretransformed && !has_program;
     const bool has_refl = has_texcoord || has_program;
     const bool has_table_fog = !has_program;
@@ -539,8 +539,7 @@ bool recomp_d3d_draw_shader_source(
         if (point == std::string::npos) return false;
         compiled_source.insert(point, reflection);
     }
-    if (pipeline.program_count == 0u && layout.normal_offset != RECOMP_D3D_FVF_ABSENT &&
-        !layout.pretransformed && layout.diffuse_offset == RECOMP_D3D_FVF_ABSENT) {
+    if (pipeline.program_count == 0u && recomp_d3d_draw_lit_layout(layout)) {
         std::string lighting = "    if (directional_flags.x > 0.5f) {\n"
             "        float3 n = mul(float4(input.normal,0),directional_normals[0]).xyz;\n"
             "        float3 world_pos = mul(float4(input.position,1),light_world[0]).xyz;\n";
