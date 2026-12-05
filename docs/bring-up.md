@@ -1424,7 +1424,11 @@ free. It starts
 when either side leaves free, freezes once both have been free for 10 frames,
 and the next action clears it. Both bars are one 512x16 runner sprite (slot
 `RECOMP_RUNNER_SPRITE_FRAME_METER`), rewritten after a frame is added and drawn
-through `recomp_hud_sprite_draw`. The frame meter is off online (its state is
+through `recomp_hud_sprite_draw`. Its texels are kept out of the xBRZ upscaler
+(`recomp_texture_upscale_exclude`, checked by both presenters): they change every
+frame of an exchange, and smoothing would blur the blocks. Each boot's install
+releases the previous boot's address first. The exclusion set, the install and
+both presenters' checks are covered by tests. The frame meter is off online (its state is
 not in the rollback ring, so a rollback replay never pushes duplicate frames to
 it). None of the frame meter has been run in the game.
 

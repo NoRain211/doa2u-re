@@ -4,11 +4,46 @@
 #include "xbrz.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <mutex>
 #include <system_error>
 #include <thread>
+
+static std::atomic<uint32_t> excluded_addresses[4]; // 0 is never a texture's address
+// Writers take this so two excluding one address cannot fill two slots; readers stay lock-free.
+static std::mutex excluded_writers;
+
+bool recomp_texture_upscale_exclude(uint32_t guest_address)
+{
+    std::lock_guard<std::mutex> guard(excluded_writers);
+    if (guest_address == 0u) return false;
+    if (recomp_texture_upscale_excluded(guest_address)) return true;
+    for (auto &slot : excluded_addresses) {
+        uint32_t empty = 0u;
+        if (slot.compare_exchange_strong(empty, guest_address)) return true;
+    }
+    return false;
+}
+
+void recomp_texture_upscale_include(uint32_t guest_address)
+{
+    std::lock_guard<std::mutex> guard(excluded_writers);
+    if (guest_address == 0u) return;
+    for (auto &slot : excluded_addresses) {
+        uint32_t expected = guest_address;
+        slot.compare_exchange_strong(expected, 0u);
+    }
+}
+
+bool recomp_texture_upscale_excluded(uint32_t guest_address)
+{
+    for (const auto &slot : excluded_addresses)
+        if (slot.load() == guest_address && guest_address != 0u) return true;
+    return false;
+}
 
 uint32_t recomp_texture_upscale_factor(uint32_t width, uint32_t height)
 {
@@ -160,6 +195,12 @@ void RecompTextureUpscaler::wait()
 {
     std::unique_lock<std::mutex> guard(lock_);
     idle_.wait(guard, [this] { return queue_.empty() && !active_; });
+}
+
+uint64_t RecompTextureUpscaler::submitted() const
+{
+    std::lock_guard<std::mutex> guard(lock_);
+    return next_;
 }
 
 void RecompTextureUpscaler::setTestHook(void (*hook)(void *), void *context)

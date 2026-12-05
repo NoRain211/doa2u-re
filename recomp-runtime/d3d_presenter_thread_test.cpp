@@ -4824,6 +4824,7 @@ int main(int argc, char **argv)
         {"uncompressed_mip_chain", [] { return testUncompressedMipChain(); }, false},
         {"texture_burst", [] { return testTextureBurst(); }, false},
         {"upscale_swap", [] { return testUpscaleSwap(); }, false},
+        {"upscale_excluded", [] { return testUpscaleExcluded(); }, false},
         {"prompt_invalidation", [] { return testPromptInvalidation(); }, false},
         {"point_min_mag_filter", [] { return testPointMinMagFilter(); }, false},
         {"lines", [] { return testLines(); }, false},

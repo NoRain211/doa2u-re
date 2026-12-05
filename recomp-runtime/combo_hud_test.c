@@ -5,6 +5,7 @@
 #include "hit_voice.h"
 #include "kernel_abi.h"
 #include "runner_assets.h"
+#include "texture_upscale.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -201,6 +202,9 @@ void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height
     (void)log_height;
     (void)palette;
 }
+uint32_t recomp_runner_sprite_texels(unsigned slot) { (void)slot; return 0u; }
+bool recomp_texture_upscale_exclude(uint32_t address) { (void)address; return true; }
+void recomp_texture_upscale_include(uint32_t address) { (void)address; }
 void recomp_runner_sprite_size(unsigned slot, int width, int height)
 {
     (void)slot;

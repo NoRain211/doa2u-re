@@ -21,6 +21,17 @@ void d3d_backend_wait_upscales(RecompD3dPresenter *presenter)
     presenter->upscaler.wait();
 }
 
+uint32_t d3d_backend_texture_scale(const RecompD3dPresenter *presenter, uint32_t data)
+{
+    const auto range = presenter->texture_index.equal_range(data);
+    return range.first != range.second ? presenter->textures[range.first->second].scale : 0u;
+}
+
+uint64_t d3d_backend_upscale_jobs(const RecompD3dPresenter *presenter)
+{
+    return presenter->upscaler.submitted();
+}
+
 bool d3d_backend_hdr_allowed(const RecompD3dPresenter *presenter)
 {
     return presenter->hdr.allowed;
