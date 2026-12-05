@@ -189,6 +189,8 @@ struct TextureEntry {
     uint8_t palette[kPaletteBytes]{};
     uint64_t fingerprint = 0u;
     uint32_t scale = 1u;  // texture_upscale.h: the 2D art's redrawn copy
+    bool prompt_rule = false;  // texture key matched a playstation_buttons rule
+    bool prompt_checked = false;  // whether playstation_buttons was checked for this entry
     uint32_t prompt_generation = 0u;  // button prompt art version when uploaded
     uint64_t upscale_job = 0u;  // while that copy is drawn, texture is the plain one
     SDL_GPUTexture *texture = nullptr;
@@ -1205,19 +1207,25 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
     const bool fingerprinted = !linear_bgra && draw.texture_bytes != nullptr;
     const uint64_t fingerprint = fingerprinted
         ? textureFingerprint(draw.texture_bytes, draw.texture_byte_count) : 0u;
+    const bool can_pack_key = !volume && !desc.linear && !desc.depth &&
+        !desc.render_target && (!palettized || draw.palette_bytes != nullptr) &&
+        draw.texture_bytes != nullptr && draw.texture_byte_count != 0u;
+    const auto computePackKey = [&]() -> uint64_t {
+        if (!can_pack_key) return 0u;
+        const uint32_t level0 =
+            recomp_texture_pack_level0_bytes(desc.format_byte, desc.width, desc.height);
+        if (level0 == 0u || level0 > draw.texture_byte_count) return 0u;
+        return recomp_texture_pack_key(desc.format_byte, desc.width, desc.height,
+            draw.texture_bytes, level0, palettized ? draw.palette_bytes : nullptr);
+    };
+    bool reused_prompt_rule = false;
+    uint64_t cached_pack_key = 0u;
     for (auto it = cached.first; it != cached.second; ++it) {
         TextureEntry &entry = presenter->textures[it->second];
         if (entry.format_byte == desc.format_byte && entry.width == desc.width &&
             entry.height == desc.height && entry.volume_depth == desc.volume_depth &&
             entry.mip_levels == levels && entry.scale == scale &&
             (!palettized || std::memcmp(entry.palette, draw.palette_bytes, kPaletteBytes) == 0)) {
-            if (!volume && entry.width <= 128u && entry.height <= 128u &&
-                entry.prompt_generation != prompt_gen) {
-                unindexTexture(presenter, it->second);
-                retireTexture(presenter, entry.texture);
-                entry.used = false;
-                break;
-            }
             if (fingerprinted && entry.fingerprint != fingerprint) {
                 static unsigned reported;
                 if (reported < 32u) {
@@ -1229,6 +1237,23 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
                 retireTexture(presenter, entry.texture);
                 entry.used = false;
                 break;
+            }
+            if (entry.prompt_generation != prompt_gen) {
+                if (!entry.prompt_checked && two_d && can_pack_key &&
+                    !recomp_texture_pack_dumping() && recomp_playstation_buttons_replacing()) {
+                    cached_pack_key = computePackKey();
+                    entry.prompt_checked = true;
+                    entry.prompt_rule = cached_pack_key != 0u &&
+                        recomp_playstation_buttons_has_rule(cached_pack_key);
+                    if (!entry.prompt_rule) entry.prompt_generation = prompt_gen;
+                }
+                if (entry.prompt_rule) {
+                    reused_prompt_rule = true;
+                    unindexTexture(presenter, it->second);
+                    retireTexture(presenter, entry.texture);
+                    entry.used = false;
+                    break;
+                }
             }
             if (linear_bgra) {
                 // Queued draws sampled the old pixels; record them before this upload.
@@ -1253,22 +1278,17 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         return nullptr;
     }
 
-    /* The key is only worth hashing when a pack can change the result. */
-    uint64_t pack_key = 0u;
-    if ((recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
-            recomp_playstation_buttons_replacing()) &&
-        !volume && !desc.linear && !desc.depth &&
-        !desc.render_target && (!palettized || draw.palette_bytes != nullptr)) {
-        const uint32_t level0 =
-            recomp_texture_pack_level0_bytes(desc.format_byte, desc.width, desc.height);
-        if (level0 != 0u && level0 <= draw.texture_byte_count)
-            pack_key = recomp_texture_pack_key(desc.format_byte, desc.width, desc.height,
-                draw.texture_bytes, level0, palettized ? draw.palette_bytes : nullptr);
+    /* The key is only worth hashing when a pack or 2D button prompt can change the result. */
+    uint64_t pack_key = cached_pack_key;
+    if (pack_key == 0u && can_pack_key &&
+        (recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
+            (two_d && recomp_playstation_buttons_replacing()))) {
+        pack_key = computePackKey();
     }
 
     uint64_t upscale_job = 0u;
     bool upscale_inline = false;
-    const auto storeTexture = [&](SDL_GPUTexture *created) -> SDL_GPUTexture * {
+    const auto storeTexture = [&](SDL_GPUTexture *created, bool prompt_rule, bool prompt_checked) -> SDL_GPUTexture * {
         // ponytail: FIFO eviction; track recent use if upload churn is costly.
         const uint32_t slot = presenter->next_texture_slot;
         TextureEntry &entry = presenter->textures[slot];
@@ -1286,6 +1306,8 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
         if (palettized) std::memcpy(entry.palette, draw.palette_bytes, kPaletteBytes);
         entry.fingerprint = fingerprint;
         entry.scale = scale;
+        entry.prompt_rule = prompt_rule;
+        entry.prompt_checked = prompt_checked;
         entry.prompt_generation = prompt_gen;
         entry.upscale_job = upscale_job;
         entry.texture = created;
@@ -1301,7 +1323,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
        image, or when the pack image fails to upload. A dump
        records the guest texture, so it skips the art. */
     for (const bool from_pack : {true, false}) {
-        if (pack_key == 0u || (!from_pack && recomp_texture_pack_dumping())) break;
+        if (pack_key == 0u || (!from_pack && (!two_d || recomp_texture_pack_dumping()))) break;
         RecompTexturePackImage replacement;
         if (from_pack ? !recomp_texture_pack_find(pack_key, replacement)
                       : !recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement))
@@ -1346,7 +1368,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
                                 level, width, height);
                         }
                     }
-                    if (uploaded) return storeTexture(pack_texture);
+                    if (uploaded) return storeTexture(pack_texture, !from_pack, true);
                     SDL_ReleaseGPUTexture(presenter->device, pack_texture);
                 }
             }
@@ -1453,7 +1475,12 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dPres
     }
     if (levels == 1u && scale > 1u && unpacked.size() == static_cast<size_t>(desc.width) * desc.height * 4u)
         upscale_job = presenter->upscaler.submit(std::move(unpacked), desc.width, desc.height, scale, &upscale_inline);
-    return storeTexture(texture);
+    const bool guest_prompt_checked = reused_prompt_rule || !two_d || !can_pack_key ||
+        (pack_key != 0u && !recomp_texture_pack_dumping());
+    const bool guest_prompt_rule = reused_prompt_rule ||
+        (pack_key != 0u && two_d && !recomp_texture_pack_dumping() &&
+            recomp_playstation_buttons_has_rule(pack_key));
+    return storeTexture(texture, guest_prompt_rule, guest_prompt_checked);
 }
 
 /* ---- Shaders and pipelines ------------------------------------------------ */

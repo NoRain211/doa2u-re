@@ -57,7 +57,9 @@ std::string glyphsFolder;
 std::atomic<bool> playstation{false};
 std::atomic<bool> keyboardActive{false};
 std::atomic<uint32_t> promptGeneration{1u};
+std::atomic<bool> hasRules{false};
 std::atomic<bool> drawable{false};  // some rule has all its glyphs, so hashing textures can find one
+std::atomic<bool> keyboardDrawable{false};  // some rule has all its glyphs mappable to keyboard bindings
 std::atomic<bool> quietUndrawable{true};  // nothing to say, or said once already
 std::mutex keyboardLabelsMutex;
 std::array<std::string, RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT> keyboardLabels = {"Z", "X", "A", "S", "E", "R"};
@@ -118,6 +120,8 @@ const char *const *fontGlyph5x7(char ch)
     return kBlank;
 }
 
+constexpr size_t kNoKeyboardGlyph = static_cast<size_t>(-1);
+
 size_t glyphKeyboardIndex(Glyph glyph)
 {
     switch (glyph) {
@@ -129,7 +133,7 @@ size_t glyphKeyboardIndex(Glyph glyph)
     case Glyph::L2: return 4u;
     case Glyph::R1:
     case Glyph::R2: return 5u;
-    default: return 0u;
+    default: return kNoKeyboardGlyph;
     }
 }
 
@@ -352,12 +356,20 @@ void drawCell(std::vector<uint8_t> &pixels, uint32_t textureWidth, uint32_t text
 void updateDrawable()
 {
     bool any = false;
+    bool anyKeyboard = false;
     for (const auto &rule : rules) {
         bool complete = true;
-        for (Glyph glyph : rule.second) complete = complete && art[static_cast<size_t>(glyph)].loaded();
+        bool kbComplete = !rule.second.empty();
+        for (Glyph glyph : rule.second) {
+            complete = complete && art[static_cast<size_t>(glyph)].loaded();
+            kbComplete = kbComplete && glyphKeyboardIndex(glyph) != kNoKeyboardGlyph;
+        }
         any = any || complete;
+        anyKeyboard = anyKeyboard || kbComplete;
     }
+    hasRules.store(!rules.empty(), std::memory_order_relaxed);
     drawable.store(any, std::memory_order_relaxed);
+    keyboardDrawable.store(anyKeyboard, std::memory_order_relaxed);
     quietUndrawable.store(any || rules.empty(), std::memory_order_relaxed);
 }
 
@@ -446,9 +458,9 @@ void recomp_playstation_buttons_set_keyboard_labels(
     {
         std::lock_guard<std::mutex> lock(keyboardLabelsMutex);
         for (size_t i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i) {
-            std::string next = labels[i] != nullptr ? labels[i] : "";
+            const char *next = labels[i] != nullptr ? labels[i] : "";
             if (keyboardLabels[i] != next) {
-                keyboardLabels[i] = std::move(next);
+                keyboardLabels[i] = next;
                 changed = true;
             }
         }
@@ -463,7 +475,8 @@ uint32_t recomp_playstation_buttons_generation(void)
 
 bool recomp_playstation_buttons_replacing(void)
 {
-    if (recomp_playstation_buttons_keyboard_active()) return !rules.empty();
+    if (recomp_playstation_buttons_keyboard_active())
+        return keyboardDrawable.load(std::memory_order_relaxed);
     if (!recomp_playstation_buttons_active()) return false;
     if (drawable.load(std::memory_order_relaxed)) return true;
     /* Said once a PlayStation pad is in use, so other pads stay quiet. The
@@ -471,6 +484,12 @@ bool recomp_playstation_buttons_replacing(void)
     if (!quietUndrawable.exchange(true, std::memory_order_relaxed))
         std::fprintf(stderr, "recomp PlayStation buttons: no prompt has all its glyphs; the game's own prompts stay\n");
     return false;
+}
+
+bool recomp_playstation_buttons_has_rule(uint64_t key)
+{
+    if (key == 0u || !hasRules.load(std::memory_order_relaxed)) return false;
+    return rules.find(key) != rules.end();
 }
 
 bool recomp_playstation_buttons_image(uint64_t key, uint32_t width, uint32_t height,
@@ -487,6 +506,9 @@ bool recomp_playstation_buttons_image(uint64_t key, uint32_t width, uint32_t hei
     if (cellWidth == 0u) return false;
 
     if (kb) {
+        if (cellWidth < 8u || height < 8u) return false;
+        for (Glyph glyph : rule->second)
+            if (glyphKeyboardIndex(glyph) == kNoKeyboardGlyph) return false;
         std::array<std::string, RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT> labels;
         {
             std::lock_guard<std::mutex> lock(keyboardLabelsMutex);

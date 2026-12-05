@@ -44,9 +44,12 @@ void recomp_playstation_buttons_set_keyboard_labels(
    label changes, so presenters can invalidate cached prompt textures. */
 uint32_t recomp_playstation_buttons_generation(void);
 /* True when a PlayStation pad is active (with loaded glyphs) or keyboard
-   prompts are active: the presenters then hash textures to look for
-   replacements. */
+   prompts are active (with at least one drawable rule): the presenters then
+   hash 2D textures to look for replacements. */
 bool recomp_playstation_buttons_replacing(void);
+/* True when the built-in or file mapping has a rule for this guest texture key,
+   regardless of the current prompt mode. */
+bool recomp_playstation_buttons_has_rule(uint64_t key);
 
 /* The replacement art for a guest texture key, drawn at the guest size, when a
    PlayStation pad is active and the built-in or file mapping names the key and

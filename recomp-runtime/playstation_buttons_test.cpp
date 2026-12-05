@@ -194,6 +194,10 @@ int main()
     RecompTexturePackImage kbImage1;
     expect("keyboard A/B keycaps", recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 32u, kbImage1) &&
         kbImage1.width == 64u && kbImage1.height == 32u && kbImage1.levels.size() == 1u);
+    expect("has rule for built-in key", recomp_playstation_buttons_has_rule(0x41b28f3648cd7b19ull));
+    expect("no rule for unknown key", !recomp_playstation_buttons_has_rule(0x1111111111111111ull));
+    expect("small keycap cell rejected", !recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 14u, 32u, kbImage1));
+    expect("small keycap height rejected", !recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 7u, kbImage1));
     const uint32_t gen2 = recomp_playstation_buttons_generation();
     const char *labels2[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT] = {"Space", "Enter", "A", "S", "E", "R"};
     recomp_playstation_buttons_set_keyboard_labels(labels2);

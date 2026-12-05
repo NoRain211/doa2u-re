@@ -140,12 +140,15 @@ static void updateButtonPrompts()
 
 static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
 {
-    if (port == 0u) updateButtonPrompts();
     bool present = false;
-    if (recomp_netplay_session_pad(port, gamepad, &present)) return present;
+    if (recomp_netplay_session_pad(port, gamepad, &present)) {
+        updateButtonPrompts();
+        return present;
+    }
     if (port != 0u) {
         const bool sampled = !scriptedInputOnly && recomp_input_host_sample(port, gamepad);
         filterHostPad(port, gamepad, sampled);
+        updateButtonPrompts();
         return sampled;
     }
     const bool sampled = recomp_input_pulse_source_sample(&inputPulses, gamepad);
@@ -157,6 +160,7 @@ static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
         startHeld = start;
     }
     filterHostPad(0u, gamepad, sampled);
+    updateButtonPrompts();
     return sampled;
 }
 
