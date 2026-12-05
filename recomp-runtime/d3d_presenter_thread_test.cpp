@@ -4111,7 +4111,7 @@ int main()
 #endif
         !testTicks() || !testFrameClockPacing() ||
         !testCapturedDraw() || !testMipSampler() || !testUncompressedMipChain() ||
-        !testTextureBurst() || !testUpscaleSwap() || !testPointMinMagFilter() ||
+        !testTextureBurst() || !testUpscaleSwap() || !testUpscaleExcluded() || !testPointMinMagFilter() ||
         !testLines() || !testLighting() || !testPerPixelLighting() ||
         !testReflectionStage2() || !testReflectionStage2(true) || !testReflectionStage2(false, true) ||
         !testReflectionAddress(false) || !testReflectionAddress(true) || !testReflectionAddress(true, true) ||

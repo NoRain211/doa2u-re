@@ -5353,6 +5353,17 @@ void d3d_backend_wait_upscales(RecompD3dPresenter *presenter)
     presenter->upscaler.wait();
 }
 
+uint32_t d3d_backend_texture_scale(const RecompD3dPresenter *presenter, uint32_t data)
+{
+    const auto range = presenter->texture_index.equal_range(data);
+    return range.first != range.second ? presenter->textures[range.first->second].scale : 0u;
+}
+
+uint64_t d3d_backend_upscale_jobs(const RecompD3dPresenter *presenter)
+{
+    return presenter->upscaler.submitted();
+}
+
 bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2])
 {
     if (presenter == nullptr || presenter->motion_texture == nullptr ||

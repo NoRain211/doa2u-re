@@ -181,6 +181,12 @@ void RecompTextureUpscaler::wait()
     idle_.wait(guard, [this] { return queue_.empty() && !active_; });
 }
 
+uint64_t RecompTextureUpscaler::submitted() const
+{
+    std::lock_guard<std::mutex> guard(lock_);
+    return next_;
+}
+
 void RecompTextureUpscaler::setTestHook(void (*hook)(void *), void *context)
 {
     hook_ = hook;

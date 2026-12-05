@@ -67,6 +67,8 @@ public:
     void cancel(uint64_t job);
     /* For tests: returns once every queued job has finished. */
     void wait();
+    /* For tests: how many jobs have been submitted to this upscaler. */
+    uint64_t submitted() const;
     /* For tests: called on the upscaler's thread after a job has been scaled
        and before its pixels are published, so a test can cancel it while it
        runs. */
@@ -81,7 +83,7 @@ private:
     void run();
     void finish(Job &job, unsigned threads);
 
-    std::mutex lock_;
+    mutable std::mutex lock_;
     std::condition_variable wake_, idle_;
     std::deque<Job> queue_;
     std::unordered_map<uint64_t, std::vector<uint8_t>> done_;

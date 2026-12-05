@@ -1352,9 +1352,8 @@ rewritten after a frame is added and drawn through `recomp_hud_sprite_draw`.
 Its texels are kept out of the xBRZ upscaler (`recomp_texture_upscale_exclude`,
 checked by both presenters): they change every frame of an exchange, and
 smoothing would blur the blocks. Each boot's install releases the previous
-boot's address first. The exclusion set and the install are covered by unit
-tests; the presenters' check has no test of its own, and none of this has been
-run in the game.
+boot's address first. The exclusion set, the install and both presenters'
+checks are covered by tests; none of this has been run in the game.
 
 ## Input API contract
 
