@@ -4333,6 +4333,8 @@ static bool testResampledMsaaTarget()
     return passed;
 }
 
+#include "d3d_presenter_targets_test.h"
+
 #if defined(_WIN32) && !defined(RECOMP_TEST_D3D11)
 /* Direct3D 12 takes only DXIL, so the shaders the game's first frames use and
    SMAA's three passes compile through SDL_shadercross and become SDL_GPU
@@ -4795,6 +4797,7 @@ int main(int argc, char **argv)
         {"linear_bgra_mid_frame_update", [] { return testLinearBgraMidFrameUpdate(); }, false},
         {"visibility_retired_resources", [] { return testVisibilityRetiredResources(); }, false},
         {"resampled_msaa_target", [] { return testResampledMsaaTarget(); }, false},
+        {"upgraded_msaa_target", [] { return testUpgradedMsaaTarget(); }, false},
         {"widescreen_aa_off", [] { return testWidescreenAntialiasing(false, false); }, false},
         {"widescreen_aa_msaa", [] { return testWidescreenAntialiasing(true, false); }, false},
         {"widescreen_aa_smaa", [] { return testWidescreenAntialiasing(false, true); }, false},

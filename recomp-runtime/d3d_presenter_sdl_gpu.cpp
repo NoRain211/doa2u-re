@@ -502,6 +502,7 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *gamma_target = nullptr;
     SDL_GPUGraphicsPipeline *msaa_copy_pipeline = nullptr;
     SDL_GPUSampleCount msaa_copy_samples = SDL_GPU_SAMPLECOUNT_1;
+    bool msaa_copy_failed = false;
 
     // Per-presenter quality request state (copied from pending_quality_request on creation).
     std::mutex quality_lock;

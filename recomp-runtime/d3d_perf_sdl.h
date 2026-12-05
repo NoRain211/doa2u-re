@@ -10,6 +10,7 @@ void reportPerformance(RecompD3dPresenter *presenter)
     const auto now = Clock::now();
     if (presenter->second_presents++ == 0u) {
         presenter->second_start = now;
+        presenter->draw_count = presenter->scaled_bias_draws = presenter->scaled_bias_indices = 0u;
         presenter->second_cpu_ns = presenter->second_gpu_wait_ns = presenter->second_sleep_ns = 0;
     } else presenter->second_max_ms = std::max(presenter->second_max_ms,
         std::chrono::duration<double, std::milli>(now - presenter->last_present).count());

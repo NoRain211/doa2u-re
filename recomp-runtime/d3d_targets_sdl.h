@@ -138,6 +138,8 @@ void releaseMsaaCopy(RecompD3dPresenter *presenter)
         SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->msaa_copy_pipeline);
         presenter->msaa_copy_pipeline = nullptr;
     }
+    presenter->msaa_copy_samples = SDL_GPU_SAMPLECOUNT_1;
+    presenter->msaa_copy_failed = false;
 }
 
 /* Copies a 1x target into all samples of a newly upgraded MSAA target and its
@@ -146,8 +148,9 @@ void releaseMsaaCopy(RecompD3dPresenter *presenter)
 bool seedMsaaTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source,
     SDL_GPUTexture *render, SDL_GPUTexture *resolve)
 {
-    if (presenter->msaa_copy_pipeline == nullptr || presenter->msaa_copy_samples != presenter->msaa) {
-        releaseMsaaCopy(presenter);
+    if (presenter->msaa_copy_samples != presenter->msaa) releaseMsaaCopy(presenter);
+    if (presenter->msaa_copy_failed) return false;
+    if (presenter->msaa_copy_pipeline == nullptr) {
         static const char kMsaaCopy[] =
             "[[vk::binding(0, 2)]] Texture2D<float4> src_tex : register(t0);\n"
             "[[vk::binding(0, 2)]] SamplerState src_smp : register(s0);\n"
@@ -156,9 +159,13 @@ bool seedMsaaTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source,
         presenter->msaa_copy_pipeline = createFullscreenPipeline(presenter, kMsaaCopy, 1u, 0u,
             SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, nullptr, presenter->msaa);
         presenter->msaa_copy_samples = presenter->msaa;
+        if (presenter->msaa_copy_pipeline == nullptr) {
+            presenter->msaa_copy_failed = true;
+            return false;
+        }
     }
     SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
-    if (presenter->msaa_copy_pipeline == nullptr || commands == nullptr) return false;
+    if (commands == nullptr) return false;
     SDL_GPUColorTargetInfo color{};
     color.texture = render;
     color.resolve_texture = resolve;
@@ -187,8 +194,8 @@ RecompD3dPresenterError upgradeTargetMsaa(RecompD3dPresenter *presenter, RenderT
             entry.desc.data, SDL_GetError());
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
-    if (!retargetPendingClear(presenter, entry.render, render) &&
-        !seedMsaaTarget(presenter, entry.resolve, render, resolve)) {
+    const bool retargeted = retargetPendingClear(presenter, entry.render, render);
+    if (!retargeted && !seedMsaaTarget(presenter, entry.resolve, render, resolve)) {
         std::fprintf(stderr, "recomp d3d presenter: render target msaa upgrade cannot copy data=0x%08X: %s\n",
             entry.desc.data, SDL_GetError());
         releaseColorTarget(presenter, render, resolve);
@@ -200,7 +207,7 @@ RecompD3dPresenterError upgradeTargetMsaa(RecompD3dPresenter *presenter, RenderT
     entry.resolve = resolve;
     entry.multisampled = true;
     entry.samples = presenter->msaa;
-    entry.resolved = true;
+    entry.resolved = !retargeted;
     entry.draw_logged = false;
     return RECOMP_D3D_PRESENTER_OK;
 }
