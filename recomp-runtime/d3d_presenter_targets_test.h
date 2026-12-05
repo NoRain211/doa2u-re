@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Offscreen MSAA upgrade tests. d3d_presenter_thread_test.cpp includes this
+/* SDL_GPU offscreen MSAA upgrade tests (D3D11 creates main-sized depthless
+   targets with MSAA up front). d3d_presenter_thread_test.cpp includes this
    after testResampledMsaaTarget to stay under public-export.json's size limit. */
 
 // Upgrading a depthless 1x target to MSAA must preserve both a retargeted clear and already-flushed pixels.
