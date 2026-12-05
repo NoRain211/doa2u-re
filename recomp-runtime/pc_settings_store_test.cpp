@@ -59,7 +59,7 @@ int main()
         c[RECOMP_PC_NETPLAY_STATS] == 0u &&
         c[RECOMP_PC_FRAME_DATA] == 0u &&
         c[RECOMP_PC_JUKEBOX_TOAST] == 1u && c[RECOMP_PC_NETPLAY_DELAY] == 0u &&
-        c[RECOMP_PC_REMEMBER_PICKS] == 0u);
+        c[RECOMP_PC_REMEMBER_PICKS] == 0u && c[RECOMP_PC_KEYBOARD_PORT] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -241,6 +241,17 @@ int main()
     saved = read(path);
     expect("d3d 11 keys", saved.find("\"vulkan\":false") != std::string::npos &&
         saved.find("\"d3d12\":false") != std::string::npos);
+    // Keyboard player port: 0..3, out-of-range defaults to 0 (P1).
+    write(path, "{\"keyboardPort\":2}");
+    expect("keyboard port read", recomp_pc_settings_read(path, store, c) && c[RECOMP_PC_KEYBOARD_PORT] == 2u);
+    write(path, "{\"keyboardPort\":9}");
+    expect("keyboard port clamped", recomp_pc_settings_read(path, store, c) && c[RECOMP_PC_KEYBOARD_PORT] == 0u);
+    c[RECOMP_PC_KEYBOARD_PORT] = 3u;
+    recomp_pc_settings_write(path, store, c);
+    saved = read(path);
+    expect("keyboard port written", saved.find("\"keyboardPort\":3") != std::string::npos);
+    expect("keyboard port round trip", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_KEYBOARD_PORT] == 3u);
     std::filesystem::remove_all(folder);
     return fails == 0 ? 0 : 1;
 }

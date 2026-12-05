@@ -171,6 +171,9 @@ struct TextureEntry {
     uint8_t palette[kPaletteBytes]{};
     uint64_t fingerprint = 0u;
     uint32_t scale = 1u;  // texture_upscale.h: the 2D art's redrawn copy
+    bool prompt_rule = false;  // texture key matched a playstation_buttons rule
+    bool prompt_checked = false;  // whether playstation_buttons was checked for this entry
+    uint32_t prompt_generation = 0u;  // button prompt art version when uploaded
     uint64_t upscale_job = 0u;  // while that copy is drawn, texture is the plain one
     SDL_GPUTexture *texture = nullptr;
 };
@@ -1361,11 +1364,26 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
             desc.width * 4u <= kMaxTextureSize && desc.height * 4u <= kMaxTextureSize
         ? recomp_texture_upscale_factor(desc.width, desc.height) : 1u;
     const auto cached = presenter->texture_index.equal_range(desc.data);
+    const bool two_d = sample.pretransformed;
+    const uint32_t prompt_gen = recomp_playstation_buttons_generation();
     const bool fingerprinted = !linear_bgra && sample.bytes != nullptr;
     const uint64_t fingerprint = sample.bytes != nullptr
         ? (linear_bgra ? recompD3dTextureFingerprint(sample.bytes, sample.byte_count)
                        : presenter->fingerprint_memo.lookup(sample.bytes, sample.byte_count))
         : 0u;
+    const bool can_pack_key = !volume && !desc.linear && !desc.depth &&
+        !desc.render_target && (!palettized || sample.palette_bytes != nullptr) &&
+        sample.bytes != nullptr && sample.byte_count != 0u;
+    const auto computePackKey = [&]() -> uint64_t {
+        if (!can_pack_key) return 0u;
+        const uint32_t level0 =
+            recomp_texture_pack_level0_bytes(desc.format_byte, desc.width, desc.height);
+        if (level0 == 0u || level0 > sample.byte_count) return 0u;
+        return recomp_texture_pack_key(desc.format_byte, desc.width, desc.height,
+            sample.bytes, level0, palettized ? sample.palette_bytes : nullptr);
+    };
+    bool reused_prompt_rule = false;
+    uint64_t cached_pack_key = 0u;
     for (auto it = cached.first; it != cached.second; ++it) {
         TextureEntry &entry = presenter->textures[it->second];
         if (entry.format_byte == desc.format_byte && entry.width == desc.width &&
@@ -1383,6 +1401,23 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
                 retireTexture(presenter, entry.texture);
                 entry.used = false;
                 break;
+            }
+            if (entry.prompt_generation != prompt_gen) {
+                if (!entry.prompt_checked && two_d && can_pack_key &&
+                    !recomp_texture_pack_dumping() && recomp_playstation_buttons_replacing()) {
+                    cached_pack_key = computePackKey();
+                    entry.prompt_checked = true;
+                    entry.prompt_rule = cached_pack_key != 0u &&
+                        recomp_playstation_buttons_has_rule(cached_pack_key);
+                    if (!entry.prompt_rule) entry.prompt_generation = prompt_gen;
+                }
+                if (entry.prompt_rule) {
+                    reused_prompt_rule = true;
+                    unindexTexture(presenter, it->second);
+                    retireTexture(presenter, entry.texture);
+                    entry.used = false;
+                    break;
+                }
             }
             if (linear_bgra && entry.fingerprint != fingerprint) {
                 // Queued draws sampled the old pixels; record them before this upload.
@@ -1414,11 +1449,18 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         return nullptr;
     }
 
-    const uint64_t pack_key = recompD3dTexturePackKey(sample, info);
+    /* The key is only worth hashing when a pack or 2D button prompt can change the result. */
+    uint64_t pack_key = cached_pack_key;
+    if (pack_key == 0u && can_pack_key &&
+        (recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
+            (two_d && recomp_playstation_buttons_replacing()))) {
+        pack_key = computePackKey();
+    }
 
     uint64_t upscale_job = 0u;
     bool upscale_inline = false;
-    const auto storeTexture = [&](SDL_GPUTexture *created) -> SDL_GPUTexture * {
+    const auto storeTexture = [&](SDL_GPUTexture *created, bool prompt_rule, bool prompt_checked) -> SDL_GPUTexture * {
+        // ponytail: FIFO eviction; track recent use if upload churn is costly.
         const uint32_t slot = presenter->next_texture_slot;
         TextureEntry &entry = presenter->textures[slot];
         if (entry.used) unindexTexture(presenter, slot);
@@ -1443,6 +1485,9 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         if (palettized) std::memcpy(entry.palette, sample.palette_bytes, kPaletteBytes);
         entry.fingerprint = fingerprint;
         entry.scale = scale;
+        entry.prompt_rule = prompt_rule;
+        entry.prompt_checked = prompt_checked;
+        entry.prompt_generation = prompt_gen;
         entry.upscale_job = upscale_job;
         entry.texture = created;
         // Without an upscaler thread the copy is already done; a queued one waits for a later draw.
@@ -1456,7 +1501,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
        image, or when the pack image fails to upload. A dump
        records the guest texture, so it skips the art. */
     for (const bool from_pack : {true, false}) {
-        if (pack_key == 0u || (!from_pack && recomp_texture_pack_dumping())) break;
+        if (pack_key == 0u || (!from_pack && (!two_d || recomp_texture_pack_dumping()))) break;
         RecompTexturePackImage replacement;
         bool found = false;
         try {
@@ -1506,7 +1551,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
                                 level, width, height);
                         }
                     }
-                    if (uploaded) return storeTexture(pack_texture);
+                    if (uploaded) return storeTexture(pack_texture, !from_pack, true);
                     SDL_ReleaseGPUTexture(presenter->device, pack_texture);
                 }
             }
@@ -1613,7 +1658,12 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
             upscale_inline = false;
         }
     }
-    return storeTexture(texture);
+    const bool guest_prompt_checked = reused_prompt_rule || !two_d || !can_pack_key ||
+        (pack_key != 0u && !recomp_texture_pack_dumping());
+    const bool guest_prompt_rule = reused_prompt_rule ||
+        (pack_key != 0u && two_d && !recomp_texture_pack_dumping() &&
+            recomp_playstation_buttons_has_rule(pack_key));
+    return storeTexture(texture, guest_prompt_rule, guest_prompt_checked);
 }
 
 /* ---- Shaders and pipelines ------------------------------------------------ */

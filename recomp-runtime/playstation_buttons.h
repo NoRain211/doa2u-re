@@ -33,10 +33,23 @@ void recomp_playstation_buttons_configure(const std::string &textures_folder,
    they upload textures. */
 void recomp_playstation_buttons_set_active(bool active);
 bool recomp_playstation_buttons_active(void);
-/* True when a PlayStation pad is active and at least one key of the built-in
-   or file mapping has all its glyphs loaded: the presenters then hash
-   textures to look for replacements. */
+/* Keyboard prompt mode: when active, the prompt textures (A/B, X/Y, L/R) draw
+   rounded keycap icons labelled with the keys bound to A, B, X, Y, L and R. */
+enum { RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT = 6 };
+void recomp_playstation_buttons_set_keyboard_active(bool active);
+bool recomp_playstation_buttons_keyboard_active(void);
+void recomp_playstation_buttons_set_keyboard_labels(
+    const char *const labels[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT]);
+/* Monotonic counter incremented when the active prompt mode or a keyboard
+   label changes, so presenters can invalidate cached prompt textures. */
+uint32_t recomp_playstation_buttons_generation(void);
+/* True when a PlayStation pad is active (with loaded glyphs) or keyboard
+   prompts are active (with at least one drawable rule): the presenters then
+   hash 2D textures to look for replacements. */
 bool recomp_playstation_buttons_replacing(void);
+/* True when the built-in or file mapping has a rule for this guest texture key,
+   regardless of the current prompt mode. */
+bool recomp_playstation_buttons_has_rule(uint64_t key);
 
 /* The replacement art for a guest texture key, drawn at the guest size, when a
    PlayStation pad is active and the built-in or file mapping names the key and

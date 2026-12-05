@@ -143,6 +143,40 @@ static int keymap(void)
     CHECK(keys.buttons == 0x0010u && keys.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
     CHECK(keys.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu && keys.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0u);
     CHECK(keys.analog_buttons[RECOMP_INPUT_ANALOG_B] == 0u);
+    /* Keyboard player port assignment: moving the keyboard to P2 drives port 1
+       while port 0 still returns a zeroed successful sample without a host pad. */
+    recomp_input_keyboard_reset();
+    recomp_input_host_bind(RECOMP_INPUT_BIND_A, false, -1);
+    recomp_input_host_set_keyboard_port(1u);
+    CHECK(recomp_input_host_keyboard_port() == 1u);
+    recomp_input_host_set_keyboard_port(99u);
+    CHECK(recomp_input_host_keyboard_port() == 1u);
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.buttons == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    CHECK(recomp_input_host_prompt_mode() == RECOMP_INPUT_PROMPT_KEYBOARD);
+    /* Nonzero-first polling (as the free camera does) must not lag key transitions. */
+    recomp_input_keyboard_event('Z', false);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    /* A key event between port 0 and kb_port is visible immediately on kb_port. */
+    recomp_input_keyboard_event('Z', false);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    /* A quick tap before port 0 is still delivered to kb_port in the same pass. */
+    recomp_input_keyboard_reset();
+    recomp_input_keyboard_event('Z', true);
+    recomp_input_keyboard_event('Z', false);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    recomp_input_host_set_keyboard_port(0u);
+    CHECK(recomp_input_host_sample(0u, &pad) &&
+          recomp_input_host_sample(1u, &pad) == recomp_input_host_pad_connected(1u));
     puts("input host keymap: ok");
     return 0;
 }
@@ -493,7 +527,8 @@ int main(int argc, char **argv)
     SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, true);
 
     /* Removing port 0's pad leaves port 1 in place. Port 0 still answers, neutral,
-       so the keyboard keeps working and a netplay session keeps sending a pad. */
+       even when the keyboard is assigned to another port, so stale buttons never linger. */
+    recomp_input_host_set_keyboard_port(1u);
     SDL_CloseJoystick(first);
     CHECK(SDL_DetachVirtualJoystick(first_id));
     CHECK(recomp_input_host_sample(0u, &pad));
@@ -502,6 +537,7 @@ int main(int argc, char **argv)
     CHECK(!recomp_input_host_pad_connected(0u) && recomp_input_host_pad_connected(1u));
     CHECK(!recomp_input_host_pad_name(0u, name) && recomp_input_host_pad_name(1u, name) && strcmp(name, "Second Pad") == 0);
     CHECK(recomp_input_host_sample(1u, &pad) && pad.buttons == 0x00a0u);
+    recomp_input_host_set_keyboard_port(0u);
 
     SDL_CloseJoystick(second);
     CHECK(SDL_DetachVirtualJoystick(second_id));

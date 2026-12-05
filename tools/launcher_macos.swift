@@ -189,6 +189,9 @@ final class LauncherView: NSView {
                          boolSetting("dedicationCard", true) ? 0 : 1, defaultIndex: 0)
     let textureDump = Row("Texture Dump", "Writes each texture once to textures/dumps for editing; may stutter while writing",
                           ["Off", "PNG", "DDS"], dumps.firstIndex(of: stringSetting("textureDump", "off")) ?? 0, defaultIndex: 0)
+    let keyboardPort = Row("Keyboard Player", "Which player port the keyboard controls when a controller is also plugged in",
+                           ["P1", "P2", "P3", "P4"], { let port = intSetting("keyboardPort", 0); return (0...3).contains(port) ? port : 0 }(),
+                           defaultIndex: 0, section: "Controls")
 
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, or builds it from your own Disc 2 ISO",
@@ -197,8 +200,8 @@ final class LauncherView: NSView {
              rows: [resolution, displayMode, screen, msaa, smaa, sharpen, ao, lighting], hasDefaults: true),
         Page(name: "Audio", info: "Surround output and imported DOA4 hit voice volume",
              rows: [surround, hitVoices], hasDefaults: true),
-        Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, and texture dumping",
-             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump], hasDefaults: true),
+        Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, free camera, texture dumping, and keyboard port",
+             rows: [intro, unlock, cpuCostumes, dedication, freeCamera, textureDump, keyboardPort], hasDefaults: true),
         Page(name: "Updates", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
              : "Updates are for the release ZIP; this is a source checkout",
              rows: [updateRow, checkAtStart], hasDefaults: true),
@@ -325,6 +328,7 @@ final class LauncherView: NSView {
             "randomCpuCostumes": cpuCostumes.index == 1,
             "dedicationCard": dedication.index == 0,
             "textureDump": dumps[textureDump.index],
+            "keyboardPort": keyboardPort.index,
         ]
         // Turning Hit Voices off preserves the previously chosen volume (matching pc_settings_store.cpp).
         if hitVoices.index != 0 {

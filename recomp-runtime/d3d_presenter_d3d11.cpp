@@ -253,6 +253,9 @@ struct TextureEntry {
     uint8_t palette[kPaletteBytes];
     uint64_t fingerprint;
     uint32_t scale;  // texture_upscale.h: the 2D art's redrawn copy
+    bool prompt_rule;  // texture key matched a playstation_buttons rule
+    bool prompt_checked;  // whether playstation_buttons was checked for this entry
+    uint32_t prompt_generation;  // button prompt art version when uploaded
     uint64_t upscale_job;  // while that copy is drawn, view is the plain texture
     const void *last_linear_bytes;
     uint32_t last_linear_byte_count;
@@ -3023,11 +3026,26 @@ ID3D11ShaderResourceView *lookupTexture(
             desc.height * 4u <= D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
         ? recomp_texture_upscale_factor(desc.width, desc.height) : 1u;
     const auto cached = presenter->texture_index.equal_range(desc.data);
+    const bool two_d = sample.pretransformed;
+    const uint32_t prompt_gen = recomp_playstation_buttons_generation();
     const bool fingerprinted = !linear_bgra && sample.bytes != nullptr;
     const uint64_t fingerprint = sample.bytes != nullptr
         ? (linear_bgra ? recompD3dTextureFingerprint(sample.bytes, sample.byte_count)
                        : presenter->fingerprint_memo.lookup(sample.bytes, sample.byte_count))
         : 0u;
+    const bool can_pack_key = !volume && !desc.linear && !desc.depth &&
+        !desc.render_target && (!palettized || sample.palette_bytes != nullptr) &&
+        sample.bytes != nullptr && sample.byte_count != 0u;
+    const auto computePackKey = [&]() -> uint64_t {
+        if (!can_pack_key) return 0u;
+        const uint32_t level0 =
+            recomp_texture_pack_level0_bytes(desc.format_byte, desc.width, desc.height);
+        if (level0 == 0u || level0 > sample.byte_count) return 0u;
+        return recomp_texture_pack_key(desc.format_byte, desc.width, desc.height,
+            sample.bytes, level0, palettized ? sample.palette_bytes : nullptr);
+    };
+    bool reused_prompt_rule = false;
+    uint64_t cached_pack_key = 0u;
     for (auto it = cached.first; it != cached.second; ++it) {
         TextureEntry &entry = presenter->textures[it->second];
 
@@ -3047,6 +3065,24 @@ ID3D11ShaderResourceView *lookupTexture(
                 entry.has_linear_upload = false;
                 entry.used = false;
                 break;
+            }
+            if (entry.prompt_generation != prompt_gen) {
+                if (!entry.prompt_checked && two_d && can_pack_key &&
+                    !recomp_texture_pack_dumping() && recomp_playstation_buttons_replacing()) {
+                    cached_pack_key = computePackKey();
+                    entry.prompt_checked = true;
+                    entry.prompt_rule = cached_pack_key != 0u &&
+                        recomp_playstation_buttons_has_rule(cached_pack_key);
+                    if (!entry.prompt_rule) entry.prompt_generation = prompt_gen;
+                }
+                if (entry.prompt_rule) {
+                    reused_prompt_rule = true;
+                    unindexTexture(presenter, it->second);
+                    releaseCachedArray(presenter->bound.srvs, entry.view, &presenter->bound.has_srvs);
+                    entry.has_linear_upload = false;
+                    entry.used = false;
+                    break;
+                }
             }
             if (linear_bgra) {
                 if (!entry.has_linear_upload ||
@@ -3087,11 +3123,17 @@ ID3D11ShaderResourceView *lookupTexture(
         return nullptr;
     }
 
-    const uint64_t pack_key = recompD3dTexturePackKey(sample, info);
+    /* The key is only worth hashing when a pack or 2D button prompt can change the result. */
+    uint64_t pack_key = cached_pack_key;
+    if (pack_key == 0u && can_pack_key &&
+        (recomp_texture_pack_replacing() || recomp_texture_pack_dumping() ||
+            (two_d && recomp_playstation_buttons_replacing()))) {
+        pack_key = computePackKey();
+    }
 
     uint64_t upscale_job = 0u;
     bool upscale_inline = false;
-    const auto storeTexture = [&](ID3D11ShaderResourceView *view) -> ID3D11ShaderResourceView * {
+    const auto storeTexture = [&](ID3D11ShaderResourceView *view, bool prompt_rule, bool prompt_checked) -> ID3D11ShaderResourceView * {
         // ponytail: FIFO eviction; track recent use if upload churn is costly.
         const uint32_t slot = presenter->next_texture_slot;
         TextureEntry &entry = presenter->textures[slot];
@@ -3112,6 +3154,9 @@ ID3D11ShaderResourceView *lookupTexture(
         if (palettized) std::memcpy(entry.palette, sample.palette_bytes, kPaletteBytes);
         entry.fingerprint = fingerprint;
         entry.scale = scale;
+        entry.prompt_rule = prompt_rule;
+        entry.prompt_checked = prompt_checked;
+        entry.prompt_generation = prompt_gen;
         entry.upscale_job = upscale_job;
         entry.last_linear_bytes = linear_bgra ? sample.bytes : nullptr;
         entry.last_linear_byte_count = linear_bgra ? sample.byte_count : 0u;
@@ -3140,7 +3185,7 @@ ID3D11ShaderResourceView *lookupTexture(
        image, or when the pack image fails to upload. A dump
        records the guest texture, so it skips the art. */
     for (const bool from_pack : {true, false}) {
-        if (pack_key == 0u || (!from_pack && recomp_texture_pack_dumping())) break;
+        if (pack_key == 0u || (!from_pack && (!two_d || recomp_texture_pack_dumping()))) break;
         RecompTexturePackImage replacement;
         if (from_pack ? !recomp_texture_pack_find(pack_key, replacement)
                       : !recomp_playstation_buttons_image(pack_key, desc.width, desc.height, replacement))
@@ -3188,7 +3233,7 @@ ID3D11ShaderResourceView *lookupTexture(
                     releaseCom(created);
                     if (SUCCEEDED(view_result) && pack_view != nullptr) {
                         if (generated) presenter->context->GenerateMips(pack_view);
-                        return storeTexture(pack_view);
+                        return storeTexture(pack_view, !from_pack, true);
                     }
                     releaseCom(pack_view);
                 }
@@ -3313,7 +3358,12 @@ ID3D11ShaderResourceView *lookupTexture(
     }
     if (larger) upscale_job = presenter->upscaler.submit(std::move(unswizzled), desc.width, desc.height, scale, &upscale_inline);
 
-    return storeTexture(view);
+    const bool guest_prompt_checked = reused_prompt_rule || !two_d || !can_pack_key ||
+        (pack_key != 0u && !recomp_texture_pack_dumping());
+    const bool guest_prompt_rule = reused_prompt_rule ||
+        (pack_key != 0u && two_d && !recomp_texture_pack_dumping() &&
+            recomp_playstation_buttons_has_rule(pack_key));
+    return storeTexture(view, guest_prompt_rule, guest_prompt_checked);
 }
 
 ID3D11BlendState *lookupBlendState(

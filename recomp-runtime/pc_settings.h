@@ -45,6 +45,7 @@ enum RecompPcSetting {
     RECOMP_PC_JUKEBOX_TOAST, /* Off, On: name a Jukebox track as it starts (jukebox_toast.h) */
     RECOMP_PC_NETPLAY_DELAY, /* Auto, 0-8 F: rollback input delay override */
     RECOMP_PC_REMEMBER_PICKS, /* Off, On: start Character and Stage Select on the last picks (select_memory.h) */
+    RECOMP_PC_KEYBOARD_PORT, /* P1, P2, P3, P4: which player port the keyboard drives */
     RECOMP_PC_SETTING_COUNT
 };
 

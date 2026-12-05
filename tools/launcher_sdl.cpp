@@ -43,11 +43,12 @@ const char *const kSharpenLabels[] = {"Off", "Low", "Medium", "High"};
 const char *const kDumpLabels[] = {"Off", "PNG", "DDS"};
 const char *const kDisplayLabels[] = {"Windowed", "Borderless", "Fullscreen"};
 const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
+const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
 
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, WIDESCREEN,
     SURROUND, HIT_VOICES,
-    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP,
+    SKIP_INTRO, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, DEDICATION, TEXTURE_DUMP, KEYBOARD_PORT,
     UPDATE, CHECK_UPDATES,
     CHOOSE_ISO, BUILD, PLAY,
     ITEM_COUNT
@@ -71,6 +72,7 @@ const Row kRows[] = {
     {"Free Camera", 2, true, "Tools", "In game, press F1 or click the right stick to fly"},
     {"Dedication Card", 2, false, nullptr, "Shows a memorial card before the staff roll"},
     {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes textures once to textures/dumps for editing"},
+    {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
     {"Release Check", 1, false, "Release Updates", "Checks GitHub for a newer release and installs it"},
     {"Check at Startup", 2, true, nullptr, "Looks for a newer release when the launcher opens"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
@@ -86,8 +88,8 @@ const Page kPages[] = {
         {RESOLUTION, DISPLAY_MODE, WIDESCREEN, MSAA, SMAA, SHARPEN, AO, LIGHTING}},
     {"Audio", "Surround output and imported DOA4 hit voice volume", true,
         {SURROUND, HIT_VOICES}},
-    {"Gameplay", "Boot behavior, unlocks, costumes, free camera, and dumps", true,
-        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, TEXTURE_DUMP}},
+    {"Gameplay", "Boot behavior, unlocks, costumes, free camera, dumps, and keyboard", true,
+        {SKIP_INTRO, UNLOCKS, CPU_COSTUMES, DEDICATION, FREE_CAMERA, TEXTURE_DUMP, KEYBOARD_PORT}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages)), kGamePage = 0, kUpdatePage = 4;
@@ -112,6 +114,7 @@ struct Settings {
     bool random_cpu_costumes = false;
     bool free_camera = false;
     bool dedication = true;
+    int keyboard_port = 0;
     std::string texture_dump = "off"; // "off", "png" or "dds"
     std::string game_source; // the Disc 2 ISO the GAME page builds from, shared with the Windows launcher's key
 };
@@ -298,6 +301,8 @@ Settings loadSettings(const std::string &path)
     settings.random_cpu_costumes = entryBool(entries, "randomCpuCostumes", false);
     settings.dedication = entryBool(entries, "dedicationCard", true);
     settings.texture_dump = entryStr(entries, "textureDump", "off");
+    const int kb_port = entryInt(entries, "keyboardPort", 0);
+    settings.keyboard_port = kb_port >= 0 && kb_port < 4 ? kb_port : 0;
     settings.game_source = entryStr(entries, "game_source", "");
     return settings;
 }
@@ -343,6 +348,7 @@ bool saveSettings(const std::string &path, const Settings &settings)
     put("randomCpuCostumes", settings.random_cpu_costumes ? "true" : "false");
     put("dedicationCard", settings.dedication ? "true" : "false");
     put("textureDump", std::string("\"") + settings.texture_dump + "\"");
+    put("keyboardPort", std::to_string(settings.keyboard_port & 3));
     if (!settings.game_source.empty()) {
         std::string quoted = "\"";
         for (const char c : settings.game_source) {
@@ -525,6 +531,7 @@ struct Launcher {
         case CPU_COSTUMES: return value ? "Random" : "Default";
         case DEDICATION: return value ? "Hide" : "Show";
         case TEXTURE_DUMP: return kDumpLabels[value];
+        case KEYBOARD_PORT: return kKeyboardPortLabels[value & 3];
         default: return value ? "On" : "Off";
         }
     }
@@ -1279,6 +1286,7 @@ int main(int argc, char **argv)
     launcher.defaults[FREE_CAMERA] = 0;
     launcher.defaults[DEDICATION] = 0; // show
     launcher.defaults[TEXTURE_DUMP] = 0;
+    launcher.defaults[KEYBOARD_PORT] = 0;
     launcher.defaults[CHECK_UPDATES] = 1;
 
     launcher.choice[RESOLUTION] = nearestHeight(settings.height);
@@ -1305,6 +1313,7 @@ int main(int argc, char **argv)
     launcher.choice[DEDICATION] = settings.dedication ? 0 : 1;
     for (int i = 0; i < static_cast<int>(std::size(kDumps)); ++i)
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
+    launcher.choice[KEYBOARD_PORT] = settings.keyboard_port & 3;
     launcher.row = launcher.built ? kPlayRow : kDiscRow;
 
     const Settings loaded = settings;
@@ -1529,6 +1538,7 @@ int main(int argc, char **argv)
         settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
         settings.dedication = launcher.choice[DEDICATION] == 0;
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
+        settings.keyboard_port = launcher.choice[KEYBOARD_PORT] & 3;
         settings.game_source = launcher.game_source;
         if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
         if (!saveSettings(settings_path, settings)) {

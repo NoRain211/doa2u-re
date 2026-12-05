@@ -180,6 +180,36 @@ int main()
     expect("override is one symbol", isColour(image, 16u, 16u, 0u, 255u, 0u));
     expect("other built-in kept", recomp_playstation_buttons_image(0x6d9306247838ceb2ull, 64u, 32u, image));
 
+    /* Keyboard keycap prompts render dynamically from the current key bindings
+       and bump the prompt generation when the mode or labels change. */
+    recomp_playstation_buttons_configure(folder.u8string(), none.u8string());
+    const uint32_t gen0 = recomp_playstation_buttons_generation();
+    recomp_playstation_buttons_set_active(false);
+    recomp_playstation_buttons_set_keyboard_active(true);
+    const uint32_t gen1 = recomp_playstation_buttons_generation();
+    expect("keyboard mode active and bumps generation",
+        recomp_playstation_buttons_keyboard_active() && recomp_playstation_buttons_replacing() && gen1 > gen0);
+    const char *labels1[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT] = {"Z", "X", "A", "S", "E", "R"};
+    recomp_playstation_buttons_set_keyboard_labels(labels1);
+    RecompTexturePackImage kbImage1;
+    expect("keyboard A/B keycaps", recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 32u, kbImage1) &&
+        kbImage1.width == 64u && kbImage1.height == 32u && kbImage1.levels.size() == 1u);
+    expect("has rule for built-in key", recomp_playstation_buttons_has_rule(0x41b28f3648cd7b19ull));
+    expect("no rule for unknown key", !recomp_playstation_buttons_has_rule(0x1111111111111111ull));
+    expect("small keycap cell rejected", !recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 14u, 32u, kbImage1));
+    expect("small keycap height rejected", !recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 7u, kbImage1));
+    const uint32_t gen2 = recomp_playstation_buttons_generation();
+    const char *labels2[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT] = {"Space", "Enter", "A", "S", "E", "R"};
+    recomp_playstation_buttons_set_keyboard_labels(labels2);
+    const uint32_t gen3 = recomp_playstation_buttons_generation();
+    expect("rebind bumps generation", gen3 > gen2);
+    RecompTexturePackImage kbImage2;
+    expect("rebound keycaps differ",
+        recomp_playstation_buttons_image(0x41b28f3648cd7b19ull, 64u, 32u, kbImage2) &&
+        kbImage2.levels[0].bytes != kbImage1.levels[0].bytes);
+    recomp_playstation_buttons_set_keyboard_active(false);
+    expect("keyboard mode off", !recomp_playstation_buttons_keyboard_active() && !recomp_playstation_buttons_replacing());
+
     fs::remove_all(root, error);
     if (failures == 0) std::puts("playstation buttons: ok");
     return failures == 0 ? 0 : 1;

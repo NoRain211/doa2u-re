@@ -105,6 +105,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     const int delay = integer(entries, "netplayDelay", -1);
     choices[RECOMP_PC_NETPLAY_DELAY] = 0 <= delay && delay <= 8 ? static_cast<std::uint8_t>(delay + 1) : 0u;
     choices[RECOMP_PC_REMEMBER_PICKS] = boolean(entries, "rememberPicks", false) ? 1u : 0u;
+    const int kbPort = integer(entries, "keyboardPort", 0);
+    choices[RECOMP_PC_KEYBOARD_PORT] = kbPort >= 0 && kbPort < 4 ? static_cast<std::uint8_t>(kbPort) : 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -201,6 +203,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     else
         put(&entries, "netplayDelay", "\"auto\"");
     put(&entries, "rememberPicks", flag(choices[RECOMP_PC_REMEMBER_PICKS] == 1u));
+    put(&entries, "keyboardPort", std::to_string(choices[RECOMP_PC_KEYBOARD_PORT] & 3u));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;
