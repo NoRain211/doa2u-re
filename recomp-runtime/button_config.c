@@ -143,6 +143,7 @@ _Static_assert(RECOMP_RUNNER_TEXT_BUTTON_CONFIG + MSG_COUNT <= RECOMP_RUNNER_TEX
 static RecompButtonConfigHost host;
 static uint32_t controller_layout; /* page 4's with Rebind: CONTROLLER_RECORDS, then 0 */
 static bool rebinding;             /* Button Config shows the bindings */
+static bool from_pc_settings;      /* return to PC SETTINGS (page 19) when leaving */
 static bool drawing_config;        /* ... and its draw is running */
 static bool drawing_list;          /* ... and its left list's */
 static bool drawing_labels;        /* the Controller page's labels are being drawn */
@@ -178,7 +179,7 @@ static uint32_t text_for(unsigned message)
 void recomp_button_config_install(const RecompButtonConfigHost *with)
 {
     host = *with;
-    rebinding = drawing_config = drawing_list = drawing_labels = false;
+    rebinding = from_pc_settings = drawing_config = drawing_list = drawing_labels = false;
     controller_layout = recomp_runner_alloc(28u * CONTROLLER_RECORDS + 4u, 4u);
     plate_set = recomp_runner_alloc(2u, 4u);
     plate_names = recomp_runner_alloc(2u * NAME_CHARS * PLATES, 4u);
@@ -220,18 +221,31 @@ void recomp_button_config_install(const RecompButtonConfigHost *with)
 
 /* ---- The Controller page's row --------------------------------------- */
 
-bool recomp_button_config_input(void)
+static void open_rebind_scene(bool from_pc)
 {
-    if (u16(PAGE) != CONTROLLER_PAGE || host.listen == NULL ||
-        u16(CURSORS + 2u * u16(DEPTH)) != REBIND_ROW || (call1(sub_0011BDA0, 1u) & 0xffu) == 0u)
-        return false;
     /* As row 0 opens Button Config, on the device list. */
     call1(sub_00134F50, BUTTON_CONFIG_SCENE);
     set_u16(DEPTH, DEVICE_DEPTH);
     set_u16(PAGE, DEVICE_PAGE);
     set_u16(CURSORS + 2u * DEVICE_DEPTH, 0u);
     list_top = 0u;
+    from_pc_settings = from_pc;
     rebinding = true;
+}
+
+bool recomp_button_config_open_from_pc(void)
+{
+    if (host.listen == NULL) return false;
+    open_rebind_scene(true);
+    return true;
+}
+
+bool recomp_button_config_input(void)
+{
+    if (u16(PAGE) != CONTROLLER_PAGE || host.listen == NULL ||
+        u16(CURSORS + 2u * u16(DEPTH)) != REBIND_ROW || (call1(sub_0011BDA0, 1u) & 0xffu) == 0u)
+        return false;
+    open_rebind_scene(false);
     return true;
 }
 
@@ -454,9 +468,15 @@ static void config_update(void)
 
 static void config_leave(void)
 {
+    const bool back_to_pc = rebinding && from_pc_settings;
     if (rebinding) host.closed();
     rebinding = false;
+    from_pc_settings = false;
     sub_0011B260();
+    if (back_to_pc) {
+        set_u16(DEPTH, 1u);
+        set_u16(PAGE, 19u);
+    }
 }
 
 /* 0x91440 draws a page's labels through 0x910a0; the Controller page's

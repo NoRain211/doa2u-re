@@ -40,6 +40,12 @@ enum {
 
 static SDL_Gamepad *pads[RECOMP_INPUT_PORT_COUNT];
 static uint8_t keyboard[RECOMP_INPUT_KEY_COUNT];
+static uint32_t keyboard_port;
+static bool last_input_keyboard;
+static uint32_t keyboard_snapshot_port;
+static uint32_t keyboard_snapshot_generation;
+static uint8_t keyboard_snapshot_seen;
+static bool keyboard_last_focused;
 
 #ifdef _WIN32
 static bool pressed(int key)
@@ -227,6 +233,13 @@ static bool playstation_type(SDL_GamepadType type)
 bool recomp_input_host_playstation_pad(void)
 {
     return playstation_type(active_pad_type());
+}
+
+RecompInputPromptMode recomp_input_host_prompt_mode(void)
+{
+    const SDL_Gamepad *pad = active_pad();
+    if (pad == NULL || last_input_keyboard) return RECOMP_INPUT_PROMPT_KEYBOARD;
+    return playstation_type(active_pad_type()) ? RECOMP_INPUT_PROMPT_PLAYSTATION : RECOMP_INPUT_PROMPT_XBOX;
 }
 
 /* A PlayStation button's name on screen. The stick clicks are L3 and R3; the
@@ -486,11 +499,27 @@ static bool test_focused(void)
 #endif
 }
 
-static RecompInputGamepad keyboard_buttons; /* what the keymap pressed in port 0's last sample */
+static RecompInputGamepad keyboard_buttons; /* what the keymap pressed in the last sample */
 
 void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed_buttons)
 {
     *pressed_buttons = keyboard_buttons;
+}
+
+void recomp_input_host_set_keyboard_port(uint32_t port)
+{
+    if (port >= RECOMP_INPUT_PORT_COUNT) return;
+    lock_bindings();
+    keyboard_port = port;
+    unlock_bindings();
+}
+
+uint32_t recomp_input_host_keyboard_port(void)
+{
+    lock_bindings();
+    const uint32_t port = keyboard_port;
+    unlock_bindings();
+    return port;
 }
 
 static const char *test_unplug_file(void)
@@ -702,6 +731,40 @@ bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad)
     return present;
 }
 
+static bool pad_has_input(const RecompInputGamepad *gamepad)
+{
+    if (gamepad->buttons != 0u) return true;
+    for (unsigned i = 0u; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i)
+        if (gamepad->analog_buttons[i] > RECOMP_INPUT_ANALOG_DOWN) return true;
+    return gamepad->thumb_lx > 16000 || gamepad->thumb_lx < -16000 ||
+        gamepad->thumb_ly > 16000 || gamepad->thumb_ly < -16000 ||
+        gamepad->thumb_rx > 16000 || gamepad->thumb_rx < -16000 ||
+        gamepad->thumb_ry > 16000 || gamepad->thumb_ry < -16000;
+}
+
+static bool sample_keyboard(void)
+{
+    memset(&keyboard_buttons, 0, sizeof keyboard_buttons);
+    if (!focused() && !test_focused()) {
+        recomp_input_keyboard_reset();
+        keyboard_last_focused = false;
+        keyboard_snapshot_generation = recomp_input_keyboard_generation();
+        return false;
+    }
+    keyboard_last_focused = true;
+    keyboard_snapshot_generation = recomp_input_keyboard_generation();
+    recomp_input_keyboard_sample(keyboard);
+    int sources[RECOMP_INPUT_BIND_COUNT];
+    snapshot_sources(false, sources);
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
+        if (sources[i] < 0 || !pressed(sources[i])) continue;
+        if (bindings[i].button != 0u) keyboard_buttons.buttons |= bindings[i].button;
+        else keyboard_buttons.analog_buttons[bindings[i].analog] = 0xffu;
+    }
+    if (pad_has_input(&keyboard_buttons)) last_input_keyboard = true;
+    return true;
+}
+
 static bool sample(uint32_t port, RecompInputGamepad *gamepad)
 {
     if (gamepad == NULL || port >= RECOMP_INPUT_PORT_COUNT) {
@@ -713,30 +776,39 @@ static bool sample(uint32_t port, RecompInputGamepad *gamepad)
     SDL_Gamepad *host = port == 0u && test_unplugged() ? NULL : pads[port];
     if (host != NULL) {
         read_pad(port, host, gamepad);
+        if (pad_has_input(gamepad)) last_input_keyboard = false;
     }
-    if (port != 0u) {
-        /* The keyboard drives port 0 only. */
-        return host != NULL;
+    const uint32_t kb_port = recomp_input_host_keyboard_port();
+    if (port == 0u || port == kb_port) {
+        /* Share one keyboard snapshot between port 0 (for host hotkeys) and a
+           nonzero kb_port within a polling pass, regardless of which port is
+           sampled first. Any repeated port, port change, focus change or new
+           key event starts a fresh snapshot. */
+        const uint8_t bit = (uint8_t)(1u << port);
+        const uint32_t gen = recomp_input_keyboard_generation();
+        const bool now_focused = focused() || test_focused();
+        if (kb_port == 0u || keyboard_snapshot_port != kb_port ||
+            keyboard_snapshot_seen == 0u || (keyboard_snapshot_seen & bit) != 0u ||
+            keyboard_snapshot_generation != gen || keyboard_last_focused != now_focused) {
+            sample_keyboard();
+            keyboard_snapshot_port = kb_port;
+            keyboard_snapshot_seen = kb_port == 0u ? 0u : bit;
+        } else {
+            keyboard_snapshot_seen |= bit;
+        }
     }
-    memset(&keyboard_buttons, 0, sizeof keyboard_buttons);
-    if (!focused() && !test_focused()) {
-        recomp_input_keyboard_reset();
-        trace_sample(gamepad, host, false);
-        return true;
+    if (port != kb_port) {
+        if (port == 0u) trace_sample(gamepad, host, keyboard_last_focused);
+        /* Port 0 stays connected in input_adapter.c; return a zeroed sample
+           when no host pad is present so stale buttons do not linger. */
+        return port == 0u || host != NULL;
     }
-
-    recomp_input_keyboard_sample(keyboard);
-    int sources[RECOMP_INPUT_BIND_COUNT];
-    snapshot_sources(false, sources);
-    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
-        if (sources[i] < 0 || !pressed(sources[i])) continue;
-        if (bindings[i].button != 0u) keyboard_buttons.buttons |= bindings[i].button;
-        else keyboard_buttons.analog_buttons[bindings[i].analog] = 0xffu;
+    if (keyboard_last_focused) {
+        gamepad->buttons |= keyboard_buttons.buttons;
+        for (unsigned i = 0; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i)
+            gamepad->analog_buttons[i] |= keyboard_buttons.analog_buttons[i];
     }
-    gamepad->buttons |= keyboard_buttons.buttons;
-    for (unsigned i = 0; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; ++i)
-        gamepad->analog_buttons[i] |= keyboard_buttons.analog_buttons[i];
-    trace_sample(gamepad, host, true);
+    if (port == 0u) trace_sample(gamepad, host, keyboard_last_focused);
     return true;
 }
 

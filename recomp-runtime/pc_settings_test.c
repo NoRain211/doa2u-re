@@ -573,10 +573,12 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 4u && value_count == 4u &&
-        strcmp(label_str[0], "P1") == 0 && strcmp(label_str[3], "P4") == 0);
+    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 6u && value_count == 6u &&
+        strcmp(label_str[0], "P1") == 0 && strcmp(label_str[3], "P4") == 0 &&
+        strcmp(label_str[4], "Keyboard") == 0 && strcmp(label_str[5], "Rebind") == 0);
     expect("controller names", strcmp(value_str[0], "Keyboard") == 0 && strcmp(value_str[1], "Xbox Wireless Controller") == 0 &&
-        strcmp(value_str[2], "Controller") == 0 && strcmp(value_str[3], "None") == 0);
+        strcmp(value_str[2], "Controller") == 0 && strcmp(value_str[3], "None") == 0 &&
+        strcmp(value_str[4], "P1") == 0 && strcmp(value_str[5], "") == 0);
     expect("controller text is host-only", rd16(labels[0]) == 0u && rd16(values[1]) == 0u);
     pad_names[0] = "PS5 Controller"; /* plugged in */
     pad_names[1] = NULL;             /* removed */
@@ -592,7 +594,32 @@ int main(void)
     step_delta = 0;
     hook(0x00091560u, free_help, 3u);
     expect("controller rows do not change", rd16(CURSORS + 2u) == 0u && changed_setting == 99u &&
-        rd16(help_text + 2u) == 'h');
+        rd16(help_text + 2u) == 'o');
+    /* Row 4 (Keyboard) steps the keyboard player port live; row 5 (Rebind) opens Button Config and returns to PC Settings. */
+    nav_delta = 4;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("keyboard port steps live", rd16(CURSORS + 2u) == 4u &&
+        changed_setting == RECOMP_PC_KEYBOARD_PORT && changed_choice == 1u);
+    hook(draw, &context, 1u);
+    expect("keyboard label follows port", strcmp(value_str[1], "Keyboard") == 0 && strcmp(value_str[4], "P2") == 0);
+    step_delta = -1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    confirm_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    confirm_pressed = 0u;
+    expect("pc settings rebind opens button config", rd16(PAGE) == 0x10u && rd16(DEPTH) == 3u);
+    hook(0x0011b260u, none, 0u);
+    expect("pc settings rebind returns to pc settings", rd16(PAGE) == 19u && rd16(DEPTH) == 1u &&
+        rebind_saves == 1u && config_leaves == 1u);
+    rebind_saves = config_leaves = 0u;
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
@@ -869,10 +896,10 @@ int main(void)
     recomp_pc_settings_quick_draw();
     expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
     quick_press(0x1u);   /* Up: back to the first */
-    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has four */
+    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has five in Quick Settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("up wraps", sounds == 3u && plates == 6u + 4u);
+    expect("up wraps", sounds == 3u && plates == 6u + 5u);
     quick_press(0x2u);   /* the first category again */
     plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
     right_x_max = 0;
