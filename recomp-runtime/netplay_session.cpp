@@ -504,17 +504,27 @@ static void finishLiveSession()
     recomp_live_transport_session_end();
     /* Live: the other player is gone, but nothing in the game has told it: its
        own lockstep and Live pages would wait on a player that is not coming.
-       Type 6 with the opponent's XUID (host or client, online_receive_datagrams
-       0x2a50a1) removes that player from the session table, sets lockstep bit 0
-       for online_emergency_rival_lost and migrates the host on a client. Type 17
-       is the game's join refusal, so it is never sent here. An opponent already
-       missing from the table gets nothing: the game's own silence timer ends it.
-       A desync, failed rewind or mispredicted save leaves both players
-       connected, so those send nothing either. */
+       Type 6 with the opponent's XUID (online_receive_datagrams 0x2a50a1)
+       removes that player, broadcasts the updated type-10 roster to the room,
+       and either updates the matchmaker session (on the host, DAT_00f1c93c != 0)
+       or starts host migration (FUN_002a29c0 on a client). So only the host —
+       or the slot-0 successor when the host dropped — queues type 6 locally; a
+       client whose non-host opponent dropped in a 3+ player lobby forwards type 6
+       over the network to the live host so it never hijacks hostship. Type 17 is
+       the game's join refusal and is never sent. An opponent already missing
+       from the table gets nothing: the game's own silence timer ends it. A
+       desync, failed rewind or mispredicted save leaves both players connected,
+       so those send nothing either. */
     if (peerGone) {
         std::uint64_t opponentXuid = 0u;
-        if (recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, nullptr))
-            recomp_live_transport_session_player_left(rollback.net.peer_address, opponentXuid);
+        if (recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, nullptr)) {
+            bool handleLocally = false;
+            const std::uint32_t target = recomp_game_live_leave_target(rollback.net.peer_address, &handleLocally);
+            if (handleLocally)
+                recomp_live_transport_session_player_left(rollback.net.peer_address, opponentXuid);
+            else if (target != 0u)
+                recomp_live_transport_notify_host_player_left(target, opponentXuid);
+        }
     }
     /* RECOMP_ROLLBACK_FLIP belongs to the session it was set for; a rematch must
        not desync at the same test frame. */

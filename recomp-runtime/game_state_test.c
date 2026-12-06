@@ -148,16 +148,19 @@ static void test_active_pad_and_session_members(void)
     put32(0x00f1c93cu, 0x1234u);
     CHECK(recomp_game_live_is_host());
 
-    /* Two session records at 0x00f0a5a0 (stride 0x30): slot 0 host, slot 1 client. */
+    /* Two session records at 0x00f0a5a0 (stride 0x30): slot 0 host (bit 7 at 0xf09754), slot 1 client. */
     put32(0x00f099ecu, 2u);
     put32(0x00f192a8u, 0x00f0a5a0u);
     put32(0x00f192acu, 0x00f0a5d0u);
     const uint64_t host_xuid = 0x0009111122223333ull;
     const uint64_t peer_xuid = 0x0009444455556666ull;
+    const uint64_t third_xuid = 0x0009777788889999ull;
     memcpy(recomp_memory(0x00f0a5a0u, 8u), &host_xuid, 8u);
     put32(0x00f0a5a0u + 0x18u, 0x0100000au);
+    *recomp_memory(0x00f09754u, 1u) = 0x80u;
     memcpy(recomp_memory(0x00f0a5d0u, 8u), &peer_xuid, 8u);
     put32(0x00f0a5d0u + 0x18u, 0x0200000au);
+    *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x00u;
 
     uint64_t xuid = 0u;
     bool is_host = false;
@@ -165,6 +168,59 @@ static void test_active_pad_and_session_members(void)
     CHECK(recomp_game_live_player_info(0x0200000au, &xuid, &is_host) && xuid == peer_xuid && !is_host);
     CHECK(!recomp_game_live_player_info(0x0300000au, &xuid, &is_host));
     CHECK(!recomp_game_live_player_info(0u, &xuid, &is_host));
+
+    /* 3-player lobby after rotation: client A in slot 0 (local), client B in slot 1, host H in slot 2. */
+    put32(0x00f099ecu, 3u);
+    put32(0x00f192a8u, 0x00f0a5a0u);
+    put32(0x00f192acu, 0x00f0a5d0u);
+    put32(0x00f192b0u, 0x00f0a600u);
+    memcpy(recomp_memory(0x00f0a5a0u, 8u), &peer_xuid, 8u);
+    put32(0x00f0a5a0u + 0x18u, 0x0200000au);
+    *recomp_memory(0x00f0a5a0u + 0x2cu, 1u) = 1u; /* local */
+    *recomp_memory(0x00f09754u, 1u) = 0x00u;
+    memcpy(recomp_memory(0x00f0a5d0u, 8u), &third_xuid, 8u);
+    put32(0x00f0a5d0u + 0x18u, 0x0300000au);
+    *recomp_memory(0x00f0a5d0u + 0x2cu, 1u) = 0u;
+    *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x00u;
+    memcpy(recomp_memory(0x00f0a600u, 8u), &host_xuid, 8u);
+    put32(0x00f0a600u + 0x18u, 0x0100000au);
+    *recomp_memory(0x00f0a600u + 0x2cu, 1u) = 0u;
+    *recomp_memory(0x00f09754u + 2u * 0x5eu, 1u) = 0x80u; /* host rotated to slot 2 */
+
+    /* Host flag tracks bit 7 in g_session_players, not slot 0. */
+    CHECK(recomp_game_live_player_info(0x0200000au, &xuid, &is_host) && xuid == peer_xuid && !is_host);
+    CHECK(recomp_game_live_player_info(0x0100000au, &xuid, &is_host) && xuid == host_xuid && is_host);
+
+    /* Non-host client A sees non-host opponent B drop: forward type 6 to live host H in slot 2. */
+    bool handle_locally = true;
+    put32(0x00f1c93cu, 0u);
+    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0x0100000au && !handle_locally);
+
+    /* Host itself always handles locally. */
+    put32(0x00f1c93cu, 0x1234u);
+    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0u && handle_locally);
+
+    /* Client A (slot 0) sees host H drop: A is slot-0 successor -> handle locally. */
+    put32(0x00f1c93cu, 0u);
+    CHECK(recomp_game_live_leave_target(0x0100000au, &handle_locally) == 0u && handle_locally);
+
+    /* Client B (slot 1, local) sees host H (slot 0) drop -> B becomes slot 0 -> handle locally. */
+    *recomp_memory(0x00f09754u, 1u) = 0x80u;
+    *recomp_memory(0x00f09754u + 2u * 0x5eu, 1u) = 0x00u;
+    *recomp_memory(0x00f0a5a0u + 0x2cu, 1u) = 0u;
+    *recomp_memory(0x00f0a5d0u + 0x2cu, 1u) = 1u;
+    CHECK(recomp_game_live_leave_target(0x0200000au, &handle_locally) == 0u && handle_locally);
+
+    /* Client C (slot 2, local) sees host H (slot 1) drop while spectator S sits in slot 0 -> forward to S. */
+    *recomp_memory(0x00f09754u, 1u) = 0x00u;
+    *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x80u;
+    *recomp_memory(0x00f0a5d0u + 0x2cu, 1u) = 0u;
+    *recomp_memory(0x00f0a600u + 0x2cu, 1u) = 1u;
+    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0x0200000au && !handle_locally);
+
+    /* No host bit anywhere in the table (host migration already in flight) -> do nothing. */
+    *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x00u;
+    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0u && !handle_locally);
 }
 
 int main(void)

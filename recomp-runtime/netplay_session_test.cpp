@@ -183,18 +183,23 @@ static bool saveOverlay;
 bool recomp_game_live_overlay_saves(void) { return saveOverlay; }
 static std::uint32_t activePad;
 std::uint32_t recomp_game_active_pad(void) { return activePad; }
-static bool liveIsHost;
-bool recomp_game_live_is_host(void) { return liveIsHost; }
 static bool peerInfoKnown;
 static std::uint64_t peerInfoXuid;
-static bool peerInfoIsHost;
-bool recomp_game_live_player_info(std::uint32_t virtual_ina, std::uint64_t *xuid, bool *is_host_slot)
+static bool leaveHandleLocally = true;
+static std::uint32_t leaveRemoteTarget = 0u;
+bool recomp_game_live_player_info(std::uint32_t virtual_ina, std::uint64_t *xuid, bool *is_host)
 {
     (void)virtual_ina;
     if (!peerInfoKnown) return false;
     if (xuid != nullptr) *xuid = peerInfoXuid;
-    if (is_host_slot != nullptr) *is_host_slot = peerInfoIsHost;
+    if (is_host != nullptr) *is_host = false;
     return true;
+}
+std::uint32_t recomp_game_live_leave_target(std::uint32_t opponent_ina, bool *handle_locally)
+{
+    (void)opponent_ina;
+    if (handle_locally != nullptr) *handle_locally = leaveHandleLocally;
+    return leaveHandleLocally ? 0u : leaveRemoteTarget;
 }
 
 static bool pairOk = true;
@@ -236,6 +241,7 @@ struct PlayerLeave {
     std::uint64_t xuid;
 };
 static std::vector<PlayerLeave> playerLeaves;
+static std::vector<PlayerLeave> hostNotifies;
 
 /* The socket is readable when a packet waits in the inbox. A wait runs `arrival` once
    first when set, so a test can have the other player's packet arrive mid-wait. */
@@ -293,6 +299,10 @@ void recomp_live_transport_frame_begin(void) {}
 void recomp_live_transport_session_player_left(std::uint32_t virtual_ina, std::uint64_t xuid)
 {
     playerLeaves.push_back({virtual_ina, xuid});
+}
+void recomp_live_transport_notify_host_player_left(std::uint32_t target_ina, std::uint64_t xuid)
+{
+    hostNotifies.push_back({target_ina, xuid});
 }
 
 /* --- the other player ---------------------------------------------------- */
@@ -470,10 +480,10 @@ static void resetWorld()
     roundLive = true;
     saveOverlay = false;
     activePad = 0u;
-    liveIsHost = false;
     peerInfoKnown = false;
     peerInfoXuid = 0u;
-    peerInfoIsHost = false;
+    leaveHandleLocally = true;
+    leaveRemoteTarget = 0u;
     hostSampleCalls = 0u;
     hostSamplePort = UINT32_MAX;
     hostSampleButtons = 0u;
@@ -485,6 +495,7 @@ static void resetWorld()
     outbox.clear();
     vibrations.clear();
     playerLeaves.clear();
+    hostNotifies.clear();
     frames.clear();
     remoteChanges.clear();
     peer.reset();
@@ -1319,37 +1330,38 @@ static void testPeerLeft()
     CHECK(!recomp_live_rollback_active());
     CHECK(overlays == overlaysBefore + 1u);
     // The other player left, but is missing from the session table: the game's own timer ends it.
-    CHECK(playerLeaves.empty());
+    CHECK(playerLeaves.empty() && hostNotifies.empty());
     CHECK(goodbyesSent() == 0u);
     CHECK(boundNet != nullptr && boundNet->peer_left);
     ends();
 }
 
-/* The other player left: whether it was the host or a client, and whether this side is,
-   the game hears DOA2U's type-6 player-left datagram with the opponent's XUID, which drops
-   them from the session table, ends the fight and migrates the host on a client. An opponent
-   missing from the table gets nothing. Type 17 (the game's join refusal) is never sent. */
+/* The other player left: when this console is the host (or the slot-0 successor
+   after the host dropped), it queues DOA2U's type-6 player-left datagram locally;
+   when a 3rd player is the live host (or slot-0 successor), it forwards type 6
+   over the network to that target so this client never hijacks hostship. An
+   opponent already missing from the table (or with no live target) gets nothing. */
 static void testPeerLeftHostAndClientDatagrams()
 {
     constexpr std::uint64_t opponentXuid = 0x0009000000123456ull;
+    constexpr std::uint32_t thirdHostIna = 0x0300000au;
     struct Case {
-        bool isHost;
         bool infoKnown;
-        bool opponentIsHost;
+        bool handleLocally;
+        std::uint32_t remoteTarget;
     };
     const Case cases[] = {
-        {true, true, false},   // host sees client leave
-        {false, true, false},  // client sees non-host opponent leave
-        {false, true, true},   // client sees host leave
-        {false, false, false}, // client with opponent missing
-        {true, false, false},  // host with opponent already gone
+        {true, true, 0u},            // host sees client leave, or slot-0 client sees host leave -> local type 6
+        {true, false, thirdHostIna}, // 3-player lobby: client sees non-host opponent leave -> forward type 6 to live host
+        {true, false, 0u},           // host already missing from table during migration -> send nothing
+        {false, true, 0u},           // opponent already missing from table -> send nothing
     };
     for (const Case &c : cases) {
         resetWorld();
-        liveIsHost = c.isHost;
         peerInfoKnown = c.infoKnown;
         peerInfoXuid = opponentXuid;
-        peerInfoIsHost = c.opponentIsHost;
+        leaveHandleLocally = c.handleLocally;
+        leaveRemoteTarget = c.remoteTarget;
         peer.know(30u);
         peer.send();
         CHECK(startSession());
@@ -1357,11 +1369,17 @@ static void testPeerLeftHostAndClientDatagrams()
         peer.goodbye();
         const Frame ended = runFrame();
         CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
-        if (c.infoKnown)
+        if (c.infoKnown && c.handleLocally) {
             CHECK(playerLeaves.size() == 1u && playerLeaves[0].virtualIna == opponentIna &&
                 playerLeaves[0].xuid == opponentXuid);
-        else
+            CHECK(hostNotifies.empty());
+        } else if (c.infoKnown && c.remoteTarget != 0u) {
             CHECK(playerLeaves.empty());
+            CHECK(hostNotifies.size() == 1u && hostNotifies[0].virtualIna == c.remoteTarget &&
+                hostNotifies[0].xuid == opponentXuid);
+        } else {
+            CHECK(playerLeaves.empty() && hostNotifies.empty());
+        }
         ends();
     }
 }

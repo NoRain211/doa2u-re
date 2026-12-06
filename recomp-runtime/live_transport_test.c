@@ -1278,6 +1278,18 @@ int main(void)
     recomp_live_transport_session_player_left(ina_b, 0u);
     recomp_live_transport_session_player_left(0u, peer_xuid);
     check("invalid type-6 leave queues nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* Forwarding a client's drop to a live third-party host sends the same
+       type-6 datagram over the network instead of queueing it locally. */
+    recomp_live_transport_notify_host_player_left(ina_b, peer_xuid);
+    size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
+    check("notify host sends type 6 with dropped XUID over the wire",
+        size == 11 + 11 && memcmp(packet, "D2GD", 4u) == 0 && packet[4] == 1u &&
+        recomp_live_game_datagram_ok(packet + 11u, 11u) && packet[11] == 9u && packet[12] == 0u &&
+        packet[13] == 6u && memcmp(packet + 14u, &peer_xuid, sizeof peer_xuid) == 0);
+    recomp_live_transport_notify_host_player_left(ina_b, 0u);
+    recomp_live_transport_notify_host_player_left(0u, peer_xuid);
+    check("invalid notify host sends nothing",
+        read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
     /* A fight's packets have the link to themselves: a QoS lookup started
        while the rollback session is bound settles at the shipped figure
        without sending a probe. */

@@ -77,9 +77,24 @@ uint32_t recomp_game_active_pad(void);
    (0xf1c93c, FUN_002a0bf0). */
 bool recomp_game_live_is_host(void);
 /* Looks up a session member by virtual address (network order) in
-   g_session_player_record_ptrs. Writes its non-zero XUID and whether it holds
-   host slot 0 when not NULL; returns false if not found or its XUID is 0. */
-bool recomp_game_live_player_info(uint32_t virtual_ina, uint64_t *xuid, bool *is_host_slot);
+   g_session_player_record_ptrs. Writes its non-zero XUID and whether its
+   g_session_players entry carries the host flag (bit 7 at 0xf09754 + slot*0x5e,
+   FUN_00298cd0) when not NULL; returns false if not found or its XUID is 0. */
+bool recomp_game_live_player_info(uint32_t virtual_ina, uint64_t *xuid, bool *is_host);
+/* Chooses who should receive retail's type-6 player-left datagram when
+   opponent_ina drops during a Live fight:
+   - Host (recomp_game_live_is_host()): sets *handle_locally = true, returns 0.
+   - Client whose non-host opponent dropped in a 3+ player lobby with a live
+     host: sets *handle_locally = false and returns the host's virtual address
+     so the host removes the opponent and broadcasts type 10 without the client
+     hijacking hostship via FUN_002a29c0.
+   - Client whose host opponent dropped: sets *handle_locally = true and returns
+     0 when this console is the first remaining member in g_session_players
+     (retail's slot-0 successor); otherwise sets *handle_locally = false and
+     returns that first remaining member's virtual address so only one console
+     migrates host.
+   - Sets *handle_locally = false and returns 0 when no live target exists. */
+uint32_t recomp_game_live_leave_target(uint32_t opponent_ina, bool *handle_locally);
 
 #ifdef __cplusplus
 }

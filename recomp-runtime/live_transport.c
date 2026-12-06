@@ -1587,15 +1587,28 @@ void recomp_live_transport_session_end(void)
    client whose host left. Type 17 is not a leave: the game sends it only to
    refuse a join (0x2a4e9a), and its handler (0x2a4ff7) strands a session that
    is already playing. */
-void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xuid)
+static void pack_player_left(uint8_t leave[11], uint64_t xuid)
 {
-    if (virtual_ina == 0u || xuid == 0u) return;
-    uint8_t leave[11];
     leave[0] = 9u;
     leave[1] = 0u;
     leave[2] = 6u;
     memcpy(leave + 3u, &xuid, sizeof xuid);
+}
+
+void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xuid)
+{
+    if (virtual_ina == 0u || xuid == 0u) return;
+    uint8_t leave[11];
+    pack_player_left(leave, xuid);
     queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
+}
+
+void recomp_live_transport_notify_host_player_left(uint32_t target_ina, uint64_t xuid)
+{
+    if (target_ina == 0u || xuid == 0u) return;
+    uint8_t leave[11];
+    pack_player_left(leave, xuid);
+    (void)recomp_live_transport_guest_send(target_ina, live.guest_port, leave, sizeof leave);
 }
 
 /* --- the guest's winsock and XNet transport thunks --- */
