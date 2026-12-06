@@ -55,6 +55,11 @@ enum {
     FRAME_BANK = 0x0087ae51u,
     FRAME_BANK_LIMIT = 4u,         /* g_character_data_sections holds 4 character slots */
     FRAME_SECTIONS = 0x008a3cf8u,
+    FRAME_MOTION_SECTION = 0u,     /* 8 bytes per move id: hit slot byte at +4 */
+    FRAME_HIT_SECTION = 2u,        /* 0x24 bytes per hit slot: strike priority byte at +0x1e */
+    FRAME_HIT_STRIDE = 0x24u,
+    FRAME_HIT_PRIORITY = 0x1eu,
+    FRAME_NO_HIT_SLOT = 0xffu,
     FRAME_MOVE_SECTION = 0x14u,    /* 12 bytes per move id: startup, active, recovery, ... */
     FRAME_MOVE_LIMIT = 0x400u,     /* bounds section 0x14 reads, matching hold_feedback.c */
     FRAME_PLAIN_HIT_LIMIT = 0xeeu, /* class 9 < 0xee: plain hit stun (0x114460); >= 0xee: launch/KND */
@@ -85,7 +90,9 @@ extern void sub_001112E0(void);
 
 typedef struct FrameTracker {
     bool tracking;
+    bool has_priority;
     uint8_t state;
+    uint8_t priority;
     uint16_t move, frames, startup, active, recovery;
     uint32_t seq;
 } FrameTracker;
@@ -192,6 +199,32 @@ static bool frame_record(unsigned side, uint16_t move, uint16_t out[3])
     return out[0] != 0u || out[1] != 0u || out[2] != 0u;
 }
 
+/* Strike priority byte read by fighter_strike_priority_compare (0x109830):
+   section 0 (+4 + move * 8, partner's bank when paired) holds the hit slot,
+   which indexes side's own section 2 (+0x1e + slot * 0x24). Values are 0..9
+   with lower winning simultaneous strike clashes. Only strikes (classes 2 and
+   3) index section 2. */
+static bool frame_priority(unsigned side, uint16_t move, uint8_t *out)
+{
+    *out = 0u;
+    if (move == 0u || move >= FRAME_MOVE_LIMIT) return false;
+    const unsigned data_side = *recomp_memory(FRAME_PAIRED + FRAME_FIGHTER_STRIDE * side, 1u) == 1u ? side ^ 1u : side;
+    const uint32_t bank0 = *recomp_memory(FRAME_BANK + FRAME_FIGHTER_STRIDE * data_side, 1u);
+    const uint32_t bank2 = *recomp_memory(FRAME_BANK + FRAME_FIGHTER_STRIDE * side, 1u);
+    if (bank0 >= FRAME_BANK_LIMIT || bank2 >= FRAME_BANK_LIMIT) return false;
+    const uint32_t section0 = *recomp_memory_u32(FRAME_SECTIONS + (bank0 * 0x21u + FRAME_MOTION_SECTION) * 4u);
+    const uint32_t section2 = *recomp_memory_u32(FRAME_SECTIONS + (bank2 * 0x21u + FRAME_HIT_SECTION) * 4u);
+    if (section0 == 0u || section2 == 0u) return false;
+    const uint64_t slot_addr = (uint64_t)section0 + 4u + (uint64_t)move * 8u;
+    if (!frame_in_ram(slot_addr, 1u)) return false;
+    const uint8_t slot = *recomp_memory((uint32_t)slot_addr, 1u);
+    if (slot == FRAME_NO_HIT_SLOT) return false;
+    const uint64_t prio_addr = (uint64_t)section2 + (uint64_t)slot * FRAME_HIT_STRIDE + FRAME_HIT_PRIORITY;
+    if (!frame_in_ram(prio_addr, 1u)) return false;
+    *out = *recomp_memory((uint32_t)prio_addr, 1u);
+    return true;
+}
+
 /* Motion classes verified from fighter_states_update (0x115eb0) and
    fighter_interaction_resolve (0x116030):
    - attacks: 2 moving/jumping strike, 3 standing/crouching strike, 5 hold
@@ -201,6 +234,8 @@ static bool frame_record(unsigned side, uint16_t move, uint16_t out[3])
    - reactions: 7 guard stun, 8 critical stun, 9 hit stun (< 0xee) or
      launch/knockdown/wall (>= 0xee), 10 thrown, 11 held, 12 downed,
      15 grounded (class 13 is wake-up/special/taunt/tag, not a reaction). */
+static bool frame_strike(unsigned state) { return state == 2u || state == 3u; }
+
 static bool frame_attacking(unsigned state)
 {
     return state == 2u || state == 3u || state == 5u || state == 14u || state == 16u;
@@ -234,6 +269,8 @@ static void frame_publish(unsigned side)
     move->startup = track->startup;
     move->active = track->active;
     move->recovery = track->recovery;
+    move->has_priority = track->has_priority;
+    move->priority = track->priority;
     frame_move_seq[side] = track->seq;
 }
 
@@ -308,6 +345,8 @@ static void frame_begin(unsigned side, const RecompFrameDataSample *sample)
     track->startup = sample->record[side][0];
     track->active = sample->record[side][1];
     track->recovery = sample->record[side][2];
+    track->has_priority = sample->has_priority[side] != 0u;
+    track->priority = track->has_priority ? sample->priority[side] : 0u;
     track->seq = frame_next_seq;
     /* The last move's result is shown until the next move starts; this move
        has none until it connects. */
@@ -316,8 +355,9 @@ static void frame_begin(unsigned side, const RecompFrameDataSample *sample)
     frame_move[side].counter = RECOMP_FRAME_DATA_COUNTER_NORMAL;
     frame_publish(side);
     if (frame_trace >= 1)
-        fprintf(stderr, "recomp frame data: START s=%u move=%03x cls=%u c=%u record=%u/%u/%u\n",
-            side, track->move, track->state, frame_clock, track->startup, track->active, track->recovery);
+        fprintf(stderr, "recomp frame data: START s=%u move=%03x cls=%u c=%u record=%u/%u/%u pri=%d\n",
+            side, track->move, track->state, frame_clock, track->startup, track->active, track->recovery,
+            track->has_priority ? (int)track->priority : -1);
 }
 
 /* Classify a contact resolved on this frame by fighter_interaction_resolve:
@@ -527,6 +567,8 @@ void recomp_frame_data_sample(const RecompFrameDataSample *sample)
                 move->startup = rec[0];
                 move->active = rec[1];
                 move->recovery = rec[2];
+                move->has_priority = false;
+                move->priority = 0u;
                 move->outcome = RECOMP_FRAME_DATA_NONE;
                 move->advantage = 0;
                 move->counter = RECOMP_FRAME_DATA_COUNTER_NORMAL;
@@ -645,8 +687,12 @@ static void frame_hit_pass(void)
             sample.started_move[side] = frame_started_move[side];
             memcpy(sample.started_record[side], frame_started_record[side], sizeof sample.started_record[side]);
         }
-        if (frame_attacking(sample.state[side]))
+        if (frame_attacking(sample.state[side])) {
             frame_record(side, sample.move[side], sample.record[side]);
+            if (frame_strike(sample.state[side]) &&
+                frame_priority(side, sample.move[side], &sample.priority[side]))
+                sample.has_priority[side] = 1u;
+        }
     }
     /* The hit pass may start a move; that bit belongs to the next sample. */
     frame_clear_started();
@@ -760,8 +806,12 @@ void recomp_frame_data_text(unsigned side, RecompFrameDataText *text)
         snprintf(text->frames, sizeof text->frames, "P%u  No Move Yet", side + 1u);
         return;
     }
-    snprintf(text->frames, sizeof text->frames, "P%u  Str %u  Act %u  Rcv %u",
-        side + 1u, move->startup, move->active, move->recovery);
+    if (move->has_priority)
+        snprintf(text->frames, sizeof text->frames, "P%u  Str %u  Act %u  Rcv %u  Pri %u",
+            side + 1u, move->startup, move->active, move->recovery, move->priority);
+    else
+        snprintf(text->frames, sizeof text->frames, "P%u  Str %u  Act %u  Rcv %u",
+            side + 1u, move->startup, move->active, move->recovery);
     if (move->outcome == RECOMP_FRAME_DATA_NONE) return;
     const char *tag = move->counter == RECOMP_FRAME_DATA_COUNTER_HCH ? " HCH"
         : move->counter == RECOMP_FRAME_DATA_COUNTER_CH ? " CH" : "";
@@ -799,7 +849,7 @@ static void frame_data_draw(void)
     if (line < 0) return; /* the font is not loaded yet */
     /* Cache the fixed column reference widths for the active font metrics. */
     if (!frame_draw_metrics.valid || frame_draw_metrics.line != line || frame_draw_metrics.scale != style.scale) {
-        const int ref_frames = recomp_hud_text_width("P1  Str 99  Act 9  Rcv 99", RECOMP_HUD_TEXT_LABEL, &style);
+        const int ref_frames = recomp_hud_text_width("P1  Str 99  Act 9  Rcv 99  Pri 9", RECOMP_HUD_TEXT_LABEL, &style);
         const int ref_outcome = recomp_hud_text_width("On Hit -99 HCH", RECOMP_HUD_TEXT_LABEL, &style);
         const int ref_space = recomp_hud_text_width(" ", RECOMP_HUD_TEXT_LABEL, &style);
         if (ref_frames < 0 || ref_outcome < 0 || ref_space < 0) return;

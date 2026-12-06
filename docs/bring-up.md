@@ -1492,8 +1492,11 @@ measures advantage on the same frame clock using the defender's stun-end
 actionable flag (`0x87ae7c`). The counter level is the byte at `0xdf3c30 + side`
 that `fighter_hit_reaction_select` (`0x112be0`) sets as it picks the reaction
 (1 high counter, 2 and 4 counter, 3 a hit on a stunned fighter, which is
-plain). Each row has the move's frames (`Str`, `Act`, `Rcv`) in the bar's
-lettering at scale 0.75 (the bar's is 0.9), then a result column starting a
+plain). Each row has the move's frames (`Str`, `Act`, `Rcv`), plus strike
+priority (`Pri`, 0-9, lower wins simultaneous strike clashes) for strikes
+(classes 2 and 3, read from the hit slot in section 0 indexing side's section 2
+at `+0x1e`, matching `fighter_strike_priority_compare` `0x109830`), in the
+bar's lettering at scale 0.75 (the bar's is 0.9), then a result column starting a
 fixed distance along, so it does not move as a result comes and goes: the label
 ("On Hit", "On Guard") then, one space on, the number or KND or CR, then CH or
 HCH for a counter hit, blue for a plus, red for a minus, the bar's value colour
