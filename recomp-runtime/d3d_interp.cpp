@@ -481,12 +481,23 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
         }
     }
 
-    // Pass 2: globally closest pair assignment per multi-instance / contested bucket,
-    // breaking ties by exact index/vertex hash and FIFO draw order.
+    // Pass 2: minimum-cost bipartite assignment per multi-instance / contested bucket,
+    // maximizing matched pairs, minimizing total transform/hash cost, and preserving FIFO order on ties.
     if (!contested_draws_.empty()) {
         std::sort(contested_draws_.begin(), contested_draws_.end(), [this](size_t a, size_t b) {
             return matches_[a].key != matches_[b].key ? matches_[a].key < matches_[b].key : a < b;
         });
+        constexpr size_t kMaxHungarianCurr = 64u;
+        constexpr size_t kMaxHungarianCols = kMaxHungarianCurr + kMaxBucketMatch;
+        size_t active_curr[kMaxHungarianCurr];
+        double costs[kMaxBucketMatch * kMaxHungarianCols];
+        uint8_t valid_edge[kMaxBucketMatch * kMaxHungarianCurr];
+        double u[kMaxBucketMatch + 1u];
+        double v[kMaxHungarianCols + 1u];
+        double minv[kMaxHungarianCols + 1u];
+        int matched_row[kMaxHungarianCols + 1u];
+        int way[kMaxHungarianCols + 1u];
+        uint8_t used_col[kMaxHungarianCols + 1u];
         for (size_t g = 0u; g < contested_draws_.size();) {
             const uint64_t key = matches_[contested_draws_[g]].key;
             size_t end = g + 1u;
@@ -496,15 +507,24 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
                 ++end;
             }
             const KeyBucket *bucket = findBucket(key);
-            if (bucket != nullptr && curr_merged <= kMaxBucketMatch) {
+            if (bucket != nullptr && bucket->count > 0u && bucket->count <= kMaxBucketMatch) {
                 const bool multi = bucket->count > 1u || curr_merged > 1u;
+                size_t prev_list[kMaxBucketMatch];
+                size_t prev_count = 0u;
+                for (size_t prev_idx = bucket->head; prev_idx != SIZE_MAX && prev_count < kMaxBucketMatch;
+                     prev_idx = prev_draws_[prev_idx].next_same_key) {
+                    prev_list[prev_count++] = prev_idx;
+                }
                 match_pairs_.clear();
+                size_t active_curr_count = 0u;
+                double max_cost = 0.0;
                 for (size_t c = g; c < end; ++c) {
                     const size_t curr_idx = contested_draws_[c];
                     const auto &draw = curr_packet.command(curr_idx).data.draw;
                     const MatchInfo &match = matches_[curr_idx];
-                    for (size_t prev_idx = bucket->head; prev_idx != SIZE_MAX;
-                         prev_idx = prev_draws_[prev_idx].next_same_key) {
+                    bool any_valid = false;
+                    for (size_t pi = 0u; pi < prev_count; ++pi) {
+                        const size_t prev_idx = prev_list[pi];
                         const PrevDraw &cand = prev_draws_[prev_idx];
                         float score = 0.0f;
                         if (!matchScore(draw, match, cand, multi, score)) continue;
@@ -512,19 +532,114 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
                             (cand.index_hash != match.index_hash ? 2u : 0u) |
                             (cand.vertex_hash != match.vertex_hash ? 1u : 0u));
                         match_pairs_.push_back({score, penalty, curr_idx, prev_idx});
+                        const double capped = std::min(static_cast<double>(score), 1e9);
+                        if (capped > max_cost) max_cost = capped;
+                        any_valid = true;
+                    }
+                    if (any_valid) {
+                        if (active_curr_count < kMaxHungarianCurr) active_curr[active_curr_count] = curr_idx;
+                        ++active_curr_count;
                     }
                 }
-                std::sort(match_pairs_.begin(), match_pairs_.end(),
-                    [](const MatchCandidate &a, const MatchCandidate &b) {
-                        if (a.score != b.score) return a.score < b.score;
-                        if (a.hash_penalty != b.hash_penalty) return a.hash_penalty < b.hash_penalty;
-                        if (a.curr_index != b.curr_index) return a.curr_index < b.curr_index;
-                        return a.prev_index < b.prev_index;
-                    });
-                for (const MatchCandidate &pair : match_pairs_) {
-                    if (matches_[pair.curr_index].prev_index == SIZE_MAX && prev_used_[pair.prev_index] == 0u) {
-                        matches_[pair.curr_index].prev_index = pair.prev_index;
-                        prev_used_[pair.prev_index] = 1u;
+                if (active_curr_count > 0u && active_curr_count <= kMaxHungarianCurr) {
+                    const int n = static_cast<int>(prev_count);
+                    const int c_count = static_cast<int>(active_curr_count);
+                    const int m = c_count + n; // last n columns represent leaving a prev draw unmatched
+                    const double unmatched_cost = (max_cost + 1.0) * static_cast<double>(n + 1) + 1e3;
+                    const double kInf = unmatched_cost * static_cast<double>(n + 2) * 16.0;
+                    std::fill_n(costs, static_cast<size_t>(n) * static_cast<size_t>(m), kInf);
+                    std::fill_n(valid_edge, static_cast<size_t>(n) * static_cast<size_t>(c_count), uint8_t{0u});
+                    for (int i = 0; i < n; ++i) {
+                        for (int j = c_count; j < m; ++j) {
+                            costs[static_cast<size_t>(i) * static_cast<size_t>(m) + static_cast<size_t>(j)] =
+                                unmatched_cost;
+                        }
+                    }
+                    size_t col_cursor = 0u;
+                    for (const MatchCandidate &pair : match_pairs_) {
+                        while (col_cursor < active_curr_count && active_curr[col_cursor] != pair.curr_index) {
+                            ++col_cursor;
+                        }
+                        if (col_cursor >= active_curr_count) break;
+                        size_t row = 0u;
+                        while (row < prev_count && prev_list[row] != pair.prev_index) ++row;
+                        if (row >= prev_count) continue;
+                        const double edge_cost = std::min(static_cast<double>(pair.score), 1e9) +
+                            static_cast<double>(pair.hash_penalty) * 1e-9;
+                        costs[row * static_cast<size_t>(m) + col_cursor] = edge_cost;
+                        valid_edge[row * static_cast<size_t>(c_count) + col_cursor] = 1u;
+                    }
+                    std::fill_n(u, static_cast<size_t>(n + 1), 0.0);
+                    std::fill_n(v, static_cast<size_t>(m + 1), 0.0);
+                    std::fill_n(matched_row, static_cast<size_t>(m + 1), 0);
+                    std::fill_n(way, static_cast<size_t>(m + 1), 0);
+                    for (int i = 1; i <= n; ++i) {
+                        matched_row[0] = i;
+                        int j0 = 0;
+                        std::fill_n(minv, static_cast<size_t>(m + 1), kInf);
+                        std::fill_n(used_col, static_cast<size_t>(m + 1), uint8_t{0u});
+                        do {
+                            used_col[static_cast<size_t>(j0)] = 1u;
+                            const int i0 = matched_row[static_cast<size_t>(j0)];
+                            double delta = kInf;
+                            int j1 = 0;
+                            const double *row_costs = costs + static_cast<size_t>(i0 - 1) * static_cast<size_t>(m);
+                            for (int j = 1; j <= m; ++j) {
+                                if (used_col[static_cast<size_t>(j)]) continue;
+                                const double cur = row_costs[static_cast<size_t>(j - 1)] -
+                                    u[static_cast<size_t>(i0)] - v[static_cast<size_t>(j)];
+                                if (cur < minv[static_cast<size_t>(j)]) {
+                                    minv[static_cast<size_t>(j)] = cur;
+                                    way[static_cast<size_t>(j)] = j0;
+                                }
+                                if (minv[static_cast<size_t>(j)] < delta) {
+                                    delta = minv[static_cast<size_t>(j)];
+                                    j1 = j;
+                                }
+                            }
+                            if (j1 == 0) break;
+                            for (int j = 0; j <= m; ++j) {
+                                if (used_col[static_cast<size_t>(j)]) {
+                                    u[static_cast<size_t>(matched_row[static_cast<size_t>(j)])] += delta;
+                                    v[static_cast<size_t>(j)] -= delta;
+                                } else {
+                                    minv[static_cast<size_t>(j)] -= delta;
+                                }
+                            }
+                            j0 = j1;
+                        } while (matched_row[static_cast<size_t>(j0)] != 0);
+                        if (j0 == 0) continue;
+                        do {
+                            const int j1 = way[static_cast<size_t>(j0)];
+                            matched_row[static_cast<size_t>(j0)] = matched_row[static_cast<size_t>(j1)];
+                            j0 = j1;
+                        } while (j0 != 0);
+                    }
+                    for (int j = 1; j <= c_count; ++j) {
+                        const int row = matched_row[static_cast<size_t>(j)];
+                        if (row <= 0 || row > n) continue;
+                        if (!valid_edge[static_cast<size_t>(row - 1) * static_cast<size_t>(c_count) +
+                                static_cast<size_t>(j - 1)]) {
+                            continue;
+                        }
+                        const size_t curr_idx = active_curr[static_cast<size_t>(j - 1)];
+                        const size_t prev_idx = prev_list[static_cast<size_t>(row - 1)];
+                        matches_[curr_idx].prev_index = prev_idx;
+                        prev_used_[prev_idx] = 1u;
+                    }
+                } else if (!match_pairs_.empty()) {
+                    std::sort(match_pairs_.begin(), match_pairs_.end(),
+                        [](const MatchCandidate &a, const MatchCandidate &b) {
+                            if (a.score != b.score) return a.score < b.score;
+                            if (a.hash_penalty != b.hash_penalty) return a.hash_penalty < b.hash_penalty;
+                            if (a.curr_index != b.curr_index) return a.curr_index < b.curr_index;
+                            return a.prev_index < b.prev_index;
+                        });
+                    for (const MatchCandidate &pair : match_pairs_) {
+                        if (matches_[pair.curr_index].prev_index == SIZE_MAX && prev_used_[pair.prev_index] == 0u) {
+                            matches_[pair.curr_index].prev_index = pair.prev_index;
+                            prev_used_[pair.prev_index] = 1u;
+                        }
                     }
                 }
             }

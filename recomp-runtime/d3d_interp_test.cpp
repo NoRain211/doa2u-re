@@ -867,21 +867,24 @@ bool lineBatchInterpolatesLikeLines()
 }
 
 // Miyama's background canopies: one mesh drawn several times at one pivot, differing only in
-// rotation. Each still instance must match itself, not swap with a rotated sibling.
+// rotation. Permuting p1's emission order guarantees FIFO alone cannot pass; each instance must
+// match its own rotation rather than swapping with a sibling.
 bool sharedPivotInstancesMatchByRotation()
 {
     const Scene s;
     constexpr int kInstances = 7;
     float worlds[kInstances][16];
     for (int k = 0; k < kInstances; ++k) makeRotYTrans(kPi * 2.0f * k / kInstances, -1.77f, 1.0f, 6.0f, worlds[k]);
+    const int p1_order[kInstances] = {3, 6, 1, 4, 0, 5, 2};
     D3dCapturePacket p0, p1;
-    for (D3dCapturePacket *p : {&p0, &p1}) {
-        for (int k = 0; k < kInstances; ++k) {
-            CHECK(p->add(make3dDraw(0x7007ull, worlds[k], s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) ==
-                RECOMP_D3D_PRESENTER_OK);
-        }
-        p->seal();
+    for (int k = 0; k < kInstances; ++k) {
+        CHECK(p0.add(make3dDraw(0x7007ull, worlds[k], s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) ==
+            RECOMP_D3D_PRESENTER_OK);
+        CHECK(p1.add(make3dDraw(0x7007ull, worlds[p1_order[k]], s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) ==
+            RECOMP_D3D_PRESENTER_OK);
     }
+    p0.seal();
+    p1.seal();
     CHECK(p1.count() == static_cast<size_t>(kInstances));
     D3dFrameInterpolator interp;
     interp.commit(p0);
@@ -890,6 +893,77 @@ bool sharedPivotInstancesMatchByRotation()
         RecompD3dPresenterDrawCommand out{};
         interp.interpolateDraw(k, p1.command(k).data.draw, 0.5f, out);
         for (int j = 0; j < 16; ++j) CHECK(approx(out.transform[j], p1.command(k).data.draw.transform[j], 1e-4f));
+    }
+    return true;
+}
+
+// Growing past 32 current draws for a key must still match the up-to-32 previous instances.
+bool bucketExceeds32CurrDrawsStillMatches()
+{
+    const Scene s;
+    constexpr int kPrev = 32;
+    constexpr int kCurr = 35;
+    D3dCapturePacket p0, p1;
+    for (int k = 0; k < kPrev; ++k) {
+        float w[16];
+        makeRotYTrans(0.0f, static_cast<float>(k) * 5.0f, 0.0f, 6.0f, w);
+        CHECK(p0.add(make3dDraw(0x7008ull, w, s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) ==
+            RECOMP_D3D_PRESENTER_OK);
+    }
+    for (int k = 0; k < kCurr; ++k) {
+        float w[16];
+        makeRotYTrans(0.0f, static_cast<float>(k) * 5.0f + 0.4f, 0.0f, 6.0f, w);
+        CHECK(p1.add(make3dDraw(0x7008ull, w, s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) ==
+            RECOMP_D3D_PRESENTER_OK);
+    }
+    p0.seal();
+    p1.seal();
+    D3dFrameInterpolator interp;
+    interp.commit(p0);
+    interp.prepare(p1);
+    for (int k = 0; k < kPrev; ++k) {
+        RecompD3dPresenterDrawCommand out{};
+        CHECK(interp.tryInterpolateDraw(static_cast<size_t>(k), p1.command(static_cast<size_t>(k)).data.draw, 0.5f, out));
+        float want_world[16], want_vp[16], want_wvp[16];
+        makeRotYTrans(0.0f, static_cast<float>(k) * 5.0f + 0.2f, 0.0f, 6.0f, want_world);
+        recomp_interp_mul4(s.view, s.proj, want_vp);
+        recomp_interp_mul4(want_world, want_vp, want_wvp);
+        for (int j = 0; j < 16; ++j) CHECK(approx(out.transform[j], want_wvp[j], 1e-3f));
+    }
+    return true;
+}
+
+// Minimum-cost bipartite assignment beats greedy edge selection: greedy commits (prev1=1.0 -> curr0=0.9)
+// at cost 0.01 and forces (prev0=0.0 -> curr1=1.8) at cost 3.24 (total 3.25), whereas optimal assignment
+// pairs (prev0 -> curr0) and (prev1 -> curr1) at total cost 0.81 + 0.64 = 1.45.
+bool bucketUsesMinimumCostAssignment()
+{
+    const Scene s;
+    float wp0[16], wp1[16], wc0[16], wc1[16];
+    makeRotYTrans(0.0f, 0.0f, 0.0f, 6.0f, wp0);
+    makeRotYTrans(0.0f, 1.0f, 0.0f, 6.0f, wp1);
+    makeRotYTrans(0.0f, 0.9f, 0.0f, 6.0f, wc0);
+    makeRotYTrans(0.0f, 1.8f, 0.0f, 6.0f, wc1);
+    D3dCapturePacket p0, p1;
+    CHECK(p0.add(make3dDraw(0x7009ull, wp0, s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p0.add(make3dDraw(0x7009ull, wp1, s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p1.add(make3dDraw(0x7009ull, wc0, s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) == RECOMP_D3D_PRESENTER_OK);
+    CHECK(p1.add(make3dDraw(0x7009ull, wc1, s.view, s.proj, kTriangle, 3u, kTriangleIndices, 3u)) == RECOMP_D3D_PRESENTER_OK);
+    p0.seal();
+    p1.seal();
+    D3dFrameInterpolator interp;
+    interp.commit(p0);
+    interp.prepare(p1);
+    const float expected_x[2] = {0.45f, 1.40f};
+    float want_vp[16];
+    recomp_interp_mul4(s.view, s.proj, want_vp);
+    for (size_t k = 0u; k < 2u; ++k) {
+        RecompD3dPresenterDrawCommand out{};
+        CHECK(interp.tryInterpolateDraw(k, p1.command(k).data.draw, 0.5f, out));
+        float want_world[16], want_wvp[16];
+        makeRotYTrans(0.0f, expected_x[k], 0.0f, 6.0f, want_world);
+        recomp_interp_mul4(want_world, want_vp, want_wvp);
+        for (int j = 0; j < 16; ++j) CHECK(approx(out.transform[j], want_wvp[j], 1e-3f));
     }
     return true;
 }
@@ -916,6 +990,8 @@ int main(int argc, char **argv)
         {"transform_cache_and_submit_copy", transformCacheAndSubmitCopy},
         {"line_batch_interpolates_like_lines", lineBatchInterpolatesLikeLines},
         {"shared_pivot_instances_match_by_rotation", sharedPivotInstancesMatchByRotation},
+        {"bucket_exceeds_32_curr_draws_still_matches", bucketExceeds32CurrDrawsStillMatches},
+        {"bucket_uses_minimum_cost_assignment", bucketUsesMinimumCostAssignment},
     };
     return runTests("d3d frame interpolation", tests, argc, argv);
 }
