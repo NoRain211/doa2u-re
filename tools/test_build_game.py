@@ -108,17 +108,34 @@ class BuildTests(unittest.TestCase):
             root = Path(folder)
             cache = root / "CMakeCache.txt"
             cmake_files = root / "CMakeFiles"
+            subbuild = root / "_deps" / "sdl3-subbuild"
             cmake_files.mkdir()
+            subbuild.mkdir(parents=True)
             (cmake_files / "stale").write_text("old")
+            (subbuild / "CMakeCache.txt").write_text("CMAKE_GENERATOR:INTERNAL=MinGW Makefiles\n")
             cache.write_text("CMAKE_GENERATOR:INTERNAL=MinGW Makefiles\n")
             drop_stale_cache(root, None, "Ninja")
             self.assertFalse(cache.exists())
             self.assertFalse(cmake_files.exists())
+            self.assertFalse((root / "_deps").exists())
+            # Also recover when a prior failed 0.7.0 run left a Ninja root cache alongside stale _deps.
             cmake_files.mkdir()
+            subbuild.mkdir(parents=True)
             cache.write_text("CMAKE_GENERATOR:INTERNAL=Ninja\n")
+            (subbuild / "CMakeCache.txt").write_text("CMAKE_GENERATOR:INTERNAL=MinGW Makefiles\n")
+            drop_stale_cache(root, None, "Ninja")
+            self.assertFalse(cache.exists())
+            self.assertFalse(cmake_files.exists())
+            self.assertFalse((root / "_deps").exists())
+            # Matching Ninja caches stay intact.
+            cmake_files.mkdir()
+            subbuild.mkdir(parents=True)
+            cache.write_text("CMAKE_GENERATOR:INTERNAL=Ninja\n")
+            (subbuild / "CMakeCache.txt").write_text("CMAKE_GENERATOR:INTERNAL=Ninja\n")
             drop_stale_cache(root, None, "Ninja")
             self.assertTrue(cache.is_file())
             self.assertTrue(cmake_files.is_dir())
+            self.assertTrue((subbuild / "CMakeCache.txt").is_file())
 
     def test_free_memory_stays_within_a_container_limit(self):
         files = {"/proc/meminfo": "MemTotal: 32000000 kB\nMemAvailable: 24000000 kB\n",
@@ -412,8 +429,9 @@ class PrecompileTests(unittest.TestCase):
     def test_every_runner_fills_the_cache_a_launch_reads(self):
         call, output = self.run_precompile()
         self.assertEqual(len(call.call_args_list), 2)
-        for called, runner in zip(call.call_args_list, self.runners.values()):
-            self.assertEqual(called.args[0][0], str(runner))
+        by_runner = {called.args[0][0]: called for called in call.call_args_list}
+        for runner in self.runners.values():
+            called = by_runner[str(runner)]
             self.assertEqual(called.args[0][1:], ["--xbe", str(self.xbe), "--precompile-shaders"])
             self.assertEqual(called.kwargs["env"]["RECOMP_SHADER_CACHE"],
                              str(self.root / "private/shader-cache"))

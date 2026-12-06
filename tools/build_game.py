@@ -182,17 +182,31 @@ def available_memory():
 
 def drop_stale_cache(build_dir, compiler, generator=None):
     """CMake keeps a cache's first compiler and generator, so drop a cache that
-    names another one (and stale Makefile metadata when changing generators)."""
+    names another one (and stale Makefile / FetchContent subbuild metadata when
+    changing generators)."""
+    def matches(path, var, value):
+        return bool(re.search(rf"^{var}:\w+={re.escape(value)}$",
+                              path.read_text(encoding="utf-8", errors="replace"), re.M))
+
     cache = build_dir / "CMakeCache.txt"
-    if not cache.is_file():
-        return
-    text = cache.read_text(encoding="utf-8", errors="replace")
-    if compiler and not re.search(rf"^CMAKE_C_COMPILER:\w+={re.escape(compiler)}$", text, re.M):
-        cache.unlink()
-        return
-    if generator and not re.search(rf"^CMAKE_GENERATOR:\w+={re.escape(generator)}$", text, re.M):
-        cache.unlink()
+    deps = build_dir / "_deps"
+    if cache.is_file():
+        if compiler and not matches(cache, "CMAKE_C_COMPILER", compiler):
+            cache.unlink()
+            return
+        if generator and not matches(cache, "CMAKE_GENERATOR", generator):
+            cache.unlink()
+            shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
+            shutil.rmtree(deps, ignore_errors=True)
+            return
+    # A failed 0.7.0 upgrade already dropped the root cache (or rewrote it with
+    # Ninja) while leaving old MinGW Makefiles caches in _deps/*-subbuild.
+    if generator and deps.is_dir() and any(
+            not matches(sub_cache, "CMAKE_GENERATOR", generator)
+            for sub_cache in deps.glob("*/CMakeCache.txt")):
+        cache.unlink(missing_ok=True)
         shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
+        shutil.rmtree(deps, ignore_errors=True)
 
 
 def build_jobs(clang, cpus=None, memory=None):
