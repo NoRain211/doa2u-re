@@ -318,6 +318,8 @@ static void test_hash_kept_matches_ignored(void)
     CHECK(slow == fast);
     /* A byte in an ignored range or outside the fight changes neither; a kept byte changes both. */
     ram[0x00877c24u] ^= 1u;
+    ram[0x00878393u] ^= 1u; /* g_language */
+    ram[0x00879cf0u] ^= 1u; /* g_launch_data */
     ram[0x00900000u] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);

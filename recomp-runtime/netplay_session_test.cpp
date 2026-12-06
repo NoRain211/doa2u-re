@@ -1231,6 +1231,9 @@ static void testDesyncHandsBack()
 {
     resetWorld();
     collectDumps();
+    // Non-zero bytes inside own[] must be zeroed in the dumped spans so the file matches what was hashed.
+    ram[0x00878393u] = 0x5au;
+    ram[0x00879cf0u] = 0xa5u;
     peer.know(60u);
     peer.send();
     CHECK(startSession());
@@ -1252,6 +1255,9 @@ static void testDesyncHandsBack()
     const Dump dump = checkOneDump({1u, 30u});
     CHECK(dump.reason == RECOMP_LIVE_END_DESYNC && dump.compared == 30u && dump.peerFrame == 30u);
     CHECK(dump.local == mine && dump.peerHash == (mine ^ 1u) && dump.current == 31u);
+    CHECK(dump.records.size() == 2u && dump.kept[0].start <= 0x00878393u && 0x00879cf0u < dump.kept[0].stop);
+    CHECK(dump.records[1].raw[0x00878393u - dump.kept[0].start] == 0u);
+    CHECK(dump.records[1].raw[0x00879cf0u - dump.kept[0].start] == 0u);
     ends();
     // The tail then keeps the route for the other player's last packets.
     CHECK(unbinds == 0u);

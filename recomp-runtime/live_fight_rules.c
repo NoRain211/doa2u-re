@@ -64,7 +64,9 @@ static const RecompRamRange kept[] = {
    (pause_menu_poll 0xdbb90 -> pause_menu_open 0xdbb50) and read only by
    the menu (pause_menu_page_update 0xdb400), the HUD and draw code, never
    by a fight update, so a pause on one side alone leaves both fights
-   identical.
+   identical. The same holds for g_language (0x878393, set by Options ->
+   Language and read only by localized text and menu draws) and g_launch_data
+   (0x879cf0-0x87a8f0, XAPI's LAUNCH_DATA buffer, read only at boot).
    Also what the title and menu demo scenes leave behind (marked "demo"):
    their manager's state (0x87d578-0x87d644, 0x87f2b0-0x87f51c; the scene
    is picked at random) and the fight state their fights write and a Live
@@ -97,6 +99,7 @@ static const RecompRamRange own[] = {
     {0x00877ea4u, 0x00877ea8u}, {0x00877eb0u, 0x00877ef0u}, /* the world matrix */
     {0x00877ef4u, 0x00877ef8u}, {0x00878300u, 0x00878304u}, /* g_view_half_sin_y */
     {0x00878390u, 0x00878391u}, /* g_pause_menu_player */
+    {0x00878393u, 0x00878394u}, /* g_language: only text and menus read it */
     {0x0087839cu, 0x008783a0u}, /* g_view_half_cos_y */
     {0x008783a4u, 0x008783a8u}, {0x008783a9u, 0x008783aau}, /* g_stage_slot */
     {0x008783b5u, 0x008783b6u}, /* the 2P stage rotation */
@@ -108,6 +111,7 @@ static const RecompRamRange own[] = {
     {0x00879bf0u, 0x00879bf1u}, /* the music rotation */
     {0x00879bf4u, 0x00879bfcu}, /* g_view_half_tan_x, the field of view */
     {0x00879c00u, 0x00879c04u}, {0x00879c10u, 0x00879c50u}, /* the view matrix */
+    {0x00879cf0u, 0x0087a8f0u}, /* g_launch_data: XAPI LAUNCH_DATA, read only at boot */
     {0x0087a900u, 0x0087a940u}, /* a view-projection matrix */
     {0x0087ad6cu, 0x0087ad70u}, {0x0087ae02u, 0x0087ae03u}, /* g_pause_menu_open */
     {0x0087ae1cu, 0x0087ae2cu},
