@@ -1616,6 +1616,8 @@ class LiveTest(unittest.TestCase):
         self.assertNotIn((newest, victim), self.server.invites)
         self.assertNotIn(victim, self.server.mutes.get(keeper, set()))
         self.assertNotIn(victim, self.server.mutes)
+        self.assertNotIn(keeper, self.server.mutes)  # its only mute went, and the empty set with it
+        self.assertNotIn(keeper, self.server.friends)
         self.assertNotIn((victim, 1), self.server.feedback)
         self.assertNotIn(victim, self.server.feedback_kinds)
         self.assertEqual(self.server.feedback[(keeper, 1)], {newest})
@@ -2066,6 +2068,137 @@ class LiveTest(unittest.TestCase):
             self.assertEqual(server.stats, {(2 ** 32 - 1, top): {0xFFFF: (2, 2 ** 63 - 1), 0: (1, -(2 ** 63))}})
             self.assertIn("skipped 7 malformed entries", errors.getvalue())
 
+    def test_a_heartbeat_does_not_check_a_settled_name_again(self):
+        self.logon(tag=b"KASUMI")
+        self.assertFalse(self.server.accounts[A].tag_replaceable)
+        fallback = mock.Mock(wraps=mm.FALLBACK_TAG)
+        with mock.patch.object(mm, "printable", side_effect=AssertionError("printable")), \
+                mock.patch.object(mm, "name_banned", side_effect=AssertionError("name_banned")), \
+                mock.patch.object(mm, "FALLBACK_TAG", fallback):
+            self.assertEqual(self.logon(tag=b"AYANE", now=5.0)[1:2], (0,))
+        fallback.fullmatch.assert_not_called()
+        self.assertEqual(self.server.accounts[A].gamertag, b"KASUMI")
+        # A fallback name is still replaceable, and is not once replaced.
+        self.logon(B_AT, B, tag=b"")
+        self.assertTrue(self.server.accounts[B].tag_replaceable)
+        self.assertEqual(self.logon(B_AT, B, tag=b"AYANE", now=1.0)[4][:5], b"AYANE")
+        self.assertFalse(self.server.accounts[B].tag_replaceable)
+
+    def test_a_minute_rollover_reuses_the_last_cookie_as_the_previous_one(self):
+        self.logon()
+        account = self.server.accounts[A]
+        old = self.server.cookie(A_AT, 0)
+        self.server.check_cookie(A_AT, old, nonce(A_AT), 59.0, account)
+        with mock.patch.object(self.server, "cookie", wraps=self.server.cookie) as cookie:
+            # The old cookie in the next minute: only the new one is hashed.
+            refresh, refused = self.server.check_cookie(A_AT, old, nonce(A_AT), 61.0, account)
+            self.assertIsNone(refused)
+            self.assertEqual(refresh, [(mm.COOKIE_HEAD + nonce(A_AT) + self.server.cookie(A_AT, 1), A_AT)])
+            self.assertEqual(cookie.call_count, 2)  # one by check_cookie, one by this test
+            self.assertEqual(account.cookie_cache[0], 1)
+            cookie.reset_mock()
+            self.server.check_cookie(A_AT, old, nonce(A_AT), 62.0, account)
+            cookie.assert_not_called()
+            # Another endpoint hashes both, once, then keeps them.
+            self.server.check_cookie(B_AT, old, nonce(B_AT), 62.0, account)
+            self.server.check_cookie(B_AT, old, nonce(B_AT), 62.0, account)
+            self.assertEqual(cookie.call_count, 2)
+            # A cookie two minutes old is refused.
+            self.assertIsNone(self.server.check_cookie(A_AT, old, nonce(A_AT), 121.0, account)[0])
+
+    def test_a_pair_counts_each_side_per_second(self):
+        pair = mm.LivePair(0.0, bytes(8))
+        self.assertEqual([pair.tick(A, 0.1), pair.tick(B, 0.2), pair.tick(A, 0.9), pair.tick(B, 0.95)],
+                         [1, 1, 2, 2])
+        self.assertEqual([pair.tick(B, 1.0), pair.tick(A, 1.5), pair.tick(B, 1.9)], [1, 1, 2])
+
+    def test_live_pairs_count_their_openers_however_they_change(self):
+        pairs = self.server.live_pairs
+        pairs[(1, 2)] = mm.LivePair(0.0, bytes(8), "192.0.2.1")
+        pairs[(1, 3)] = mm.LivePair(0.0, bytes(8), "192.0.2.1")
+        pairs[(2, 3)] = mm.LivePair(0.0, bytes(8))
+        self.assertEqual(self.server.live_pairs_at("192.0.2.1"), 2)
+        pairs[(1, 2)] = mm.LivePair(0.0, bytes(8), "192.0.2.2")  # a replaced pair counts for its new opener
+        self.assertEqual((self.server.live_pairs_at("192.0.2.1"), self.server.live_pairs_at("192.0.2.2")), (1, 1))
+        del pairs[(1, 3)]
+        self.assertIsNotNone(pairs.pop((1, 2)))
+        self.assertIsNone(pairs.pop((1, 2)))
+        self.assertEqual(pairs.by_opener, {})
+        pairs[(1, 2)] = mm.LivePair(0.0, bytes(8), "192.0.2.1")
+        pairs.clear()
+        self.assertEqual(self.server.live_pairs_at("192.0.2.1"), 0)
+
+    def test_virtual_addresses_skip_a_zero_host_part_and_wrap(self):
+        self.assertEqual(self.server.next_ina(), bytes((10, 1, 0, 1)))
+        self.server.ina_next = 0x0100fe
+        self.assertEqual([self.server.next_ina() for _ in range(2)], [bytes((10, 1, 0, 255)), bytes((10, 1, 1, 1))])
+        self.server.ina_next = 0xfefffe
+        self.server.by_ina[bytes((10, 1, 0, 1))] = None  # taken
+        self.assertEqual([self.server.next_ina() for _ in range(2)], [bytes((10, 254, 255, 255)), bytes((10, 1, 0, 2))])
+
+    def test_requests_invites_and_meetings_stay_oldest_first_so_sweep_stops_early(self):
+        self.server.requests[(A, B)] = 0.0
+        self.server.requests[(B, C)] = 1.0
+        self.server.requests[(A, B)] = 2.0  # asked again: now the newest
+        self.assertEqual(list(self.server.requests), [(B, C), (A, B)])
+        self.assertEqual(self.server.requests.naming(A), [(A, B)])
+        self.server.invites[(A, B)] = mm.Invite(NO_KID, None, 0.0)
+        self.server.invites[(B, C)] = mm.Invite(NO_KID, None, 1.0)
+        self.server.invites[(A, B)] = mm.Invite(NO_KID, None, 2.0)
+        self.server.met[frozenset((A, B))] = 0.0
+        self.server.met[frozenset((B, C))] = 1.0
+        self.server.sweep(mm.REQUEST_SECONDS + 1.5)
+        self.assertEqual(list(self.server.requests), [(A, B)])
+        self.assertEqual(list(self.server.invites), [])
+        self.assertEqual(self.server.met, {})
+        # Answering an invite makes it the newest seen.
+        self.online(now=10.0)
+        kid = self.put(sender=B_AT, now=10.0)[2]
+        self.send(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, A, kid=kid)), B_AT, 10.0)
+        self.server.invites[(C, A)] = mm.Invite(NO_KID, None, 11.0)
+        self.send(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 6, B, 1, kid)), A_AT, 12.0)
+        self.assertEqual(list(self.server.invites), [(C, A), (B, A)])
+
+    def test_a_store_loads_requests_and_invites_oldest_first(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            wall = 1_700_000_000.0
+            with open(path, "w", encoding="utf-8") as store:
+                json.dump({"version": mm.STORE_VERSION, "accounts": [],
+                           "requests": [[A, B, wall - 10], [A, C, wall - 30], [B, C, wall - 20]],
+                           "invites": [{"kid": NO_KID.hex(), "from": A, "to": B, "answer": None, "seen": wall - 10},
+                                       {"kid": NO_KID.hex(), "from": B, "to": C, "answer": None, "seen": wall - 30}]},
+                          store)
+            reloaded = mm.Matchmaker(store=path, clock=lambda: 1000.0, wall=lambda: wall)
+            self.assertEqual(list(reloaded.requests), [(A, C), (B, C), (A, B)])
+            self.assertEqual(list(reloaded.invites), [(B, C), (A, B)])
+
+    def test_a_search_result_row_follows_an_update_and_a_new_gamertag(self):
+        self.online()
+        kid = self.put(sender=A_AT, now=0.0, slots=(1, 7, 0, 0), attrs=b"\x01")[2]
+        self.assertEqual(self.search(B_AT, now=0.5)[0][4][5:], (1, 7, 0, 0, 1))
+        self.put(sender=A_AT, now=1.0, kid=kid, slots=(2, 6, 0, 0), attrs=b"\x02\x03")
+        row = self.search(B_AT, now=1.5)[0]
+        self.assertEqual(row[4][5:], (2, 6, 0, 0, 2))
+        self.server.set_gamertag(self.server.accounts[A], b"LEIFANG")
+        self.assertEqual(self.search(B_AT, now=2.0)[0][4][3].rstrip(b"\0"), b"LEIFANG")
+
+    def test_a_search_keeps_sessions_born_together_in_the_order_they_were_made(self):
+        self.online()
+        first = self.put(sender=A_AT, now=1.0)[2]
+        second = self.put(sender=C_AT, now=1.0)[2]
+        third = self.put(sender=C_AT, now=2.0)[2]
+        self.assertEqual([row[4][0] for row in self.search(B_AT, now=3.0)], [third, first, second])
+
+    def test_every_live_kind_has_a_handler(self):
+        self.assertEqual(set(mm.LIVE_HANDLERS), set(mm.LIVE_CHECKS))
+        self.assertEqual(mm.DONE_HEAD, mm.header(mm.DONE))
+
+    def test_removing_a_friend_leaves_no_empty_sets(self):
+        self.server.add_friend(A, B)
+        self.server.drop_friend(A, B)
+        self.assertEqual(self.server.friends, {})
+
 
 # The shared byte vectors: one session that sends every Live kind, so the C
 # client in recomp-runtime/live_client.c and this server cannot drift apart.
@@ -2366,6 +2499,71 @@ class NameCheckTest(unittest.TestCase):
         for name in c_strings(self.test, "banned"):
             self.assertTrue(mm.name_banned(name), name)
         self.assertTrue(mm.name_banned(b"a" * 299))  # too long to check
+
+    def test_the_compiled_check_matches_the_run_by_run_one(self):
+        def run_length(text, at):
+            end = at
+            while end < len(text) and text[end] == text[at]:
+                end += 1
+            return end - at
+
+        def runs_at(text, at, term):
+            t = 0
+            while t < len(term):
+                if at >= len(text) or text[at] != term[t]:
+                    return None
+                want, have = run_length(term, t), run_length(text, at)
+                if have < want:
+                    return None
+                t, at = t + want, at + have
+            return at
+
+        def word_banned(word):
+            for term in mm.NAMES_WHOLE:
+                end = runs_at(word, 0, term)
+                if end is not None and (end == len(word) or
+                                        (word[end] == "s" and end + run_length(word, end) == len(word))):
+                    return True
+            return False
+
+        def reference(name):  # the check as netplay_names.c reads, one run at a time
+            text = name.decode("latin-1")
+            code = "".join(c.lower() for c in text if c.isascii() and c.isalnum())
+            if len(text) > mm.MAX_NAME or any(term in code for term in mm.NAMES_CODES):
+                return True
+            for leet in (False, True):
+                mapped = text.translate(mm.NAME_LEET) if leet else text
+                letters = "".join(c.lower() if c.isascii() and c.isalpha() else " " for c in mapped)
+                if any(word_banned(word) for word in letters.split()) or word_banned(letters.replace(" ", "")):
+                    return True
+                joined = letters.replace(" ", "")
+                at = 0
+                while at < len(joined):
+                    if any(runs_at(joined, at, term) is not None for term in mm.NAMES_ANYWHERE):
+                        return True
+                    at += run_length(joined, at)
+            return False
+
+        import random
+        rng = random.Random(2)
+        terms = mm.NAMES_ANYWHERE + mm.NAMES_WHOLE + mm.NAMES_CODES
+        # Latin-1 letters and digits (\xe9, \xaa, \xb2) are not ASCII ones: they split words and codes.
+        pieces = [b"s", b"S", b" ", b".", b"\xe9", b"\xaa", b"\xb2", b"0", b"1", b"3", b"4", b"8", b"@", b"$", b"!",
+                  b"a", b"g", b"n", b"o", b"x"] + [term.encode() for term in terms]
+        names = [term.encode() for term in terms] + [b"a" * 256, b"a" * 257]
+        for _ in range(4000):
+            name = b"".join(rng.choice(pieces) for _ in range(rng.randint(0, 6)))
+            name = name.upper() if rng.random() < 0.2 else name
+            # Doubled or cut letters test the runs; a cut term must not match.
+            name = bytes(c for c in name for _ in range(rng.choice((1, 1, 1, 2)))) if rng.random() < 0.3 else name
+            if name and rng.random() < 0.3:
+                cut = rng.randrange(len(name))
+                name = name[:cut] + name[cut + 1:]
+            names.append(name)
+        for name in names:
+            self.assertEqual(mm.name_banned(name), reference(name), name)
+        self.assertGreater(sum(map(mm.name_banned, names)), 100)
+        self.assertGreater(sum(not mm.name_banned(name) for name in names), 100)
 
 
 class LiveVectorTest(unittest.TestCase):

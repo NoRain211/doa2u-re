@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import hashlib
 import hmac
+import itertools
 import os
 import re
 import socket
@@ -70,7 +71,7 @@ MAX_FILTERS = 512
 # checks the last four against the searcher's grade, voice state and language.
 SEARCH_SLOT = (0x00, 0x08, 0x10, 0x152, 0x15a, 0x162, 0x16a)
 SEARCH_RANK_MAX, SEARCH_RANK_MIN = 3, 4  # slots: the searcher's own rank range
-SEARCH_ANY_VALUE = (SEARCH_SLOT[5], SEARCH_SLOT[6])  # a session's own 0 here means any voice or language
+SEARCH_ANY_VALUE = (5, 6)  # slots: a session's own 0 here means any voice or language
 MAX_FRIENDS = 100  # RECOMP_LIVE_MAX_FRIENDS
 MAX_MUTES = 250  # RECOMP_LIVE_MAX_MUTES
 MAX_STAT_WRITE = 64  # RECOMP_LIVE_MAX_STAT_ATTRS; group 7 writes 61
@@ -87,7 +88,7 @@ REQUEST_SECONDS = 7 * 24 * 3600.0  # an unanswered friend request lasts a week
 LIVE_PER_SECOND = 100  # Live packets per address between sweeps; resends every 500 ms are 2
 LIVE_BYTES_PER_SECOND = 256 * 1024  # answer bytes per address between sweeps: three full 100-row group-7 reads
 DATAGRAM_MAGIC = b"D2GD"  # the game's datagram, as live_transport.c wraps it
-DATAGRAM_KINDS = (1, 2, 3)  # a game datagram, a punch the transports exchange, or a QoS probe
+DATAGRAM_FIRST, DATAGRAM_LAST = 1, 3  # the kinds: a game datagram, a punch the transports exchange, or a QoS probe
 DATAGRAM_HEAD = 11  # magic, version, 4-byte sender virtual address, 2-byte guest port
 LIVE_RELAY_DESTINATION = 4  # the virtual address a LIVE_RELAY body starts with
 HRESULT_OK = 0
@@ -129,6 +130,7 @@ FIND_BODY = struct.Struct(">I8s")
 CONNECT_BODY = struct.Struct(">II")  # request, the other player's virtual address
 MEMBERS_BODY = struct.Struct(">I8sB")  # request, session id, count, then that many XUIDs
 MAX_MEMBERS = 8  # g_session_players' slots
+MEMBERS_XUIDS = tuple(struct.Struct(f">{count}Q") for count in range(MAX_MEMBERS + 1))
 LPEER_BODY = struct.Struct(">I6s6s8sB")  # virtual address, public endpoint, LAN endpoint, pair token, relay
 RESULT_BODY = struct.Struct(">IIBB")  # request, hresult, index, total
 RESULT_ROW = struct.Struct(">8s16sQ16sI4IH")  # kid, key, host XUID, host gamertag, host address, slots, attributes
@@ -170,6 +172,9 @@ def header(kind):
 
 
 RELAY_HEAD = header(RELAY)
+COOKIE_HEAD, NONCE_HEAD, LOGGED_HEAD, SESSION_OK_HEAD = header(COOKIE), header(NONCE), header(LOGGED), header(SESSION_OK)
+DONE_HEAD, RESULT_HEAD, LPEER_HEAD, FRIEND_HEAD = header(DONE), header(RESULT), header(LPEER), header(FRIEND)
+PUSH_HEAD, MUTELIST_HEAD, STATROW_HEAD = header(PUSH), header(MUTELIST), header(STATROW)
 
 
 def pair_key(first, second):
@@ -184,8 +189,9 @@ def endpoint(address):
 
 def over(counts, address, cap):
     """Counts one more for the address since the last sweep; true once that passes the cap."""
-    counts[address] = counts.get(address, 0) + 1
-    return counts[address] > cap
+    count = counts.get(address, 0) + 1
+    counts[address] = count
+    return count > cap
 
 
 class Links(dict):
@@ -196,7 +202,9 @@ class Links(dict):
         self.of = {}  # XUID -> the keys that name it
 
     def __setitem__(self, key, value):
-        if key not in self:
+        if key in self:
+            super().__delitem__(key)  # a set entry moves to the end, so the dict stays oldest first for sweep()
+        else:
             for xuid in key:
                 self.of.setdefault(xuid, set()).add(key)
         super().__setitem__(key, value)
@@ -223,6 +231,46 @@ class Links(dict):
 
     def sent_by(self, xuid):
         return sum(1 for source, _ in self.of.get(xuid, ()) if source == xuid)
+
+
+class Pairs(dict):
+    """pair_key -> LivePair, also counting the pairs each opener made without a scan."""
+
+    def __init__(self):
+        super().__init__()
+        self.by_opener = {}  # address -> how many pairs it opened
+
+    def forget(self, pair):
+        if pair.opener is not None:
+            count = self.by_opener[pair.opener] - 1
+            if count:
+                self.by_opener[pair.opener] = count
+            else:
+                del self.by_opener[pair.opener]
+
+    def __setitem__(self, key, pair):
+        old = self.get(key)
+        if old is not None:
+            self.forget(old)
+        super().__setitem__(key, pair)
+        if pair.opener is not None:
+            self.by_opener[pair.opener] = self.by_opener.get(pair.opener, 0) + 1
+
+    def __delitem__(self, key):
+        pair = self[key]
+        super().__delitem__(key)
+        self.forget(pair)
+
+    def pop(self, key, default=None):
+        if key not in self:
+            return default
+        pair = self[key]
+        del self[key]
+        return pair
+
+    def clear(self):
+        super().clear()
+        self.by_opener.clear()
 
 
 def padded(text, size):
@@ -267,54 +315,39 @@ MAX_NAME = 256
 FALLBACK_TAG = re.compile(rb"PLAYER[0-9A-F]{0,6}|PLA[0-9A-F]{12}")
 
 
-def run_length(text, at):
-    end = at
-    while end < len(text) and text[end] == text[at]:
-        end += 1
-    return end - at
+def run_pattern(term):
+    """A term's letter runs as a regex: a run of a letter needs at least as many of it."""
+    return "".join(re.escape(letter) + ("{%d,}" % count if count > 1 else "+")
+                   for letter, count in ((letter, len(list(run))) for letter, run in itertools.groupby(term)))
 
 
-def runs_at(text, at, term):
-    """Where term ends in text when its letter runs start at text[at], each at least as long, or None."""
-    t = 0
-    while t < len(term):
-        if at >= len(text) or text[at] != term[t]:
-            return None
-        want, have = run_length(term, t), run_length(text, at)
-        if have < want:
-            return None
-        t, at = t + want, at + have
-    return at
-
-
-def word_banned(word):
-    for term in NAMES_WHOLE:
-        end = runs_at(word, 0, term)
-        if end is not None and (end == len(word) or (word[end] == "s" and end + run_length(word, end) == len(word))):
-            return True
-    return False
+# netplay_names.c's run matching, compiled. A word is letters between non-letters. A run is
+# followed by another letter, so a match always takes a whole run, as runs_at does; a term
+# found inside a run is found from where that run starts too.
+RE_CODES = re.compile("|".join(map(re.escape, NAMES_CODES)), re.ASCII)
+RE_WHOLE = re.compile("(?<![a-z])(?:" + "|".join(map(run_pattern, NAMES_WHOLE)) + ")s*(?![a-z])", re.ASCII)
+RE_ANYWHERE = re.compile("|".join(map(run_pattern, NAMES_ANYWHERE)), re.ASCII)
+# Explicit ASCII classes: a latin-1 letter or digit is neither, as in the C's *c < 0x80 test.
+RE_NON_ALNUM = re.compile("[^0-9A-Za-z]", re.ASCII)
+RE_NON_ALPHA = re.compile("[^A-Za-z]", re.ASCII)
 
 
 def name_banned(name):
     """recomp_netplay_name_banned for a name as bytes."""
     text = name.decode("latin-1")
-    code = "".join(c.lower() for c in text if c.isascii() and c.isalnum())
-    if len(text) > MAX_NAME or any(term in code for term in NAMES_CODES):
+    if len(text) > MAX_NAME or RE_CODES.search(RE_NON_ALNUM.sub("", text).lower()):
         return True
-    for leet in (False, True):
-        mapped = text.translate(NAME_LEET) if leet else text
-        letters = "".join(c.lower() if c.isascii() and c.isalpha() else " " for c in mapped)
-        if any(word_banned(word) for word in letters.split()):
+    for mapped in (text, text.translate(NAME_LEET)):
+        letters = RE_NON_ALPHA.sub(" ", mapped).lower()
+        joined = letters.replace(" ", "")  # letters spaced apart still spell a word
+        if RE_WHOLE.search(letters) or RE_WHOLE.search(joined) or RE_ANYWHERE.search(joined):
             return True
-        joined = letters.replace(" ", "")
-        if word_banned(joined):  # letters spaced apart still spell a word
-            return True
-        at = 0
-        while at < len(joined):
-            if any(runs_at(joined, at, term) is not None for term in NAMES_ANYWHERE):
-                return True
-            at += run_length(joined, at)
     return False
+
+
+def tag_replaceable(gamertag):
+    """True for a gamertag a later logon's own name may replace: one the server made, or a banned one."""
+    return bool(FALLBACK_TAG.fullmatch(gamertag)) or name_banned(gamertag)
 
 
 def ina_bytes(ina):
@@ -322,7 +355,7 @@ def ina_bytes(ina):
 
 
 def search_wanted(filters):
-    """What an OptiMatch search asks of a session: its (offset, value) equalities
+    """What an OptiMatch search asks of a session: its (slot, value) equalities
     and its rank range, as (lowest, highest). None when the block is not the seven
     records the game writes, and the search then lists every open session."""
     if len(filters) != SEARCH_FILTER_BYTES:
@@ -337,7 +370,7 @@ def search_wanted(filters):
         if slot in (SEARCH_RANK_MAX, SEARCH_RANK_MIN):
             ranks[slot] = value
         else:
-            equalities.append((SEARCH_SLOT[slot], value))
+            equalities.append((slot, value))
     if len(ranks) != 2:
         return equalities, None  # the game always sends both, so one wildcard means any rank
     return equalities, (ranks[SEARCH_RANK_MIN], ranks[SEARCH_RANK_MAX])
@@ -350,25 +383,29 @@ def integer_attribute(attributes, offset):
     return struct.unpack_from("<Q", attributes, offset)[0]
 
 
-def search_matches(attributes, wanted):
-    """True when a session carrying these attributes answers the search's filters."""
+def search_slots(attributes):
+    """A session's seven search slot values, each None when its blob does not carry it."""
+    return tuple(integer_attribute(attributes, offset) for offset in SEARCH_SLOT)
+
+
+def search_matches(slots, wanted):
+    """True when a session with these search_slots answers the search's filters."""
     if wanted is None:
         return True
     equalities, ranks = wanted
-    for offset, value in equalities:
-        stored = integer_attribute(attributes, offset)
+    for slot, value in equalities:
+        stored = slots[slot]
         # The game always sends all 27 attributes, so a short blob is another
         # client's: a value it does not carry cannot exclude it.
         if stored is None:
             continue
         # A session's own 0 for voice or language means it takes any, as the game
         # reads those two in online_search_filter_results.
-        if stored != value and (stored != 0 or offset not in SEARCH_ANY_VALUE):
+        if stored != value and (stored != 0 or slot not in SEARCH_ANY_VALUE):
             return False
     if ranks is not None:
         lowest, highest = ranks
-        session_low = integer_attribute(attributes, SEARCH_SLOT[SEARCH_RANK_MIN])
-        session_high = integer_attribute(attributes, SEARCH_SLOT[SEARCH_RANK_MAX])
+        session_low, session_high = slots[SEARCH_RANK_MIN], slots[SEARCH_RANK_MAX]
         # A host advertises the rank points it accepts, so the two ranges only
         # have to meet; the game's own "any" is the whole range 0..19.
         if session_low is not None and session_high is not None and \
@@ -385,7 +422,7 @@ def xuid_of(proof):
 def logon_answer(key, nonce, body):
     """What an account's LOGON must carry: an HMAC, keyed by the account, of the server's nonce and every other field."""
     message = nonce + bytes((LOGON,)) + body[:LOGON_ANSWER.start] + body[LOGON_ANSWER.stop:]
-    return hmac.new(key, message, hashlib.sha256).digest()
+    return hmac.digest(key, message, "sha256")
 
 
 def online(account, now):
@@ -397,20 +434,45 @@ class Account:
 
     def __init__(self, xuid, key, gamertag, title):
         self.xuid, self.key, self.gamertag, self.title = xuid, key, gamertag, title
+        self.tag_replaceable = tag_replaceable(gamertag)  # Matchmaker.set_gamertag keeps it in step
         self.ina = bytes(4)
         self.endpoint, self.nonce = None, bytes(TOKEN)
         self.seen = 0.0
         self.digest = bytes(DIGEST)
         self.state, self.kid = 0, bytes(8)
-        self.cookie_cache = None  # (epoch, endpoint, cookie) of its last relayed packet, so a relay need not hash again
+        # (epoch, endpoint, cookie, the previous epoch's cookie or None until asked) of its last
+        # packet, so a packet need not hash again, nor every packet after a minute rolls over.
+        self.cookie_cache = None
+
+    @property
+    def nonce(self):
+        return self._nonce
+
+    @nonce.setter
+    def nonce(self, nonce):
+        self._nonce = nonce
+        self.relay_prefix = RELAY_HEAD + nonce  # what every RELAY to this account starts with
 
 
 class LiveSession:
     def __init__(self, kid, key, host, digest, slots, attributes, now):
         self.kid, self.key, self.host, self.digest = kid, key, host, digest
-        self.slots, self.attributes = list(slots), bytes(attributes)
-        self.born = self.updated = now
+        self.born = now
+        self.update(slots, attributes, now)
         self.members = frozenset()  # the XUIDs the host's MEMBERS last named
+
+    def update(self, slots, attributes, now):
+        self.slots, self.attributes, self.updated = list(slots), bytes(attributes), now
+        self.search_slots = search_slots(self.attributes)
+        self.packed_row = None  # row() packs it again; set_gamertag clears it for the host's new name
+
+    def row(self):
+        """The RESULT_ROW and attributes a RESULT carries after its body, packed once."""
+        if self.packed_row is None:
+            attributes = self.attributes[:MAX_ATTRIBUTES]
+            self.packed_row = RESULT_ROW.pack(self.kid, self.key, self.host.xuid, padded(self.host.gamertag, 16),
+                                              ina_bytes(self.host.ina), *self.slots, len(attributes)) + attributes
+        return self.packed_row
 
     @property
     def open(self):
@@ -435,16 +497,24 @@ class LivePair:
     def __init__(self, now, token, opener=None):
         self.token = token  # the same 8 random bytes to both players, which their punches carry
         self.opener = opener  # the address whose CONNECT made the pair, which PAIRS_PER_ADDRESS counts
-        self.used, self.second, self.counts = now, int(now), {}
+        self.used, self.second = now, int(now)
+        self.first = None  # the XUID that relayed first; the pair's other XUID counts in count_second
+        self.count_first = self.count_second = 0
         self.connected = set()  # the XUIDs that have CONNECTed; both means they met
         self.met = None  # when the second of them connected, which allows writing each other's stats
 
     def tick(self, xuid, now):
         """Counts one packet from xuid in this second and returns the count."""
-        if int(now) != self.second:
-            self.second, self.counts = int(now), {}
-        self.counts[xuid] = self.counts.get(xuid, 0) + 1
-        return self.counts[xuid]
+        second = int(now)
+        if second != self.second:
+            self.second, self.count_first, self.count_second = second, 0, 0
+        if self.first is None:
+            self.first = xuid
+        if xuid == self.first:
+            self.count_first += 1
+            return self.count_first
+        self.count_second += 1
+        return self.count_second
 
 
 class Matchmaker:
@@ -465,14 +535,14 @@ class Matchmaker:
         self.sessions = {}  # oldest first: sessions are added in born order
         self.sessions_by_host = {}  # host XUID -> its sessions' ids
         self.friends, self.mutes = {}, {}
-        self.requests, self.invites = Links(), Links()  # by (source, target) XUIDs
+        self.requests, self.invites = Links(), Links()  # by (source, target) XUIDs, oldest first
         self.stats, self.feedback = {}, {}
         self.stats_by_board = {}  # board -> the XUIDs with a row on it, so a ranking reads only its board
         self.boards_of = {}  # XUID -> the boards it has a row on, for MAX_BOARDS without a scan
         self.feedback_kinds = {}  # target XUID -> its feedback types, for MAX_FEEDBACK_KINDS
         # (target XUID, type) -> the sender XUIDs that sent it, each counted once
-        self.live_pairs = {}  # CONNECT pairs, by pair_key of two XUIDs, and when last used
-        self.met = {}  # CONNECT pairs and when both first connected, which allows writing each other's stats
+        self.live_pairs = Pairs()  # CONNECT pairs, by pair_key of two XUIDs, and when last used
+        self.met = {}  # CONNECT pairs and when both first connected, oldest first, which allows writing each other's stats
         self.rankings = {}  # each board's sorted ranking and XUID -> rank, until the board is written
         self.summed = {}  # a summed board's source board -> its totals, until that board is written
         self.live_counts = {}  # Live packets per address since the last sweep
@@ -483,7 +553,7 @@ class Matchmaker:
         self.challenge_keys = {}  # address -> its challenges' keys, oldest first, so a flood drops only its own
         self.live_cache = {}  # (endpoint, nonce, request, kind) -> (answers, expires)
         self.cache_keys = {}  # address -> its cached keys, oldest first, so one address cannot fill the cache
-        self.ina_next = 0
+        self.ina_next = 0x010000  # the first is 10.1.0.1
         self.connects = self.pushes = self.registered = 0
         self.store = store
         self.inline_save = inline_save  # handle() writes the store itself; serve() writes it off the loop instead
@@ -500,34 +570,41 @@ class Matchmaker:
             self.sweep(now)
         if self.inline_save:
             self.maybe_save(now)
-        kind, nonce, cookie, body = data[5], data[6:6 + TOKEN], data[6 + TOKEN:ASKED], data[ASKED:]
+        kind = data[5]
         if kind == LIVE_RELAY:
-            return self.live_relay(nonce, cookie, body, data, sender, now)
+            return self.live_relay(data, sender, now)  # the hot path: it slices only what it forwards
         if kind < LOGON:
             return []  # a kind the removed room protocol used
-        return self.live(kind, nonce, cookie, body, data, sender, now)
+        return self.live(kind, data[6:6 + TOKEN], data[6 + TOKEN:ASKED], data[ASKED:], data, sender, now)
 
-    def check_cookie(self, sender, cookie, nonce, now):
-        """(answers saying this minute's cookie, None) when the cookie is good, else (None, the answer to send)."""
+    def check_cookie(self, sender, cookie, nonce, now, account):
+        """(answers saying this minute's cookie, None) when the cookie is good, else (None, the answer to send).
+
+        account is by_endpoint's at sender, or None, whose cookie_cache keeps the hashes."""
         epoch = int(now // COOKIE_SECONDS)
-        account = self.by_endpoint.get(sender)
         cached = account.cookie_cache if account is not None else None
-        if cached is not None and cached[0] == epoch and cached[1] == sender:
-            fresh = cached[2]
-        else:
-            fresh = self.cookie(sender, epoch)
+        if cached is None or cached[0] != epoch or cached[1] != sender:
+            # The minute rolled over at the same endpoint: its cookie is the previous one now.
+            previous = cached[2] if cached is not None and cached[0] == epoch - 1 and cached[1] == sender else None
+            cached = (epoch, sender, self.cookie(sender, epoch), previous)
             if account is not None:
-                account.cookie_cache = (epoch, sender, fresh)
+                account.cookie_cache = cached
+        fresh = cached[2]
         if hmac.compare_digest(cookie, fresh):
             return [], None
-        refresh = [(header(COOKIE) + nonce + fresh, sender)]
-        if not hmac.compare_digest(cookie, self.cookie(sender, epoch - 1)):
+        refresh = [(COOKIE_HEAD + nonce + fresh, sender)]
+        previous = cached[3]
+        if previous is None:
+            previous = self.cookie(sender, epoch - 1)
+            if account is not None:
+                account.cookie_cache = cached[:3] + (previous,)
+        if not hmac.compare_digest(cookie, previous):
             return None, refresh
         return refresh, None
 
     def cookie(self, sender, epoch):
         """The first bytes of an HMAC of the sender's endpoint and a minute's epoch, which only the server can make."""
-        return hmac.new(self.secret, endpoint(sender) + struct.pack(">q", epoch), hashlib.sha256).digest()[:TOKEN]
+        return hmac.digest(self.secret, endpoint(sender) + struct.pack(">q", epoch), "sha256")[:TOKEN]
 
     def sweep(self, now):
         self.swept = now
@@ -552,17 +629,33 @@ class Matchmaker:
             self.day = int(now // 86400)
         for key in [key for key, pair in self.live_pairs.items() if now - pair.used > PAIR_SECONDS]:
             del self.live_pairs[key]
-        for key in [key for key, when in self.met.items() if now - when > MET_SECONDS]:
+        # met, requests and invites are kept oldest first too (Links and live_connect move a set
+        # entry to the end), so each walk also stops at the first that has not expired.
+        expired = []
+        for key, when in self.met.items():
+            if now - when <= MET_SECONDS:
+                break
+            expired.append(key)
+        for key in expired:
             del self.met[key]
         # A session is only joinable while its host is online.
         gone = [kid for kid, session in self.sessions.items() if not online(session.host, now)]
         self.drop_session_invites([self.del_session(kid) for kid in gone])  # an invite to a session that has ended joins nothing
-        expired = [key for key, when in self.requests.items() if now - when > REQUEST_SECONDS]
+        expired = []
+        for key, when in self.requests.items():
+            if now - when <= REQUEST_SECONDS:
+                break
+            expired.append(key)
         for key in expired:
             del self.requests[key]
-        for key in [key for key, invite in self.invites.items() if now - invite.seen > INVITE_SECONDS]:
+        invites = []
+        for key, invite in self.invites.items():
+            if now - invite.seen <= INVITE_SECONDS:
+                break
+            invites.append(key)
+        for key in invites:
             del self.invites[key]
-            expired.append(key)
+        expired += invites
         self.dirty = self.dirty or bool(expired)  # the store drops them too
         stale = []
         for key, (_, expires) in self.live_cache.items():
@@ -585,7 +678,7 @@ class Matchmaker:
         check = LIVE_CHECKS.get(kind)
         if len(data) > MAX_PACKET or check is None or not check(body):
             return []
-        refresh, refused = self.check_cookie(sender, cookie, nonce, now)
+        refresh, refused = self.check_cookie(sender, cookie, nonce, now, self.by_endpoint.get(sender))
         if refused is not None:
             return refused
         if over(self.live_counts, sender[0], LIVE_PER_SECOND):
@@ -629,21 +722,22 @@ class Matchmaker:
         self.answer_bytes[sender[0]] = spent + size
         return answers
 
-    def live_relay(self, nonce, cookie, body, data, sender, now):
+    def live_relay(self, data, sender, now):
         """One Live pair's guest datagram, forwarded to the other player as RELAY."""
-        if len(body) < LIVE_RELAY_DESTINATION + DATAGRAM_HEAD or len(data) > ASKED + MAX_RELAY:
+        if len(data) < ASKED + LIVE_RELAY_DESTINATION + DATAGRAM_HEAD or len(data) > ASKED + MAX_RELAY:
             return []
-        refresh, refused = self.check_cookie(sender, cookie, nonce, now)
+        account = self.by_endpoint.get(sender)
+        refresh, refused = self.check_cookie(sender, data[6 + TOKEN:ASKED], data[6:6 + TOKEN], now, account)
         if refused is not None:
             return refused
-        me = self.online_at(sender, now)
-        other = self.by_ina.get(body[:LIVE_RELAY_DESTINATION])
-        if me is None or other is None or other is me or not online(other, now):
+        other = self.by_ina.get(data[ASKED:ASKED + LIVE_RELAY_DESTINATION])
+        if (account is None or not online(account, now) or other is None or other is account or
+                not online(other, now)):
             return refresh
-        datagram = body[LIVE_RELAY_DESTINATION:]
+        me, datagram = account, ASKED + LIVE_RELAY_DESTINATION  # where the guest datagram starts in data
         pair = self.live_pairs.get(pair_key(me.xuid, other.xuid))
-        if (pair is None or now - pair.used > PAIR_SECONDS or datagram[:4] != DATAGRAM_MAGIC or
-                datagram[4] not in DATAGRAM_KINDS):
+        if (pair is None or now - pair.used > PAIR_SECONDS or not data.startswith(DATAGRAM_MAGIC, datagram) or
+                not DATAGRAM_FIRST <= data[datagram + 4] <= DATAGRAM_LAST):
             return refresh
         # As another pair's relay: the pair's own cap is checked first, so its
         # drops do not use up the address's share.
@@ -651,50 +745,25 @@ class Matchmaker:
             self.over_cap += 1
             return refresh
         pair.used = now
-        datagram = datagram[:5] + me.ina + datagram[9:]  # the sender, not whatever the client claimed
+        # The sender's virtual address, not whatever the client claimed, after the datagram's magic and version.
+        packet = b"".join((other.relay_prefix, data[datagram:datagram + 5], me.ina, data[datagram + 9:]))
         self.relayed += 1
-        self.relayed_bytes += 6 + TOKEN + len(datagram)
-        return [(RELAY_HEAD + other.nonce + datagram, other.endpoint)] + refresh
+        self.relayed_bytes += len(packet)
+        if refresh:
+            return [(packet, other.endpoint)] + refresh
+        return [(packet, other.endpoint)]
 
     def live_request(self, kind, body, nonce, sender, now):
-        if kind == CHALLENGE:
-            return self.live_challenge(body, nonce, sender, now)
-        if kind == LOGON:
-            return self.live_logon(body, nonce, sender, now)
-        if kind == SESSION_PUT:
-            return self.live_session_put(body, nonce, sender, now)
-        if kind == SESSION_DEL:
-            return self.live_session_del(body, nonce, sender, now)
-        if kind == SEARCH:
-            return self.live_search(body, nonce, sender, now)
-        if kind == FIND:
-            return self.live_find(body, nonce, sender, now)
-        if kind == CONNECT:
-            return self.live_connect(body, nonce, sender, now)
-        if kind == FRIENDS:
-            return self.live_friends(body, nonce, sender, now)
-        if kind == FRIEND_OP:
-            return self.live_friend_op(body, nonce, sender, now)
-        if kind == MUTES:
-            return self.live_mutes(body, nonce, sender, now)
-        if kind == FEEDBACK:
-            return self.live_feedback(body, nonce, sender, now)
-        if kind == STAT_WRITE:
-            return self.live_stat_write(body, nonce, sender, now)
-        if kind == STAT_READ:
-            return self.live_stat_read(body, nonce, sender, now)
-        if kind == MEMBERS:
-            return self.live_members(body, sender, now)
-        return self.live_leaders(body, nonce, sender, now)
+        return LIVE_HANDLERS[kind](self, body, nonce, sender, now)
 
-    def live_members(self, body, sender, now):
+    def live_members(self, body, nonce, sender, now):
         """A host's session players, from the game's own table (g_session_players): the
         only word on membership that is not the member's own. Anyone else's list is ignored."""
         req, kid, count = MEMBERS_BODY.unpack_from(body)
         me = self.online_at(sender, now)
         session = self.sessions.get(kid)
         if me is not None and session is not None and session.host is me:
-            session.members = frozenset(struct.unpack_from(f">{count}Q", body, MEMBERS_BODY.size))
+            session.members = frozenset(MEMBERS_XUIDS[count].unpack_from(body, MEMBERS_BODY.size))
         return []
 
     def online_at(self, sender, now):
@@ -703,10 +772,15 @@ class Matchmaker:
 
     def next_ina(self):
         """10.x.y.z, unique among the accounts, never 10.0.* or 10.255.*, and never a .0 host part."""
-        for _ in range(0xfe * 0x10000):
-            self.ina_next = self.ina_next % (0xfe * 0x10000) + 1
-            ina = bytes((10, (self.ina_next >> 16) & 0xff, (self.ina_next >> 8) & 0xff, self.ina_next & 0xff))
-            if (self.ina_next >> 16) & 0xff not in (0, 0xff) and self.ina_next & 0xff != 0 and ina not in self.by_ina:
+        for _ in range(0xfe * 0xff00):  # every address that rule allows
+            ina_next = self.ina_next + 1
+            if ina_next & 0xff == 0:
+                ina_next += 1
+            if not 0x010001 <= ina_next <= 0xfeffff:
+                ina_next = 0x010001
+            self.ina_next = ina_next
+            ina = bytes((10, ina_next >> 16, (ina_next >> 8) & 0xff, ina_next & 0xff))
+            if ina not in self.by_ina:
                 return ina
         return bytes(4)
 
@@ -738,7 +812,10 @@ class Matchmaker:
     def set_gamertag(self, account, gamertag):
         self.untag(account)
         account.gamertag = gamertag
+        account.tag_replaceable = tag_replaceable(gamertag)
         self.tags_lower.setdefault(gamertag.lower(), set()).add(account.xuid)
+        for kid in self.sessions_by_host.get(account.xuid, ()):
+            self.sessions[kid].packed_row = None  # its RESULT rows name the host
 
     def add_session(self, session):
         self.sessions[session.kid] = session
@@ -769,16 +846,17 @@ class Matchmaker:
         self.by_ina.pop(account.ina, None)
         if self.by_endpoint.get(account.endpoint) is account:
             del self.by_endpoint[account.endpoint]
-        self.friends.pop(xuid, None)
-        for others in self.friends.values():
-            others.discard(xuid)  # both directions, as a removal does
+        for other in self.friends.pop(xuid, ()):
+            self.drop_friend(other, xuid)  # both directions, as a removal does
         for key in self.requests.naming(xuid):
             del self.requests[key]
         for key in self.invites.naming(xuid):
             del self.invites[key]
         self.mutes.pop(xuid, None)
-        for mutes in self.mutes.values():
-            mutes.discard(xuid)
+        for owner in [owner for owner, mutes in self.mutes.items() if xuid in mutes]:
+            self.mutes[owner].discard(xuid)
+            if not self.mutes[owner]:
+                del self.mutes[owner]
         self.feedback_kinds.pop(xuid, None)
         for (target, kind), senders in list(self.feedback.items()):
             if target == xuid:
@@ -823,7 +901,7 @@ class Matchmaker:
             pending = self.challenges[key] = (xuid, self.random_bytes(CHALLENGE_BYTES), now + CHALLENGE_SECONDS, None)
             self.challenge_keys.setdefault(sender[0], {})[key] = None
         # A repeat says the same nonce while it lasts, so a resend never outdates an answer on its way.
-        return [(header(NONCE) + nonce + NONCE_BODY.pack(req, xuid in self.accounts, pending[1]), sender)]
+        return [(NONCE_HEAD + nonce + NONCE_BODY.pack(req, xuid in self.accounts, pending[1]), sender)]
 
     def take_challenge(self, key):
         """Removes one challenge, with its address's note of it, and returns it or None."""
@@ -840,7 +918,7 @@ class Matchmaker:
         key, used = (sender, nonce, body[:4]), None
 
         def logged(hresult, ina=bytes(4), given=bytes(0)):
-            answers = [(header(LOGGED) + nonce +
+            answers = [(LOGGED_HEAD + nonce +
                         LOGGED_BODY.pack(req, hresult, ina_bytes(ina), len(given), padded(given, 15)), sender)]
             if used is not None:
                 # The one LOGON this nonce answers, as a hash: a registration's body holds the proof.
@@ -858,10 +936,13 @@ class Matchmaker:
             # is refused, so a captured LOGON is worth nothing from this socket or any other.
             return first[1] if first[0] == hashlib.sha256(body).digest() else logged(E_ACCESSDENIED)
         used = (asked, issued, expires)
-        wanted = printable(tag[:length])
-        if not wanted or name_banned(wanted):
-            wanted = b"PLAYER"
         account = self.accounts.get(xuid)
+        if account is None or account.tag_replaceable:
+            # Only a new account or one whose gamertag may be replaced reads the name, so a
+            # heartbeat of any other does not check it again.
+            wanted = printable(tag[:length])
+            if not wanted or name_banned(wanted):
+                wanted = b"PLAYER"
         if account is None:
             # A new XUID answers with its proof, once: the XUID must be the proof's,
             # and the proof's hash becomes the key of every later answer.
@@ -885,7 +966,7 @@ class Matchmaker:
             self.dirty = True
         elif not hmac.compare_digest(answer, logon_answer(account.key, issued, body)):
             return logged(E_ACCESSDENIED)  # not this account's key: the game shows a logon error
-        elif (wanted != b"PLAYER" and FALLBACK_TAG.fullmatch(account.gamertag)) or name_banned(account.gamertag):
+        elif account.tag_replaceable and (wanted != b"PLAYER" or name_banned(account.gamertag)):
             # A player who first logged on without a usable name takes the one they have now.
             given = self.taken_tag(wanted, xuid)
             if given is not None and given != account.gamertag:
@@ -897,9 +978,13 @@ class Matchmaker:
             # would outlive it as long as the new one heartbeats. A new source port
             # with the same nonce is a NAT rebind of the same process, which keeps them.
             self.end_sessions(account)
-        if account.endpoint is not None and self.by_endpoint.get(account.endpoint) is account:
-            del self.by_endpoint[account.endpoint]
-        account.endpoint, account.nonce, account.seen = sender, nonce, now
+        if account.endpoint != sender:
+            if account.endpoint is not None and self.by_endpoint.get(account.endpoint) is account:
+                del self.by_endpoint[account.endpoint]
+            account.endpoint = sender
+        if account.nonce != nonce:
+            account.nonce = nonce
+        account.seen = now
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
         session = self.sessions.get(kid) if state & PRESENCE_SESSION else None
@@ -916,7 +1001,7 @@ class Matchmaker:
         me = self.online_at(sender, now)
 
         def ok(hresult, given=bytes(8), key=bytes(16)):
-            return [(header(SESSION_OK) + nonce + SESSION_OK_BODY.pack(req, hresult, given, key), sender)]
+            return [(SESSION_OK_HEAD + nonce + SESSION_OK_BODY.pack(req, hresult, given, key), sender)]
 
         if me is None:
             return ok(E_ACCESSDENIED)
@@ -935,7 +1020,7 @@ class Matchmaker:
         session = self.sessions.get(kid)
         if session is None or session.host is not me:
             return ok(E_INVALIDARG)
-        session.slots, session.attributes, session.updated = [s0, s1, s2, s3], bytes(attributes), now
+        session.update((s0, s1, s2, s3), attributes, now)
         return ok(HRESULT_OK, session.kid, session.key)
 
     def live_session_del(self, body, nonce, sender, now):
@@ -956,22 +1041,16 @@ class Matchmaker:
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def done(self, req, hresult, sender, nonce):
-        return [(header(DONE) + nonce + DONE_BODY.pack(req, hresult), sender)]
+        return [(DONE_HEAD + nonce + DONE_BODY.pack(req, hresult), sender)]
 
     def result(self, req, hresult, sender, nonce, rows=()):
         """One RESULT per row; a single one saying total 0 when there is none."""
         rows = list(rows)[:MAX_RESULTS]
         if not rows:
-            return [(header(RESULT) + nonce + RESULT_BODY.pack(req, hresult, 0, 0), sender)]
-        answers = []
-        for index, session in enumerate(rows):
-            attributes = session.attributes[:MAX_ATTRIBUTES]
-            body = RESULT_BODY.pack(req, hresult, index, len(rows))
-            body += RESULT_ROW.pack(session.kid, session.key, session.host.xuid,
-                                    padded(session.host.gamertag, 16), ina_bytes(session.host.ina), *session.slots,
-                                    len(attributes)) + attributes
-            answers.append((header(RESULT) + nonce + body, sender))
-        return answers
+            return [(RESULT_HEAD + nonce + RESULT_BODY.pack(req, hresult, 0, 0), sender)]
+        head = RESULT_HEAD + nonce
+        return [(head + RESULT_BODY.pack(req, hresult, index, len(rows)) + session.row(), sender)
+                for index, session in enumerate(rows)]
 
     def live_search(self, body, nonce, sender, now):
         req, procedure, _length = SEARCH_BODY.unpack_from(body)
@@ -981,15 +1060,19 @@ class Matchmaker:
         # Quick Match sends the same procedure with every wildcard, so it still
         # lists every open session; only OptiMatch's own values narrow the list.
         wanted = search_wanted(body[SEARCH_BODY.size:]) if procedure == SEARCH_PROCEDURE else None
-        rows = []
+        rows, unordered = [], False
         for session in reversed(self.sessions.values()):  # newest first: sessions are added in born order
             if len(rows) >= MAX_RESULTS and session.born < rows[-1].born:
                 break  # a full page, and what is left is older
-            if (session.digest == me.digest and session.public_open and session.host is not me
-                    and search_matches(session.attributes, wanted)):
+            # slots[1] is public_open: SEARCH lists public sessions, not invite-only ones.
+            if (session.slots[1] > 0 and session.digest == me.digest and session.host is not me
+                    and search_matches(session.search_slots, wanted)):
+                if rows and session.born >= rows[-1].born:
+                    unordered = True
                 rows.append(session)
-        rows.reverse()
-        rows.sort(key=lambda session: session.born, reverse=True)  # sessions born together keep the order they were made in
+        if unordered:  # rows newest first already, unless some were born together
+            rows.reverse()
+            rows.sort(key=lambda session: session.born, reverse=True)  # sessions born together keep the order they were made in
         return self.result(req, HRESULT_OK, sender, nonce, rows)
 
     def live_find(self, body, nonce, sender, now):
@@ -1031,7 +1114,7 @@ class Matchmaker:
 
     def live_pairs_at(self, address):
         """The Live pairs address opened; pairs others opened with its players do not count."""
-        return sum(1 for pair in self.live_pairs.values() if pair.opener == address)
+        return self.live_pairs.by_opener.get(address, 0)
 
     def session_siblings(self, first, second, now):
         """True when both accounts are in one live session and each has a live pair with its host.
@@ -1088,8 +1171,13 @@ class Matchmaker:
             pair.connected.add(me.xuid)
             if len(pair.connected) == 2:
                 pair.met = now  # the first time both connected, which a repeat must not push later
-        if pair.met is not None:
-            self.met[frozenset(key)] = pair.met  # fixed per pair, so a repeat cannot push it later, but a rematch can
+        met = frozenset(key)
+        # Fixed per pair, so a repeat cannot push it later, but a rematch can. Only a new time
+        # moves it to the end, which keeps met oldest first for sweep(); one swept and set
+        # again is already past MET_SECONDS, and waits for the entries before it to go.
+        if pair.met is not None and self.met.get(met) != pair.met:
+            self.met.pop(met, None)
+            self.met[met] = pair.met
         self.connects += 1
         relay = 1 if self.relay_only else 0
         empty = ("0.0.0.0", 0)
@@ -1098,7 +1186,7 @@ class Matchmaker:
             # LOGON carries no LAN endpoint, so Live players behind one router
             # punch through their public addresses; the field stays zero.
             public = empty if relay else peer_account.endpoint
-            return (header(LPEER) + target.nonce + LPEER_BODY.pack(ina_bytes(peer_account.ina), endpoint(public),
+            return (LPEER_HEAD + target.nonce + LPEER_BODY.pack(ina_bytes(peer_account.ina), endpoint(public),
                                                                    bytes(6), pair.token, relay),
                     target.endpoint)
 
@@ -1123,10 +1211,10 @@ class Matchmaker:
     def friend_rows(self, req, sender, nonce, rows):
         rows = rows[:MAX_FRIENDS]
         if not rows:
-            return [(header(FRIEND) + nonce + FRIEND_BODY.pack(req, 0, 0, 0, bytes(16), 0, 0, bytes(8)), sender)]
+            return [(FRIEND_HEAD + nonce + FRIEND_BODY.pack(req, 0, 0, 0, bytes(16), 0, 0, bytes(8)), sender)]
         answers = []
         for index, row in enumerate(rows):
-            answers.append((header(FRIEND) + nonce + FRIEND_BODY.pack(req, index, len(rows), *row), sender))
+            answers.append((FRIEND_HEAD + nonce + FRIEND_BODY.pack(req, index, len(rows), *row), sender))
         return answers
 
     def friend_row(self, me, xuid, now):
@@ -1214,6 +1302,7 @@ class Matchmaker:
             if invite is None or invite.answer is not None or answer > 2 or (kid != bytes(8) and kid != invite.kid):
                 return self.done(req, E_INVALIDARG, sender, nonce)
             invite.answer, invite.seen = answer, now
+            self.invites[(xuid, me.xuid)] = invite  # to the end, as the newest seen
             self.dirty = True
             pushes = self.push(xuid, 3, me.xuid, invite.kid, now)
         else:
@@ -1228,8 +1317,12 @@ class Matchmaker:
         self.friends.setdefault(second, set()).add(first)
 
     def drop_friend(self, first, second):
-        self.friends.get(first, set()).discard(second)
-        self.friends.get(second, set()).discard(first)
+        for one, other in ((first, second), (second, first)):
+            others = self.friends.get(one)
+            if others is not None:
+                others.discard(other)
+                if not others:
+                    del self.friends[one]
 
     def push(self, xuid, kind, source, kid, now):
         """An unsolicited PUSH to a player who is online, from another account."""
@@ -1237,15 +1330,15 @@ class Matchmaker:
         if target is None or not online(target, now):
             return []
         self.pushes += 1
-        return [(header(PUSH) + target.nonce + PUSH_BODY.pack(kind, source, kid), target.endpoint)]
+        return [(PUSH_HEAD + target.nonce + PUSH_BODY.pack(kind, source, kid), target.endpoint)]
 
     def live_mutes(self, body, nonce, sender, now):
         req = MUTES_BODY.unpack(body)[0]
         me = self.online_at(sender, now)
         if me is None:
-            return [(header(MUTELIST) + nonce + MUTELIST_BODY.pack(req, E_ACCESSDENIED, 0), sender)]
+            return [(MUTELIST_HEAD + nonce + MUTELIST_BODY.pack(req, E_ACCESSDENIED, 0), sender)]
         mutes = sorted(self.mutes.get(me.xuid, set()))[:MAX_MUTELIST]
-        answer = header(MUTELIST) + nonce + MUTELIST_BODY.pack(req, HRESULT_OK, len(mutes))
+        answer = MUTELIST_HEAD + nonce + MUTELIST_BODY.pack(req, HRESULT_OK, len(mutes))
         return [(answer + b"".join(struct.pack(">Q", xuid) for xuid in mutes), sender)]
 
     def live_feedback(self, body, nonce, sender, now):
@@ -1418,6 +1511,11 @@ class Matchmaker:
 
     def load(self):
         matchmaker_store.load_document(self, self.store)
+        # The store lists them by XUID; sweep() needs them oldest first, and a set moves one to the end.
+        for key, when in sorted(self.requests.items(), key=lambda item: item[1]):
+            self.requests[key] = when
+        for key, invite in sorted(self.invites.items(), key=lambda item: item[1].seen):
+            self.invites[key] = invite
 
     def document(self, now=None):
         return matchmaker_store.build_document(self, now)
@@ -1525,6 +1623,13 @@ def live_leaders_ok(body):
     return len(body) == LEADERS_BODY.size and body[LEADERS_BODY.size - 1] <= MAX_LEADERS
 
 
+LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_logon,
+                 SESSION_PUT: Matchmaker.live_session_put, SESSION_DEL: Matchmaker.live_session_del,
+                 SEARCH: Matchmaker.live_search, FIND: Matchmaker.live_find, CONNECT: Matchmaker.live_connect,
+                 FRIENDS: Matchmaker.live_friends, FRIEND_OP: Matchmaker.live_friend_op, MUTES: Matchmaker.live_mutes,
+                 FEEDBACK: Matchmaker.live_feedback, STAT_WRITE: Matchmaker.live_stat_write,
+                 STAT_READ: Matchmaker.live_stat_read, LEADERS: Matchmaker.live_leaders,
+                 MEMBERS: Matchmaker.live_members}
 LIVE_CHECKS = {CHALLENGE: live_challenge_ok, LOGON: live_logon_ok, SESSION_PUT: live_put_ok, SESSION_DEL: live_del_ok,
                SEARCH: live_search_ok, FIND: live_find_ok, CONNECT: live_connect_ok,
                FRIENDS: live_query_ok, FRIEND_OP: live_friend_op_ok, MUTES: live_query_ok,
@@ -1541,7 +1646,8 @@ class Server(asyncio.DatagramProtocol):
         self.transport = transport
 
     def datagram_received(self, data, sender):
-        for packet, target in self.matchmaker.handle(data, sender[:2], self.loop.time()):
+        # serve() listens on AF_INET only, so sender is already the (host, port) pair.
+        for packet, target in self.matchmaker.handle(data, sender, self.loop.time()):
             self.transport.sendto(packet, target)
 
 
