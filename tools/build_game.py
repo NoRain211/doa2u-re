@@ -25,7 +25,7 @@ CAPSTONE = "5.0.7"
 PILLOW = "12.2.0"  # minimum; run_game.py builds the optional dedication card with it
 # The generated program the runtime was validated against. Changing the lifter
 # pin or the function list in tools/doa2u/functions changes it; regenerate and update both.
-PROGRAM_SHA256 = "9fd4bb1cb6de1cfb02679170aec38dcdaf5d7a1cefbb6af0a42e5bbe354cfd5b"
+PROGRAM_SHA256 = "6d0ca72586b794644fbdf865b67f75ccef5801d2ebed6fbdc696a00bea6c3b27"
 PROGRAM_EBP = 0
 PROGRAM_SPLIT = 250
 # The disassembler's function list, minus call edges the lift does not need, so players skip disassembly.
