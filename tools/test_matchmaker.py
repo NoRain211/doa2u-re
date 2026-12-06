@@ -2130,6 +2130,8 @@ class LiveTest(unittest.TestCase):
                                      wall=lambda: 1_700_000_000.5)
             self.assertEqual(list(reloaded.requests), [(A, C), (B, C)])
             self.assertEqual(list(reloaded.invites), [(A, B), (B, A)])
+            self.assertEqual(set(reloaded.requests.naming(C)), {(A, C), (B, C)})
+            self.assertEqual(set(reloaded.invites.naming(A)), {(A, B), (B, A)})
 
     def test_stored_numbers_at_the_wire_limits_load_and_past_them_are_skipped(self):
         with tempfile.TemporaryDirectory() as folder:

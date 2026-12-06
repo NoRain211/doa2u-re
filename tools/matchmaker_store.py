@@ -174,7 +174,8 @@ def load_document(matchmaker, path):
             continue
         requests.append(((source, target), when))
     # Oldest first, the order they are made in, so the oldest is the first to expire.
-    matchmaker.requests.update(sorted(requests, key=lambda request: request[1]))
+    for key, when in sorted(requests, key=lambda request: request[1]):
+        matchmaker.requests[key] = when
     invites = []
     for entry in entries("invites"):
         try:
@@ -185,7 +186,8 @@ def load_document(matchmaker, path):
             skipped += 1
             continue
         invites.append(((from_xuid, to_xuid), invite))
-    matchmaker.invites.update(sorted(invites, key=lambda pair: pair[1].seen))
+    for key, invite in sorted(invites, key=lambda pair: pair[1].seen):
+        matchmaker.invites[key] = invite
     for entry in entries("mutes"):
         try:
             owner, muted = pair(entry)

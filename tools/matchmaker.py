@@ -230,6 +230,17 @@ class Links(dict):
         del self[key]
         return value
 
+    def update(self, entries=(), **kwargs):
+        items = entries.items() if hasattr(entries, "items") else entries
+        for key, value in items:
+            self[key] = value
+        for key, value in kwargs.items():
+            self[key] = value
+
+    def clear(self):
+        super().clear()
+        self.of.clear()
+
     def naming(self, xuid):
         """The keys with xuid as source or target."""
         return list(self.of.get(xuid, ()))
@@ -272,6 +283,13 @@ class Pairs(dict):
         pair = self[key]
         del self[key]
         return pair
+
+    def update(self, entries=(), **kwargs):
+        items = entries.items() if hasattr(entries, "items") else entries
+        for key, pair in items:
+            self[key] = pair
+        for key, pair in kwargs.items():
+            self[key] = pair
 
     def clear(self):
         super().clear()
@@ -1488,9 +1506,10 @@ class Matchmaker:
     def stat_rows(self, req, board, xuids, sender, nonce, hresult=HRESULT_OK, tally=None):
         if tally is None:
             tally = self.board_tally(board)
+        prefix = STATROW_HEAD + nonce
         if not xuids:
-            return [(header(STATROW) + nonce + self.stat_row(req, board, 0, tally, 0, 0, hresult), sender)]
-        return [(header(STATROW) + nonce + self.stat_row(req, board, xuid, tally, index, len(xuids), hresult),
+            return [(prefix + self.stat_row(req, board, 0, tally, 0, 0, hresult), sender)]
+        return [(prefix + self.stat_row(req, board, xuid, tally, index, len(xuids), hresult),
                  sender) for index, xuid in enumerate(xuids)]
 
     def live_stat_read(self, body, nonce, sender, now):
@@ -1504,7 +1523,7 @@ class Matchmaker:
         if self.online_at(sender, now) is None:
             return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED, EMPTY_TALLY)
         if board in SUMMED_BOARDS and count:  # no row capacity gets the empty answer
-            return [(header(STATROW) + nonce + self.summed_row(req, board, first), sender)]
+            return [(STATROW_HEAD + nonce + self.summed_row(req, board, first), sender)]
         tally = ranking, ranks = self.board_tally(board)
         if count and pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
             # A player with no row on a record board still gets their own empty
@@ -1513,8 +1532,8 @@ class Matchmaker:
             # record is never written; with one it compares a zero score and
             # writes. The row has no stats, which the game reads as no data. The
             # other boards' pages would list it as a player with 0 points.
-            return [(header(STATROW) + nonce + self.stat_row(req, board, pivot, tally, 0, 1,
-                                                            rank=len(ranking) + 1), sender)]
+            return [(STATROW_HEAD + nonce + self.stat_row(req, board, pivot, tally, 0, 1,
+                                                          rank=len(ranking) + 1), sender)]
         start = ranks.get(pivot, 0) if pivot != 0 else 0
         if start == 0:
             start = max(first, 1)
@@ -1552,11 +1571,6 @@ class Matchmaker:
 
     def load(self):
         matchmaker_store.load_document(self, self.store)
-        # The store lists them by XUID; sweep() needs them oldest first, and a set moves one to the end.
-        for key, when in sorted(self.requests.items(), key=lambda item: item[1]):
-            self.requests[key] = when
-        for key, invite in sorted(self.invites.items(), key=lambda item: item[1].seen):
-            self.invites[key] = invite
 
     def document(self, now=None):
         return matchmaker_store.build_document(self, now)
@@ -1570,7 +1584,7 @@ class Matchmaker:
         """Writes the store now, on this thread; serve() writes it off the event loop with save_store."""
         if self.store is None or not self.dirty:
             return
-        if write_document(self.store, self.document(now)):
+        if matchmaker_store.write_snapshot(self.store, matchmaker_store.snapshot_state(self, now)):
             self.dirty = False
             if now is not None:
                 self.stored = now
