@@ -319,20 +319,20 @@ and `tools/matchmaker.py` (3 runs each).
 - **Verdict**: `ESTIMATED` (`0x000fa760` thresholds confirmed in Ghidra; 3-4
   ramp frames x ~3 ms rollback = ~9-12 ms per trigger press).
 
-### [x] A12. `netplay_stats.c` formats 4 `snprintf` strings every frame when HUD is off; `confirmSaveFrame` uses `sleep_for(1ms)`
+### [x] A12. `netplay_stats.c` formats 4 `snprintf` strings every frame when HUD is off; `confirmFrame` uses `sleep_for(1ms)`
 - **Location**: `recomp-runtime/netplay_stats.c:52-65,75-83`,
   `recomp-runtime/netplay_session.cpp:685`, `recomp-runtime/netplay.c:308-312`
 - **Hot path**: Per frame & per save wait
 - **Current cost**:
   - `recomp_netplay_stats_overlay()` runs 4 `snprintf` calls (**0.36 us/frame**
     measured) every shown frame even when `!enabled` discards the output.
-  - `confirmSaveFrame()` sleeps with `std::this_thread::sleep_for(1ms)`, which
+  - `confirmFrame()` sleeps with `std::this_thread::sleep_for(1ms)`, which
     rounds up to a 15.6 ms Windows timer tick (unlike `awaitFrontier()` at
     `netplay_session.cpp:327`, which uses `recomp_d3d_sleep_until`).
   - `netplay_now_ms()` calls `QueryPerformanceFrequency()` on every call
     instead of caching it once (unlike `synctest.c:65-67`).
 - **Proposed change**: Skip string formatting when `!enabled` (keep state
-  tracking), use `recomp_d3d_sleep_until` in `confirmSaveFrame()`, and cache
+  tracking), use `recomp_d3d_sleep_until` in `confirmFrame()`, and cache
   `frequency` in `netplay_now_ms()`.
 - **Expected savings**: **0.36 us/frame** with overlay off; eliminates up to
   **15 ms** stall overshoot during mid-session profile saves.

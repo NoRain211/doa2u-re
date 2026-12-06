@@ -435,8 +435,8 @@ static void check_game_datagrams(void)
     memset(d, 0, sizeof d);
     check("an empty type 3 passes", (d[2] = 3u, recomp_live_game_datagram_ok(d, 3u)));
     check("a type 3 with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
-    check("a type 17 leave passes", (d[2] = 17u, recomp_live_game_datagram_ok(d, 3u)));
-    check("a type 17 leave with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
+    check("a type 17 join refusal passes", (d[2] = 17u, recomp_live_game_datagram_ok(d, 3u)));
+    check("a type 17 join refusal with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
     check("a header alone is dropped", !recomp_live_game_datagram_ok(d, 2u));
     check("type 4 has no handler", (d[2] = 4u, !recomp_live_game_datagram_ok(d, 3u)));
     check("type 22 has no handler", (d[2] = 22u, !recomp_live_game_datagram_ok(d, 3u)));

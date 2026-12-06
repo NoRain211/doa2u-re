@@ -335,6 +335,11 @@ LiveTask *live_xapi_task_new(uint32_t kind)
 {
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
         if (live_tasks[i].handle != 0u) continue;
+        /* A rewind past this frame would restore the game's old task handle after the
+           table changed (online_session_update_settings 0x2a4950 closes one and
+           starts the next, and stat/string tasks bypass live_xapi_task_start), so
+           the frame must be confirmed before allocating the slot. */
+        if (recomp_live_rollback_active()) recomp_live_confirm_frame();
         LiveTask *task = &live_tasks[i];
         memset(task, 0, sizeof *task);
         task->handle = live_next_handle++;
@@ -516,10 +521,6 @@ bool live_xapi_task_start(LiveTask *task, RecompLiveRequest request, uint32_t ta
             backend->release(backend->self, request);
         return false;
     }
-    /* A rewind past this frame would restore the game's old task handle after the
-       table changed (online_session_update_settings 0x2a4950 closes one and
-       starts the next), so the frame must be confirmed first. */
-    if (recomp_live_rollback_active()) recomp_live_confirm_frame();
     if (!live_xapi_task_add(task, request)) {
         live_xapi_task_log(task, "could not start", 0u);
         live_xapi_task_release(task);
@@ -690,7 +691,7 @@ static void live_task_close(void)
 {
     LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task != NULL) {
-        /* Freeing the slot cannot be rewound either (see live_xapi_task_start). */
+        /* Freeing the slot cannot be rewound either (see live_xapi_task_new). */
         if (recomp_live_rollback_active()) recomp_live_confirm_frame();
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
         if (task == live_logon_task) {

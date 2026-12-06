@@ -1121,6 +1121,17 @@ int main(void)
         peek32(STAT_ENTRIES + 0x48u) == 1u && peek32(STAT_ENTRIES + 0x4cu) == 0u);
     close_task(read_task);
 
+    /* Tasks that allocate via live_xapi_task_new without live_xapi_task_start
+       (stat reads/writes, string verify) also confirm the rollback frame first. */
+    const unsigned confirms_before_stat = frame_confirms;
+    stub_rollback_active = true;
+    check("stat read in a rollback session starts", call(thunk_stat_read, read_args, 4u) == 0u);
+    check("stat read confirms the rollback frame", frame_confirms == confirms_before_stat + 1u);
+    const uint32_t rollback_read = peek32(TASK_OUT);
+    stub_rollback_active = false;
+    check("that stat read completes", wait_task(rollback_read) == TASK_SUCCESS);
+    close_task(rollback_read);
+
     /* A stat the row has no value for reads as no data, not as zero. The game
        pre-fills every entry's type from its group before a read
        (ranking_stat_entries_init 0x294510), so an entry the service left alone

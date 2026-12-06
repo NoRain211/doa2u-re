@@ -385,7 +385,7 @@ static std::uint32_t awaitFrontier(bool last)
         const Clock::time_point checked = Clock::now();
         const bool started = checked >= rollback.cur.next_frame;
         if (started && due == Clock::time_point{}) due = checked;
-        const std::uint32_t target = started ? recomp_rollback_take_rewind(&s) : RECOMP_ROLLBACK_NONE;
+        const std::uint32_t target = (started || last) ? recomp_rollback_take_rewind(&s) : RECOMP_ROLLBACK_NONE;
         if (target != RECOMP_ROLLBACK_NONE) {
             resumed(began);
             measured();
@@ -954,7 +954,7 @@ static void confirmCheck()
 }
 
 /* A desync's evidence for tools/desync_diff.py: every confirmed check this side still holds,
-   as the kept spans' bytes it hashed, to <logs>/desync-<unix seconds>-s<session>-f<compared>-p<player>.bin.
+   as the kept spans' bytes it hashed, to <logs>/desync-<unix seconds>-s<session>-f<frame>-p<player>-d<dump>.bin.
    Format v1, native (little-endian) integers, no padding:
      char magic[4] = "D2DS"; u32 version = 1, reason (RecompLiveEnd), player, current_frame,
      compared_frame; u64 local_hash (this side's hash of peer_frame, 0 when not held);
@@ -976,9 +976,10 @@ static void writeDesyncSpans(RecompLiveEnd why)
     for (const std::uint32_t frame : r.diagFrames) records += frame != 0u ? 1u : 0u;
     if (records == 0u || rollback.diagRaw.size() != keptTotal * RECOMP_NETPLAY_CHECKS) return;
     ++rollback.desyncDumps;
+    const std::uint32_t nameFrame = why == RECOMP_LIVE_END_DESYNC ? r.compared : r.session.frame;
     char name[96];
-    std::snprintf(name, sizeof name, "desync-%lld-s%u-f%u-p%u.bin", static_cast<long long>(std::time(nullptr)),
-        rollback.sessions, r.compared, rollback.player);
+    std::snprintf(name, sizeof name, "desync-%lld-s%u-f%u-p%u-d%u.bin", static_cast<long long>(std::time(nullptr)),
+        rollback.sessions, nameFrame, rollback.player, rollback.desyncDumps);
     std::error_code error;
     std::filesystem::create_directories(host.logs, error);
     std::ofstream out(host.logs / name, std::ios::binary);
@@ -1136,6 +1137,14 @@ static void onRollbackFrame(std::uint32_t swap)
         // Live: the other side left or this session failed; hand the fight back, runner running.
         if (liveSessionEnded()) return;
         if (target != RECOMP_ROLLBACK_NONE) {
+            if (rollback.mode == RollbackMode::Live && target < rollback.cur.stop) {
+                /* A stop latched at the frontier from predicted frames (fight left or a
+                   predicted stop bit) is undone by the rewind; the rerun re-latches it if
+                   the real pads still reach it. */
+                rollback.cur.stop = UINT32_MAX;
+                rollback.cur.liveTailTell = false;
+                rollback.cur.liveTailLeaving = false;
+            }
             rollback.cur.rerunFrom = std::chrono::steady_clock::now();
             rollback.cur.rerunDepth = rollback.cur.frontier - target;
             rollback.cur.lastRewind = rollback.cur.rerunDepth;

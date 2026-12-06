@@ -565,6 +565,21 @@ static void test_digest_reserved(const char *root)
     }
     fclose(base_file);
     CHECK(digests[0] != 0u && digests[0] == digests[1] && digests[1] == digests[2]);
+
+    /* A mod file that names no entry in a Jukebox-reserved archive must not flip
+       mods_on or emit a non-zero digest: Jukebox slots stay active, online pairs unmodded. */
+    snprintf(mods, sizeof mods, "%s/reserve-unmatched-mods", root);
+    make_dir(mods);
+    snprintf(path, sizeof path, "%s/m", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2/bgm.afs", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2/bgm.afs/does_not_exist.adx", mods); write_file(path, "XXXX", 4u);
+    recomp_mod_loader_reserve("doa2/bgm.afs", 5000u);
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_mod_loader_count() == 0u && recomp_mod_loader_digest() == 0u);
+    CHECK(recomp_mod_slot_size("doa2/bgm.afs", 0u) >= 5000u);
+    recomp_mod_loader_shutdown();
+    recomp_mod_loader_reserve(NULL, 0u);
 }
 
 static void test_keys(void)

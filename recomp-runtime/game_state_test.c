@@ -221,6 +221,10 @@ static void test_active_pad_and_session_members(void)
     /* No host bit anywhere in the table (host migration already in flight) -> do nothing. */
     *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x00u;
     CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0u && !handle_locally);
+
+    /* Local slot still carries the host bit while ONLINE_HOST_TASK is 0 (mid-teardown) -> do not target self. */
+    *recomp_memory(0x00f09754u + 2u * 0x5eu, 1u) = 0x80u;
+    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0u && !handle_locally);
 }
 
 int main(void)

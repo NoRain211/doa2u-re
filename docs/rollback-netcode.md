@@ -511,7 +511,7 @@ only)` and the session goes on to frame 30's check.
 
 Every mismatch, and a session the other runner ended (its own check or
 rewind failed), also writes a compact dump to
-`private/play-logs/desync-<unix seconds>-s<session>-f<compared frame>-p<player>.bin`,
+`private/play-logs/desync-<unix seconds>-s<session>-f<frame>-p<player>-d<dump>.bin`,
 at most four per run: each confirmed check frame this side still holds (up to
 eight), as the kept spans' bytes exactly as hashed, with the own spans
 zeroed, beside their hashes, the span tables and the build digest (format in

@@ -858,11 +858,13 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         if (!done) add_archive(disc_root, reserved[r].key);
     }
     if (overlay_count > 1u) qsort(overlays, overlay_count, sizeof *overlays, by_overlay_key);
+    bool modded_overlay = false;
     for (unsigned i = 0u; i < overlay_count; ++i) {
         /* What both games read online: the Jukebox's reserved room is local,
            and an archive reserved only for it is served as the disc's own. */
         const RecompModOverlay *o = overlays[i]->online != NULL ? overlays[i]->online : overlays[i];
         if (o->replaced == 0u) continue;
+        modded_overlay = true;
         /* The rebuilt table of contents says which entry each mod file landed
            in and where the game reads it. */
         if (o->count != 0u && o->pieces[0].kind == PIECE_BYTES)
@@ -880,6 +882,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         digest = 0u;
         return false;
     }
+    if (replacement_count == 0u && !modded_overlay) mods_on = 0u;
     if (mods_on == 0u) digest = 0u;
     if (mods_on != 0u) fprintf(stderr, "recomp mods: %u mods on, digest %016llx\n", mods_on, (unsigned long long)digest);
     return true;

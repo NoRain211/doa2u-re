@@ -262,6 +262,9 @@ uint32_t recomp_game_live_leave_target(uint32_t opponent_ina, bool *handle_local
         if (!session_slot_is_host(slot)) continue;
         const uint32_t member = *recomp_memory_u32(SESSION_PLAYERS + 4u * slot);
         if (member == 0u) continue;
+        /* Local slot still carries the host bit while ONLINE_HOST_TASK is 0 (mid-teardown):
+           do not target our own address or queue locally into host migration. */
+        if (session_member_is_local(member)) return 0u;
         const uint32_t ina = *recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA);
         if (ina != 0u) {
             host_ina = ina;

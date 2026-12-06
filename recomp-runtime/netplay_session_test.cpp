@@ -38,6 +38,7 @@ extern "C" {
 #include "stop_report.h"
 }
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -1278,6 +1279,7 @@ static void testDesyncHandsBack()
 }
 
 // Frame 1's check only reports: the fight goes on to frame 30's, which decides.
+// A later peer-ended dump in the same second gets its own filename and does not overwrite frame 1's.
 static void testSessionStartDesyncReportsOnly()
 {
     resetWorld();
@@ -1289,14 +1291,27 @@ static void testSessionStartDesyncReportsOnly()
     peer.send(1u, frames[1].hash ^ 1u);
     runFrames(2u);
     CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
-    const Dump dump = checkOneDump({1u});
-    CHECK(dump.reason == RECOMP_LIVE_END_DESYNC && dump.compared == 1u && dump.peerHash == (frames[1].hash ^ 1u));
     while (recomp_live_rollback_frame() < 31u) runFrame();
     peer.send(30u, frames[30].hash);
     runFrames(2u);
     CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
-    peer.goodbye();
-    runFrame();
+    peer.goodbye(ENDED_MAGIC);
+    CHECK(!runFrame().ran && stops == 0u);
+    std::vector<std::filesystem::path> files = dumpsWritten();
+    std::sort(files.begin(), files.end());
+    CHECK(files.size() == 2u);
+    if (files.size() == 2u) {
+        const Dump first = readDump(files[0]);
+        const Dump second = readDump(files[1]);
+        CHECK(first.ok && first.reason == RECOMP_LIVE_END_DESYNC && first.compared == 1u &&
+            first.peerHash == (frames[1].hash ^ 1u) && first.records.size() == 1u &&
+            first.records[0].frame == 1u);
+        CHECK(second.ok && second.reason == RECOMP_LIVE_END_PEER_ENDED && second.records.size() == 2u &&
+            second.records[0].frame == 1u && second.records[1].frame == 30u);
+        CHECK(files[1].filename().string().find("-f" + std::to_string(second.current) + "-") != std::string::npos);
+    }
+    std::error_code error;
+    std::filesystem::remove_all(dumpFolder, error);
     ends();
 }
 
@@ -1408,6 +1423,32 @@ static void testFightLeftTellsPeer()
     std::this_thread::sleep_for(std::chrono::milliseconds(550));
     recomp_netplay_session_on_swap();
     CHECK(endedSent() == 3u && goodbyesSent() == 0u && unbinds == 1u);
+    ends();
+}
+
+/* Leaving mode 5 on a predicted frame must not stick if a rewind restores mode 5:
+   the stop frame and tail goodbye are undone with the rewind, and the session continues. */
+static void testPredictedFightLeftUndoneByRewind()
+{
+    resetWorld();
+    remoteChanges[12u] = 0x4u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(12u); // frame 12 ran unconfirmed with mode == 5 saved in the ring
+    CHECK(recomp_live_rollback_frame() == 13u && ram[modeAddress] == 5u);
+    ram[modeAddress] = 0u; // predicted frame 12 left mode 5
+    peer.know(20u);
+    peer.acks = sentPads();
+    peer.send();
+    // Frontier 13 latches stop=13, then awaitFrontier rewinds to 12 (restoring mode==5) and clears stop.
+    const Frame rewound = runFrame();
+    CHECK(rewound.ran && rewound.hidden && rewound.number == 12u && ram[modeAddress] == 5u);
+    runFrames(3u); // frame 13 and beyond run normally without stopping
+    CHECK(recomp_live_rollback_active() && recomp_live_rollback_frame() >= 15u);
+    CHECK(ram[modeAddress] == 5u && endedSent() == 0u && goodbyesSent() == 0u);
+    peer.goodbye();
+    runFrame();
     ends();
 }
 
@@ -1611,6 +1652,7 @@ int main()
     run("peer left", testPeerLeft);
     run("peer left host vs client datagrams", testPeerLeftHostAndClientDatagrams);
     run("fight left tells the peer", testFightLeftTellsPeer);
+    run("predicted fight left is undone by rewind", testPredictedFightLeftUndoneByRewind);
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);
