@@ -504,24 +504,17 @@ static void finishLiveSession()
     recomp_live_transport_session_end();
     /* Live: the other player is gone, but nothing in the game has told it: its
        own lockstep and Live pages would wait on a player that is not coming.
-       A departing non-host client (or any peer leaving a host) sends type 6
-       with its XUID, which removes that player from the session table and lets
-       the fight end cleanly; a departing host sends type 17, which closes the
-       session on clients. If the opponent is already absent from a host's
-       session table, the game's own rival-lost check already sees them gone, so
-       a host never queues the client-only type-17 host-closed datagram. A
-       desync, failed rewind or mispredicted save leaves both players connected,
-       so those do not send either. */
+       Type 6 with the opponent's XUID (host or client, online_receive_datagrams
+       0x2a50a1) removes that player from the session table, sets lockstep bit 0
+       for online_emergency_rival_lost and migrates the host on a client. Type 17
+       is the game's join refusal, so it is never sent here. An opponent already
+       missing from the table gets nothing: the game's own silence timer ends it.
+       A desync, failed rewind or mispredicted save leaves both players
+       connected, so those send nothing either. */
     if (peerGone) {
         std::uint64_t opponentXuid = 0u;
-        bool opponentIsHost = false;
-        const bool isHost = recomp_game_live_is_host();
-        const bool havePeer =
-            recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, &opponentIsHost);
-        if (havePeer && (isHost || !opponentIsHost))
+        if (recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, nullptr))
             recomp_live_transport_session_player_left(rollback.net.peer_address, opponentXuid);
-        else if (!isHost)
-            recomp_live_transport_session_leave(rollback.net.peer_address);
     }
     /* RECOMP_ROLLBACK_FLIP belongs to the session it was set for; a rematch must
        not desync at the same test frame. */
@@ -815,20 +808,21 @@ static void setWindow(std::uint32_t window)
     std::fprintf(stderr, "recomp netplay: %s from frame %u\n", window != 0u ? "rollback" : "lockstep", s.frame);
 }
 
-/* A profile write cannot be rewound (synctest_modules.c, save storage), so
-   it waits until the peer's pads through the running frame have arrived.
+/* A profile write or a Live task change cannot be rewound (synctest_modules.c,
+   save storage, live_xapi.c's task table), so it waits until the peer's pads
+   through the running frame have arrived.
    The window is normally closed long before, and this never waits: a Live
    fight closes it while a save-writing page is open (recomp_live_window). A
    pad that differs from the prediction means the frame is already wrong, and
    the session ends before the write: a Live fight hands back to the game's own
    Live code and the runner keeps running; a Loopback test stops the runner. */
-static void confirmSaveFrame()
+static void confirmFrame()
 {
     RecompRollbackSession &s = rollback.cur.session;
     if (!rollback.cur.active || !networked() || s.frame == 0u) return;
     const std::uint32_t running = s.frame - 1u;
     if (s.remote_count <= running)
-        std::fprintf(stderr, "recomp netplay: save in frame %u waits for the other player's input\n", running);
+        std::fprintf(stderr, "recomp netplay: frame %u waits for the other player's input before a save or Live task\n", running);
     const auto began = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point sent{};
     while (s.remote_count <= running) {
@@ -1102,6 +1096,11 @@ static void onRollbackFrame(std::uint32_t swap)
             if (*recomp_memory(0x008a56d0u, 1u) != 5u && rollback.cur.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: fight left at session frame %u\n", s.frame);
                 rollback.cur.stop = s.frame;
+                /* The other side may still be fighting and would wait out its timeout for pads past
+                   the stop. The tail tells it once its last pads are out, so a side that left on
+                   the same frame finishes its own stop first. */
+                rollback.cur.liveTailTell = true;
+                rollback.cur.liveTailLeaving = false;
             }
         }
         if (networked() && rollback.cur.paced != s.frame) {
@@ -1279,6 +1278,11 @@ bool recomp_live_rollback_hidden(void)
     return rollback.cur.hidden;
 }
 
+void recomp_live_confirm_frame(void)
+{
+    confirmFrame();
+}
+
 bool recomp_live_skip_hidden_draw(void)
 {
     return rollback.cur.active && rollback.cur.hidden &&
@@ -1380,7 +1384,7 @@ void recomp_netplay_session_install()
     if (enabled) {
         // Rollback input lives in the session, outside the saved state.
         recomp_d3d_frame_boundary_hook = onRollbackFrame;
-        recomp_kernel_profile_mutation_hook = confirmSaveFrame;
+        recomp_kernel_profile_mutation_hook = confirmFrame;
     }
     // Loopback compares whole guest RAM dumps, flare counts included; a session's checks skip them.
     recomp_d3d8_set_save_waits_for_visibility(!networked());

@@ -211,6 +211,9 @@ static bool stub_rollback_hidden;
 
 bool recomp_live_rollback_active(void) { return stub_rollback_active; }
 bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
+/* Task starts and closes confirm the rollback frame first. */
+static unsigned frame_confirms;
+void recomp_live_confirm_frame(void) { ++frame_confirms; }
 
 static unsigned detached_mutations;
 static RecompLiveRequest counting_friend_request(void *self, uint64_t xuid)
@@ -846,7 +849,23 @@ int main(void)
     check("session update returns S_OK", call(thunk_session_update, update_args, 10u) == 0u);
     const uint32_t update_task = peek32(TASK_OUT);
     check("session update completes", wait_task(update_task) == TASK_SUCCESS);
+    check("outside a rollback session nothing is confirmed", frame_confirms == 0u);
+    /* A rollback session confirms the frame before the task table changes, so a rewind
+       never restores a handle that was closed or misses one that started. */
+    stub_rollback_active = true;
     close_task(update_task);
+    check("a task close confirms the rollback frame", frame_confirms == 1u);
+    call1(thunk_task_close, 0u);
+    call1(thunk_task_close, 0x12345678u);
+    check("closing no task confirms nothing", frame_confirms == 1u);
+    check("a session update in a rollback session returns S_OK",
+        call(thunk_session_update, update_args, 10u) == 0u);
+    check("a task start confirms the rollback frame", frame_confirms == 2u);
+    const uint32_t rollback_update = peek32(TASK_OUT);
+    stub_rollback_active = false;
+    check("that update completes", wait_task(rollback_update) == TASK_SUCCESS);
+    close_task(rollback_update);
+    check("outside the session the close confirms nothing", frame_confirms == 2u);
     const uint32_t delete_args[4] = {peek32(KID_OUT), peek32(KID_OUT + 4u), 0u, TASK_OUT};
     check("session delete returns S_OK", call(thunk_session_delete, delete_args, 4u) == 0u);
     const uint32_t delete_task = peek32(TASK_OUT);

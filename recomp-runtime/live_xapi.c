@@ -516,6 +516,10 @@ bool live_xapi_task_start(LiveTask *task, RecompLiveRequest request, uint32_t ta
             backend->release(backend->self, request);
         return false;
     }
+    /* A rewind past this frame would restore the game's old task handle after the
+       table changed (online_session_update_settings 0x2a4950 closes one and
+       starts the next), so the frame must be confirmed first. */
+    if (recomp_live_rollback_active()) recomp_live_confirm_frame();
     if (!live_xapi_task_add(task, request)) {
         live_xapi_task_log(task, "could not start", 0u);
         live_xapi_task_release(task);
@@ -674,6 +678,8 @@ static void live_task_continue(void)
         report_members(backend, live_notification_state, live_notification_kid);
     LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task == NULL) {
+        /* The game treats this as a failed session, so a stale handle must not fail silently. */
+        if (kernel_arg(1) != 0u) fprintf(stderr, "recomp live: poll on unknown task handle 0x%08x\n", kernel_arg(1));
         kernel_return(1u, LIVE_E_INVALIDARG);
         return;
     }
@@ -684,6 +690,8 @@ static void live_task_close(void)
 {
     LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task != NULL) {
+        /* Freeing the slot cannot be rewound either (see live_xapi_task_start). */
+        if (recomp_live_rollback_active()) recomp_live_confirm_frame();
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
         if (task == live_logon_task) {
             live_logon_task = NULL;
@@ -1872,15 +1880,19 @@ __attribute__((weak)) void recomp_live_transport_qos_stop(unsigned slot) { (void
 #if defined(_M_IX86)
 #pragma comment(linker, "/alternatename:_recomp_live_rollback_active=_recomp_live_rollback_active_unbound")
 #pragma comment(linker, "/alternatename:_recomp_live_rollback_hidden=_recomp_live_rollback_hidden_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_confirm_frame=_recomp_live_confirm_frame_unbound")
 #else
 #pragma comment(linker, "/alternatename:recomp_live_rollback_active=recomp_live_rollback_active_unbound")
 #pragma comment(linker, "/alternatename:recomp_live_rollback_hidden=recomp_live_rollback_hidden_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_confirm_frame=recomp_live_confirm_frame_unbound")
 #endif
 bool recomp_live_rollback_active_unbound(void) { return false; }
 bool recomp_live_rollback_hidden_unbound(void) { return false; }
+void recomp_live_confirm_frame_unbound(void) {}
 #else
 __attribute__((weak)) bool recomp_live_rollback_active(void) { return false; }
 __attribute__((weak)) bool recomp_live_rollback_hidden(void) { return false; }
+__attribute__((weak)) void recomp_live_confirm_frame(void) {}
 #endif
 
 RecompFunction recomp_live_lookup(uint32_t guest_address)

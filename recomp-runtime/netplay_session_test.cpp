@@ -46,6 +46,7 @@ extern "C" {
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <map>
 #include <string>
 #include <vector>
@@ -234,7 +235,6 @@ struct PlayerLeave {
     std::uint32_t virtualIna;
     std::uint64_t xuid;
 };
-static std::vector<std::uint32_t> leaves;
 static std::vector<PlayerLeave> playerLeaves;
 
 /* The socket is readable when a packet waits in the inbox. A wait runs `arrival` once
@@ -290,7 +290,6 @@ void recomp_live_transport_unbind_rollback(void)
 void recomp_live_transport_session_begin(void) { ++sessionBegins; }
 void recomp_live_transport_session_end(void) { ++sessionEnds; }
 void recomp_live_transport_frame_begin(void) {}
-void recomp_live_transport_session_leave(std::uint32_t virtual_ina) { leaves.push_back(virtual_ina); }
 void recomp_live_transport_session_player_left(std::uint32_t virtual_ina, std::uint64_t xuid)
 {
     playerLeaves.push_back({virtual_ina, xuid});
@@ -485,7 +484,6 @@ static void resetWorld()
     inbox.clear();
     outbox.clear();
     vibrations.clear();
-    leaves.clear();
     playerLeaves.clear();
     frames.clear();
     remoteChanges.clear();
@@ -836,8 +834,12 @@ static void testSaveOverlayClosesWindow()
     ends();
 }
 
-// A profile write on a frame the other player's pads proved wrong hands the fight back to the game.
-static void testSaveOnMispredictedFrameHandsBack()
+/* The two entries that confirm the running frame before a change no rewind can undo:
+   a profile write, and a Live task start or close (live_xapi.c). */
+static void confirmBySave() { recomp_kernel_profile_mutation_hook(); }
+
+// A profile write or Live task change on a frame the other player's pads proved wrong hands the fight back.
+static void testSaveOnMispredictedFrameHandsBack(void (*confirm)())
 {
     resetWorld();
     // Pads through frame 11 are here; frame 12 differs from the guess, and frames 12..15 run on it.
@@ -852,26 +854,26 @@ static void testSaveOnMispredictedFrameHandsBack()
     peer.know(60u);
     peer.send();
     const unsigned endsBefore = sessionEnds;
-    recomp_kernel_profile_mutation_hook();
+    confirm();
     CHECK(stops == 0u);
     CHECK(recomp_live_rollback_active()); // the session ends at the next frame boundary
     const unsigned endedNotices = endedSent();
     CHECK(endedNotices >= 1u && goodbyesSent() == 0u);
     // A second write in the same frame neither waits nor tells the other player again.
-    recomp_kernel_profile_mutation_hook();
+    confirm();
     CHECK(stops == 0u && endedSent() == endedNotices && goodbyesSent() == 0u);
 
     const Frame ended = runFrame();
     CHECK(!ended.ran && stops == 0u);
     CHECK(!recomp_live_rollback_active() && !stats().active);
     CHECK(sessionEnds == endsBefore + 1u);
-    CHECK(leaves.empty()); // the other player is still connected
+    CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
     ends();
 }
 
-// A profile write on a frame whose pads all came true changes nothing.
-static void testSaveOnConfirmedFrameGoesAhead()
+// A profile write or Live task change on a frame whose pads all came true changes nothing.
+static void testSaveOnConfirmedFrameGoesAhead(void (*confirm)())
 {
     resetWorld();
     peer.know(12u);
@@ -880,8 +882,8 @@ static void testSaveOnConfirmedFrameGoesAhead()
     while (recomp_live_rollback_frame() < 16u) runFrame();
     peer.know(60u);
     peer.send();
-    recomp_kernel_profile_mutation_hook();
-    CHECK(stops == 0u && goodbyesSent() == 0u);
+    confirm();
+    CHECK(stops == 0u && goodbyesSent() == 0u && endedSent() == 0u);
     CHECK(recomp_live_rollback_active());
     runFrame();
     CHECK(recomp_live_rollback_active());
@@ -1212,7 +1214,7 @@ static void testStopBitHandshake()
     CHECK(!last.ran);
     CHECK(!recomp_live_rollback_active() && !stats().active);
     CHECK(sessionEnds == before + 1u);
-    CHECK(leaves.empty() && goodbyesSent() == 0u && stops == 0u);
+    CHECK(playerLeaves.empty() && goodbyesSent() == 0u && stops == 0u);
     CHECK(lockstepStops == 1u);
     CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
     CHECK(voiceFrame == UINT32_MAX && !voiceReplaying);
@@ -1248,7 +1250,7 @@ static void testDesyncHandsBack()
     CHECK(stops == 0u);
     CHECK(!recomp_live_rollback_active());
     CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
-    CHECK(leaves.empty()); // the other player is still connected
+    CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
     // Frames 1 and 30, as hashed, beside the two hashes that differed.
@@ -1316,17 +1318,17 @@ static void testPeerLeft()
     CHECK(!ended.ran && stops == 0u);
     CHECK(!recomp_live_rollback_active());
     CHECK(overlays == overlaysBefore + 1u);
-    // The other player left, so the game is told as a departing console would, and nothing is said back.
-    CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
+    // The other player left, but is missing from the session table: the game's own timer ends it.
     CHECK(playerLeaves.empty());
     CHECK(goodbyesSent() == 0u);
     CHECK(boundNet != nullptr && boundNet->peer_left);
     ends();
 }
 
-/* Host vs client synthetic leave datagrams: a host (or a client whose opponent is not the
-   host) queues DOA2U's type-6 player-left datagram with the opponent's XUID so the session
-   table drops them and ends the fight; a client whose host left queues type 17. */
+/* The other player left: whether it was the host or a client, and whether this side is,
+   the game hears DOA2U's type-6 player-left datagram with the opponent's XUID, which drops
+   them from the session table, ends the fight and migrates the host on a client. An opponent
+   missing from the table gets nothing. Type 17 (the game's join refusal) is never sent. */
 static void testPeerLeftHostAndClientDatagrams()
 {
     constexpr std::uint64_t opponentXuid = 0x0009000000123456ull;
@@ -1334,14 +1336,13 @@ static void testPeerLeftHostAndClientDatagrams()
         bool isHost;
         bool infoKnown;
         bool opponentIsHost;
-        int expectKind; // 6 = player_left, 17 = leave, 0 = none
     };
     const Case cases[] = {
-        {true, true, false, 6},   // host sees client leave -> type 6
-        {false, true, false, 6},  // client sees non-host opponent leave -> type 6
-        {false, true, true, 17},  // client sees host leave -> type 17
-        {false, false, false, 17},// client with opponent missing -> type 17 fallback
-        {true, false, false, 0},  // host with opponent already gone -> no type 17
+        {true, true, false},   // host sees client leave
+        {false, true, false},  // client sees non-host opponent leave
+        {false, true, true},   // client sees host leave
+        {false, false, false}, // client with opponent missing
+        {true, false, false},  // host with opponent already gone
     };
     for (const Case &c : cases) {
         resetWorld();
@@ -1356,18 +1357,40 @@ static void testPeerLeftHostAndClientDatagrams()
         peer.goodbye();
         const Frame ended = runFrame();
         CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
-        if (c.expectKind == 6) {
-            CHECK(leaves.empty());
+        if (c.infoKnown)
             CHECK(playerLeaves.size() == 1u && playerLeaves[0].virtualIna == opponentIna &&
                 playerLeaves[0].xuid == opponentXuid);
-        } else if (c.expectKind == 17) {
+        else
             CHECK(playerLeaves.empty());
-            CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
-        } else {
-            CHECK(playerLeaves.empty() && leaves.empty());
-        }
         ends();
     }
+}
+
+/* The game leaves the fight on this side alone: the session stops there, and once the tail
+   has repeated the last pads it tells the other side its session ended (without leaving),
+   so a peer still fighting does not wait out its timeout. */
+static void testFightLeftTellsPeer()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(5u);
+    ram[modeAddress] = 0u; // the game left mode 5
+    peer.acks = sentPads();
+    peer.send();
+    const unsigned before = sessionEnds;
+    const Frame ended = runFrame();
+    CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
+    CHECK(sessionEnds == before + 1u);
+    // Both players are still connected, and the goodbye waits behind the tail's pads.
+    CHECK(playerLeaves.empty() && endedSent() == 0u && goodbyesSent() == 0u);
+    recomp_netplay_session_on_swap();
+    CHECK(endedSent() == 0u && unbinds == 0u);
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    recomp_netplay_session_on_swap();
+    CHECK(endedSent() == 3u && goodbyesSent() == 0u && unbinds == 1u);
+    ends();
 }
 
 static void testRematchResetsSession()
@@ -1392,7 +1415,7 @@ static void testRematchResetsSession()
     CHECK(boundNet->check_count == 2u); // frames 1 and 30
     peer.goodbye();
     runFrame();
-    CHECK(!recomp_live_rollback_active() && leaves.size() == 1u);
+    CHECK(!recomp_live_rollback_active());
 
     // The rematch's round start supersedes the last fight's tail.
     resetWorld();
@@ -1554,8 +1577,12 @@ int main()
     run("confirmed check frame skips its save", testConfirmedCheckFrameSkipsSave);
     run("misprediction rewinds and reruns hidden", testMispredictionRewind);
     run("a save-writing Live page closes the window", testSaveOverlayClosesWindow);
-    run("a save on a mispredicted frame hands back", testSaveOnMispredictedFrameHandsBack);
-    run("a save on a confirmed frame goes ahead", testSaveOnConfirmedFrameGoesAhead);
+    run("a save on a mispredicted frame hands back", [] { testSaveOnMispredictedFrameHandsBack(confirmBySave); });
+    run("a save on a confirmed frame goes ahead", [] { testSaveOnConfirmedFrameGoesAhead(confirmBySave); });
+    run("a Live task on a mispredicted frame hands back",
+        [] { testSaveOnMispredictedFrameHandsBack(recomp_live_confirm_frame); });
+    run("a Live task on a confirmed frame goes ahead",
+        [] { testSaveOnConfirmedFrameGoesAhead(recomp_live_confirm_frame); });
     run("pad and rumble routing", testPadAndRumbleRouting);
     run("non-zero active pad routing and rumble", testActivePadNonZero);
     run("player 1's hidden rumble reaches port 0", testPlayerOneHiddenRumble);
@@ -1565,6 +1592,7 @@ int main()
     run("the other side's failed session writes desync spans", testPeerEndedWritesDump);
     run("peer left", testPeerLeft);
     run("peer left host vs client datagrams", testPeerLeftHostAndClientDatagrams);
+    run("fight left tells the peer", testFightLeftTellsPeer);
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);

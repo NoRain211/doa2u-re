@@ -1580,22 +1580,13 @@ void recomp_live_transport_session_end(void)
     clear_rollback();
 }
 
-/* The game's own leave datagram: size - 2 at the start, type 17 at byte 2 and
-   no body (the type-3/17 handler at 0x2a4ff7 sets g_online_state 0xf and
-   unregisters the session key, so the fight's pages leave a session whose
-   lockstep is gone). A departing console sends the same 3 bytes, so the game's
-   front end reads this as the other player's leave. */
-void recomp_live_transport_session_leave(uint32_t virtual_ina)
-{
-    static const uint8_t leave[3] = {1u, 0u, 17u};
-    if (virtual_ina == 0u) return;
-    queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
-}
-
 /* Type 6 (online_receive_datagrams 0x2a50a1 -> FUN_0029ce40): removes the
-   departing client's XUID from g_session_players, which drops the session count
-   and sets g_online_lockstep_flags bit 0 so online_emergency_rival_lost ends
-   the fight cleanly on the host. */
+   departing player's XUID from g_session_players, which drops the session count,
+   broadcasts the roster, sets g_online_lockstep_flags bit 0 so
+   online_emergency_rival_lost ends the fight cleanly, and migrates the host on a
+   client whose host left. Type 17 is not a leave: the game sends it only to
+   refuse a join (0x2a4e9a), and its handler (0x2a4ff7) strands a session that
+   is already playing. */
 void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xuid)
 {
     if (virtual_ina == 0u || xuid == 0u) return;

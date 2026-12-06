@@ -1266,16 +1266,9 @@ int main(void)
     check("no session without an opponent", !recomp_live_transport_bind_rollback(ina_b, NULL));
     check("no session without a net", !recomp_live_transport_bind_rollback(0u, &net));
 
-    /* A session that ended under the game queues the game's own leave datagram
-       (type 17, no body) from the opponent, so its type-3/17 handler ends the
-       session and the fight's pages leave instead of waiting on a lockstep
-       that will never come. */
-    recomp_live_transport_session_leave(ina_b);
-    check("the leave is the game's type 17 from the opponent",
-        guest_read(data, sizeof data, &from_ina, &from_port) == 3 && data[0] == 1u && data[1] == 0u &&
-        data[2] == 17u && from_ina == ina_b && from_port == port_1000);
-    recomp_live_transport_session_leave(0u);
-    check("no leave names no player", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* A session that ended under the game queues the game's own type-6 player-left
+       datagram from the opponent, so the fight's pages leave instead of waiting on a
+       lockstep that will never come. */
     const uint64_t peer_xuid = 0x0009123456789abcull;
     recomp_live_transport_session_player_left(ina_b, peer_xuid);
     check("client leave is the game's type 6 with opponent XUID",

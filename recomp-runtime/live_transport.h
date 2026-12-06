@@ -130,12 +130,9 @@ void recomp_live_transport_session_end(void);
 /* Each run of a session frame starts here, so a frame run again replays all
    it first received, however many rewinds have reached it. */
 void recomp_live_transport_frame_begin(void);
-/* The session host left or went quiet: queue the game's type-17 host-closed
-   datagram from that player so a client leaves the session cleanly. */
-void recomp_live_transport_session_leave(uint32_t virtual_ina);
-/* A non-host player left or went quiet: queue the game's type-6 player-left
-   datagram (with their XUID) so the host removes them from g_session_players
-   and ends the match via online_emergency_rival_lost. */
+/* The other player (host or client) left or went quiet: queue the game's type-6
+   player-left datagram (with their XUID) so this side removes them from
+   g_session_players and ends the match via online_emergency_rival_lost. */
 void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xuid);
 
 #ifdef __cplusplus

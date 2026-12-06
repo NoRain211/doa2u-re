@@ -14,6 +14,9 @@ extern "C" {
 /* Read by live_transport.c and live_xapi.c. */
 bool recomp_live_rollback_active(void);
 bool recomp_live_rollback_hidden(void); /* a frame run again after a rewind */
+/* Before a change no rewind can undo (a Live task starts or closes): waits for the other
+   player's pads through the running frame and ends the session if they were mispredicted. */
+void recomp_live_confirm_frame(void);
 /* True on hidden rollback rerun frames where audited pure-draw passes may skip:
    always in Live rollback; in Loopback only when RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1. */
 bool recomp_live_skip_hidden_draw(void);
