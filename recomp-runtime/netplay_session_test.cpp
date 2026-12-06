@@ -255,15 +255,12 @@ static void routeSend(const RecompNetplay *, const std::uint8_t *packet, std::si
     outbox.emplace_back(packet, packet + size);
 }
 
-static int routeReceive(RecompNetplay *net, std::uint8_t *packet, std::size_t capacity, struct sockaddr_in *from)
+static int routeReceive(RecompNetplay *net, std::uint8_t *packet, std::size_t capacity, RecompNetAddr *from)
 {
     if (inbox.empty()) return -1;
     const Packet next = std::move(inbox.front());
     inbox.pop_front();
-    std::memset(from, 0, sizeof *from);
-    from->sin_family = AF_INET;
-    from->sin_addr.s_addr = net->peer_address;
-    from->sin_port = net->peer_port;
+    *from = net->peer;
     const std::size_t size = next.size() < capacity ? next.size() : capacity;
     std::memcpy(packet, next.data(), size);
     return static_cast<int>(size);
@@ -274,8 +271,7 @@ bool recomp_live_transport_bind_rollback(std::uint32_t opponent_ina, RecompNetpl
     ++binds;
     if (!bindOk) return false;
     static const RecompNetplayRoute route = {routeSend, routeReceive};
-    net->peer_address = opponent_ina;
-    net->peer_port = 0x3412u;
+    net->peer = recomp_net_addr_from_ipv4(opponent_ina, 0x3412u);
     boundNet = net;
     return netplay_set_route(net, &route);
 }

@@ -53,6 +53,8 @@ enum {
     LIVE_STATROW_BYTES = 4u + 4u + 1u + 1u + 4u + 8u + 16u + 4u + 1u,
     LIVE_STAT_BYTES = 11u, /* a stat in an answer: id, type, value */
     LIVE_LPEER_BYTES = 4u + 6u + 6u + 8u + 1u,
+    LIVE_LPEER6_ENDPOINT = 1u + 16u + 2u, /* family (0, 4 or 6), address, port */
+    LIVE_LPEER6_BYTES = 4u + 2u * LIVE_LPEER6_ENDPOINT + 8u + 1u,
 
     /* Timing. */
     LIVE_RETRY_MS = 500u,
@@ -992,31 +994,69 @@ static void handle_push(const uint8_t *body, size_t size)
     if (slot != NULL) slot->owned = true;
 }
 
+/* An LPEER's IPv4 endpoint: address and port, network order. */
+static RecompNetAddr lpeer_endpoint(const uint8_t *at)
+{
+    uint32_t address;
+    uint16_t port;
+    memcpy(&address, at, 4u);
+    memcpy(&port, at + 4u, 2u);
+    return recomp_net_addr_from_ipv4(address, port);
+}
+
+/* An LPEER6 endpoint; an unknown family is none. */
+static RecompNetAddr lpeer6_endpoint(const uint8_t *at)
+{
+    RecompNetAddr address;
+    memset(&address, 0, sizeof address);
+    if (at[0] != 4u && at[0] != 6u) return address;
+    address.family = at[0];
+    memcpy(address.bytes, at + 1u, at[0] == 6u ? 16u : 4u);
+    memcpy(&address.port, at + 17u, 2u);
+    return address;
+}
+
+static void introduce(const RecompLivePeerIntro *intro)
+{
+    if (intro->virtual_ina == 0u || intro->virtual_ina == live.virtual_ina) return;
+    recomp_live_transport_peer(intro);
+    /* The joiner's LPEER reaches the host, which did not ask for it: one
+       CONNECT back makes the pairing two-sided and grants each side the
+       other's stats. So does a new pairing with a known player, a rematch
+       after the old one lapsed. This side's own ask, or the same pairing
+       again, is left alone, so LPEERs never start a ping-pong of CONNECTs. */
+    LiveConnect *ask = connect_find(intro->virtual_ina);
+    if (ask == NULL || (!ask->repeating && memcmp(ask->token, intro->token, sizeof ask->token) != 0)) {
+        ask_connect(intro->virtual_ina);
+        ask = connect_find(intro->virtual_ina);
+    }
+    if (ask != NULL) memcpy(ask->token, intro->token, sizeof ask->token);
+}
+
 static void handle_lpeer(const uint8_t *body, size_t size)
 {
     if (size < LIVE_LPEER_BYTES) return;
     RecompLivePeerIntro intro;
     memset(&intro, 0, sizeof intro);
     memcpy(&intro.virtual_ina, body, 4u);
-    memcpy(&intro.public_address, body + 4u, 4u);
-    memcpy(&intro.public_port, body + 8u, 2u);
-    memcpy(&intro.lan_address, body + 10u, 4u);
-    memcpy(&intro.lan_port, body + 14u, 2u);
+    intro.public_endpoint = lpeer_endpoint(body + 4u);
+    intro.lan_endpoint = lpeer_endpoint(body + 10u);
     memcpy(intro.token, body + 16u, 8u);
     intro.relay = body[24] != 0u;
-    if (intro.virtual_ina == 0u || intro.virtual_ina == live.virtual_ina) return;
-    recomp_live_transport_peer(&intro);
-    /* The joiner's LPEER reaches the host, which did not ask for it: one
-       CONNECT back makes the pairing two-sided and grants each side the
-       other's stats. So does a new pairing with a known player, a rematch
-       after the old one lapsed. This side's own ask, or the same pairing
-       again, is left alone, so LPEERs never start a ping-pong of CONNECTs. */
-    LiveConnect *ask = connect_find(intro.virtual_ina);
-    if (ask == NULL || (!ask->repeating && memcmp(ask->token, intro.token, sizeof ask->token) != 0)) {
-        ask_connect(intro.virtual_ina);
-        ask = connect_find(intro.virtual_ina);
-    }
-    if (ask != NULL) memcpy(ask->token, intro.token, sizeof ask->token);
+    introduce(&intro);
+}
+
+static void handle_lpeer6(const uint8_t *body, size_t size)
+{
+    if (size < LIVE_LPEER6_BYTES) return;
+    RecompLivePeerIntro intro;
+    memset(&intro, 0, sizeof intro);
+    memcpy(&intro.virtual_ina, body, 4u);
+    intro.public_endpoint = lpeer6_endpoint(body + 4u);
+    intro.lan_endpoint = lpeer6_endpoint(body + 4u + LIVE_LPEER6_ENDPOINT);
+    memcpy(intro.token, body + 4u + 2u * LIVE_LPEER6_ENDPOINT, 8u);
+    intro.relay = body[LIVE_LPEER6_BYTES - 1u] != 0u;
+    introduce(&intro);
 }
 
 /* Drops the account and every route it introduced, as a logoff does. */
@@ -1062,6 +1102,10 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     }
     if (kind == LIVE_LPEER) {
         handle_lpeer(body, size);
+        return;
+    }
+    if (kind == LIVE_LPEER6) {
+        handle_lpeer6(body, size);
         return;
     }
     if (size < 4u) return;

@@ -51,6 +51,7 @@ LAN_ENDPOINT = 38  # a client's own LAN address and port, for players behind its
 # A search-time QoS probe or its answer, through the server: the target's virtual address, then the 5-byte body
 # live_transport.c sends as GUEST_QOS. Like LIVE_RELAY it has no request id and is never cached.
 SEARCH_QOS = 39
+LPEER6 = 40  # LPEER for a pair with an IPv6 player; an all-IPv4 pair still gets LPEER
 MAX_PACKET = 1200  # every Live packet, both ways, except a LIVE_RELAY's larger body
 XUID_TYPE = 0x0009  # the XUID's type field; the rest is the first six bytes of the proof's hash
 LIVE_SECONDS = 20.0  # LOGON is the heartbeat every 5 s; this long silent is offline
@@ -148,6 +149,9 @@ MEMBERS_BODY = struct.Struct(">I8sB")  # request, session id, count, then that m
 MAX_MEMBERS = 8  # g_session_players' slots
 MEMBERS_XUIDS = tuple(struct.Struct(f">{count}Q") for count in range(MAX_MEMBERS + 1))
 LPEER_BODY = struct.Struct(">I6s6s8sB")  # virtual address, public endpoint, LAN endpoint, pair token, relay
+# virtual address, then public and LAN endpoints as family (0 none, 4, 6), 16 address bytes (IPv4 in the
+# first 4) and port, then pair token, relay
+LPEER6_BODY = struct.Struct(">IB16sHB16sH8sB")
 RESULT_BODY = struct.Struct(">IIBB")  # request, hresult, index, total
 RESULT_ROW = struct.Struct(">8s16sQ16sI4IH")  # kid, key, host XUID, host gamertag, host address, slots, attributes
 FRIEND_BODY = struct.Struct(">IBBQ16sII8s")  # request, index, total, XUID, gamertag, flags, title, kid
@@ -193,6 +197,7 @@ COOKIE_HEAD, NONCE_HEAD, LOGGED_HEAD, SESSION_OK_HEAD = header(COOKIE), header(N
 DONE_HEAD, RESULT_HEAD, LPEER_HEAD, FRIEND_HEAD = header(DONE), header(RESULT), header(LPEER), header(FRIEND)
 PUSH_HEAD, MUTELIST_HEAD, STATROW_HEAD = header(PUSH), header(MUTELIST), header(STATROW)
 SEARCH_QOS_HEAD = header(SEARCH_QOS)
+LPEER6_HEAD = header(LPEER6)
 
 
 def pair_key(first, second):
@@ -200,9 +205,35 @@ def pair_key(first, second):
     return (first, second) if first < second else (second, first)
 
 
+def ipv6(address):
+    return ":" in address[0]
+
+
+def ipv6_bytes(host):
+    return socket.inet_pton(socket.AF_INET6, host.split("%", 1)[0])  # a link-local scope is not address
+
+
 def endpoint(address):
-    """An IPv4 address and port as 6 bytes, in network order; the server listens on IPv4 only."""
+    """An address and port in network order: 6 bytes for IPv4, 18 for IPv6."""
+    if ipv6(address):
+        return ipv6_bytes(address[0]) + struct.pack(">H", address[1])
     return socket.inet_aton(address[0]) + struct.pack(">H", address[1])
+
+
+def normalize_sender(sender):
+    """(host, port) from a socket's 2- or 4-tuple; an IPv4 client on a dual-stack socket
+    (::ffff:a.b.c.d) is plain IPv4, as it would be on an IPv4 socket."""
+    host = sender[0]
+    if host.startswith("::ffff:") and "." in host:
+        host = host[7:]
+    return host, sender[1]
+
+
+def source(sender):
+    """What per-address traffic caps count: an IPv4 address, or an IPv6 address's /64,
+    which one host is commonly given whole."""
+    host = sender[0]
+    return ipv6_bytes(host)[:8] if ":" in host else host
 
 
 def lan_ipv4_ok(address):
@@ -744,11 +775,12 @@ class Matchmaker:
         """Drops one cached answer, its bytes and its address's key."""
         self.live_cache.pop(key, None)
         self.cache_bytes -= self.cache_sizes.pop(key, 0)
-        keys = self.cache_keys.get(key[0][0])
+        src = source(key[0])
+        keys = self.cache_keys.get(src)
         if keys is not None:
             keys.pop(key, None)
             if not keys:
-                del self.cache_keys[key[0][0]]
+                del self.cache_keys[src]
 
     # Live. Answers start with the header and the receiver's
     # nonce; a request that repeats, as a client resends until it hears, gets its
@@ -761,10 +793,10 @@ class Matchmaker:
         refresh, refused = self.check_cookie(sender, cookie, nonce, now, self.by_endpoint.get(sender))
         if refused is not None:
             return refused
-        if over(self.live_counts, sender[0], LIVE_PER_SECOND):
+        if over(self.live_counts, source(sender), LIVE_PER_SECOND):
             self.over_cap += 1
             return refresh
-        if kind in READ_ONLY_KINDS and self.answer_bytes.get(sender[0], 0) >= LIVE_BYTES_PER_SECOND:
+        if kind in READ_ONLY_KINDS and self.answer_bytes.get(source(sender), 0) >= LIVE_BYTES_PER_SECOND:
             self.over_cap += 1  # spent already: budgeted() would drop whatever it built
             return refresh
         key = (sender, nonce, body[:4], kind)
@@ -784,7 +816,7 @@ class Matchmaker:
         # A dropped read changed nothing, so its retry may as well be answered afresh.
         if (not sent and kind in READ_ONLY_KINDS) or size > MAX_CACHE_BYTES:
             return sent + refresh
-        keys = self.cache_keys.get(sender[0])
+        keys = self.cache_keys.get(source(sender))
         if key not in self.live_cache:
             if keys is not None and len(keys) >= CACHE_PER_ADDRESS:
                 self.uncache(next(iter(keys)))  # the address's oldest makes room, so its newest retries stay safe
@@ -795,7 +827,7 @@ class Matchmaker:
             self.uncache(next(iter(self.live_cache)))  # the oldest, as expiry would drop it
         if not self.live_cache:
             self.cache_bytes = 0  # nothing left to count, even if a test replaced the cache
-        self.cache_keys.setdefault(sender[0], {})[key] = None
+        self.cache_keys.setdefault(source(sender), {})[key] = None
         self.live_cache[key] = (answers, now + CACHE_SECONDS)
         self.cache_sizes[key] = size
         self.cache_bytes += size
@@ -807,11 +839,11 @@ class Matchmaker:
         A request is small and its answer may not be (100 rows of stats), so counting requests
         alone lets one address pull megabytes a second out of the server."""
         size = sum(len(packet) for packet, _ in answers)
-        spent = self.answer_bytes.get(sender[0], 0)
+        spent = self.answer_bytes.get(source(sender), 0)
         if spent + size > LIVE_BYTES_PER_SECOND:
             self.over_cap += 1
             return []
-        self.answer_bytes[sender[0]] = spent + size
+        self.answer_bytes[source(sender)] = spent + size
         return answers
 
     def live_relay(self, data, sender, now):
@@ -833,7 +865,7 @@ class Matchmaker:
             return refresh
         # As another pair's relay: the pair's own cap is checked first, so its
         # drops do not use up the address's share.
-        if pair.tick(me.xuid, now) > RELAY_PER_SECOND or over(self.relay_counts, sender[0], RELAY_PER_ADDRESS):
+        if pair.tick(me.xuid, now) > RELAY_PER_SECOND or over(self.relay_counts, source(sender), RELAY_PER_ADDRESS):
             self.over_cap += 1
             return refresh
         pair.used = now
@@ -875,11 +907,11 @@ class Matchmaker:
             # Valid host replies to pending probes do not consume the host's probe cap.
             expires = self._drop_qos_pending((me.xuid, other.xuid, body[:4]))
             if expires is None or expires <= now:
-                if over(self.qos_counts, sender[0], QOS_PER_SECOND):
+                if over(self.qos_counts, source(sender), QOS_PER_SECOND):
                     self.over_cap += 1
                 return refresh
         else:
-            if over(self.qos_counts, sender[0], QOS_PER_SECOND):
+            if over(self.qos_counts, source(sender), QOS_PER_SECOND):
                 self.over_cap += 1
                 return refresh
             if not any(self.may_join(me, self.sessions[kid]) for kid in self.sessions_by_host.get(other.xuid, ())):
@@ -1049,7 +1081,7 @@ class Matchmaker:
         pending = self.challenges.get(key)
         if pending is None or pending[0] != xuid or pending[2] <= now:
             self.take_challenge(key)  # a new one is the newest, wherever the old one was
-            mine = self.challenge_keys.get(sender[0], ())
+            mine = self.challenge_keys.get(source(sender), ())
             # An address past its share drops its own oldest, so only a table full of
             # other addresses' costs anyone else a challenge: the oldest of all, whose LOGON is refused.
             if len(mine) >= CHALLENGES_PER_ADDRESS:
@@ -1057,17 +1089,18 @@ class Matchmaker:
             elif len(self.challenges) >= MAX_CHALLENGES:
                 self.take_challenge(next(iter(self.challenges)))
             pending = self.challenges[key] = (xuid, self.random_bytes(CHALLENGE_BYTES), now + CHALLENGE_SECONDS, None)
-            self.challenge_keys.setdefault(sender[0], {})[key] = None
+            self.challenge_keys.setdefault(source(sender), {})[key] = None
         # A repeat says the same nonce while it lasts, so a resend never outdates an answer on its way.
         return [(NONCE_HEAD + nonce + NONCE_BODY.pack(req, xuid in self.accounts, pending[1]), sender)]
 
     def take_challenge(self, key):
         """Removes one challenge, with its address's note of it, and returns it or None."""
-        keys = self.challenge_keys.get(key[0][0])
+        src = source(key[0])
+        keys = self.challenge_keys.get(src)
         if keys is not None:
             keys.pop(key, None)
             if not keys:
-                del self.challenge_keys[key[0][0]]
+                del self.challenge_keys[src]
         return self.challenges.pop(key, None)
 
     def live_logon(self, body, nonce, sender, now):
@@ -1109,8 +1142,8 @@ class Matchmaker:
                 return logged(E_ACCESSDENIED)
             # The minute's cap counts attempts, to slow a flood; the day's counts accounts made,
             # so a refused attempt does not lock an address shared by real players out for the day.
-            if (over(self.account_counts, sender[0], ACCOUNTS_PER_ADDRESS) or
-                    self.account_days.get(sender[0], 0) >= ACCOUNTS_PER_DAY):
+            if (over(self.account_counts, source(sender), ACCOUNTS_PER_ADDRESS) or
+                    self.account_days.get(source(sender), 0) >= ACCOUNTS_PER_DAY):
                 return logged(E_FAIL)
             if len(self.accounts) >= MAX_ACCOUNTS and not self.evict_account(now):
                 return logged(E_FAIL)
@@ -1120,7 +1153,7 @@ class Matchmaker:
             account = Account(xuid, hashlib.sha256(answer).digest(), given, title)
             account.ina = self.next_ina()  # the game's XNADDR uses it for both ina and inaOnline
             self.add_account(account)
-            self.account_days[sender[0]] = self.account_days.get(sender[0], 0) + 1
+            self.account_days[source(sender)] = self.account_days.get(source(sender), 0) + 1
             self.registered += 1
             self.dirty = True
         elif not hmac.compare_digest(answer, logon_answer(account.key, issued, body)):
@@ -1313,7 +1346,7 @@ class Matchmaker:
         other = self.by_ina.get(struct.pack(">I", ina))
         if (me is None or other is None or other is me or not online(other, now) or other.digest != me.digest):
             return []
-        if over(self.connect_counts, sender[0], CONNECTS_PER_SECOND):
+        if over(self.connect_counts, source(sender), CONNECTS_PER_SECOND):
             return []
         key = pair_key(me.xuid, other.xuid)
         pair = self.live_pairs.get(key)
@@ -1327,10 +1360,10 @@ class Matchmaker:
             return []
         # The session bounds its members' pairs, so players behind one router
         # in one lobby do not use up the address's cap on each other.
-        if key not in self.live_pairs and not sibling and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
+        if key not in self.live_pairs and not sibling and self.live_pairs_at(source(sender)) >= PAIRS_PER_ADDRESS:
             return []
         if fresh:
-            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
+            pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else source(sender))
         if hosting:
             pair.used = now  # a CONNECT to a player who still hosts keeps the pair; one-sided repeats do not
         if pair.met is None:
@@ -1345,18 +1378,23 @@ class Matchmaker:
             self.met.pop(met, None)
             self.met[met] = pair.met
         self.connects += 1
-        relay = 1 if self.relay_only else 0
-        empty = ("0.0.0.0", 0)
 
         def intro(target, peer_account):
-            # A LAN endpoint goes only to a player behind the same public address,
-            # so players behind one router can reach each other without hairpin NAT.
-            public = empty if relay else peer_account.endpoint
-            same_router = not relay and target.endpoint[0] == peer_account.endpoint[0]
-            lan = peer_account.lan_endpoint if same_router and peer_account.lan_endpoint else bytes(6)
-            return (LPEER_HEAD + target.nonce + LPEER_BODY.pack(ina_bytes(peer_account.ina), endpoint(public),
-                                                                   lan, pair.token, relay),
-                    target.endpoint)
+            # Mixed IPv4/IPv6 pairs cannot punch directly, so the relay bridges them; an IPv4
+            # target always gets LPEER (also compatible with clients predating LPEER6).
+            target_v6, peer_v6 = ipv6(target.endpoint), ipv6(peer_account.endpoint)
+            use_relay = int(self.relay_only or target_v6 != peer_v6)
+            ina = ina_bytes(peer_account.ina)
+            if not target_v6:
+                public = bytes(6) if use_relay else endpoint(peer_account.endpoint)
+                same_router = not use_relay and target.endpoint[0] == peer_account.endpoint[0]
+                lan = peer_account.lan_endpoint if same_router and peer_account.lan_endpoint else bytes(6)
+                return (LPEER_HEAD + target.nonce + LPEER_BODY.pack(ina, public, lan, pair.token, use_relay),
+                        target.endpoint)
+            family, address, port = (0, bytes(16), 0) if use_relay else (
+                6, ipv6_bytes(peer_account.endpoint[0]), peer_account.endpoint[1])
+            return (LPEER6_HEAD + target.nonce + LPEER6_BODY.pack(ina, family, address, port, 0, bytes(16), 0,
+                                                                  pair.token, use_relay), target.endpoint)
 
         answers = [intro(me, other)]
         if other.endpoint != sender:
@@ -1811,17 +1849,39 @@ LIVE_CHECKS = {CHALLENGE: live_challenge_ok, LOGON: live_logon_ok, SESSION_PUT: 
 
 
 class Server(asyncio.DatagramProtocol):
-    def __init__(self, matchmaker):
+    def __init__(self, matchmaker, dual_stack=False):
         self.matchmaker = matchmaker
         self.loop = asyncio.get_running_loop()
+        self.dual_stack = dual_stack  # an AF_INET6 socket, which reaches IPv4 players as ::ffff:a.b.c.d
 
     def connection_made(self, transport):
         self.transport = transport
 
     def datagram_received(self, data, sender):
-        # serve() listens on AF_INET only, so sender is already the (host, port) pair.
-        for packet, target in self.matchmaker.handle(data, sender, self.loop.time()):
+        for packet, target in self.matchmaker.handle(data, normalize_sender(sender), self.loop.time()):
+            if self.dual_stack:
+                # Windows' proactor drops a 2-tuple to an IPv6 socket's peer.
+                target = (target[0] if ipv6(target) else "::ffff:" + target[0], target[1], 0, 0)
             self.transport.sendto(packet, target)
+
+
+def bind_udp(address, port, dual_stack=False):
+    """A UDP socket bound to address. An IPv6 one also takes IPv4 where the OS lets
+    IPV6_V6ONLY be turned off; dual_stack makes that a requirement."""
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_DGRAM)
+    try:
+        if family == socket.AF_INET6:
+            try:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            except (AttributeError, OSError):
+                if dual_stack:
+                    raise OSError("no dual-stack socket")
+        sock.bind((address, port))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
 
 async def save_store(matchmaker, lock, now):
@@ -1851,12 +1911,19 @@ async def save_loop(matchmaker, lock, stop):
 
 
 async def serve(address, port, relay_only, status_seconds, store=None):
+    """Serves on address, or with None on IPv6 and IPv4 at once ("::"), falling back to
+    "0.0.0.0" on a host without a dual-stack socket."""
     loop = asyncio.get_running_loop()
     matchmaker = Matchmaker(relay_only=relay_only, store=store, inline_save=False)
-    # IPv4 only: endpoint() packs 4-byte addresses, so an IPv6 --address fails here, not on every packet.
-    transport, _ = await loop.create_datagram_endpoint(lambda: Server(matchmaker), local_addr=(address, port),
-                                                       family=socket.AF_INET)
-    sock = transport.get_extra_info("socket")
+    if address is None:
+        try:
+            sock, address = bind_udp("::", port, dual_stack=True), "::"
+        except OSError:
+            sock, address = bind_udp("0.0.0.0", port), "0.0.0.0"
+    else:
+        sock = bind_udp(address, port)
+    dual_stack = sock.family == socket.AF_INET6
+    transport, _ = await loop.create_datagram_endpoint(lambda: Server(matchmaker, dual_stack), sock=sock)
     for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):  # room for a burst while the loop is busy
         try:
             sock.setsockopt(socket.SOL_SOCKET, option, 2 * 1024 * 1024)
@@ -1892,7 +1959,7 @@ async def serve(address, port, relay_only, status_seconds, store=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--address", default="0.0.0.0")
+    parser.add_argument("--address", help='the address to listen on; by default "::" with IPv4 too, else 0.0.0.0')
     parser.add_argument("--port", type=int, default=47700)
     parser.add_argument("--relay-only", action="store_true",
                         help="relay every Live pair, so no player learns another's address")

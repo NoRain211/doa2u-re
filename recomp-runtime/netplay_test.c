@@ -24,10 +24,11 @@ static void check(const char *name, bool passed)
 /* The port the OS gave a socket bound to port 0, in network order; 0 on failure. */
 static uint16_t bound_port(const RecompNetplay *net)
 {
-    struct sockaddr_in local;
+    struct sockaddr_storage local;
     SocketLength length = (SocketLength)sizeof local;
     if (getsockname((SOCKET)net->socket, (struct sockaddr *)&local, &length) != 0) return 0u;
-    return local.sin_port;
+    RecompNetAddr bound;
+    return netplay_addr_from_sockaddr((const struct sockaddr *)&local, &bound) ? bound.port : 0u;
 }
 
 static RecompInputGamepad pad(uint16_t buttons, int16_t thumb)
@@ -227,9 +228,9 @@ int main(void)
 
     // A session reset clears the counters and keeps the socket, peer and matchmaker's tokens.
     net_b.socket = 7u;
-    net_b.peer_address = 0x0a000102u;
-    net_b.peer_port = 4242u;
-    net_b.match.server_port = 5151u;
+    net_b.socket_ipv6 = true;
+    net_b.peer = recomp_net_addr_from_ipv4(0x0a000102u, 4242u);
+    net_b.match.server.port = 5151u;
     net_b.match.nonce[0] = 0x5au;
     net_b.match.cookie[3] = 0xa5u;
     net_b.rtt_known = true;
@@ -237,8 +238,9 @@ int main(void)
     net_b.peer_left = true;
     net_b.local_samples[2] = 9;
     recomp_netplay_reset_session(&net_b);
-    check("reset keeps the route", net_b.socket == 7u && net_b.peer_address == 0x0a000102u &&
-        net_b.peer_port == 4242u && net_b.match.server_port == 5151u && net_b.match.nonce[0] == 0x5au &&
+    check("reset keeps the route", net_b.socket == 7u && net_b.socket_ipv6 &&
+        recomp_net_addr_ipv4(&net_b.peer) == 0x0a000102u && net_b.peer.port == 4242u &&
+        net_b.match.server.port == 5151u && net_b.match.nonce[0] == 0x5au &&
         net_b.match.cookie[3] == 0xa5u);
     check("reset clears the session", !net_b.rtt_known && net_b.rtt_ms == 0u && !net_b.peer_left &&
         net_b.local_samples[2] == 0 && net_b.check_count == 0u && net_b.peer_check_frame == 0u &&
@@ -492,10 +494,9 @@ int main(void)
     recomp_rollback_init(&b, 0u);
     check("listen a", recomp_netplay_listen(&net_a, 0u));
     check("listen b", recomp_netplay_listen(&net_b, 0u));
-    net_a.peer_address = net_b.peer_address = htonl(INADDR_LOOPBACK);
-    net_a.peer_port = bound_port(&net_b);
-    net_b.peer_port = bound_port(&net_a);
-    check("ephemeral ports", net_a.peer_port != 0u && net_b.peer_port != 0u);
+    net_a.peer = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), bound_port(&net_b));
+    net_b.peer = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), bound_port(&net_a));
+    check("ephemeral ports", net_a.peer.port != 0u && net_b.peer.port != 0u);
     const RecompInputGamepad seven = pad(7u, 0), nine = pad(9u, 0);
     recomp_rollback_add_local(&a, &seven);
     recomp_rollback_add_local(&b, &nine);
@@ -535,6 +536,55 @@ int main(void)
     check("goodbye arrives", net_a.peer_left && a.remote_count == 2u);
     recomp_netplay_close(&net_a);
     recomp_netplay_close(&net_b);
+
+    // The dual-stack socket reaches an IPv6 peer too: pads cross on ::1.
+    recomp_rollback_init(&a, 0u);
+    recomp_rollback_init(&b, 0u);
+    check("listen a again", recomp_netplay_listen(&net_a, 0u));
+    check("listen b again", recomp_netplay_listen(&net_b, 0u));
+    if (net_a.socket_ipv6 && net_b.socket_ipv6) {
+        RecompNetAddr loopback6;
+        memset(&loopback6, 0, sizeof loopback6);
+        loopback6.family = 6u;
+        loopback6.bytes[15] = 1u;
+        net_a.peer = net_b.peer = loopback6;
+        net_a.peer.port = bound_port(&net_b);
+        net_b.peer.port = bound_port(&net_a);
+        recomp_rollback_add_local(&a, &seven);
+        recomp_rollback_add_local(&b, &nine);
+        for (unsigned tries = 0u; tries < 200u && (a.remote_count == 0u || b.remote_count == 0u); ++tries) {
+            recomp_netplay_send(&net_a, &a, 0);
+            recomp_netplay_send(&net_b, &b, 0);
+            sleep_ms(5u);
+            recomp_netplay_receive(&net_a, &a);
+            recomp_netplay_receive(&net_b, &b);
+        }
+        check("IPv6 socket pads", a.remote_count == 1u && a.remote[0].buttons == 9u &&
+            b.remote_count == 1u && b.remote[0].buttons == 7u);
+    } else {
+        puts("SKIP netplay over IPv6: no dual-stack socket");
+    }
+    recomp_netplay_close(&net_a);
+    recomp_netplay_close(&net_b);
+
+    // A dual-stack socket's IPv4 sender, ::ffff:10.0.1.2, is plain IPv4.
+    {
+        struct sockaddr_in6 mapped;
+        memset(&mapped, 0, sizeof mapped);
+        mapped.sin6_family = AF_INET6;
+        mapped.sin6_port = htons(1000u);
+        static const uint8_t mapped_bytes[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xffu, 0xffu, 10u, 0u, 1u, 2u};
+        memcpy(&mapped.sin6_addr, mapped_bytes, sizeof mapped_bytes);
+        const RecompNetAddr want = recomp_net_addr_from_ipv4(htonl(0x0a000102u), htons(1000u));
+        RecompNetAddr seen;
+        check("a mapped sender is IPv4", netplay_addr_from_sockaddr((const struct sockaddr *)&mapped, &seen) &&
+            recomp_net_addr_equal(&seen, &want));
+        RecompNetAddr resolved;
+        check("an IPv4 literal resolves to IPv4", recomp_netplay_resolve_addr("127.0.0.1", &resolved) &&
+            resolved.family == 4u && recomp_net_addr_ipv4(&resolved) == htonl(INADDR_LOOPBACK));
+        check("an IPv6 literal resolves to IPv6", recomp_netplay_resolve_addr("::1", &resolved) &&
+            resolved.family == 6u && resolved.bytes[15] == 1u && resolved.bytes[0] == 0u);
+    }
 
     static const char *const allowed[] = {"PLAYER1", "Ayane", "Raccoon", "Tycoon", "Spice", "Nigeria",
         "Homer", "Pakistan", "Hayabusa 2", "Nazir", "Maryann", "Fascia", "Heilman", "Kasumi1988",

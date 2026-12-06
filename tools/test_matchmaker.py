@@ -26,6 +26,8 @@ import matchmaker as mm
 A_AT = ("203.0.113.7", 47701)
 B_AT = ("198.51.100.9", 51234)
 C_AT = ("192.0.2.44", 40000)
+A6_AT = ("2001:db8::7", 47701)
+B6_AT = ("2001:db8:1::9", 51234)
 BUILD = b"a" * mm.DIGEST
 OTHER_BUILD = b"b" * mm.DIGEST
 NO_TOKENS = bytes(2 * mm.TOKEN)  # LiveTest.send fills in the sender's nonce and cookie
@@ -54,7 +56,8 @@ TITLE = 0x54430006
 
 def nonce(sender):
     """A stand-in for the random nonce of the client socket at sender."""
-    return mm.endpoint(sender) + b"\0\0"
+    key = mm.endpoint(sender)
+    return key + b"\0\0" if len(key) == 6 else hashlib.sha256(key).digest()[:mm.TOKEN]
 
 
 def live(kind, body):
@@ -939,7 +942,7 @@ class LiveTest(unittest.TestCase):
         body = mm.LAN_ENDPOINT_BODY.pack(self.next_request(), socket.inet_aton(address), port)
         self.assertEqual(self.send(live(mm.LAN_ENDPOINT, body), sender, now), [])
 
-    def lpeers(self, sender, target_ina, now):
+    def lan_lpeers(self, sender, target_ina, now):
         """The LAN endpoint field of each LPEER a CONNECT gives, by receiver."""
         return {to: mm.LPEER_BODY.unpack_from(packet, mm.ASKED - mm.TOKEN)[2] for packet, to in
                 self.send(live(mm.CONNECT, connect_body(self.next_request(), target_ina)), sender, now)}
@@ -954,9 +957,9 @@ class LiveTest(unittest.TestCase):
         self.lan(A_AT, "192.168.1.20", 47701, 0.5)
         a_lan = socket.inet_aton("192.168.1.20") + struct.pack(">H", 47701)
         # B shares A's public address, so it hears A's LAN endpoint; A hears zeros, as B sent none.
-        self.assertEqual(self.lpeers(neighbour, ina_a, 1.0), {neighbour: a_lan, A_AT: bytes(6)})
+        self.assertEqual(self.lan_lpeers(neighbour, ina_a, 1.0), {neighbour: a_lan, A_AT: bytes(6)})
         # C is behind another address and never hears it.
-        self.assertEqual(self.lpeers(C_AT, ina_a, 1.0), {C_AT: bytes(6), A_AT: bytes(6)})
+        self.assertEqual(self.lan_lpeers(C_AT, ina_a, 1.0), {C_AT: bytes(6), A_AT: bytes(6)})
         # A zero port clears it, and so does a new socket.
         self.lan(A_AT, "192.168.1.20", 0, 1.5)
         self.assertIsNone(self.server.accounts[A].lan_endpoint)
@@ -968,7 +971,7 @@ class LiveTest(unittest.TestCase):
         self.server.relay_only = True
         self.put(sender=(A_AT[0], 50000), now=3.0)
         self.lan((A_AT[0], 50000), "192.168.1.20", 50000, 3.0)
-        self.assertEqual(set(self.lpeers(neighbour, ina_a, 3.5).values()), {bytes(6)})
+        self.assertEqual(set(self.lan_lpeers(neighbour, ina_a, 3.5).values()), {bytes(6)})
         # Nobody offline sets one.
         self.lan(("192.0.2.200", 1), "10.0.0.2", 1, 3.5)
 
@@ -1077,6 +1080,73 @@ class LiveTest(unittest.TestCase):
             expected = probe[:5] + self.server.accounts[B if sender == B_AT else A].ina + probe[9:]
             self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", claimed) + probe), sender, 3.6),
                              [(mm.header(mm.RELAY) + nonce(to) + expected, to)])
+
+    def lpeers(self, answers):
+        """Each answer's addressee and its LPEER or LPEER6 body, unpacked after its kind."""
+        found = {}
+        for packet, to in answers:
+            body = mm.LPEER_BODY if packet[5] == mm.LPEER else mm.LPEER6_BODY
+            found[to] = (packet[5],) + body.unpack_from(packet, mm.ASKED - mm.TOKEN)
+        return found
+
+    def test_an_ipv6_pair_gets_lpeer6_with_its_public_endpoints(self):
+        self.logon(A6_AT, A, now=0.0)
+        self.logon(B6_AT, B, now=0.0)
+        self.put(sender=A6_AT, now=0.0)
+        ina = {xuid: struct.unpack(">I", self.server.accounts[xuid].ina)[0] for xuid in (A, B)}
+        found = self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B6_AT, 0.0))
+        token = self.server.live_pairs[mm.pair_key(A, B)].token
+        for to, other, other_at in ((B6_AT, A, A6_AT), (A6_AT, B, B6_AT)):
+            self.assertEqual(found[to], (mm.LPEER6, ina[other], 6, socket.inet_pton(socket.AF_INET6, other_at[0]),
+                                         other_at[1], 0, bytes(16), 0, token, 0))
+        # The relay carries IPv6 players' datagrams as it does IPv4 ones'.
+        claimed = guest(port=1000)
+        expected = claimed[:5] + self.server.accounts[B].ina + claimed[9:]
+        self.assertEqual(self.send(live_relaying(ina[A]), B6_AT, 1.0),
+                         [(mm.header(mm.RELAY) + nonce(A6_AT) + expected, A6_AT)])
+
+    def test_relay_only_hides_ipv6_endpoints_too(self):
+        self.server.relay_only = True
+        self.logon(A6_AT, A, now=0.0)
+        self.logon(B6_AT, B, now=0.0)
+        self.put(sender=A6_AT, now=0.0)
+        ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
+        for found in self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)),
+                                           B6_AT, 0.0)).values():
+            self.assertEqual((found[0], found[2:5], found[-1]), (mm.LPEER6, (0, bytes(16), 0), 1))
+
+    def test_an_ipv4_and_an_ipv6_player_meet_on_the_relay(self):
+        self.logon(A_AT, A, now=0.0)
+        self.logon(B6_AT, B, now=0.0)
+        self.put(sender=A_AT, now=0.0)
+        ina = {xuid: struct.unpack(">I", self.server.accounts[xuid].ina)[0] for xuid in (A, B)}
+        found = self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B6_AT, 0.0))
+        token = self.server.live_pairs[mm.pair_key(A, B)].token
+        # No endpoint either way, since neither can punch to the other; the
+        # IPv4 player's LPEER is one an older client reads.
+        self.assertEqual(found[A_AT], (mm.LPEER, ina[B], bytes(6), bytes(6), token, 1))
+        self.assertEqual(found[B6_AT], (mm.LPEER6, ina[A], 0, bytes(16), 0, 0, bytes(16), 0, token, 1))
+        for sender, to, destination in ((B6_AT, A_AT, ina[A]), (A_AT, B6_AT, ina[B])):
+            claimed = guest()
+            expected = claimed[:5] + self.server.accounts[B if sender == B6_AT else A].ina + claimed[9:]
+            self.assertEqual(self.send(live_relaying(destination), sender, 1.0),
+                             [(mm.header(mm.RELAY) + nonce(to) + expected, to)])
+
+    def test_ipv6_caps_count_a_whole_slash_64(self):
+        self.assertEqual(mm.source(("2001:db8::1", 1)), mm.source(("2001:db8::ffff:2", 2)))
+        self.assertNotEqual(mm.source(("2001:db8::1", 1)), mm.source(("2001:db8:0:1::1", 1)))
+        self.assertEqual(mm.source(A_AT), A_AT[0])
+
+    def test_a_mapped_ipv4_sender_is_plain_ipv4(self):
+        self.assertEqual(mm.normalize_sender(("::ffff:203.0.113.7", 47701, 0, 0)), A_AT)
+        self.assertEqual(mm.normalize_sender(A_AT), A_AT)
+        self.assertEqual(mm.normalize_sender(("2001:db8::7", 47701, 0, 0)), A6_AT)
+        # Keyed as before: the cookie of a mapped sender is its IPv4 one, and an
+        # IPv6 sender's covers its whole address.
+        self.assertEqual(len(mm.endpoint(A6_AT)), 18)
+        self.assertEqual(self.server.cookie(mm.normalize_sender(("::ffff:203.0.113.7", 47701, 0, 0)), 0),
+                         self.server.cookie(A_AT, 0))
+        self.assertNotEqual(self.server.cookie(A6_AT, 0), self.server.cookie(B6_AT, 0))
 
     def test_the_cached_cookie_follows_the_epoch_and_the_endpoint(self):
         self.online()
@@ -2679,11 +2749,63 @@ def c_strings(source, name):
     return ast.literal_eval("[" + re.sub(r'"((?:[^"\\]|\\.)*)"', r'b"\1"', body) + "]")
 
 
+def ask_cookie(family, server):
+    """Sends a CHALLENGE with no cookie from a new socket and returns the kind of the answer, or None."""
+    with socket.socket(family, socket.SOCK_DGRAM) as client:
+        client.settimeout(0.2)
+        packet = live(mm.CHALLENGE, challenge_body())
+        for _ in range(25):  # until the server is up
+            client.sendto(packet, server)
+            try:
+                return client.recvfrom(2048)[0][5]
+            except ConnectionResetError:
+                time.sleep(0.02)  # Windows reports ICMP port-unreachable immediately while serve() is binding
+            except TimeoutError:
+                pass
+    return None
+
+
 class ServeTest(unittest.TestCase):
-    def test_an_ipv6_address_is_refused_at_startup(self):
-        # A dual-stack socket would hand IPv4 clients over as ::ffff: senders that endpoint() cannot pack.
-        with self.assertRaises(socket.gaierror):
-            asyncio.run(asyncio.wait_for(mm.serve("::", 0, False, 0), 5))
+    def serving(self, address, check):
+        """Runs check(port) in a thread against serve(address) on a free port."""
+        with socket.socket(socket.AF_INET6 if ":" in (address or "::") else socket.AF_INET,
+                           socket.SOCK_DGRAM) as probe:
+            probe.bind((address or "::", 0))
+            port = probe.getsockname()[1]
+
+        async def run():
+            server = asyncio.create_task(mm.serve(address, port, False, 0))
+            try:
+                return await asyncio.to_thread(check, port)
+            finally:
+                server.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await server
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            return asyncio.run(run())
+
+    def test_the_default_address_serves_ipv4_and_ipv6_clients(self):
+        if not socket.has_ipv6:
+            self.skipTest("no IPv6")
+        try:
+            mm.bind_udp("::1", 0).close()
+        except OSError:
+            self.skipTest("no IPv6 loopback")
+        kinds = self.serving(None, lambda port: (ask_cookie(socket.AF_INET, ("127.0.0.1", port)),
+                                                 ask_cookie(socket.AF_INET6, ("::1", port))))
+        self.assertEqual(kinds, (mm.COOKIE, mm.COOKIE))
+
+    def test_an_ipv6_loopback_address_serves_ipv6_clients(self):
+        try:
+            mm.bind_udp("::1", 0).close()
+        except OSError:
+            self.skipTest("no IPv6 loopback")
+        self.assertEqual(self.serving("::1", lambda port: ask_cookie(socket.AF_INET6, ("::1", port))), mm.COOKIE)
+
+    def test_an_ipv4_address_serves_ipv4_clients(self):
+        self.assertEqual(self.serving("127.0.0.1", lambda port: ask_cookie(socket.AF_INET, ("127.0.0.1", port))),
+                         mm.COOKIE)
 
     def test_the_socket_buffers_are_raised_and_a_refusal_is_no_error(self):
         raised, setsockopt = [], socket.socket.setsockopt

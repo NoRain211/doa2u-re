@@ -27,7 +27,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # AF_UNIX for asyncio's internal socket pair.
-RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryMax=256M
 
 [Install]

@@ -12,19 +12,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "netplay.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct RecompNetplay RecompNetplay;
-
-/* What the matchmaker's PEER told both players of a pairing. */
+/* What the matchmaker's LPEER or LPEER6 told both players of a pairing. */
 typedef struct RecompLivePeerIntro {
-    uint32_t virtual_ina;      /* network order */
-    uint32_t public_address;   /* network order */
-    uint16_t public_port;
-    uint32_t lan_address;
-    uint16_t lan_port;
+    uint32_t virtual_ina;      /* network order; always IPv4, as the guest's XNADDR holds it */
+    RecompNetAddr public_endpoint; /* port 0 when unknown */
+    RecompNetAddr lan_endpoint;
     bool relay;                /* --relay-only or punching failed: through the server */
     uint8_t token[8];          /* the pair's token, which both sides' punches carry */
 } RecompLivePeerIntro;
@@ -34,9 +32,9 @@ typedef struct RecompLivePeerIntro {
    once the name is found, so a request goes out from the first one sent after
    that. No request waits for the lookup. False for a bad server. */
 bool recomp_live_transport_open(const char *server_host, uint16_t server_port);
-/* How a name is looked up: recomp_netplay_resolve unless the test makes it
-   slow. NULL restores it. */
-typedef bool (*RecompLiveResolver)(const char *host, uint32_t *address);
+/* How a name is looked up: recomp_netplay_resolve_addr unless the test makes
+   it slow. NULL restores it. */
+typedef bool (*RecompLiveResolver)(const char *host, RecompNetAddr *address);
 void recomp_live_transport_set_resolver(RecompLiveResolver resolver);
 void recomp_live_transport_close(void);
 /* Reads every queued packet and demuxes it; resends punches. Called once per

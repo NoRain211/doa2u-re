@@ -63,12 +63,14 @@ These steps set up one like it.
    than the server needs and avoids the A1 capacity shortages. Ubuntu
    24.04 has Python 3.12; Oracle Linux 9's Python 3.9 is too old.
 4. In the subnet's security list, add an ingress rule: source 0.0.0.0/0,
-   UDP, destination port 47700.
+   UDP, destination port 47700 (and `::/0`, UDP 47700 if the instance has a
+   public IPv6 address).
 5. On the VM, from a copy of this repository's `tools` folder, once:
 
        sudo install -D -m 0644 -t /opt/doa2u-matchmaker matchmaker.py matchmaker_store.py
        sudo install -m 0644 matchmaker.service /etc/systemd/system/doa2u-matchmaker.service
        sudo iptables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
+       sudo ip6tables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
        sudo apt-get update
        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent
        sudo netfilter-persistent save
@@ -665,8 +667,6 @@ after it began. An address in place of a name needs no lookup.
 - The default server is one small VM. While it is down, a client cannot log
   on or list sessions, and its requests fail after 5 s.
 - Punching has only been tested on one machine, not through real routers.
-- The server listens on IPv4 only, so a player who has IPv6 alone (NAT64)
-  cannot reach it.
 - The LOGON that registers an XUID carries its proof, and the server and
   its store hold every account's key ([Accounts](#accounts)). Whoever reads
   that one packet, the store, or a LOGON from before the challenge can log

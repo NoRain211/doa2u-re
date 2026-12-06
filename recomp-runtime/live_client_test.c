@@ -966,6 +966,43 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     captured_count = 0u;
     feed_body(LIVE_LPEER, body, 25u);
     check("and the same pairing again does not", captured_kind(LIVE_CONNECT) == 0u);
+
+    /* LPEER6: the public and LAN endpoints as family, 16 address bytes and
+       port, then the pair token and the relay flag. */
+    uint8_t body6[51];
+    memset(body6, 0, sizeof body6);
+    put32be(body6, 0x0a010006u);
+    body6[4] = 6u; /* 2001:db8::1 port 47701 */
+    body6[5] = 0x20u;
+    body6[6] = 0x01u;
+    body6[7] = 0x0du;
+    body6[8] = 0xb8u;
+    body6[20] = 1u;
+    body6[21] = 0xbau;
+    body6[22] = 0x55u;
+    body6[23] = 4u; /* an IPv4 endpoint in the first 4 bytes: 192.168.0.9 port 1234 */
+    body6[24] = 192u;
+    body6[25] = 168u;
+    body6[27] = 9u;
+    body6[40] = 0x04u;
+    body6[41] = 0xd2u;
+    memset(body6 + 42u, 0x66, 8u);
+    const unsigned intros6 = intro_count;
+    feed_body(LIVE_LPEER6, body6, sizeof body6 - 1u);
+    check("a short LPEER6 is dropped", intro_count == intros6);
+    feed_body(LIVE_LPEER6, body6, sizeof body6);
+    check("an LPEER6 reaches the transport with its IPv6 endpoint", intro_count == intros6 + 1u &&
+        last_intro.virtual_ina == net_ina(0x0a010006u) && last_intro.public_endpoint.family == 6u &&
+        memcmp(last_intro.public_endpoint.bytes, body6 + 5u, 16u) == 0 &&
+        memcmp(&last_intro.public_endpoint.port, body6 + 21u, 2u) == 0 && last_intro.lan_endpoint.family == 4u &&
+        memcmp(last_intro.lan_endpoint.bytes, body6 + 24u, 4u) == 0 &&
+        memcmp(&last_intro.lan_endpoint.port, body6 + 40u, 2u) == 0 && last_intro.token[0] == 0x66u &&
+        !last_intro.relay);
+    memset(body6 + 4u, 0, 38u); /* the relay bridging an IPv4 player: no endpoints */
+    body6[50] = 1u;
+    feed_body(LIVE_LPEER6, body6, sizeof body6);
+    check("an LPEER6 on the relay names no endpoint", last_intro.relay && last_intro.public_endpoint.family == 0u &&
+        last_intro.public_endpoint.port == 0u && last_intro.lan_endpoint.family == 0u);
     memset(heard_inas, 0, sizeof heard_inas);
     captured_count = 0u;
     recomp_live_client_detach();

@@ -309,7 +309,7 @@ static void resumed(std::chrono::steady_clock::time_point began)
 static std::chrono::milliseconds repeatInterval()
 {
     const bool relay = rollback.mode == RollbackMode::Live &&
-        recomp_live_transport_relay(rollback.net.peer_address);
+        recomp_live_transport_relay(recomp_net_addr_ipv4(&rollback.net.peer));
     return std::chrono::milliseconds(relay ? 16 : 4);
 }
 
@@ -510,11 +510,11 @@ static void finishLiveSession()
         bool opponentIsHost = false;
         const bool isHost = recomp_game_live_is_host();
         const bool havePeer =
-            recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, &opponentIsHost);
+            recomp_game_live_player_info(recomp_net_addr_ipv4(&rollback.net.peer), &opponentXuid, &opponentIsHost);
         if (havePeer && (isHost || !opponentIsHost))
-            recomp_live_transport_session_player_left(rollback.net.peer_address, opponentXuid);
+            recomp_live_transport_session_player_left(recomp_net_addr_ipv4(&rollback.net.peer), opponentXuid);
         else if (!isHost)
-            recomp_live_transport_session_leave(rollback.net.peer_address);
+            recomp_live_transport_session_leave(recomp_net_addr_ipv4(&rollback.net.peer));
     }
     /* RECOMP_ROLLBACK_FLIP belongs to the session it was set for; a rematch must
        not desync at the same test frame. */
@@ -1203,7 +1203,7 @@ bool recomp_netplay_session_stats(RecompNetplayStatsSample *sample)
     sample->jitter_ms = rollback.net.rtt_jitter_ms;
     sample->delay = rollback.cur.delay;
     sample->relay = rollback.mode == RollbackMode::Live &&
-        recomp_live_transport_relay(rollback.net.peer_address);
+        recomp_live_transport_relay(recomp_net_addr_ipv4(&rollback.net.peer));
     return sample->active;
 }
 
