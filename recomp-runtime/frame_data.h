@@ -21,6 +21,9 @@ extern "C" {
 
 /* The last move measured for a side. Startup, active and recovery are the
    game's own frames from its per-move record (character data section 0x14).
+   For strikes (motion classes 2 and 3), `has_priority` is true and `priority`
+   is the byte at +0x1e of the move's section 2 hit record (0..9, lower wins
+   simultaneous strike clashes in fighter_strike_priority_compare 0x109830).
    `outcome` is the last contact of that move: a hit, a guard, or a hit that
    knocked the defender down (KNOCKDOWN) or put it in a critical stun
    (CRITICAL), which have no advantage. `advantage` is the defender's
@@ -40,6 +43,8 @@ typedef struct RecompFrameDataMove {
     uint16_t startup;
     uint16_t active;
     uint16_t recovery;
+    bool has_priority;      /* strikes (class 2 or 3) with a valid section 2 hit record */
+    uint8_t priority;       /* section 2 +0x1e (0..9, lower wins simultaneous clashes) */
     enum {
         RECOMP_FRAME_DATA_NONE = 0, RECOMP_FRAME_DATA_HIT = 1, RECOMP_FRAME_DATA_GUARD = 2,
         RECOMP_FRAME_DATA_KNOCKDOWN = 3, RECOMP_FRAME_DATA_CRITICAL = 4
@@ -48,13 +53,14 @@ typedef struct RecompFrameDataMove {
     RecompFrameDataCounter counter;
 } RecompFrameDataMove;
 
-/* One side's panel row: the move's frames, then the one result that applies.
+/* One side's panel row: the move's frames (and strike priority when the move
+   is a strike), then the one result that applies.
    The outcome label is empty until the move connects. `value` is its number
    (or KND, CR), then " CH" or " HCH" for a counter hit, drawn in `tone`: the
    game's blue for plus, red for minus, the info bar's value colour for zero
    and for a knockdown or critical stun. */
 typedef struct RecompFrameDataText {
-    char frames[96];        /* "P1  Str 14  Act 2  Rcv 25" */
+    char frames[96];        /* "P1  Str 14  Act 2  Rcv 25  Pri 7" (Pri omitted for non-strikes) */
     char outcome[16];       /* "On Hit" or "On Guard"; empty when none */
     char value[12];         /* "+9", "-8", "0", "KND" or "CR", then " CH" or " HCH"; empty when none */
     RecompHudTextTone tone;
@@ -74,6 +80,8 @@ typedef struct RecompFrameDataSample {
     uint16_t started_move[2];   /* move id set by fighter_move_start */
     uint16_t started_record[2][3]; /* section 0x14 record for started_move */
     uint16_t record[2][3];      /* section 0x14 per move: startup, active, recovery */
+    uint8_t has_priority[2];    /* 1 when priority[side] holds section 2 +0x1e for a strike */
+    uint8_t priority[2];        /* strike priority byte (0..9, lower wins simultaneous clashes) */
 } RecompFrameDataSample;
 
 /* Call at each boot (recomp_combo_hud_install calls this). */

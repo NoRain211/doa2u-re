@@ -61,6 +61,10 @@ enum {
     SPARRING_MENU_OPEN = 0x00eb8672u,
     MOVE_TABLE = 0x00500000u,
     MOVE_TABLE_P2 = 0x00510000u,
+    SEC0_TABLE = 0x00520000u,
+    SEC0_TABLE_P2 = 0x00530000u,
+    SEC2_TABLE = 0x00540000u,
+    SEC2_TABLE_P2 = 0x00550000u,
 };
 
 static int failures;
@@ -89,6 +93,10 @@ static uint8_t stack[0x200];
 static uint8_t sections[0x210];  /* 0x8a3cf8: 4 character banks x 0x21 x 4 */
 static uint8_t moves[0x3000];    /* 0x500000: bank 0 move records */
 static uint8_t moves_p2[0x3000]; /* 0x510000: bank 1 move records */
+static uint8_t sec0[0x2000];     /* 0x520000: bank 0 section 0 motion records */
+static uint8_t sec0_p2[0x2000];  /* 0x530000: bank 1 section 0 motion records */
+static uint8_t sec2[0x2400];     /* 0x540000: bank 0 section 2 hit records */
+static uint8_t sec2_p2[0x2400];  /* 0x550000: bank 1 section 2 hit records */
 
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
@@ -114,6 +122,14 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return moves + (address - MOVE_TABLE);
     if (address >= MOVE_TABLE_P2 && address + width <= MOVE_TABLE_P2 + sizeof moves_p2)
         return moves_p2 + (address - MOVE_TABLE_P2);
+    if (address >= SEC0_TABLE && address + width <= SEC0_TABLE + sizeof sec0)
+        return sec0 + (address - SEC0_TABLE);
+    if (address >= SEC0_TABLE_P2 && address + width <= SEC0_TABLE_P2 + sizeof sec0_p2)
+        return sec0_p2 + (address - SEC0_TABLE_P2);
+    if (address >= SEC2_TABLE && address + width <= SEC2_TABLE + sizeof sec2)
+        return sec2 + (address - SEC2_TABLE);
+    if (address >= SEC2_TABLE_P2 && address + width <= SEC2_TABLE_P2 + sizeof sec2_p2)
+        return sec2_p2 + (address - SEC2_TABLE_P2);
     if (address >= CRITICAL && address + width <= CRITICAL + sizeof critical)
         return critical + (address - CRITICAL);
     if (address >= 0x00df3c30u && address + width <= 0x00df3c30u + sizeof counter_level)
@@ -361,6 +377,10 @@ static void begin(bool online)
     memset(sections, 0, sizeof sections);
     memset(moves, 0, sizeof moves);
     memset(moves_p2, 0, sizeof moves_p2);
+    memset(sec0, 0, sizeof sec0);
+    memset(sec0_p2, 0, sizeof sec0_p2);
+    memset(sec2, 0, sizeof sec2);
+    memset(sec2_p2, 0, sizeof sec2_p2);
     memset(critical, 0, sizeof critical);
     memset(counter_level, 0, sizeof counter_level);
     memset(critical_allows, 0, sizeof critical_allows);
@@ -1225,38 +1245,103 @@ int main(void)
         recomp_combo_hud_frame_data(1u)->outcome == RECOMP_FRAME_DATA_NONE);
 #undef FRESH
 
-    /* Hooks: record reading, bank/move/paired bounds, CRITICAL == 2, counter
-       level after hit pass, fight reset hook, and Sparring-only gating. */
+    /* Strike priority in frame data: priority 0..9 (including 0, the highest)
+       is shown on strikes and preserved across rollback save/restore. */
+    recomp_combo_hud_set_frame_data(false);
+    recomp_combo_hud_set_frame_data(true);
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x105u; s.state[0] = 3u;
+    s.record[0][0] = 16u; s.record[0][1] = 3u; s.record[0][2] = 24u;
+    s.has_priority[0] = 1u; s.priority[0] = 0u; /* wake-up kick / unblockable */
+    SAMPLE();
+    recomp_combo_hud_frame_data_text(0u, &text);
+    expect("frame data shows priority 0 on strikes", recomp_combo_hud_frame_data(0u)->has_priority &&
+        recomp_combo_hud_frame_data(0u)->priority == 0u &&
+        strcmp(text.frames, "P1  Str 16  Act 3  Rcv 24  Pri 0") == 0);
+    {
+        unsigned char pri_saved[512];
+        expect("frame data priority state fits", recomp_combo_hud_frame_state_size() <= sizeof pri_saved);
+        recomp_combo_hud_frame_state_save(pri_saved);
+        s.started[0] = 1u; s.move[0] = 0x106u; s.state[0] = 3u;
+        s.record[0][0] = 9u; s.record[0][1] = 2u; s.record[0][2] = 12u;
+        s.has_priority[0] = 1u; s.priority[0] = 9u;
+        SAMPLE();
+        recomp_combo_hud_frame_data_text(0u, &text);
+        expect("frame data shows priority 9 on jabs", recomp_combo_hud_frame_data(0u)->has_priority &&
+            recomp_combo_hud_frame_data(0u)->priority == 9u &&
+            strcmp(text.frames, "P1  Str 9  Act 2  Rcv 12  Pri 9") == 0);
+        recomp_combo_hud_frame_state_restore(pri_saved);
+        expect("frame data rewind restores strike priority", recomp_combo_hud_frame_data(0u)->has_priority &&
+            recomp_combo_hud_frame_data(0u)->priority == 0u);
+    }
+
+    /* Hooks: record reading, strike priority, bank/move/paired bounds, CRITICAL == 2,
+       counter level after hit pass, fight reset hook, and Sparring-only gating. */
     begin(false);
     set_sparring_fight();
     recomp_combo_hud_set_frame_data(true);
     recomp_combo_hud_set_frame_data_online(false);
+    put_u32(FRAME_SECTIONS + 0x00u * 4u, 0x80000000u | SEC0_TABLE);
+    put_u32(FRAME_SECTIONS + 0x02u * 4u, 0x80000000u | SEC2_TABLE);
     put_u32(FRAME_SECTIONS + 0x14u * 4u, 0x80000000u | MOVE_TABLE); /* bank 0 cached pointer */
+    put_u32(FRAME_SECTIONS + (1u * 0x21u + 0x00u) * 4u, 0x80000000u | SEC0_TABLE_P2);
+    put_u32(FRAME_SECTIONS + (1u * 0x21u + 0x02u) * 4u, 0x80000000u | SEC2_TABLE_P2);
     put_u32(FRAME_SECTIONS + (1u * 0x21u + 0x14u) * 4u, 0x80000000u | MOVE_TABLE_P2); /* bank 1 */
     *recomp_memory(FRAME_BANK + FRAME_FIGHTER_STRIDE, 1u) = 1u;
     put_u16(MOVE_TABLE + 5u * 12u, 11u);
     put_u16(MOVE_TABLE + 5u * 12u + 2u, 3u);
     put_u16(MOVE_TABLE + 5u * 12u + 4u, 17u);
+    *recomp_memory(SEC0_TABLE + 4u + 5u * 8u, 1u) = 4u; /* hit slot 4 */
+    *recomp_memory(SEC2_TABLE + 4u * 0x24u + 0x1eu, 1u) = 6u; /* priority 6 */
     put_u16(MOVE_TABLE_P2 + 7u * 12u, 16u);
     put_u16(MOVE_TABLE_P2 + 7u * 12u + 2u, 2u);
     put_u16(MOVE_TABLE_P2 + 7u * 12u + 4u, 23u);
+    *recomp_memory(SEC0_TABLE_P2 + 4u + 7u * 8u, 1u) = 2u; /* partner hit slot 2 */
+    *recomp_memory(SEC2_TABLE + 2u * 0x24u + 0x1eu, 1u) = 3u; /* side 0's own section 2 */
+    *recomp_memory(SEC2_TABLE_P2 + 2u * 0x24u + 0x1eu, 1u) = 8u; /* partner's section 2 (must not be used) */
     put_u16(FRAME_MOVE_ID, 5u);
     *recomp_memory(FRAME_CLASS, 1u) = 3u;
     put_u32(recomp_runtime.registers.esp + 8u, 0u);
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();
-    expect("frame data hook reads the game's record", recomp_combo_hud_frame_data(0u)->valid &&
+    expect("frame data hook reads the game's record and priority", recomp_combo_hud_frame_data(0u)->valid &&
         recomp_combo_hud_frame_data(0u)->startup == 11u && recomp_combo_hud_frame_data(0u)->active == 3u &&
-        recomp_combo_hud_frame_data(0u)->recovery == 17u);
-    /* Paired motion (0x87ae66 == 1) reads the partner's character bank. */
+        recomp_combo_hud_frame_data(0u)->recovery == 17u &&
+        recomp_combo_hud_frame_data(0u)->has_priority && recomp_combo_hud_frame_data(0u)->priority == 6u);
+    /* Paired motion (0x87ae66 == 1) reads section 0 from partner's bank, section 2 from side's own bank. */
     *recomp_memory(FRAME_PAIRED, 1u) = 1u;
     put_u16(FRAME_MOVE_ID, 7u);
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();
     expect("frame data hook reads partner bank when paired", recomp_combo_hud_frame_data(0u)->valid &&
         recomp_combo_hud_frame_data(0u)->startup == 16u && recomp_combo_hud_frame_data(0u)->active == 2u &&
-        recomp_combo_hud_frame_data(0u)->recovery == 23u);
+        recomp_combo_hud_frame_data(0u)->recovery == 23u &&
+        recomp_combo_hud_frame_data(0u)->has_priority && recomp_combo_hud_frame_data(0u)->priority == 3u);
+    /* Non-strike classes (hold 5, down attack 14, throw 16) skip section 2 reads. */
     *recomp_memory(FRAME_PAIRED, 1u) = 0u;
+    put_u32(FRAME_SECTIONS + 0x02u * 4u, 0xdeadbeefu);
+    put_u16(FRAME_MOVE_ID, 5u);
+    *recomp_memory(FRAME_CLASS, 1u) = 16u; /* throw attempt */
+    recomp_combo_hud_lookup_manual(MOVE_START)();
+    recomp_combo_hud_lookup_manual(HIT_PASS)();
+    recomp_combo_hud_frame_data_text(0u, &text);
+    expect("frame data hook omits priority for throws", recomp_combo_hud_frame_data(0u)->valid &&
+        !recomp_combo_hud_frame_data(0u)->has_priority &&
+        strcmp(text.frames, "P1  Str 11  Act 3  Rcv 17") == 0);
+    /* Out-of-RAM section 2 or 0xff hit slot safely omits priority without aborting. */
+    *recomp_memory(FRAME_CLASS, 1u) = 2u; /* moving strike */
+    recomp_combo_hud_lookup_manual(MOVE_START)();
+    recomp_combo_hud_lookup_manual(HIT_PASS)();
+    expect("frame data hook omits priority when section 2 is unmapped", recomp_combo_hud_frame_data(0u)->valid &&
+        !recomp_combo_hud_frame_data(0u)->has_priority);
+    put_u32(FRAME_SECTIONS + 0x02u * 4u, 0x80000000u | SEC2_TABLE);
+    *recomp_memory(SEC0_TABLE + 4u + 5u * 8u, 1u) = 0xffu; /* NO_HIT_SLOT */
+    recomp_combo_hud_lookup_manual(MOVE_START)();
+    recomp_combo_hud_lookup_manual(HIT_PASS)();
+    expect("frame data hook omits priority on 0xff hit slot", recomp_combo_hud_frame_data(0u)->valid &&
+        !recomp_combo_hud_frame_data(0u)->has_priority);
+    *recomp_memory(SEC0_TABLE + 4u + 5u * 8u, 1u) = 4u;
+    *recomp_memory(FRAME_CLASS, 1u) = 3u;
     put_u16(FRAME_MOVE_ID, 5u);
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();
@@ -1327,6 +1412,7 @@ int main(void)
         recomp_combo_hud_frame_data(0u)->move == 0x6du &&
         recomp_combo_hud_frame_data(0u)->active == 18u &&
         recomp_combo_hud_frame_data(0u)->recovery == 12u &&
+        !recomp_combo_hud_frame_data(0u)->has_priority &&
         recomp_combo_hud_frame_data(0u)->outcome == RECOMP_FRAME_DATA_KNOCKDOWN);
 
     /* Non-attack classes skip frame_record reads (unmapped table would abort). */
