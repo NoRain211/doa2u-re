@@ -1070,15 +1070,23 @@ if(RECOMP_PROGRAM_DIR)
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c
         host_diagnostics.cpp live_fight.c live_fight_rules.c)
-    # Netplay pairs runners of one release (VERSION) or commit and one program,
-    # whatever the host; a runner's own bytes differ by platform and compiler.
-    set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Release or commit netplay pairs on; empty reads VERSION or Git")
+    # Netplay pairs runners whose runtime, executable reader and lifter trees match and that
+    # run one program, whatever the host; a runner's own bytes differ by platform and compiler.
+    # A release's NETPLAY holds those Git tree IDs (tools/package_test.py NETPLAY_TREES), so a
+    # hotfix to tools or launchers alone still pairs with the release before it.
+    set(RECOMP_NETPLAY_VERSION "" CACHE STRING "Tree IDs netplay pairs on; empty reads NETPLAY or Git")
     set(_netplay_version "${RECOMP_NETPLAY_VERSION}")
-    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
-        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" _netplay_version LIMIT_COUNT 1)
+    if(NOT _netplay_version AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY" _netplay_version LIMIT_COUNT 1)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../NETPLAY")
     elseif(NOT _netplay_version)
-        execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        execute_process(COMMAND git rev-parse HEAD:recomp-runtime HEAD:xbe HEAD:tools/xboxrecomp
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." RESULT_VARIABLE _git_result
             OUTPUT_VARIABLE _netplay_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        string(REPLACE "\n" " " _netplay_version "${_netplay_version}")
+        if(_git_result)
+            set(_netplay_version "")
+        endif()
         # Configure again when HEAD moves: a checkout rewrites HEAD, a commit its branch's ref and HEAD's log.
         execute_process(COMMAND git symbolic-ref -q HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
             OUTPUT_VARIABLE _git_branch OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
@@ -1097,7 +1105,7 @@ if(RECOMP_PROGRAM_DIR)
         endforeach()
     endif()
     if(NOT _netplay_version)
-        message(FATAL_ERROR "Netplay needs a VERSION file, a Git checkout or RECOMP_NETPLAY_VERSION")
+        message(FATAL_ERROR "Netplay needs a NETPLAY file, a Git checkout or RECOMP_NETPLAY_VERSION")
     endif()
     string(SHA256 _netplay_build "${_netplay_version}\n${_manifest_sha256}\n${_xbe_sha256}\n")
     message(STATUS "Netplay build ${_netplay_build} (${_netplay_version})")

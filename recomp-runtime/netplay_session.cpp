@@ -33,6 +33,7 @@ extern "C" std::uint64_t netplay_now_ms(void);
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <string>
 #include <utility>
@@ -73,6 +74,10 @@ struct RollbackConfig {
     std::uint64_t measuredRerunFrames = 0u;
     double measuredRerunMs = 0.0;
     RecompNetplay net;
+    // Desync spans: the kept bytes of the check being hashed, then of each confirmed check
+    // (RECOMP_NETPLAY_CHECKS slots), kept across sessions so a match allocates nothing; dumps this boot.
+    std::vector<std::uint8_t> checkRaw, diagRaw;
+    unsigned desyncDumps = 0u;
 };
 
 // What one match counts and holds; startLiveSession starts it over in one assignment.
@@ -108,6 +113,7 @@ struct RollbackSession {
     std::uint64_t checkSpans[maxDiagSpans]{};
     std::size_t checkSpanCount = 0u;
     std::uint32_t diagFrames[RECOMP_NETPLAY_CHECKS]{};
+    std::uint64_t diagHashes[RECOMP_NETPLAY_CHECKS]{};
     std::uint64_t diagSpans[RECOMP_NETPLAY_CHECKS][maxDiagSpans]{};
     std::size_t diagSpanCounts[RECOMP_NETPLAY_CHECKS]{};
     std::uint32_t diagCount = 0u;
@@ -216,6 +222,7 @@ static void receivePads()
 }
 
 static void compareChecks();
+static void writeDesyncSpans(RecompLiveEnd why);
 /* A failed or answered session end: see "Session ends" below. */
 static bool failSession(RecompLiveEnd end);
 static bool liveOpponentEnded();
@@ -590,6 +597,8 @@ static bool liveOpponentEnded()
     }
     if (rollback.net.peer_ended) {
         std::fprintf(stderr, "recomp live: the other player's session ended at frame %u\n", rollback.cur.session.frame);
+        // Its desync check may have failed first; this side's checks overlap the ones it wrote.
+        writeDesyncSpans(RECOMP_LIVE_END_PEER_ENDED);
         failSession(RECOMP_LIVE_END_PEER_ENDED);
         return true;
     }
@@ -849,16 +858,25 @@ static void sayGoodbye()
     if (rollback.mode == RollbackMode::Live && rollback.cur.active) recomp_netplay_send_goodbye(&rollback.net, true);
 }
 
-/* Every 30th frame of a Live session, each side hashes guest RAM as the frame
+/* Frame 1 and every 30th frame of a Live session, each side hashes guest RAM as the frame
    starts, restricted to the fight ranges in live_fight_rules.c. Once the other player's
    pads before that frame have all arrived, no rewind reaches it again, so
    the hash is final and rides in each packet. A different hash from the
-   other side for the same frame ends the session. */
+   other side for the same frame ends the session. Frame 0 runs in lockstep on
+   both sides' pads, so frame 1 only reports: a difference there was in guest RAM
+   before the session started. */
 constexpr std::uint32_t desyncCheckFrames = 30u;
 
 static bool isCheckFrame(std::uint32_t frame)
 {
-    return networked() && frame != 0u && frame % desyncCheckFrames == 0u;
+    return networked() && (frame == 1u || (frame != 0u && frame % desyncCheckFrames == 0u));
+}
+
+static std::size_t spanBytes(const RecompRamRange *spans, std::size_t count)
+{
+    std::size_t bytes = 0u;
+    for (std::size_t i = 0u; i < count; ++i) bytes += spans[i].stop - spans[i].start;
+    return bytes;
 }
 
 static void hashCheckFrame()
@@ -882,6 +900,18 @@ static void hashCheckFrame()
         if (!recomp_rollback_ring_hash_kept(&kept[i], 1u, overlapsOwn ? own : nullptr, overlapsOwn ? ownCount : 0u,
                 &rollback.cur.checkSpans[i]))
             rollback.cur.checkSpans[i] = 0u;
+    }
+    // The kept bytes as hashed, own spans zeroed, for writeDesyncSpans.
+    rollback.checkRaw.resize(spanBytes(kept, keptCount));
+    std::uint8_t *to = rollback.checkRaw.data();
+    for (std::size_t i = 0u; i < keptCount; ++i) {
+        std::memcpy(to, host.guestRam + kept[i].start, kept[i].stop - kept[i].start);
+        for (std::size_t j = 0u; j < ownCount; ++j) {
+            const std::size_t start = std::max(own[j].start, kept[i].start);
+            const std::size_t stop = std::min(own[j].stop, kept[i].stop);
+            if (start < stop) std::memset(to + (start - kept[i].start), 0, stop - start);
+        }
+        to += kept[i].stop - kept[i].start;
     }
     rollback.cur.checkFrame = frame;
 }
@@ -909,10 +939,84 @@ static void confirmCheck()
         RollbackSession &r = rollback.cur;
         const std::size_t slot = r.diagCount++ % RECOMP_NETPLAY_CHECKS;
         r.diagFrames[slot] = r.checkFrame;
+        r.diagHashes[slot] = r.checkHash;
         r.diagSpanCounts[slot] = r.checkSpanCount;
         std::memcpy(r.diagSpans[slot], r.checkSpans, sizeof r.checkSpans);
+        const std::size_t keptTotal = rollback.checkRaw.size();
+        rollback.diagRaw.resize(keptTotal * RECOMP_NETPLAY_CHECKS);
+        std::memcpy(rollback.diagRaw.data() + slot * keptTotal, rollback.checkRaw.data(), keptTotal);
         r.checkFrame = 0u;
     }
+}
+
+/* A desync's evidence for tools/desync_diff.py: every confirmed check this side still holds,
+   as the kept spans' bytes it hashed, to <logs>/desync-<unix seconds>-s<session>-f<compared>-p<player>.bin.
+   Format v1, native (little-endian) integers, no padding:
+     char magic[4] = "D2DS"; u32 version = 1, reason (RecompLiveEnd), player, current_frame,
+     compared_frame; u64 local_hash (this side's hash of peer_frame, 0 when not held);
+     u32 peer_frame; u64 peer_hash; u32 rollbacks; char digest[64] (the build digest, zero padded);
+     u32 kept_count, own_count, record_count; kept_count * {u32 start, stop};
+     own_count * {u32 start, stop}; then record_count records, oldest first:
+     {u32 frame; u64 combined_hash; u32 span_count; span_count * u64 span_hash;
+      u8 raw[sum of kept spans' sizes]: each kept span in order, own spans zeroed}.
+   Diagnostics only: a failed write is reported and play goes on. */
+static void writeDesyncSpans(RecompLiveEnd why)
+{
+    if (host.logs.empty() || rollback.desyncDumps >= 4u) return;
+    const RollbackSession &r = rollback.cur;
+    const RecompRamRange *kept, *own;
+    std::size_t keptCount, ownCount;
+    recomp_live_hash_spans(&kept, &keptCount, &own, &ownCount);
+    const std::size_t keptTotal = spanBytes(kept, keptCount);
+    std::uint32_t records = 0u;
+    for (const std::uint32_t frame : r.diagFrames) records += frame != 0u ? 1u : 0u;
+    if (records == 0u || rollback.diagRaw.size() != keptTotal * RECOMP_NETPLAY_CHECKS) return;
+    ++rollback.desyncDumps;
+    char name[96];
+    std::snprintf(name, sizeof name, "desync-%lld-s%u-f%u-p%u.bin", static_cast<long long>(std::time(nullptr)),
+        rollback.sessions, r.compared, rollback.player);
+    std::error_code error;
+    std::filesystem::create_directories(host.logs, error);
+    std::ofstream out(host.logs / name, std::ios::binary);
+    const auto put = [&out](const void *data, std::size_t size) {
+        out.write(static_cast<const char *>(data), static_cast<std::streamsize>(size));
+    };
+    const auto put32 = [&put](std::uint32_t value) { put(&value, sizeof value); };
+    const auto put64 = [&put](std::uint64_t value) { put(&value, sizeof value); };
+    std::uint64_t mine = 0u;
+    (void)recomp_netplay_own_check(&rollback.net, &mine);
+    char digest[64]{};
+    std::memcpy(digest, host.digest.data(), std::min(host.digest.size(), sizeof digest));
+    put("D2DS", 4u);
+    for (const std::uint32_t value : {1u, static_cast<std::uint32_t>(why), rollback.player, r.session.frame, r.compared})
+        put32(value);
+    put64(mine);
+    put32(rollback.net.peer_check_frame);
+    put64(rollback.net.peer_check_hash);
+    put32(r.rollbacks);
+    put(digest, sizeof digest);
+    put32(static_cast<std::uint32_t>(keptCount));
+    put32(static_cast<std::uint32_t>(ownCount));
+    put32(records);
+    for (std::size_t i = 0u; i < keptCount; ++i)
+        put32(static_cast<std::uint32_t>(kept[i].start)), put32(static_cast<std::uint32_t>(kept[i].stop));
+    for (std::size_t i = 0u; i < ownCount; ++i)
+        put32(static_cast<std::uint32_t>(own[i].start)), put32(static_cast<std::uint32_t>(own[i].stop));
+    for (std::uint32_t k = 0u; k < RECOMP_NETPLAY_CHECKS; ++k) {
+        const std::size_t slot = (r.diagCount + k) % RECOMP_NETPLAY_CHECKS; // oldest first
+        if (r.diagFrames[slot] == 0u) continue;
+        put32(r.diagFrames[slot]);
+        put64(r.diagHashes[slot]);
+        put32(static_cast<std::uint32_t>(r.diagSpanCounts[slot]));
+        for (std::size_t span = 0u; span < r.diagSpanCounts[slot]; ++span) put64(r.diagSpans[slot][span]);
+        put(rollback.diagRaw.data() + slot * keptTotal, keptTotal);
+    }
+    out.close();
+    if (!out) {
+        std::fprintf(stderr, "recomp netplay: desync spans could not be written to play-logs/%s\n", name);
+        return;
+    }
+    std::fprintf(stderr, "recomp netplay: desync spans went to play-logs/%s\n", name);
 }
 
 static void compareChecks()
@@ -921,17 +1025,20 @@ static void compareChecks()
     std::uint64_t mine = 0u;
     if (!recomp_netplay_own_check(&net, &mine) || net.peer_check_frame == rollback.cur.compared) return;
     rollback.cur.compared = net.peer_check_frame;
+    const bool sessionStart = rollback.cur.compared == 1u;
     if (mine == net.peer_check_hash) {
-        if (++rollback.cur.matched % 20u == 0u) {
+        if (sessionStart) {
+            std::fputs("recomp netplay: guest RAM matches the other player's at session start (frame 1)\n", stderr);
+        } else if (++rollback.cur.matched % 20u == 0u) {
             std::fprintf(stderr, "recomp netplay: guest RAM matches the other player's through frame %u "
                 "(slowest check %.2f ms)\n", rollback.cur.compared, rollback.cur.slowestHashMs);
             rollback.cur.slowestHashMs = 0.0;
         }
         return;
     }
-    std::fprintf(stderr, "recomp netplay: desync at frame %u: guest RAM hash %016llx here, %016llx there\n",
-        rollback.cur.compared, static_cast<unsigned long long>(mine),
-        static_cast<unsigned long long>(net.peer_check_hash));
+    std::fprintf(stderr, "recomp netplay: desync at frame %u%s: guest RAM hash %016llx here, %016llx there\n",
+        rollback.cur.compared, sessionStart ? " (session start, report only)" : "",
+        static_cast<unsigned long long>(mine), static_cast<unsigned long long>(net.peer_check_hash));
     // This side's span hashes of the same frame, if its ring still holds it, name the span that differs.
     for (std::size_t i = 0u; i < RECOMP_NETPLAY_CHECKS; ++i) {
         const RollbackSession &r = rollback.cur;
@@ -942,6 +1049,9 @@ static void compareChecks()
         std::fputc('\n', stderr);
         break;
     }
+    writeDesyncSpans(RECOMP_LIVE_END_DESYNC);
+    // Guest RAM differed before the session; frame 30's check decides whether the fight did.
+    if (sessionStart) return;
     if (rollback.dump != nullptr)
         std::fprintf(stderr, "recomp netplay: guest RAM at frame %u goes to %s\n", rollback.cur.session.frame,
             rollback.dump);
