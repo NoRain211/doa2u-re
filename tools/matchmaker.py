@@ -1550,9 +1550,9 @@ async def save_store(matchmaker, lock, now):
     async with lock:
         if matchmaker.store is None or not matchmaker.dirty:
             return
-        document = matchmaker.document(now)
+        snapshot = matchmaker_store.snapshot_state(matchmaker, now)
         matchmaker.dirty = False  # a change during the write sets it again
-        if await asyncio.to_thread(write_document, matchmaker.store, document):
+        if await asyncio.to_thread(matchmaker_store.write_snapshot, matchmaker.store, snapshot):
             matchmaker.stored = now
         else:
             matchmaker.dirty = True
@@ -1575,7 +1575,14 @@ async def serve(address, port, relay_only, status_seconds, store=None):
     loop = asyncio.get_running_loop()
     matchmaker = Matchmaker(relay_only=relay_only, store=store, inline_save=False)
     # IPv4 only: endpoint() packs 4-byte addresses, so an IPv6 --address fails here, not on every packet.
-    await loop.create_datagram_endpoint(lambda: Server(matchmaker), local_addr=(address, port), family=socket.AF_INET)
+    transport, _ = await loop.create_datagram_endpoint(lambda: Server(matchmaker), local_addr=(address, port),
+                                                       family=socket.AF_INET)
+    sock = transport.get_extra_info("socket")
+    for option in (socket.SO_RCVBUF, socket.SO_SNDBUF):  # room for a burst while the loop is busy
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, option, 2 * 1024 * 1024)
+        except OSError:
+            pass  # the OS keeps its own size
     print(f"matchmaker: UDP {address}:{port}{' relay only' if relay_only else ''}"
           f"{' storing ' + store if store else ''}", flush=True)
     lock, stop = asyncio.Lock(), asyncio.Event()

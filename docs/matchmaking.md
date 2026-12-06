@@ -60,7 +60,7 @@ These steps set up one like it.
    UDP, destination port 47700.
 5. On the VM, from a copy of this repository's `tools` folder, once:
 
-       sudo install -D -m 0644 matchmaker.py /opt/doa2u-matchmaker/matchmaker.py
+       sudo install -D -m 0644 -t /opt/doa2u-matchmaker matchmaker.py matchmaker_store.py
        sudo install -m 0644 matchmaker.service /etc/systemd/system/doa2u-matchmaker.service
        sudo iptables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
        sudo apt-get update
@@ -71,8 +71,8 @@ These steps set up one like it.
 
    Oracle's Ubuntu images end the INPUT chain with a REJECT, so the port
    is opened there as well as in the security list. To update the server,
-   copy `matchmaker.py` again and run
-   `sudo systemctl restart doa2u-matchmaker`.
+   install `matchmaker.py` and `matchmaker_store.py` again with the first
+   command and run `sudo systemctl restart doa2u-matchmaker`.
    `journalctl -u doa2u-matchmaker -f` shows a status line every minute.
 6. From home, run the game with `RECOMP_LIVE_SERVER=<VM address>:47700`
    and log on. The next status line

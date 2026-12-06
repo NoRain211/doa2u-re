@@ -1988,6 +1988,84 @@ class LiveTest(unittest.TestCase):
         for kind in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
             self.assertEqual(self.send(mm.header(kind) + NO_TOKENS, A_AT, 0.0), [])
 
+    def stored_state(self):
+        """A server holding a row of every kind the store keeps."""
+        self.server = mm.Matchmaker(random_bytes=self.random, clock=lambda: 1000.0, wall=lambda: 1_700_000_000.5)
+        self.online(now=900.25)
+        self.server.add_friend(A, B)
+        self.server.add_friend(C, A)
+        self.server.requests.update({(B, C): 950.0, (A, C): 940.0})
+        self.server.invites.update({(B, A): mm.Invite(b"k" * 8, "", 960.0),
+                                    (A, B): mm.Invite(NO_KID, "\u00e9\ufffd yes", 930.0)})
+        self.server.mutes.update({A: {C, B}, C: {A}})
+        self.server.feedback.update({(B, 2): {C, A}, (B, 1): {A}, (A, 4): {B}})
+        self.server.stats.update({(7, A): {stat_id: (kind, value) for stat_id, kind, value in group_7_stats()},
+                                  (1, B): {2: (2, -(1 << 63)), 1: (1, 100)}, (1, A): {1: (3, 5)}})
+
+    def test_a_snapshot_writes_the_bytes_the_document_does(self):
+        self.stored_state()
+        expected = (json.dumps(self.server.document(1000.0), sort_keys=True, separators=(",", ":")) + "\n").encode()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(mm.matchmaker_store, "ROWS_PER_WRITE", 2):
+            snapshot, document = os.path.join(folder, "snapshot.json"), os.path.join(folder, "document.json")
+            self.assertTrue(mm.matchmaker_store.write_snapshot(
+                snapshot, mm.matchmaker_store.snapshot_state(self.server, 1000.0)))
+            self.assertTrue(mm.write_document(document, self.server.document(1000.0)))
+            self.assertEqual(Path(snapshot).read_bytes(), expected)
+            self.assertEqual(Path(document).read_bytes(), expected)
+
+    def test_a_snapshot_keeps_the_state_it_was_taken_with(self):
+        self.stored_state()
+        before = self.server.document(1000.0)
+        snapshot = mm.matchmaker_store.snapshot_state(self.server, 1000.0)
+        # What the event loop changes while the thread writes.
+        self.server.add_friend(B, C)
+        self.server.feedback[(B, 1)].add(C)
+        self.server.mutes[C].add(B)
+        self.server.stats[(1, A)][2] = (2, 7)
+        self.server.invites[(A, B)].seen = 999.0
+        self.server.accounts[A].seen = 999.0
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            mm.matchmaker_store.write_snapshot(path, snapshot)
+            self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8")), before)
+
+    def test_a_loaded_store_holds_requests_and_invites_oldest_first(self):
+        self.stored_state()
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            mm.write_document(path, self.server.document(1000.0))  # sorted by XUIDs, not by age
+            reloaded = mm.Matchmaker(store=path, random_bytes=self.random, clock=lambda: 1000.0,
+                                     wall=lambda: 1_700_000_000.5)
+            self.assertEqual(list(reloaded.requests), [(A, C), (B, C)])
+            self.assertEqual(list(reloaded.invites), [(A, B), (B, A)])
+
+    def test_stored_numbers_at_the_wire_limits_load_and_past_them_are_skipped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            proof = (b"p" * 32).hex()
+            top = 2 ** 64 - 1
+            data = {"version": 1,
+                    "accounts": [{"xuid": top, "proof": proof, "gamertag": "TOP", "title": 2 ** 32 - 1},
+                                 {"xuid": A, "proof": proof, "gamertag": "NEG", "title": -1},
+                                 {"xuid": "x", "proof": proof, "gamertag": "STR", "title": 1}],
+                    "friends": [[A, top], [A, 1.5], [A, float("inf")]],
+                    "stats": [{"board": 2 ** 32 - 1, "xuid": top,
+                               "stats": [[0xFFFF, 2, 2 ** 63 - 1], [0, 1, -(2 ** 63)]]},
+                              {"board": 1, "xuid": A, "stats": [[1, 2, 2 ** 63]]},
+                              {"board": 1, "xuid": A, "stats": [[-1, 2, 1]]},
+                              {"board": -1, "xuid": A, "stats": [[1, 2, 1]]},
+                              {"board": 1, "xuid": A, "stats": [[1, 0, 1]]}]}
+            Path(path).write_text(json.dumps(data), encoding="utf-8")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                server = mm.Matchmaker(lambda: 1, store=path, random_bytes=self.random)
+            self.assertEqual(list(server.accounts), [top])
+            self.assertEqual(server.accounts[top].title, 2 ** 32 - 1)
+            self.assertTrue(server.are_friends(A, top))
+            self.assertTrue(server.are_friends(A, 1))  # int() of a float, as before
+            self.assertEqual(server.stats, {(2 ** 32 - 1, top): {0xFFFF: (2, 2 ** 63 - 1), 0: (1, -(2 ** 63))}})
+            self.assertIn("skipped 7 malformed entries", errors.getvalue())
+
 
 # The shared byte vectors: one session that sends every Live kind, so the C
 # client in recomp-runtime/live_client.c and this server cannot drift apart.
@@ -2243,6 +2321,30 @@ class ServeTest(unittest.TestCase):
         # A dual-stack socket would hand IPv4 clients over as ::ffff: senders that endpoint() cannot pack.
         with self.assertRaises(socket.gaierror):
             asyncio.run(asyncio.wait_for(mm.serve("::", 0, False, 0), 5))
+
+    def test_the_socket_buffers_are_raised_and_a_refusal_is_no_error(self):
+        raised, setsockopt = [], socket.socket.setsockopt
+
+        def refusing(sock, level, option, value, *rest):
+            if level == socket.SOL_SOCKET and option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+                raised.append((option, value))
+                raise OSError("capped")
+            return setsockopt(sock, level, option, value, *rest)
+
+        async def run():
+            server = asyncio.create_task(mm.serve("127.0.0.1", 0, False, 0))
+            for _ in range(500):
+                if len(raised) == 2 or server.done():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertFalse(server.done())  # still serving
+            server.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await server
+
+        with mock.patch.object(socket.socket, "setsockopt", refusing), contextlib.redirect_stdout(io.StringIO()):
+            asyncio.run(run())
+        self.assertEqual(raised, [(socket.SO_RCVBUF, 2 << 20), (socket.SO_SNDBUF, 2 << 20)])
 
 
 class NameCheckTest(unittest.TestCase):
