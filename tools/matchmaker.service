@@ -6,7 +6,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /opt/doa2u-matchmaker/matchmaker.py --port 47700
+ExecStart=/usr/bin/python3 /opt/doa2u-matchmaker/matchmaker.py --port 47700 --store /var/lib/doa2u-matchmaker/live.json
+# The store's folder, owned by the dynamic user and readable by it alone: the store holds every account's key.
+StateDirectory=doa2u-matchmaker
+StateDirectoryMode=0700
 Restart=always
 RestartSec=2
 DynamicUser=yes

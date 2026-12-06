@@ -31,8 +31,14 @@ file (see [What Live stores](#what-live-stores)).
 
 `--status` sets the seconds between status lines, 60 by default and 0 for
 none. Each line counts the accounts, sessions, friends, requests, invites,
-mutes, stats and feedback, then the relayed packets and KiB and the packets
-over a cap since the line before. It holds no addresses or names.
+mutes, stats and feedback, the CONNECT pairs and the cached answers and their
+KiB, then the relayed packets and KiB, the packets over a cap and the packets
+whose cookie was refused since the line before (a new socket's first request
+is one of them). It holds no addresses or names.
+
+SIGTERM or Ctrl+C ends the server cleanly: it closes the socket and writes
+what changed to the store before it exits, so `systemctl stop` or a restart
+loses nothing.
 
 The runner's built-in server is a deployed one; [Deploying](#deploying) says
 how it is set up. The relay costs bandwidth: a Live session sends about 60
@@ -73,6 +79,9 @@ These steps set up one like it.
    is opened there as well as in the security list. To update the server,
    install `matchmaker.py` and `matchmaker_store.py` again with the first
    command and run `sudo systemctl restart doa2u-matchmaker`.
+   The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
+   (systemd makes the folder, readable by the service alone), so accounts,
+   friends and stats outlive a restart.
    `journalctl -u doa2u-matchmaker -f` shows a status line every minute.
 6. From home, run the game with `RECOMP_LIVE_SERVER=<VM address>:47700`
    and log on. The next status line
@@ -132,8 +141,8 @@ rather than applied twice.
 
 Nothing about a player reaches the log: the status line says only
 `live: accounts 3, online 1, sessions 1, connects 0, pushes 0, friends 2,
-requests 1, invites 0, mutes 0, stats 4, feedback 0, relayed 0 (0 KiB), over
-the cap 0`.
+requests 1, invites 0, mutes 0, stats 4, feedback 0, pairs 0, cache 1 (0 KiB),
+relayed 0 (0 KiB), over the cap 0, bad cookies 0`.
 
 ### Live packets
 
@@ -229,6 +238,10 @@ a fresh nonce) and one path for the logon and the heartbeat on both sides.
 The cost is a second round trip for each heartbeat. The client sends each
 half again every 500 ms for up to 5 s, as it does any request, so a lost
 packet is repeated inside the heartbeat instead of waiting for the next one.
+The server times each heartbeat from its NONCE to the first LOGON that answers
+it, from 1 to 1,000 ms (a resend is not timed), and keeps the median of an
+account's last five in memory only; search uses it to order sessions created
+together.
 
 What a reader of the wire, or of the store, can do:
 
@@ -319,7 +332,9 @@ service's order instead, public open, private open, public filled, private
 filled, and `recomp-runtime/live_xapi.c` writes them that way. A session is
 listed while it has an open public slot (slot 1 in the create order), its host
 is online, its digest matches the searcher's and its attributes answer the
-search's filters, newest first, at most 25. A
+search's filters, newest first, at most 25. Of sessions created at the same
+moment, one with a player in it comes first, then the one whose host has the
+lower heartbeat round trip ([Accounts](#accounts)), then the one made first. A
 session whose only open slot is private is invite-only: SEARCH does not list
 it, and FIND answers it only for its host or a player holding a pending or
 accepted invite from its host; anyone else gets `E_INVALIDARG`, as for a

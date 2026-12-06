@@ -16,6 +16,7 @@ import itertools
 import math
 import os
 import re
+import signal
 import socket
 import struct
 import time
@@ -51,6 +52,7 @@ XUID_TYPE = 0x0009  # the XUID's type field; the rest is the first six bytes of 
 LIVE_SECONDS = 20.0  # LOGON is the heartbeat every 5 s; this long silent is offline
 CHALLENGE_BYTES = 16
 CHALLENGE_SECONDS = 10.0  # a LOGON answers within a round trip, and its client gives up after 5 s
+RTT_SAMPLES = 5  # heartbeat round trips an account keeps, whose median search uses
 MAX_CHALLENGES = 3 * 4096  # nonces not yet ended, two a player from heartbeats; past it the oldest makes room
 CHALLENGES_PER_ADDRESS = 32  # and from one address, whose own oldest makes room
 CACHE_SECONDS = 60.0  # a repeated request gets its first answer again, for this long
@@ -472,6 +474,12 @@ class Account:
         # (epoch, endpoint, cookie, the previous epoch's cookie or None until asked) of its last
         # packet, so a packet need not hash again, nor every packet after a minute rolls over.
         self.cookie_cache = None
+        self.rtt_samples = []  # the last RTT_SAMPLES heartbeat round trips the server timed, in ms
+
+    @property
+    def rtt_ms(self):
+        """The median of rtt_samples (the upper one of an even count), or None before the first."""
+        return sorted(self.rtt_samples)[len(self.rtt_samples) // 2] if self.rtt_samples else None
 
     @property
     def nonce(self):
@@ -556,7 +564,7 @@ class Matchmaker:
         self.secret = secret if secret is not None else os.urandom(32)  # cookie key; a test fixes it
         self.clock, self.wall = clock, wall  # the loop clock the packets count in, and the one the store keeps
         self.swept = 0.0
-        self.relayed = self.relayed_bytes = self.over_cap = 0  # since the last status line
+        self.relayed = self.relayed_bytes = self.over_cap = self.bad_cookies = 0  # since the last status line
         self.random_bytes = random_bytes
         # Live, by XUID, virtual address, session id, (from, to), (board, XUID) and unordered XUID pairs.
         self.accounts, self.by_ina, self.by_endpoint = {}, {}, {}
@@ -629,6 +637,7 @@ class Matchmaker:
             if account is not None:
                 account.cookie_cache = cached[:3] + (previous,)
         if not hmac.compare_digest(cookie, previous):
+            self.bad_cookies += 1
             return None, refresh
         return refresh, None
 
@@ -989,6 +998,7 @@ class Matchmaker:
             # is refused, so a captured LOGON is worth nothing from this socket or any other.
             return first[1] if first[0] == hashlib.sha256(body).digest() else logged(E_ACCESSDENIED)
         used = (asked, issued, expires)
+        issued_at = expires - CHALLENGE_SECONDS  # live_challenge set expires when it made the nonce
         account = self.accounts.get(xuid)
         if account is None or account.tag_replaceable:
             # Only a new account or one whose gamertag may be replaced reads the name, so a
@@ -1045,6 +1055,8 @@ class Matchmaker:
             pair = self.live_pairs.get(pair_key(account.xuid, session.host.xuid))
             if pair is not None:
                 pair.used = now  # a member's heartbeat keeps its pair with the host, which membership needs
+        if now > issued_at:  # NONCE out to this LOGON in: one round trip, timed by the server alone
+            account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
         self.by_endpoint[sender] = account
         return logged(HRESULT_OK, account.ina, account.gamertag)
 
@@ -1125,7 +1137,10 @@ class Matchmaker:
                 rows.append(session)
         if unordered:  # rows newest first already, unless some were born together
             rows.reverse()
-            rows.sort(key=lambda session: session.born, reverse=True)  # sessions born together keep the order they were made in
+            # Of sessions born together, one with a player and then a host with a lower round trip comes
+            # first; the rest keep the order they were made in.
+            rows.sort(key=lambda session: (-session.born, session.slots[0] == 0, session.host.rtt_ms is None,
+                                           session.host.rtt_ms or 0))
         return self.result(req, HRESULT_OK, sender, nonce, rows)
 
     def live_find(self, body, nonce, sender, now):
@@ -1598,8 +1613,10 @@ class Matchmaker:
                 f"requests {len(self.requests)}, invites {len(self.invites)}, "
                 f"mutes {sum(len(mutes) for mutes in self.mutes.values())}, "
                 f"stats {len(self.stats)}, feedback {sum(len(senders) for senders in self.feedback.values())}, "
-                f"relayed {self.relayed} ({self.relayed_bytes // 1024} KiB), over the cap {self.over_cap}")
-        self.relayed = self.relayed_bytes = self.over_cap = 0
+                f"pairs {len(self.live_pairs)}, cache {len(self.live_cache)} ({self.cache_bytes // 1024} KiB), "
+                f"relayed {self.relayed} ({self.relayed_bytes // 1024} KiB), over the cap {self.over_cap}, "
+                f"bad cookies {self.bad_cookies}")
+        self.relayed = self.relayed_bytes = self.over_cap = self.bad_cookies = 0
         return line
 
 
@@ -1746,15 +1763,26 @@ async def serve(address, port, relay_only, status_seconds, store=None):
             pass  # the OS keeps its own size
     print(f"matchmaker: UDP {address}:{port}{' relay only' if relay_only else ''}"
           f"{' storing ' + store if store else ''}", flush=True)
-    lock, stop = asyncio.Lock(), asyncio.Event()
+    lock, stop, shutdown = asyncio.Lock(), asyncio.Event(), asyncio.Event()
+    signals = []
+    for signum in (signal.SIGTERM, signal.SIGINT):  # systemctl stop sends SIGTERM: save, then end
+        try:
+            loop.add_signal_handler(signum, shutdown.set)
+            signals.append(signum)
+        except (NotImplementedError, RuntimeError):
+            pass  # Windows' loop has none; Ctrl+C still cancels asyncio.run's task
     saver = asyncio.create_task(save_loop(matchmaker, lock, stop))
     try:
-        if status_seconds <= 0:
-            await asyncio.Event().wait()
         while True:
-            await asyncio.sleep(status_seconds)
-            print(matchmaker.live_status(loop.time()), flush=True)
+            try:
+                await asyncio.wait_for(shutdown.wait(), status_seconds if status_seconds > 0 else None)
+                break
+            except asyncio.TimeoutError:
+                print(matchmaker.live_status(loop.time()), flush=True)
     finally:
+        for signum in signals:
+            loop.remove_signal_handler(signum)
+        transport.close()
         stop.set()
         await saver  # waits out a write in flight
         async with lock:

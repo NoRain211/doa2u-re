@@ -483,6 +483,37 @@ class LiveTest(unittest.TestCase):
                          list(range(mm.MAX_RESULTS + 5, 5, -1)))  # newest first, 25 of 30
         self.assertEqual({row[3] for row in rows}, {mm.MAX_RESULTS})
 
+    def test_sessions_born_together_list_a_player_then_the_lower_round_trip_first(self):
+        self.online()
+        a, c = self.server.accounts[A], self.server.accounts[C]
+        a.rtt_samples, c.rtt_samples = [80], [20]
+        for index, (host, slots, born) in enumerate(((a, (0, 7, 0, 0), 5.0), (a, (1, 7, 0, 0), 5.0),
+                                                     (c, (1, 7, 0, 0), 5.0), (a, (0, 7, 0, 0), 6.0))):
+            self.server.add_session(mm.LiveSession(struct.pack(">Q", index + 1), bytes(16), host, BUILD, slots,
+                                                   b"", born))
+
+        def listed():
+            return [struct.unpack(">Q", row[4][0])[0] for row in self.search(B_AT, now=7.0)]
+
+        self.assertEqual(listed(), [4, 3, 2, 1])  # newest first still; then a player, then 20 ms before 80
+        c.rtt_samples = []
+        self.assertEqual(listed(), [4, 2, 3, 1])  # a known round trip before none
+
+    def test_a_heartbeat_times_its_first_answer_and_keeps_the_median_of_five(self):
+        self.logon(now=0.0)
+        account = self.server.accounts[A]
+        self.assertIsNone(account.rtt_ms)  # answered the instant it was asked: nothing to time
+        medians = []
+        for start, delay in ((10, 0.125), (20, 0.875), (30, 0.25), (40, 2.0), (50, 0.5), (60, 1.5)):
+            req, _, nonce = self.challenge(now=float(start))
+            logon = live(mm.LOGON, logon_body(req, A, nonce=nonce))
+            self.one(logon, A_AT, start + delay, mm.LOGGED)
+            self.one(logon, A_AT, start + delay + 0.5, mm.LOGGED)  # a resend is no second sample
+            medians.append(account.rtt_ms)
+        # 125, 875, 250, 1000 (capped), 500, 1000: the sixth pushes the first out.
+        self.assertEqual(medians, [125, 875, 250, 875, 500, 875])
+        self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
+
     def test_the_gamertag_and_session_indexes_follow_accounts_and_sessions(self):
         self.logon(A_AT, A, tag=b"KASUMI")
         self.assertEqual(self.logon(B_AT, B, tag=b"kasumi")[4][:7], b"kasumi1")  # a name is taken whatever its case
@@ -2066,10 +2097,12 @@ class LiveTest(unittest.TestCase):
     def test_live_status_holds_only_counts(self):
         self.online()
         self.put(now=0.0)
+        self.send(live(mm.SEARCH, search_body(self.next_request(), 0, b"")), A_AT, 0.0, cookie=bytes(mm.TOKEN))
         line = self.server.live_status(1.0)
         self.assertEqual(line, "live: accounts 3, online 3, sessions 1, connects 0, pushes 0, friends 0, "
-                               "requests 0, invites 0, mutes 0, stats 0, feedback 0, relayed 0 (0 KiB), "
-                               "over the cap 0")
+                               "requests 0, invites 0, mutes 0, stats 0, feedback 0, pairs 0, cache 1 (0 KiB), "
+                               "relayed 0 (0 KiB), over the cap 0, bad cookies 1")
+        self.assertTrue(self.server.live_status(2.0).endswith("bad cookies 0"))  # counted since the line before
         for secret in ("KASUMI", "AYANE", "HAYATE", A_AT[0], B_AT[0], str(A)):
             self.assertNotIn(secret, line)
 
@@ -2570,6 +2603,36 @@ class ServeTest(unittest.TestCase):
         with mock.patch.object(socket.socket, "setsockopt", refusing), contextlib.redirect_stdout(io.StringIO()):
             asyncio.run(run())
         self.assertEqual(raised, [(socket.SO_RCVBUF, 2 << 20), (socket.SO_SNDBUF, 2 << 20)])
+
+    def test_sigterm_ends_serving_and_saves_a_changed_store(self):
+        made, real = [], mm.Matchmaker
+
+        def making(*args, **kwargs):
+            made.append(real(*args, **kwargs))
+            return made[-1]
+
+        async def run(path):
+            loop, handlers = asyncio.get_running_loop(), {}
+            # The handlers are kept, not installed, so this runs on Windows and sends no real signal.
+            loop.add_signal_handler = lambda signum, callback: handlers.__setitem__(signum, callback)
+            loop.remove_signal_handler = handlers.pop
+            server = asyncio.create_task(mm.serve("127.0.0.1", 0, False, 0, store=path))
+            for _ in range(500):
+                if mm.signal.SIGTERM in handlers or server.done():
+                    break
+                await asyncio.sleep(0.01)
+            made[0].add_account(mm.Account(A, bytes(32), b"KASUMI", TITLE))
+            made[0].dirty = True
+            handlers[mm.signal.SIGTERM]()
+            await asyncio.wait_for(server, 5)  # returns: no cancel, no error
+            self.assertEqual(handlers, {})
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            with mock.patch.object(mm, "Matchmaker", making), contextlib.redirect_stdout(io.StringIO()):
+                asyncio.run(run(path))
+            self.assertFalse(made[0].dirty)
+            self.assertEqual([account.xuid for account in real(store=path).accounts.values()], [A])
 
 
 class NameCheckTest(unittest.TestCase):
