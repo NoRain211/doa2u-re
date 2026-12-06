@@ -146,10 +146,17 @@ players with different settings can fight each other. A desync, a timeout, a
 failed rewind or a save on a mispredicted frame ends the session without
 stopping the runner, and the other runner is told so it ends its session too.
 After a timeout, both games are told that a player left; when a runner quits,
-the game left behind is told (type 6 player left with the opponent's XUID when
-the opponent is in the session table and is a non-host client or this runner is
-the host, and type 17 host closed session on a client whose host left or whose
-opponent is missing from the table). After a desync, a failed rewind or a
+the game left behind uses type 6 player left with the opponent's XUID. The host
+— or the slot-0 successor when the host itself dropped — handles type 6 locally,
+which removes the player, broadcasts the updated type-10 roster to the room,
+ends the fight, and either updates the matchmaker session (on the host) or
+migrates hostship (on the successor). In a 3+ player lobby where two non-host
+clients are fighting and one drops, the remaining client instead forwards
+type 6 over the network to the live host so the host removes the dropped player
+and broadcasts type 10 without the client hijacking hostship. An opponent
+already missing from the session table gets nothing, and the game's own silence
+timer ends the fight. Type 17 is the game's join refusal, not a leave, so the
+runner never sends it. After a desync, a failed rewind or a
 mispredicted save on either side, both players stay connected and both games'
 own lockstep carries the match on. A 0.6.0 or older runner does not understand
 that message, so it waits out the timeout and leaves; when such a runner finds

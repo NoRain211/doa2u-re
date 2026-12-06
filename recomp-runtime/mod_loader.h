@@ -74,9 +74,10 @@ bool recomp_mod_overlay_read(const RecompModOverlay *overlay, RecompModBaseRead 
    effect when the entry's first byte is next read: when its track starts. */
 typedef struct RecompModSource RecompModSource;
 void recomp_mod_loader_reserve(const char *key, uint64_t slot_size); /* NULL clears */
-/* Off (online): every entry plays its own track, and an archive reserved only
-   for slots is served as the disc's own, so two games with different albums read
-   the same bytes. Files opened later follow. */
+/* Off (online): every entry plays its own track, an archive reserved only for
+   slots is served as the disc's own, and one that mods also change is served
+   without its reserved room, so two games with different albums read the same
+   bytes. Files opened later follow. */
 void recomp_mod_loader_enable_slots(bool enabled);
 /* A track to assign: part of a file (size 0: to its end); kept until shutdown. */
 const RecompModSource *recomp_mod_source(const char *path, uint64_t offset, uint64_t size);

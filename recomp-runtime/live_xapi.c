@@ -335,6 +335,11 @@ LiveTask *live_xapi_task_new(uint32_t kind)
 {
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
         if (live_tasks[i].handle != 0u) continue;
+        /* A rewind past this frame would restore the game's old task handle after the
+           table changed (online_session_update_settings 0x2a4950 closes one and
+           starts the next, and stat/string tasks bypass live_xapi_task_start), so
+           the frame must be confirmed before allocating the slot. */
+        if (recomp_live_rollback_active()) recomp_live_confirm_frame();
         LiveTask *task = &live_tasks[i];
         memset(task, 0, sizeof *task);
         task->handle = live_next_handle++;
@@ -674,6 +679,8 @@ static void live_task_continue(void)
         report_members(backend, live_notification_state, live_notification_kid);
     LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task == NULL) {
+        /* The game treats this as a failed session, so a stale handle must not fail silently. */
+        if (kernel_arg(1) != 0u) fprintf(stderr, "recomp live: poll on unknown task handle 0x%08x\n", kernel_arg(1));
         kernel_return(1u, LIVE_E_INVALIDARG);
         return;
     }
@@ -684,6 +691,8 @@ static void live_task_close(void)
 {
     LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task != NULL) {
+        /* Freeing the slot cannot be rewound either (see live_xapi_task_new). */
+        if (recomp_live_rollback_active()) recomp_live_confirm_frame();
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
         if (task == live_logon_task) {
             live_logon_task = NULL;
@@ -1346,9 +1355,12 @@ static void live_session_find(void)
    passes page+0xe0, a copy of its edit fields at page+0x100, through the same
    builder. Only slots 0/1/2/5/6 turn a zero into the 0xF00000 wildcard.
    The game filters the returned records itself in
-   online_search_filter_results 0x2a4740 using the parsed attributes and the
-   gate at record+0x50, so the matchmaker may return every open session; the
-   raw 112 bytes only need to be forwarded for a service that wants them. */
+   online_search_filter_results 0x2a4740 using the parsed attributes, so the
+   matchmaker may return every open session; the raw 112 bytes only need to be
+   forwarded for a service that wants them. record+0x50 is
+   XMATCH_SEARCHRESULT.dwNumAttributes, not a switch that turns filtering on:
+   the records written here leave it 0, which skips that function's own
+   checks. That is wanted, as XGetLanguage() returns 0 here. */
 static void live_search(void)
 {
     const RecompLiveBackend *backend = live_xapi_backend();
@@ -1394,7 +1406,8 @@ static void live_write_search_record(uint32_t record, const RecompLiveSession *s
     live_fill_xnaddr(header + LIVE_SEARCH_XNADDR, &session->host.address);
     memcpy(header + LIVE_SEARCH_KEY, session->id.key, sizeof session->id.key);
     live_record_slots(header, session->slots);
-    /* The gate at +0x50 stays 0: the game filters the records itself. */
+    /* +0x50 (dwNumAttributes) stays 0, so online_search_filter_results skips
+       its own attribute checks. */
     live_xapi_store(record, header, sizeof header);
     uint8_t attributes[LIVE_ATTRIBUTE_BYTES];
     memset(attributes, 0, sizeof attributes);
@@ -1868,15 +1881,19 @@ __attribute__((weak)) void recomp_live_transport_qos_stop(unsigned slot) { (void
 #if defined(_M_IX86)
 #pragma comment(linker, "/alternatename:_recomp_live_rollback_active=_recomp_live_rollback_active_unbound")
 #pragma comment(linker, "/alternatename:_recomp_live_rollback_hidden=_recomp_live_rollback_hidden_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_confirm_frame=_recomp_live_confirm_frame_unbound")
 #else
 #pragma comment(linker, "/alternatename:recomp_live_rollback_active=recomp_live_rollback_active_unbound")
 #pragma comment(linker, "/alternatename:recomp_live_rollback_hidden=recomp_live_rollback_hidden_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_confirm_frame=recomp_live_confirm_frame_unbound")
 #endif
 bool recomp_live_rollback_active_unbound(void) { return false; }
 bool recomp_live_rollback_hidden_unbound(void) { return false; }
+void recomp_live_confirm_frame_unbound(void) {}
 #else
 __attribute__((weak)) bool recomp_live_rollback_active(void) { return false; }
 __attribute__((weak)) bool recomp_live_rollback_hidden(void) { return false; }
+__attribute__((weak)) void recomp_live_confirm_frame(void) {}
 #endif
 
 RecompFunction recomp_live_lookup(uint32_t guest_address)

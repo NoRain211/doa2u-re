@@ -98,6 +98,14 @@ PUSH have no request id. Numbers are big endian. An endpoint is an IPv4
 address and port in 6 bytes. Digests are the runner build's 64 hex
 characters.
 
+The build digest (`RECOMP_NETPLAY_BUILD`) hashes the release's `NETPLAY`
+file, or a checkout's Git tree IDs of `recomp-runtime`, `xbe` and
+`tools/xboxrecomp`, with the program manifest, the executable and the loaded
+mods. Players see and join only sessions with their own digest, so a release
+that changes only tools or launchers still pairs with the one before it,
+while a runtime, executable reader or lifter change splits them
+([development.md](development.md)).
+
 | Kind | From | Body | Answer |
 | --- | --- | --- | --- |
 | 9 RELAY | server | a paired player's body, up to 1,200 bytes | — |

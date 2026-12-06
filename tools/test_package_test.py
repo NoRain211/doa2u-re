@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ast
+import io
+import re
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -90,6 +93,24 @@ class ReleaseSelectionTest(unittest.TestCase):
         self.assertFalse(lifter_shipped("tools/recomp/test_lifter_fpu.py"))
         self.assertFalse(lifter_shipped("README.md"))
         self.assertFalse(lifter_shipped("src/kernel/kernel.c"))
+
+    def test_netplay_trees_match_the_runtime_build(self):
+        # The runner's fallback for a checkout must hash the trees a release's NETPLAY names.
+        cmake = (package_test.ROOT / "recomp-runtime/CMakeLists.txt").read_text(encoding="utf-8")
+        found = re.search(r"git rev-parse((?: HEAD:\S+)+)", cmake)
+        self.assertIsNotNone(found)
+        self.assertEqual(tuple(arg.removeprefix("HEAD:") for arg in found.group(1).split()),
+                         package_test.NETPLAY_TREES)
+
+    def test_release_carries_version_and_netplay_trees(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as package:
+            package_test.write_identity(package, "DOA2U-0.0-test", "0.0-test")
+        with zipfile.ZipFile(data) as package:
+            self.assertEqual(package.read("DOA2U-0.0-test/VERSION"), b"0.0-test")
+            trees = package.read("DOA2U-0.0-test/NETPLAY").decode()
+        expected = [git("rev-parse", f"HEAD:{tree}").decode().strip() for tree in package_test.NETPLAY_TREES]
+        self.assertEqual(trees, " ".join(expected))
 
     def test_dotnet_file_version_parsing(self):
         self.assertEqual(package_test._file_version(None), "0.0.0.0")

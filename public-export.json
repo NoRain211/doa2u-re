@@ -58,6 +58,8 @@
     "tools/public_export.py",
     "tools/xbe_info.py",
     "tools/test_xbe_info.py",
+    "tools/desync_diff.py",
+    "tools/test_desync_diff.py",
     "tools/xboxrecomp",
     "xbe/**",
     "tools/build_game.py",

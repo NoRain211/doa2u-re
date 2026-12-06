@@ -275,14 +275,18 @@ static std::string installMods(const std::string &discRoot)
     /* The Jukebox's assignments need every bgm.afs entry roomy enough for its largest track. */
     if (const std::uint64_t largest = recomp_jukebox_prepare(discRoot.c_str(), privateFolder().c_str()); largest != 0u)
         recomp_mod_loader_reserve("doa2/bgm.afs", largest);
-    if (folder.empty() || !recomp_mod_loader_install(folder.c_str(), discRoot.c_str())) return digest;
-    if (recomp_mod_loader_count() == 0u) return digest;
-    char hex[17];
-    std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(recomp_mod_loader_digest()));
-    /* A lobby carries RECOMP_NETPLAY_DIGEST_BYTES, so hash both identities into
-       it: dropping either half would pair builds or mod sets that differ. */
-    const std::string combined = digest + '\n' + hex;
-    return doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
+    if (!folder.empty() && recomp_mod_loader_install(folder.c_str(), discRoot.c_str()) &&
+        recomp_mod_loader_count() != 0u) {
+        char hex[17];
+        std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(recomp_mod_loader_digest()));
+        /* A lobby carries RECOMP_NETPLAY_DIGEST_BYTES, so hash both identities into
+           it: dropping either half would pair builds or mod sets that differ. */
+        const std::string combined = digest + '\n' + hex;
+        digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
+    }
+    /* Games pair only when these match, so a play log shows a mismatch at once. */
+    std::fprintf(stderr, "recomp netplay: build %.16s (mods: %u)\n", digest.c_str(), recomp_mod_loader_count());
+    return digest;
 }
 
 /* Texture packs (texture_pack.h): RECOMP_TEXTURES, or textures/ beside
@@ -839,7 +843,8 @@ int main(int argc, char **argv)
     static const std::string netplayDigest = installMods(discRoot);
     recomp_texture_pack_configure(textureFolder());
     recomp_playstation_buttons_configure(textureFolder(), glyphFolder());
-    recomp_netplay_session_init({discPath, netplayDigest.c_str(), &inputPulses, scriptedInputOnly, guestRam});
+    recomp_netplay_session_init({discPath, netplayDigest.c_str(), &inputPulses, scriptedInputOnly, guestRam,
+        std::filesystem::u8path(privateFolder()) / "play-logs"});
     recomp_netplay_session_start_live();
     bootGuest();
 }

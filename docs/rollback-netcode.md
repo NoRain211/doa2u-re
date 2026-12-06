@@ -479,7 +479,7 @@ Limits of the transport:
 
 ## Desync checks
 
-Every 30th frame of a Live session, each runner hashes guest RAM as the
+Frame 1 and every 30th frame of a Live session, each runner hashes guest RAM as the
 frame starts, directly over the fight ranges listed below
 (`recomp_live_hash_spans` in `live_fight_rules.c`, hashed on live RAM by
 `recomp_rollback_ring_hash_kept` in `synctest.c` / `recomp_snapshots_hash_ranges` in
@@ -503,11 +503,38 @@ fight back to the game's own Live code (`rollback:desync`). Loopback runs
 make no desync checks. A side stalled on the other still compares. Every 20 matching checks
 the log says so, with the slowest check.
 
+Frame 1's check only reports. Frame 0 runs in lockstep on both sides' pads,
+so a difference at frame 1 was in guest RAM before the session started, and
+frames 2 to 29 decide whether the fight diverges too. The log says whether
+frame 1 matched; a mismatch logs as above with `(session start, report
+only)` and the session goes on to frame 30's check.
+
+Every mismatch, and a session the other runner ended (its own check or
+rewind failed), also writes a compact dump to
+`private/play-logs/desync-<unix seconds>-s<session>-f<frame>-p<player>-d<dump>.bin`,
+at most four per run: each confirmed check frame this side still holds (up to
+eight), as the kept spans' bytes exactly as hashed, with the own spans
+zeroed, beside their hashes, the span tables and the build digest (format in
+`RecompDesyncLog::writeDump`, `netplay_desync_dump.cpp`). Each is about 120 KB a frame. A
+failed write is logged and play goes on. With both players' dumps from one
+match,
+
+```powershell
+python tools/desync_diff.py mine.bin theirs.bin
+```
+
+checks that both builds and span tables match, then prints, for each check
+frame both hold, which span differs and each differing guest address run
+with its first bytes. The dumps hold guest RAM: keep them in `private/` and
+never commit them.
+
 A Live fight hashes only the fight: the match and fighter block, the battle
 state and the game's Mersenne Twister. Everything else, including each side's
 Live layer, profile, HUD, 2D draw state, cloth and stage effects keyed to
 frames since boot, is ignored (`live_fight_rules.c`). Inside the fight block,
-the bytes each player's own pause menu keeps (`0x878390`, `0x87ae02`) and the
+the bytes each player's own pause menu keeps (`0x878390`, `0x87ae02`),
+localized text language (`0x878393`), the boot-only launch-data buffer
+(`0x879cf0`–`0x87a8f0`), and the
 camera, matrices and music track their widescreen and 5.1 choices shape are
 left out too; no fight update reads them. Without that, pausing either side
 failed the next check, which compared the pauser's `0x878390` with the other
