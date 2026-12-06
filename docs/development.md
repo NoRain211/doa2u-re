@@ -149,9 +149,9 @@ to DOA ONLINE.
 To package a release ZIP from a clean checkout:
 
 ```powershell
-python tools/package_test.py 0.6.0
-python tools/package_test.py 0.6.0 --platform macos
-python tools/package_test.py 0.6.0 --platform linux
+python tools/package_test.py 0.7.0
+python tools/package_test.py 0.7.0 --platform macos
+python tools/package_test.py 0.7.0 --platform linux
 ```
 
 It zips the files of committed HEAD that building and playing on that platform
