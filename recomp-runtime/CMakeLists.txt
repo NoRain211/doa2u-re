@@ -343,6 +343,12 @@ if(NOT MSVC)
     target_link_libraries(recomp_game_decomp_test PRIVATE m)
 endif()
 add_test(NAME recomp-runtime-game-decomp COMMAND recomp_game_decomp_test)
+add_executable(recomp_game_render_decomp_test game_decomp.c game_render_decomp_test.c
+    game_render_xform.c game_render_mesh.c game_render_state.c game_render_draw.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_game_render_decomp_test PRIVATE m)
+endif()
+add_test(NAME recomp-runtime-game-render-decomp COMMAND recomp_game_render_decomp_test)
 
 # WP1 Guest Xbox Live API: the guest's XOnline/XNet thunks over
 # RecompLiveBackend (live_backend.h), plus the in-memory backend for tests.

@@ -70,7 +70,13 @@ entry also names the host `source` and `symbol`; the runtime replacement stays
 in `recomp-runtime/program_manual.c` or the adapter's own manual lookup. Raw
 decompiler output, generated C and retail bytes stay under `private/`.
 
-The README's progress table is generated from this registry.
+The README's progress table is generated from this registry. For whole-binary
+progress (functions and x86 bytes across game-owned `.text` vs SDK/middleware)
+and hygiene checks (duplicate bindings, untested `RECOMP_DECOMP` groups, and
+registry/README drift), run `python tools/decomp_audit.py --clusters --check`.
+See [Decompilation guide](decomp-guide.md) and
+[ADR 0002](adr/0002-decompilation-architecture.md) for the long-term module
+architecture and subsystem map.
 
 The initial `decompiled` entries are the named functions that already carry a
 Ghidra comment; the rest stay `named` until their bodies are worked through.

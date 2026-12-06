@@ -27,6 +27,8 @@
     "docs/reuse.md",
     "docs/free-camera.md",
     "docs/adr/0001-three-platform-targets.md",
+    "docs/adr/0002-decompilation-architecture.md",
+    "docs/decomp-guide.md",
     "docs/bring-up.md",
     "docs/test-release.md",
     "docs/test-release-macos.md",
@@ -82,6 +84,8 @@
     "tools/doa2u/seed_functions.json",
     "tools/doa2u/function_status.json",
     "tools/test_function_status.py",
+    "tools/decomp_audit.py",
+    "tools/test_decomp_audit.py",
     "tools/test_export_function_status.py",
     "tools/doa2u/ghidra/ExportFunctionStatus.py",
     "tools/doa2u/functions/**"
