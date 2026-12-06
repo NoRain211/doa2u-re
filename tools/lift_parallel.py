@@ -27,6 +27,43 @@ def _ensure_lifter_path():
         sys.path.insert(0, lifter)
 
 
+def load_manual_functions(path):
+    """Load a --manual-functions JSON file as (set[int], dict[int, str]).
+
+    Accepts the same shapes as tools/xboxrecomp/tools/recomp/__main__.py:
+    a bare list of hex/int addresses, a list of objects with 'start' or
+    'address', or an {address: name} map pinning hand-written symbol names.
+    """
+    if not path:
+        return set(), {}
+    with open(path, "r", encoding="utf-8") as fh:
+        entries = json.load(fh)
+    manual = set()
+    pinned = {}
+    if isinstance(entries, dict):
+        for key, name in entries.items():
+            addr = int(key, 16) if isinstance(key, str) else int(key)
+            manual.add(addr)
+            if name:
+                pinned[addr] = name
+        return manual, pinned
+    for item in entries:
+        if isinstance(item, dict):
+            item = item.get("start") or item.get("address")
+        manual.add(int(item, 16) if isinstance(item, str) else int(item))
+    return manual, pinned
+
+
+def _apply_pinned_names(func_db, pinned):
+    for addr, name in pinned.items():
+        entry = func_db.get(addr)
+        if entry is None:
+            print(f"  warning: manual function 0x{addr:08X} is not in "
+                  f"the function database", file=sys.stderr)
+            continue
+        entry["name"] = name
+
+
 def _load_func_db(func_json_path):
     with open(func_json_path, "r", encoding="utf-8") as fh:
         func_list = json.load(fh)
@@ -96,7 +133,7 @@ def _scan_slice(addrs):
 def _translate_slice(payload):
     """Apply finalized discovery state and translate a slice of functions."""
     (addrs, extra_funcs, owned, recovered_cfg, coalesced, flag_tags,
-     seh_prologs, seh_epilog, setjmp_fn, longjmp_fn) = payload
+     seh_prologs, seh_epilog, setjmp_fn, longjmp_fn, manual_funcs) = payload
     ft = _WORKER_FT
     func_db = _WORKER_FUNCS
     for addr, info in extra_funcs.items():
@@ -111,12 +148,14 @@ def _translate_slice(payload):
     ft.lifter.SEH_HELPERS = seh_prologs | ({seh_epilog} if seh_epilog is not None else set())
     ft.lifter.SETJMP_FN = setjmp_fn
     ft.lifter.LONGJMP_FN = longjmp_fn
-    ft.lifter.manual_functions = set()
+    ft.lifter.manual_functions = set(manual_funcs)
     ft.lifter.referenced_calls = {}
     ft.lifter.unimplemented = {}
 
     translated = {}
     for addr in addrs:
+        if addr in manual_funcs:
+            continue
         translated[addr] = ft.translate_function(addr, func_db[addr])
     return translated, ft.lifter.referenced_calls, ft.lifter.unimplemented
 
@@ -138,7 +177,8 @@ def _chunks_of(items, parts):
 
 
 def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
-         game_name="Dead or Alive 2 Ultimate", workers=None):
+         game_name="Dead or Alive 2 Ultimate", workers=None,
+         manual_functions=None):
     _ensure_lifter_path()
     from tools.recomp import config
     from tools.recomp.output import write_summary
@@ -151,6 +191,7 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
     functions_path = str(functions_path)
     gen_dir = str(gen_dir)
     output_dir = str(output_dir)
+    manual_addrs, pinned_names = load_manual_functions(manual_functions)
 
     config.set_game_name(game_name)
     config.configure_from_xbe(xbe_path)
@@ -167,10 +208,14 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
             xbe_path=xbe_path,
             func_json_path=functions_path,
             output_dir=output_dir,
+            protected_function_starts=set(manual_addrs),
             icall_sites_json_path=os.path.join(output_dir, "none.json"),
         )
+        _apply_pinned_names(bt.func_db, pinned_names)
         funcs = bt.get_functions_by_category()
-        stats = bt.translate_batch_split(funcs, output_dir=gen_dir, chunk_size=split)
+        stats = bt.translate_batch_split(
+            funcs, output_dir=gen_dir, chunk_size=split, manual=manual_addrs
+        )
         write_summary(stats, output_dir)
         return stats
 
@@ -202,7 +247,8 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
             icall_sites={},
         )
         bt.translator = ft
-        ft.protected_function_starts = set()
+        ft.protected_function_starts = set(manual_addrs)
+        _apply_pinned_names(func_db, pinned_names)
 
         helper_func_db = {
             addr: info for addr, info in func_db.items()
@@ -299,10 +345,10 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
         funcs = bt.get_functions_by_category()
         func_addrs = [addr for addr, _ in funcs]
         orig_set = set(orig_addrs)
-        # Include any newly discovered or extended function entries for the workers.
+        # Include any newly discovered, extended, or name-pinned function entries for workers.
         extra_funcs = {
             addr: info for addr, info in func_db.items()
-            if addr not in orig_set or addr in ft._recovered_cfg
+            if addr not in orig_set or addr in ft._recovered_cfg or addr in pinned_names
         }
 
         # Keep worker assignment aligned with Phase 1 so each worker hits its warm decode cache.
@@ -316,10 +362,11 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
                 extra_idx += 1
             worker_buckets[w].append(addr)
 
+        manual_fs = frozenset(manual_addrs)
         shared = (
             extra_funcs, ft.owned_function_starts, ft._recovered_cfg,
             ft.coalesced_function_starts, ft._flag_tag_functions,
-            seh_prologs_fs, found_epilog, setjmp_fn, longjmp_fn,
+            seh_prologs_fs, found_epilog, setjmp_fn, longjmp_fn, manual_fs,
         )
         payloads = [(bucket, *shared) for bucket in worker_buckets if bucket]
 
@@ -341,7 +388,9 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
     ft.lifter.referenced_calls = merged_refs
     ft.lifter.unimplemented = {m: sorted(set(v)) for m, v in merged_unimpl.items()}
     ft.translate_function = lambda addr, info: translated[addr]
-    stats = bt.translate_batch_split(funcs, output_dir=gen_dir, chunk_size=split)
+    stats = bt.translate_batch_split(
+        funcs, output_dir=gen_dir, chunk_size=split, manual=manual_addrs
+    )
     write_summary(stats, output_dir)
     print(f"=== Parallel Lift Complete ({time.perf_counter() - t0:.1f}s): "
           f"{stats['translated']}/{stats['total']} functions, {stats['num_chunks']} chunks ===",
@@ -358,9 +407,15 @@ def main():
     parser.add_argument("--split", type=int, default=250)
     parser.add_argument("--game-name", default="Dead or Alive 2 Ultimate")
     parser.add_argument("--workers", type=int, default=None)
+    parser.add_argument(
+        "--manual-functions",
+        default=None,
+        help="JSON list (or {addr: name} map) of hand-implemented functions to exclude from generated C",
+    )
     args = parser.parse_args()
     lift(args.xbe_path, args.functions, args.gen_dir, args.output_dir,
-         split=args.split, game_name=args.game_name, workers=args.workers)
+         split=args.split, game_name=args.game_name, workers=args.workers,
+         manual_functions=args.manual_functions)
 
 
 if __name__ == "__main__":

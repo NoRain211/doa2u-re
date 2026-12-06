@@ -3,6 +3,7 @@
    game_render_xform.c, game_render_mesh.c, game_render_state.c and
    game_render_draw.c (21 bound functions). */
 #include "game_decomp.h"
+#include "game_render_state.h"
 #include "live_session.h"
 
 #include <math.h>
@@ -740,6 +741,30 @@ static void test_render_state(void)
     recomp_render_state_lookup_manual(0x00287000u)();
     check(call_count == 1u && call_log[0].address == 0x00348450u,
         "draw_mesh_chunk skips rebind when binding matches cache");
+
+    /* 5. Direct C-core calls (Core + Thin Thunk contract, ADR 0002):
+       do not touch guest ESP or spill stack scrap when spill_slot == 0. */
+    reset_calls();
+    recomp_runtime.registers.esp = sp0;
+    write_u32(sp0 + 4u, 0x12345678u);
+    write_floats(RECOMP_GAME_MATRIX_CURRENT, ident, 16u);
+    write_floats(0x00879c10u, ident, 16u);
+    write_f32(0x00879c00u, 1.0f);
+    write_f32(0x008783a4u, 100.0f);
+    write_f32(0x00877c6cu, inv_s2);
+    write_f32(0x00878300u, inv_s2);
+    write_f32(0x00879bf4u, 1.0f);
+    write_f32(0x00877e9cu, 1.0f);
+    write_f32(0x0087d228u, inv_s2);
+    write_f32(0x0087839cu, inv_s2);
+    write_floats(kSphere, s_in, 4u);
+    check(game_render_sphere_in_view_cone(kSphere), "core sphere_in_view_cone true");
+    write_floats(kSphere, s_side, 4u);
+    check(!game_render_sphere_in_view_cone(kSphere), "core sphere_in_view_cone false");
+    game_render_draw_mesh_chunk(kChunk);
+    check(call_count == 1u && call_log[0].address == 0x00348450u, "core draw_mesh_chunk draws");
+    check(recomp_runtime.registers.esp == sp0, "core calls leave guest ESP unchanged");
+    check(read_u32(sp0 + 4u) == 0x12345678u, "core calls do not clobber guest stack");
 }
 
 /* ---- Group 4: game_render_draw.c --------------------------------------- */

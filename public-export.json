@@ -62,6 +62,7 @@
     "xbe/**",
     "tools/build_game.py",
     "tools/lift_parallel.py",
+    "tools/test_lift_parallel.py",
     "tools/test_build_game.py",
     "tools/build_prerequisites.py",
     "tools/test_build_prerequisites.py",
