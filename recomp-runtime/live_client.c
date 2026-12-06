@@ -37,6 +37,7 @@ enum {
     LIVE_LEADERS_BYTES = MATCH_ASKED + 4u + 4u + 8u + 4u + 1u,
     LIVE_MEMBERS_BYTES = MATCH_ASKED + 4u + 8u + 1u, /* then 8 bytes per XUID */
     LIVE_MAX_MEMBERS = 8u,                           /* g_session_players' slots */
+    LIVE_LAN_ENDPOINT_BYTES = MATCH_ASKED + 4u + 4u + 2u,
     LIVE_GROUP_BYTES = LIVE_FRIEND_OP_BYTES,
 
     /* Answer body sizes, after the header and nonce. */
@@ -163,6 +164,7 @@ typedef struct LiveClient {
     uint32_t member_count;
     uint8_t members_kid[8];
     bool members_due;
+    bool lan_due; /* a logon's LAN_ENDPOINT, before the first heartbeat repeats it */
     LiveRequestState requests[LIVE_REQUEST_SLOTS];
     uint32_t next_id;
     /* The pairings this side asked for and whose LPEER has not come. */
@@ -577,6 +579,23 @@ static void send_members(void)
     live.members_due = false;
 }
 
+/* LAN_ENDPOINT goes after a logon and with every heartbeat, as MEMBERS does,
+   so a lost one or a new local address is said within 5 s. The matchmaker
+   tells it only to players behind the same public address. */
+static void send_lan_endpoint(void)
+{
+    live.lan_due = false;
+    uint32_t address;
+    uint16_t port;
+    if (!recomp_live_transport_local_endpoint(&address, &port)) return;
+    uint8_t packet[LIVE_LAN_ENDPOINT_BYTES];
+    uint8_t *at = begin_request(LIVE_LAN_ENDPOINT, next_request_id(), packet, sizeof packet, sizeof packet);
+    if (at == NULL) return;
+    memcpy(at, &address, 4u); /* both already in network order */
+    memcpy(at + 4u, &port, 2u);
+    send_packet(packet, sizeof packet);
+}
+
 /* A heartbeat is a whole logon, so no LOGON goes out that the matchmaker did
    not just ask for. With no slot free, the next tick tries again. */
 static void send_heartbeat(void)
@@ -783,6 +802,7 @@ static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t si
         live.logged_on = true;
         live.heartbeat_ms = live.now_ms;
         live.heartbeat_due = false;
+        live.lan_due = true;
         if (slot->gamertag[0] != '\0') {
             memcpy(live.user.gamertag, slot->gamertag, RECOMP_LIVE_GAMERTAG_BYTES);
             fill_address(&live.user);
@@ -1405,6 +1425,7 @@ void recomp_live_client_tick(uint64_t now_ms)
     const bool beat = live.logged_on && (live.heartbeat_due || elapsed_ms(now_ms, live.heartbeat_ms) >= LIVE_HEARTBEAT_MS);
     if (beat) send_heartbeat();
     if (live.logged_on && (live.members_due || beat)) send_members(); /* an empty list too, so leaving survives a loss */
+    if (live.logged_on && (live.lan_due || beat)) send_lan_endpoint();
     for (uint32_t i = 0u; i < LIVE_REQUEST_SLOTS; ++i) {
         LiveRequestState *slot = &live.requests[i];
         if (slot->id == 0u || slot->status != RECOMP_LIVE_PENDING) continue;

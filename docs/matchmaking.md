@@ -168,6 +168,8 @@ relayed 0 (0 KiB), over the cap 0, bad cookies 0`.
 | 34 LIVE_RELAY | either player of a Live pair | the other player's virtual address, then one guest datagram | 9 RELAY to that player: the datagram, with the sender's virtual address filled in |
 | 35 CHALLENGE | player, before each LOGON, so every 5 s | request, XUID | 36 NONCE: request, 1 when the XUID has an account and 0 when it has none, 16-byte nonce |
 | 37 MEMBERS | player in a session, when its game's player table changes and with every heartbeat | request, session id, count (at most 8), then the XUIDs in that table | none; the server keeps the list only from the session's host |
+| 38 LAN_ENDPOINT | player, after its logon and with every heartbeat | request, the socket's LAN IPv4 address and port | none; never stored or logged |
+| 39 SEARCH_QOS | a searcher, or the host it probes | the other player's virtual address, then the 5-byte QoS body (tag, entry, sequence, flags; flags bit 0 marks an answer); no request id, never cached | 39 SEARCH_QOS to that player, with the sender's virtual address in place of the target's |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the
@@ -415,10 +417,26 @@ An address may open at most 16 (pairs others opened with its players do
 not count, nor do pairs between members of one session, so a lobby behind one
 router does not fill it); `--relay-only` zeroes both endpoints and sets the
 relay flag. Two lobby members who answer each other are a full pair, so a
-match between them can write its results. The LAN endpoint stays zero: LOGON
-carries none, so Live players behind one router punch through their public
-addresses. A token belongs to one pairing: once it expires, another
+match between them can write its results. The LAN endpoint is the one the
+other player's last LAN_ENDPOINT gave (restricted to private, CGNAT, or
+link-local IPv4 addresses), and only when both players share one
+public IPv4 address and the server does not relay-only; otherwise it stays
+zero, so a LAN address never reaches a player behind another router (note that
+subscribers behind the same carrier-grade NAT can share one public IPv4
+address). A token belongs to one pairing: once it expires, another
 CONNECT makes a new pair and a new token.
+
+A search result has no pair, so its QoS probes go through SEARCH_QOS. The
+server forwards a probe only to an online host of the same build with a
+session the searcher may join (a public open slot or a live invite), and
+forwards the host's answer only to a probe it forwarded in the last 5 s.
+Neither side learns the other's endpoint, so the measured round trip includes
+the detour through the matchmaker (an upper bound when direct punching succeeds
+later). An address sends at most 150 probes a second and keeps at most 150
+pending probes per searcher, so 25 listed hosts take their 5 probes each; valid
+host answers to pending probes do not consume the host's probe cap. A host's
+runner answers outside a fight; a host that does not answer keeps the shipped
+50 ms.
 
 ### Friends, invites, mutes and rankings
 
@@ -644,14 +662,6 @@ after it began. An address in place of a name needs no lookup.
 
 ## Not done yet
 
-- A search result carries no round-trip figure, and the matchmaker reveals no
-  endpoint before CONNECT, so a runner cannot measure a listed host's
-  latency. The game still asks for it, so each search entry reports the
-  shipped 50 ms (three bars); empty bars on every host would read as a bad
-  line rather than an unknown one. Measuring it needs a matchmaker kind that forwards a small ping to
-  the listed host and its answer back; the host would then learn the
-  searcher's endpoint, as it already does on CONNECT, unless the server
-  measures the round trip itself and puts it in RESULT.
 - The default server is one small VM. While it is down, a client cannot log
   on or list sessions, and its requests fail after 5 s.
 - Punching has only been tested on one machine, not through real routers.

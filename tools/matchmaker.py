@@ -47,6 +47,10 @@ READ_ONLY_KINDS = frozenset((SEARCH, FIND, FRIENDS, MUTES, STAT_READ, LEADERS)) 
 LIVE_RELAY = 34  # either player of a Live pair: destination virtual address, then one guest datagram
 CHALLENGE, NONCE = 35, 36  # before every LOGON: the server's nonce, which the LOGON answers
 MEMBERS = 37  # a host's list of who its game let into its session; nothing answers it
+LAN_ENDPOINT = 38  # a client's own LAN address and port, for players behind its public address; nothing answers it
+# A search-time QoS probe or its answer, through the server: the target's virtual address, then the 5-byte body
+# live_transport.c sends as GUEST_QOS. Like LIVE_RELAY it has no request id and is never cached.
+SEARCH_QOS = 39
 MAX_PACKET = 1200  # every Live packet, both ways, except a LIVE_RELAY's larger body
 XUID_TYPE = 0x0009  # the XUID's type field; the rest is the first six bytes of the proof's hash
 LIVE_SECONDS = 20.0  # LOGON is the heartbeat every 5 s; this long silent is offline
@@ -97,6 +101,11 @@ DATAGRAM_MAGIC = b"D2GD"  # the game's datagram, as live_transport.c wraps it
 DATAGRAM_FIRST, DATAGRAM_LAST = 1, 3  # the kinds: a game datagram, a punch the transports exchange, or a QoS probe
 DATAGRAM_HEAD = 11  # magic, version, 4-byte sender virtual address, 2-byte guest port
 LIVE_RELAY_DESTINATION = 4  # the virtual address a LIVE_RELAY body starts with
+QOS_BODY = 5  # tag u16, entry, sequence, flags; flags bit 0 marks an answer
+QOS_PER_SECOND = 150  # SEARCH_QOS per address: 25 listed hosts take 5 probes each
+QOS_SECONDS = 5.0  # a host may answer a probe this long after it was forwarded
+MAX_QOS_PENDING = 4096  # probes waiting for their answer; past it the oldest makes room
+QOS_PENDING_PER_SEARCHER = 150  # pending probes per searcher: matches QOS_PER_SECOND without filling the table
 HRESULT_OK = 0
 E_FAIL = 0x80004005
 E_INVALIDARG = 0x80070057
@@ -134,6 +143,7 @@ SEARCH_PROCEDURE = 1
 SEARCH_ANY_ID = 0x00f00000
 FIND_BODY = struct.Struct(">I8s")
 CONNECT_BODY = struct.Struct(">II")  # request, the other player's virtual address
+LAN_ENDPOINT_BODY = struct.Struct(">I4sH")  # request, LAN IPv4 address, port
 MEMBERS_BODY = struct.Struct(">I8sB")  # request, session id, count, then that many XUIDs
 MAX_MEMBERS = 8  # g_session_players' slots
 MEMBERS_XUIDS = tuple(struct.Struct(f">{count}Q") for count in range(MAX_MEMBERS + 1))
@@ -182,6 +192,7 @@ RELAY_HEAD = header(RELAY)
 COOKIE_HEAD, NONCE_HEAD, LOGGED_HEAD, SESSION_OK_HEAD = header(COOKIE), header(NONCE), header(LOGGED), header(SESSION_OK)
 DONE_HEAD, RESULT_HEAD, LPEER_HEAD, FRIEND_HEAD = header(DONE), header(RESULT), header(LPEER), header(FRIEND)
 PUSH_HEAD, MUTELIST_HEAD, STATROW_HEAD = header(PUSH), header(MUTELIST), header(STATROW)
+SEARCH_QOS_HEAD = header(SEARCH_QOS)
 
 
 def pair_key(first, second):
@@ -192,6 +203,13 @@ def pair_key(first, second):
 def endpoint(address):
     """An IPv4 address and port as 6 bytes, in network order; the server listens on IPv4 only."""
     return socket.inet_aton(address[0]) + struct.pack(">H", address[1])
+
+
+def lan_ipv4_ok(address):
+    """True for a 4-byte IPv4 address usable on a local network: RFC 1918, CGNAT (100.64/10) or link-local."""
+    first, second = address[0], address[1]
+    return (first == 10 or (first == 172 and 16 <= second <= 31) or (first == 192 and second == 168) or
+            (first == 100 and 64 <= second <= 127) or (first == 169 and second == 254))
 
 
 def over(counts, address, cap):
@@ -471,6 +489,9 @@ class Account:
         self.seen = 0.0
         self.digest = bytes(DIGEST)
         self.state, self.kid = 0, bytes(8)
+        # LAN_ENDPOINT's 6 bytes (address, port) for the current socket, or None. Never stored
+        # or logged, and only ever sent to a player behind the same public address.
+        self.lan_endpoint = None
         # (epoch, endpoint, cookie, the previous epoch's cookie or None until asked) of its last
         # packet, so a packet need not hash again, nor every packet after a minute rolls over.
         self.cookie_cache = None
@@ -584,6 +605,11 @@ class Matchmaker:
         self.summed = {}  # a summed board's source board -> its totals, until that board is written
         self.live_counts = {}  # Live packets per address since the last sweep
         self.connect_counts = {}  # CONNECTs per address since the last sweep
+        self.qos_counts = {}  # SEARCH_QOS per address since the last sweep
+        # (host XUID, searcher XUID, tag, entry and sequence bytes) -> when the host's answer stops being
+        # forwarded, oldest first: a host answers only a probe the server forwarded to it.
+        self.qos_pending = {}
+        self.qos_pending_by_searcher = {}  # searcher XUID -> count in qos_pending
         self.account_counts, self.minute = {}, None  # new accounts each address registered this minute
         # (endpoint, socket nonce, request) -> (XUID, nonce, expires, its LOGON's hash and answer once it has one)
         self.challenges = {}  # oldest first
@@ -611,6 +637,8 @@ class Matchmaker:
         kind = data[5]
         if kind == LIVE_RELAY:
             return self.live_relay(data, sender, now)  # the hot path: it slices only what it forwards
+        if kind == SEARCH_QOS:
+            return self.search_qos(data, sender, now)
         if kind < LOGON:
             return []  # a kind the removed room protocol used
         return self.live(kind, data[6:6 + TOKEN], data[6 + TOKEN:ASKED], data[ASKED:], data, sender, now)
@@ -651,6 +679,14 @@ class Matchmaker:
         self.live_counts.clear()
         self.answer_bytes.clear()
         self.connect_counts.clear()
+        self.qos_counts.clear()
+        expired = []
+        for key, expires in self.qos_pending.items():
+            if expires > now:
+                break
+            expired.append(key)
+        for key in expired:
+            self._drop_qos_pending(key)
         # Challenges and cached answers expire in the order they were made, so the walk stops at the first live one.
         expired = []
         for key, pending in self.challenges.items():
@@ -809,6 +845,56 @@ class Matchmaker:
             return [(packet, other.endpoint)] + refresh
         return [(packet, other.endpoint)]
 
+    def _drop_qos_pending(self, key):
+        expires = self.qos_pending.pop(key, None)
+        if expires is not None:
+            searcher = key[1]
+            left = self.qos_pending_by_searcher.get(searcher, 0) - 1
+            if left > 0:
+                self.qos_pending_by_searcher[searcher] = left
+            else:
+                self.qos_pending_by_searcher.pop(searcher, None)
+        return expires
+
+    def search_qos(self, data, sender, now):
+        """A search-time QoS probe to a listed host, or the host's answer, forwarded with the
+        sender's virtual address. Neither side learns the other's endpoint. A probe needs a
+        session of the host's that the searcher may join; an answer needs the probe it answers."""
+        if len(data) != ASKED + LIVE_RELAY_DESTINATION + QOS_BODY:
+            return []
+        account = self.by_endpoint.get(sender)
+        refresh, refused = self.check_cookie(sender, data[6 + TOKEN:ASKED], data[6:6 + TOKEN], now, account)
+        if refused is not None:
+            return refused
+        other = self.by_ina.get(data[ASKED:ASKED + LIVE_RELAY_DESTINATION])
+        if (account is None or not online(account, now) or other is None or other is account or
+                not online(other, now) or other.digest != account.digest):
+            return refresh
+        me, body = account, data[ASKED + LIVE_RELAY_DESTINATION:]
+        if body[4] & 1:
+            # Valid host replies to pending probes do not consume the host's probe cap.
+            expires = self._drop_qos_pending((me.xuid, other.xuid, body[:4]))
+            if expires is None or expires <= now:
+                if over(self.qos_counts, sender[0], QOS_PER_SECOND):
+                    self.over_cap += 1
+                return refresh
+        else:
+            if over(self.qos_counts, sender[0], QOS_PER_SECOND):
+                self.over_cap += 1
+                return refresh
+            if not any(self.may_join(me, self.sessions[kid]) for kid in self.sessions_by_host.get(other.xuid, ())):
+                return refresh
+            key = (other.xuid, me.xuid, body[:4])
+            self._drop_qos_pending(key)  # a repeat moves to the end, which keeps expiry order
+            if self.qos_pending_by_searcher.get(me.xuid, 0) >= QOS_PENDING_PER_SEARCHER:
+                self.over_cap += 1
+                return refresh
+            if len(self.qos_pending) >= MAX_QOS_PENDING:
+                self._drop_qos_pending(next(iter(self.qos_pending)))
+            self.qos_pending[key] = now + QOS_SECONDS
+            self.qos_pending_by_searcher[me.xuid] = self.qos_pending_by_searcher.get(me.xuid, 0) + 1
+        return [(SEARCH_QOS_HEAD + other.nonce + me.ina + body, other.endpoint)] + refresh
+
     def live_request(self, kind, body, nonce, sender, now):
         return LIVE_HANDLERS[kind](self, body, nonce, sender, now)
 
@@ -820,6 +906,16 @@ class Matchmaker:
         session = self.sessions.get(kid)
         if me is not None and session is not None and session.host is me:
             session.members = frozenset(MEMBERS_XUIDS[count].unpack_from(body, MEMBERS_BODY.size))
+        return []
+
+    def live_lan_endpoint(self, body, nonce, sender, now):
+        """A player's own LAN address and port, which only a player behind the same
+        public address is ever told (live_connect). Only private/CGNAT/link-local IPv4
+        addresses are stored; anything else clears it."""
+        _, address, port = LAN_ENDPOINT_BODY.unpack(body)
+        me = self.online_at(sender, now)
+        if me is not None:
+            me.lan_endpoint = address + struct.pack(">H", port) if port and lan_ipv4_ok(address) else None
         return []
 
     def online_at(self, sender, now):
@@ -1041,6 +1137,8 @@ class Matchmaker:
             # would outlive it as long as the new one heartbeats. A new source port
             # with the same nonce is a NAT rebind of the same process, which keeps them.
             self.end_sessions(account)
+        if account.endpoint != sender or account.nonce != nonce:
+            account.lan_endpoint = None  # another socket, maybe another network: its next LAN_ENDPOINT says
         if account.endpoint != sender:
             if account.endpoint is not None and self.by_endpoint.get(account.endpoint) is account:
                 del self.by_endpoint[account.endpoint]
@@ -1098,7 +1196,7 @@ class Matchmaker:
             # A runner that quits logs off: its sessions go, and friends see it offline at once.
             self.end_sessions(me)
             del self.by_endpoint[me.endpoint]
-            me.endpoint = None
+            me.endpoint, me.lan_endpoint = None, None
             return self.done(req, HRESULT_OK, sender, nonce)
         if session is None or session.host is not me:
             return self.done(req, E_INVALIDARG, sender, nonce)
@@ -1251,11 +1349,13 @@ class Matchmaker:
         empty = ("0.0.0.0", 0)
 
         def intro(target, peer_account):
-            # LOGON carries no LAN endpoint, so Live players behind one router
-            # punch through their public addresses; the field stays zero.
+            # A LAN endpoint goes only to a player behind the same public address,
+            # so players behind one router can reach each other without hairpin NAT.
             public = empty if relay else peer_account.endpoint
+            same_router = not relay and target.endpoint[0] == peer_account.endpoint[0]
+            lan = peer_account.lan_endpoint if same_router and peer_account.lan_endpoint else bytes(6)
             return (LPEER_HEAD + target.nonce + LPEER_BODY.pack(ina_bytes(peer_account.ina), endpoint(public),
-                                                                   bytes(6), pair.token, relay),
+                                                                   lan, pair.token, relay),
                     target.endpoint)
 
         answers = [intro(me, other)]
@@ -1701,12 +1801,13 @@ LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_lo
                  FRIENDS: Matchmaker.live_friends, FRIEND_OP: Matchmaker.live_friend_op, MUTES: Matchmaker.live_mutes,
                  FEEDBACK: Matchmaker.live_feedback, STAT_WRITE: Matchmaker.live_stat_write,
                  STAT_READ: Matchmaker.live_stat_read, LEADERS: Matchmaker.live_leaders,
-                 MEMBERS: Matchmaker.live_members}
+                 MEMBERS: Matchmaker.live_members, LAN_ENDPOINT: Matchmaker.live_lan_endpoint}
 LIVE_CHECKS = {CHALLENGE: live_challenge_ok, LOGON: live_logon_ok, SESSION_PUT: live_put_ok, SESSION_DEL: live_del_ok,
                SEARCH: live_search_ok, FIND: live_find_ok, CONNECT: live_connect_ok,
                FRIENDS: live_query_ok, FRIEND_OP: live_friend_op_ok, MUTES: live_query_ok,
                FEEDBACK: live_feedback_ok, STAT_WRITE: live_stat_write_ok, STAT_READ: live_stat_read_ok,
-               LEADERS: live_leaders_ok, MEMBERS: live_members_ok}
+               LEADERS: live_leaders_ok, MEMBERS: live_members_ok,
+               LAN_ENDPOINT: lambda body: len(body) == LAN_ENDPOINT_BODY.size}
 
 
 class Server(asyncio.DatagramProtocol):

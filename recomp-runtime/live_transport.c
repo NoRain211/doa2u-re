@@ -169,6 +169,7 @@ typedef struct LiveQosPeer {
     uint64_t deadline_ms; /* the window closes here once probing starts */
     bool started;
     bool paired;          /* a peer existed at the start: losing it is a no-reply */
+    bool search;          /* never paired: probed through the matchmaker (MATCH_SEARCH_QOS) */
     uint16_t rtt_min_ms;
     uint16_t rtt_med_ms;
 } LiveQosPeer;
@@ -565,25 +566,17 @@ static void qos_finish(LiveQosPeer *entry, uint8_t state)
 }
 
 /* An answer finds its request by the tag it echoes, then the entry by its
-   index, and only from the peer that entry names. A probe is answered on the
-   path it arrived by; an old runner never sends one and never answers. */
-static void qos_packet(LivePeer *peer, const uint8_t *body)
+   index, and only from the player that entry names. */
+static void qos_record_reply(uint32_t virtual_ina, const uint8_t *body)
 {
     const uint16_t tag = (uint16_t)(body[0] | (uint16_t)body[1] << 8);
     const unsigned index = body[2];
     const unsigned sequence = body[3];
-    if ((body[4] & 1u) == 0u) {
-        uint8_t reply[LIVE_QOS_BODY_BYTES];
-        memcpy(reply, body, sizeof reply);
-        reply[4] |= 1u;
-        peer_send_kind(peer, live.guest_port, GUEST_QOS, reply, sizeof reply);
-        return;
-    }
     for (unsigned i = 0u; i < RECOMP_LIVE_QOS_SLOTS; ++i) {
         LiveQosRequest *request = &live.qos[i];
         if (!request->used || request->tag != tag || index >= request->count) continue;
         LiveQosPeer *entry = &request->peers[index];
-        if (entry->virtual_ina != peer->virtual_ina || entry->state != RECOMP_LIVE_QOS_PENDING) return;
+        if (entry->virtual_ina != virtual_ina || entry->state != RECOMP_LIVE_QOS_PENDING) return;
         if (sequence >= RECOMP_LIVE_QOS_PROBES || sequence >= entry->sent ||
             (entry->answered & (1u << sequence)) != 0u)
             return;
@@ -594,6 +587,51 @@ static void qos_packet(LivePeer *peer, const uint8_t *body)
         entry->rtt[entry->received++] = (uint16_t)rtt;
         return;
     }
+}
+
+/* A probe is answered on the path it arrived by; an old runner never sends
+   one and never answers. */
+static void qos_packet(LivePeer *peer, const uint8_t *body)
+{
+    if ((body[4] & 1u) == 0u) {
+        uint8_t reply[LIVE_QOS_BODY_BYTES];
+        memcpy(reply, body, sizeof reply);
+        reply[4] |= 1u;
+        peer_send_kind(peer, live.guest_port, GUEST_QOS, reply, sizeof reply);
+        return;
+    }
+    qos_record_reply(peer->virtual_ina, body);
+}
+
+/* A QoS body to a player this runner has no route to, through the matchmaker,
+   which forwards it with our virtual address and never says either endpoint. */
+static void send_search_qos(uint32_t virtual_ina, const uint8_t *body)
+{
+    uint8_t packet[MATCH_ASKED + 4u + LIVE_QOS_BODY_BYTES];
+    uint8_t *at = match_header(packet, MATCH_SEARCH_QOS, live.net.match.nonce, live.net.match.cookie);
+    put_ina(at, virtual_ina);
+    memcpy(at + 4u, body, LIVE_QOS_BODY_BYTES);
+    netplay_send_raw(&live.net, live.net.match.server_address, live.net.match.server_port, packet, sizeof packet);
+}
+
+/* The matchmaker's MATCH_SEARCH_QOS: the other player's virtual address, then
+   the body. A searcher's probe is answered the same way, except in a fight,
+   whose link is left to the rollback; an answer is one of our probes'. */
+static void search_qos_packet(const uint8_t *at)
+{
+    uint32_t virtual_ina;
+    memcpy(&virtual_ina, at, 4u);
+    const uint8_t *body = at + 4u;
+    if (virtual_ina == 0u) return;
+    if ((body[4] & 1u) == 0u) {
+        if (live.rollback_bound) return;
+        uint8_t reply[LIVE_QOS_BODY_BYTES];
+        memcpy(reply, body, sizeof reply);
+        reply[4] |= 1u;
+        send_search_qos(virtual_ina, reply);
+        return;
+    }
+    qos_record_reply(virtual_ina, body);
 }
 
 /* The first datagram to an address without a route asks the backend to pair
@@ -812,6 +850,11 @@ static void server_packet(const uint8_t *raw, size_t size)
         if (size > MATCH_BODY) peer_packet(raw + MATCH_BODY, size - MATCH_BODY, NULL, true);
         return;
     }
+    if (raw[5] == MATCH_SEARCH_QOS) {
+        /* Like a relay, the body follows the nonce. */
+        if (size == MATCH_BODY + 4u + LIVE_QOS_BODY_BYTES) search_qos_packet(raw + MATCH_BODY);
+        return;
+    }
     if (live.handler != NULL) live.handler(raw, size);
 }
 
@@ -903,7 +946,8 @@ static void qos_probe(LiveQosRequest *request, LiveQosPeer *entry, LivePeer *pee
     entry->sent_ms[sequence] = now;
     ++entry->sent;
     entry->next_ms = now + LIVE_QOS_PROBE_MS;
-    peer_send_kind(peer, live.guest_port, GUEST_QOS, body, sizeof body);
+    if (entry->search) send_search_qos(entry->virtual_ina, body);
+    else peer_send_kind(peer, live.guest_port, GUEST_QOS, body, sizeof body);
 }
 
 /* Advances every pending entry: waits for a route, sends the probes, and
@@ -924,14 +968,22 @@ static void qos_tick(uint64_t now)
             }
             LivePeer *peer = peer_find(entry->virtual_ina);
             const bool path = peer != NULL && peer->state == PEER_INTRODUCED && (peer->relay || peer->connected);
-            if (!entry->started) {
-                /* Never paired with this runner: a search result. Empty bars on
-                   every listed host would read as a bad line, not an unknown one.
-                   A peer forgotten since the start has left. */
-                if (peer == NULL) {
-                    qos_finish(entry, entry->paired ? RECOMP_LIVE_QOS_NO_REPLY : RECOMP_LIVE_QOS_FALLBACK);
+            if (!entry->started && peer == NULL) {
+                /* A peer forgotten since the start has left. One never paired
+                   with this runner is a search result: it is probed through the
+                   matchmaker, and one that does not answer (an older runner)
+                   keeps the shipped figure, since empty bars on every listed
+                   host would read as a bad line, not an unknown one. */
+                if (entry->paired) {
+                    qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY);
                     continue;
                 }
+                entry->search = true;
+                entry->started = true;
+                entry->next_ms = now;
+                entry->deadline_ms = now + LIVE_QOS_WINDOW_MS;
+            }
+            if (!entry->started) {
                 if (peer->state == PEER_INTRODUCED) entry->paired = true; /* its LPEER may arrive after the start */
                 if (entry->path_ms == 0u) entry->path_ms = now + LIVE_QOS_PATH_MS;
                 if (path) {
@@ -952,7 +1004,7 @@ static void qos_tick(uint64_t now)
                     qos_finish(entry, RECOMP_LIVE_QOS_FALLBACK);
                     continue;
                 }
-                if (peer == NULL) { /* forgotten mid-request: nothing to probe */
+                if (peer == NULL && !entry->search) { /* forgotten mid-request: nothing to probe */
                     qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY);
                     continue;
                 }
@@ -961,7 +1013,7 @@ static void qos_tick(uint64_t now)
                     continue;
                 }
                 /* A frame stalled past the window: settle on the replies in. */
-            } else if (peer == NULL && entry->received < LIVE_QOS_MIN_REPLIES) {
+            } else if (peer == NULL && !entry->search && entry->received < LIVE_QOS_MIN_REPLIES) {
                 qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY); /* left after the last probe */
                 continue;
             }
@@ -1237,6 +1289,40 @@ void recomp_live_transport_send_server(const uint8_t *packet, size_t size)
     live.asked_size = size;
     live.asked_ms = netplay_now_ms();
     netplay_send_raw(&live.net, live.net.match.server_address, live.net.match.server_port, live.asked, size);
+}
+
+bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port)
+{
+    *address = 0u;
+    *port = 0u;
+    if (!live.open) return false;
+    struct sockaddr_in bound;
+    SocketLength bound_size = sizeof bound;
+    if (getsockname((SOCKET)live.net.socket, (struct sockaddr *)&bound, &bound_size) != 0 ||
+        bound.sin_family != AF_INET || bound.sin_port == 0u)
+        return false;
+    uint32_t local = bound.sin_addr.s_addr;
+    if (local == htonl(INADDR_ANY)) {
+        /* A connected UDP socket takes the source address of its route to the
+           server; connect sends nothing. */
+        const SOCKET route = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (route == INVALID_SOCKET) return false;
+        struct sockaddr_in server, chosen;
+        memset(&server, 0, sizeof server);
+        server.sin_family = AF_INET;
+        server.sin_addr.s_addr = live.net.match.server_address;
+        server.sin_port = live.net.match.server_port;
+        SocketLength chosen_size = sizeof chosen;
+        if (connect(route, (const struct sockaddr *)&server, sizeof server) == 0 &&
+            getsockname(route, (struct sockaddr *)&chosen, &chosen_size) == 0 && chosen.sin_family == AF_INET)
+            local = chosen.sin_addr.s_addr;
+        closesocket(route);
+    }
+    /* A loopback address reaches no other machine. */
+    if (local == htonl(INADDR_ANY) || (ntohl(local) >> 24) == 127u) return false;
+    *address = local;
+    *port = bound.sin_port;
+    return true;
 }
 
 void recomp_live_transport_nonce(uint8_t nonce[8])

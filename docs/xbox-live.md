@@ -114,7 +114,9 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   them without passing them to its game, so the minimum and median round
   trip and the sent/received counts are measured on the path a fight would
   use. A peer that does not answer (an older runner, or one still opening
-  its path) keeps the shipped 50 ms, as does a search result; a peer
+  its path) keeps the shipped 50 ms; a search result probes the listed host
+  through the matchmaker (`SEARCH_QOS`) without revealing endpoints and falls
+  back to 50 ms if the host does not answer. A peer
   forgotten mid-request is the console's no-reply entry. Probes are at most one per 100 ms and are not
   sent while a rollback session is bound.
 - The guest's `recvfrom` passes only datagrams shaped as the game's own
@@ -189,10 +191,9 @@ game's own lockstep works.
   the session bars and the lockstep delay follow the real path. The result's
   sent and received probe counts carry the loss, but the game reads only the
   median and the flags. An old runner that ignores probes keeps the shipped
-  50 ms. A search result has no route and the matchmaker carries no
-  search-time QoS, so it also shows the shipped 50 ms (three bars) until the
-  matchmaker forwards a ping to a listed host
-  ([matchmaking](matchmaking.md#not-done-yet)). The
+  50 ms. A search result has no direct route yet, so `SEARCH_QOS` probes the
+  listed host through the matchmaker without revealing endpoints (an upper
+  bound on direct latency; an unresponsive host keeps the shipped 50 ms). The
   game turns the median into its own delay batches and clamps them to 2..7:
   50 ms gives the shipped 3, 20 ms gives 2, and 167 ms or more gives 7, so a
   measurement never needs another clamp here. Rollback replaces the fight's

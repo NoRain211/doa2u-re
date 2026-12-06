@@ -934,6 +934,111 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.send(live_relaying(ina_a, port=51234), B_AT, 1.0),
                          [(mm.header(mm.RELAY) + nonce(A_AT) + expected, A_AT)])
 
+    def lan(self, sender, address, port, now):
+        """A client's LAN_ENDPOINT, which nothing answers."""
+        body = mm.LAN_ENDPOINT_BODY.pack(self.next_request(), socket.inet_aton(address), port)
+        self.assertEqual(self.send(live(mm.LAN_ENDPOINT, body), sender, now), [])
+
+    def lpeers(self, sender, target_ina, now):
+        """The LAN endpoint field of each LPEER a CONNECT gives, by receiver."""
+        return {to: mm.LPEER_BODY.unpack_from(packet, mm.ASKED - mm.TOKEN)[2] for packet, to in
+                self.send(live(mm.CONNECT, connect_body(self.next_request(), target_ina)), sender, now)}
+
+    def test_a_lan_endpoint_goes_only_to_a_player_behind_the_same_address(self):
+        neighbour = (A_AT[0], A_AT[1] + 1)  # B behind A's router
+        self.logon(A_AT, A, now=0.0)
+        self.logon(neighbour, B, tag=b"AYANE", now=0.0)
+        self.logon(C_AT, C, tag=b"HAYATE", now=0.0)
+        self.put(now=0.0)  # A hosts
+        ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
+        self.lan(A_AT, "192.168.1.20", 47701, 0.5)
+        a_lan = socket.inet_aton("192.168.1.20") + struct.pack(">H", 47701)
+        # B shares A's public address, so it hears A's LAN endpoint; A hears zeros, as B sent none.
+        self.assertEqual(self.lpeers(neighbour, ina_a, 1.0), {neighbour: a_lan, A_AT: bytes(6)})
+        # C is behind another address and never hears it.
+        self.assertEqual(self.lpeers(C_AT, ina_a, 1.0), {C_AT: bytes(6), A_AT: bytes(6)})
+        # A zero port clears it, and so does a new socket.
+        self.lan(A_AT, "192.168.1.20", 0, 1.5)
+        self.assertIsNone(self.server.accounts[A].lan_endpoint)
+        self.lan(A_AT, "192.168.1.20", 47701, 2.0)
+        self.assertEqual(self.server.accounts[A].lan_endpoint, a_lan)
+        self.logon((A_AT[0], 50000), A, now=2.5)
+        self.assertIsNone(self.server.accounts[A].lan_endpoint)
+        # Relay-only never hands out an endpoint.
+        self.server.relay_only = True
+        self.put(sender=(A_AT[0], 50000), now=3.0)
+        self.lan((A_AT[0], 50000), "192.168.1.20", 50000, 3.0)
+        self.assertEqual(set(self.lpeers(neighbour, ina_a, 3.5).values()), {bytes(6)})
+        # Nobody offline sets one.
+        self.lan(("192.0.2.200", 1), "10.0.0.2", 1, 3.5)
+
+    def search_qos(self, sender, target_ina, body, now):
+        return self.send(live(mm.SEARCH_QOS, struct.pack(">I", target_ina) + body), sender, now)
+
+    def test_search_qos_reaches_a_joinable_host_and_only_its_answer_comes_back(self):
+        self.online()
+        ina = {xuid: self.server.accounts[xuid].ina for xuid in (A, B, C)}
+        number = {xuid: struct.unpack(">I", value)[0] for xuid, value in ina.items()}
+        kid = self.put(now=0.0)[2]  # A hosts a public session
+        probe, answer = bytes((7, 0, 2, 1, 0)), bytes((7, 0, 2, 1, 1))
+        # B's probe reaches A stamped with B's virtual address, never an endpoint.
+        self.assertEqual(self.search_qos(B_AT, number[A], probe, 1.0),
+                         [(mm.header(mm.SEARCH_QOS) + nonce(A_AT) + ina[B] + probe, A_AT)])
+        # A's answer goes back once; a repeat, or one nobody asked for, goes nowhere.
+        self.assertEqual(self.search_qos(A_AT, number[B], answer, 1.1),
+                         [(mm.header(mm.SEARCH_QOS) + nonce(B_AT) + ina[A] + answer, B_AT)])
+        self.assertEqual(self.search_qos(A_AT, number[B], answer, 1.2), [])
+        self.assertEqual(self.search_qos(A_AT, number[C], answer, 1.2), [])
+        # An answer after the probe expired is dropped.
+        self.search_qos(B_AT, number[A], probe, 2.0)
+        self.assertEqual(self.search_qos(A_AT, number[B], answer, 2.0 + mm.QOS_SECONDS), [])
+        # Only a host with a session the searcher may join: not C, who hosts nothing,
+        # not an invite-only session, and not another build.
+        self.assertEqual(self.search_qos(B_AT, number[C], probe, 8.0), [])
+        self.put(now=8.0, kid=kid, slots=(1, 0, 0, 1))
+        self.assertEqual(self.search_qos(B_AT, number[A], probe, 8.0), [])
+        self.put(now=8.0, kid=kid)
+        self.server.accounts[B].digest = OTHER_BUILD
+        self.assertEqual(self.search_qos(B_AT, number[A], probe, 8.0), [])
+        self.server.accounts[B].digest = BUILD
+        # A wrong size and a stale cookie are refused; nothing is cached.
+        self.assertEqual(self.search_qos(B_AT, number[A], probe[:4], 8.0), [])
+        self.assertEqual(self.send(live(mm.SEARCH_QOS, struct.pack(">I", number[A]) + probe), B_AT, 8.0,
+                                   cookie=bytes(mm.TOKEN))[0][0][5], mm.COOKIE)
+        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
+        # Capped per address.
+        sent = sum(len(self.search_qos(B_AT, number[A], bytes((seq, 0, 0, 0, 0)), 9.5))
+                   for seq in range(mm.QOS_PER_SECOND + 3))
+        self.assertEqual(sent, mm.QOS_PER_SECOND)
+
+    def test_lan_endpoint_accepts_only_private_cgnat_and_link_local_ipv4(self):
+        self.logon(A_AT, A, now=0.0)
+        for allowed in ("10.0.0.5", "172.16.4.2", "192.168.1.9", "100.64.0.1", "169.254.1.2"):
+            self.lan(A_AT, allowed, 47701, now=0.0)
+            self.assertEqual(self.server.accounts[A].lan_endpoint,
+                             socket.inet_aton(allowed) + struct.pack(">H", 47701), allowed)
+        for refused in ("0.0.0.0", "127.0.0.1", "8.8.8.8", "172.32.0.1", "224.0.0.1", "255.255.255.255"):
+            self.lan(A_AT, "192.168.1.9", 47701, now=0.0)
+            self.lan(A_AT, refused, 47701, now=0.0)
+            self.assertIsNone(self.server.accounts[A].lan_endpoint, refused)
+
+    def test_search_qos_replies_do_not_consume_host_cap_and_pending_is_capped_per_searcher(self):
+        host_ina = self.logon(A_AT, A, now=0.0)[2]
+        searcher_ina = self.logon(B_AT, B, now=0.0)[2]
+        third_ina = self.logon(C_AT, C, now=0.0)[2]
+        self.assertEqual(self.put(A_AT, now=0.0)[1], 0)
+        with mock.patch.object(mm, "QOS_PER_SECOND", 2), mock.patch.object(mm, "QOS_PENDING_PER_SEARCHER", 2):
+            for seq in (1, 2):
+                body = struct.pack(">HBBB", 1, 0, seq, 0)
+                self.assertEqual(len(self.search_qos(B_AT, host_ina, body, 0.0)), 1)
+            self.assertEqual(self.search_qos(B_AT, host_ina, struct.pack(">HBBB", 1, 0, 3, 0), 0.0), [])
+            self.assertEqual(len(self.search_qos(C_AT, host_ina, struct.pack(">HBBB", 2, 0, 1, 0), 0.0)), 1)
+            for target, tag, seq in ((searcher_ina, 1, 1), (searcher_ina, 1, 2), (third_ina, 2, 1)):
+                self.assertEqual(len(self.search_qos(A_AT, target, struct.pack(">HBBB", tag, 0, seq, 1), 0.0)), 1)
+            self.assertEqual(self.server.qos_counts.get(A_AT[0], 0), 0)
+            self.assertEqual(self.server.qos_pending, {})
+            self.assertEqual(self.server.qos_pending_by_searcher, {})
+
     def test_connect_is_capped_per_address(self):
         self.online()
         self.put(sender=B_AT, now=0.0)  # B hosts
@@ -1560,7 +1665,7 @@ class LiveTest(unittest.TestCase):
         # A sweep drops the expired answers and their keys. A bad cookie
         # changes nothing, so this request is not cached itself.
         self.send(live(mm.MUTES, mutes_body(1)), B_AT, mm.CACHE_SECONDS + 1.0, cookie=bytes(mm.TOKEN))
-        self.assertEqual(self.server.live_cache, {})
+        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
         self.assertEqual(self.server.cache_keys, {})
 
     def test_a_connect_is_never_cached(self):
@@ -1604,7 +1709,7 @@ class LiveTest(unittest.TestCase):
         self.server.answer_bytes[B_AT[0]] = mm.LIVE_BYTES_PER_SECOND - 1
         read = live(mm.STAT_READ, read_body(self.next_request(), 1, (A,)))
         self.assertEqual(self.send(read, B_AT, 0.5), [])
-        self.assertEqual(self.server.live_cache, {})
+        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
         self.assertTrue(self.send(read, B_AT, 1.5))
         self.assertEqual(len(self.server.live_cache), 1)
 

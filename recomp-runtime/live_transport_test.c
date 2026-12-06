@@ -315,6 +315,19 @@ static size_t match_relay(uint8_t *out, const uint8_t nonce[8], const uint8_t *b
     return 14u + size;
 }
 
+/* What the server forwards for MATCH_SEARCH_QOS: its header, the
+   destination's nonce, the other player's virtual address, then the body. */
+static size_t match_search_qos(uint8_t *out, const uint8_t nonce[8], uint32_t virtual_ina, const uint8_t body[5])
+{
+    memcpy(out, "D2MM", 4u);
+    out[4] = 2u;
+    out[5] = MATCH_SEARCH_QOS;
+    memcpy(out + 6u, nonce, 8u);
+    memcpy(out + 14u, &virtual_ina, 4u);
+    memcpy(out + 18u, body, 5u);
+    return 23u;
+}
+
 /* A virtual address in network order, as the number the matchmaker's LOGGED
    answer and LPEER spell it (10.0.0.1 is 0x0a000001): the octets in memory
    order, whatever the host. */
@@ -673,6 +686,12 @@ int main(void)
     uint8_t socket_nonce[8];
     recomp_live_transport_nonce(socket_nonce);
     check("the request carries the socket's nonce", memcmp(nonce, socket_nonce, sizeof nonce) == 0);
+    {
+        uint32_t lan_address = 1u;
+        uint16_t lan_port = 1u;
+        check("a loopback route names no LAN endpoint", !recomp_live_transport_local_endpoint(&lan_address,
+            &lan_port) && lan_address == 0u && lan_port == 0u);
+    }
     bool cookie_zero = true;
     for (unsigned i = 0u; i < 8u; ++i) cookie_zero = cookie_zero && packet[14u + i] == 0u;
     check("no cookie before the server sends one", cookie_zero);
@@ -783,14 +802,14 @@ int main(void)
     /* --- QoS probes on the direct path --- */
     const uint64_t qos_t0 = netplay_now_ms() + 100u;
     {
-        uint32_t qos_inas[2] = {ina_b, ina_f};
+        uint32_t qos_inas[2] = {ina_b, 0u};
         RecompLiveQosEntry qos[2];
         bool qos_done = false;
         check("qos starts", recomp_live_transport_qos_start(0u, qos_inas, 2u));
         recomp_live_transport_pump(qos_t0);
         check("qos probes are pending", recomp_live_transport_qos_results(0u, qos, 2u, &qos_done) == 2u &&
             qos[0].state == RECOMP_LIVE_QOS_PENDING && !qos_done);
-        check("an address never paired keeps the shipped 50 ms", qos[1].state == RECOMP_LIVE_QOS_FALLBACK &&
+        check("a placeholder address keeps the shipped 50 ms", qos[1].state == RECOMP_LIVE_QOS_FALLBACK &&
             qos[1].probes_sent == 0u && qos[1].rtt_min_ms == 50u && qos[1].rtt_med_ms == 50u);
         for (unsigned i = 0u; i < 5u; ++i) {
             if (i != 0u) recomp_live_transport_pump(qos_t0 + (uint64_t)i * 100u);
@@ -811,6 +830,59 @@ int main(void)
             qos[0].state == RECOMP_LIVE_QOS_ANSWERED && qos_done && qos[0].probes_sent == 5u &&
             qos[0].probes_received == 5u && qos[0].rtt_min_ms == 50u && qos[0].rtt_med_ms == 50u);
         recomp_live_transport_qos_stop(0u);
+    }
+
+    /* An address never paired (a search result) is probed through the
+       matchmaker, which forwards each probe to the host and its answer back
+       with the other's virtual address, never an endpoint. */
+    {
+        uint32_t qos_ina = ina_f;
+        RecompLiveQosEntry qos;
+        bool qos_done = false;
+        const uint64_t search_t0 = netplay_now_ms() + 100u;
+        check("search qos starts", recomp_live_transport_qos_start(0u, &qos_ina, 1u));
+        for (unsigned i = 0u; i < 5u; ++i) {
+            recomp_live_transport_pump(search_t0 + (uint64_t)i * 100u);
+            size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+            check("a search probe goes to the matchmaker", size == (int)MATCH_ASKED + 9 &&
+                packet[5] == MATCH_SEARCH_QOS && memcmp(packet + 6u, nonce, 8u) == 0 &&
+                memcmp(packet + MATCH_ASKED, &ina_f, 4u) == 0 && packet[MATCH_ASKED + 7u] == i &&
+                packet[MATCH_ASKED + 8u] == 0u);
+            if (size <= 0) break;
+            uint8_t answer[5];
+            memcpy(answer, packet + MATCH_ASKED + 4u, sizeof answer);
+            answer[4] |= 1u;
+            size = (int)match_search_qos(packet, nonce, ina_f, answer);
+            send_socket(server_socket, &client_endpoint, packet, (size_t)size);
+            recomp_live_transport_pump(search_t0 + (uint64_t)i * 100u + 50u);
+        }
+        check("search qos measures the matchmaker's path", recomp_live_transport_qos_results(0u, &qos, 1u,
+            &qos_done) == 1u && qos.state == RECOMP_LIVE_QOS_ANSWERED && qos_done && qos.probes_sent == 5u &&
+            qos.probes_received == 5u && qos.rtt_med_ms == 50u);
+        recomp_live_transport_qos_stop(0u);
+
+        /* A host that never answers (an older runner) keeps the shipped figure. */
+        check("unanswered search qos starts", recomp_live_transport_qos_start(0u, &qos_ina, 1u));
+        for (unsigned i = 0u; i < 5u; ++i) {
+            recomp_live_transport_pump(search_t0 + 1000u + (uint64_t)i * 100u);
+            (void)read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+        }
+        recomp_live_transport_pump(search_t0 + 1650u);
+        check("an unanswered search falls back to 50 ms", recomp_live_transport_qos_results(0u, &qos, 1u,
+            &qos_done) == 1u && qos.state == RECOMP_LIVE_QOS_FALLBACK && qos_done && qos.rtt_med_ms == 50u);
+        recomp_live_transport_qos_stop(0u);
+
+        /* A searcher's probe, forwarded to this runner as a host, is answered
+           through the matchmaker too. */
+        const uint8_t probe[5] = {7u, 0u, 2u, 1u, 0u};
+        size = (int)match_search_qos(packet, nonce, ina_f, probe);
+        send_socket(server_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+        const uint8_t reply[5] = {7u, 0u, 2u, 1u, 1u};
+        check("a host answers a search probe through the matchmaker", size == (int)MATCH_ASKED + 9 &&
+            packet[5] == MATCH_SEARCH_QOS && memcmp(packet + MATCH_ASKED, &ina_f, 4u) == 0 &&
+            memcmp(packet + MATCH_ASKED + 4u, reply, sizeof reply) == 0);
     }
 
     /* A peer that never answers the probes (an older runner) keeps the
@@ -1299,6 +1371,12 @@ int main(void)
         check("and settles at 50 ms", recomp_live_transport_qos_results(0u, &qos, 1u, &qos_done) == 1u &&
             qos.state == RECOMP_LIVE_QOS_FALLBACK && qos_done && qos.probes_sent == 0u && qos.rtt_med_ms == 50u);
         recomp_live_transport_qos_stop(0u);
+        const uint8_t probe[5] = {9u, 0u, 0u, 0u, 0u};
+        size = (int)match_search_qos(packet, nonce, ina_f, probe);
+        send_socket(server_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a fight answers no search probe", read_socket(server_socket, packet, sizeof packet, &source,
+            QUIET_MS) < 0);
         recomp_live_transport_unbind_rollback();
     }
 
@@ -1477,7 +1555,8 @@ int main(void)
             qos[0].state == RECOMP_LIVE_QOS_NO_REPLY && qos[0].rtt_med_ms == 0xffffu && qos_done);
     }
     /* A slot the game only sent to, still waiting for its LPEER, never paired:
-       losing it keeps the shipped 50 ms. */
+       losing it makes it a search result, probed through the matchmaker, and
+       with no answer it keeps the shipped 50 ms. */
     {
         const uint32_t asked_ina = net_ina(0x0a000061u);
         RecompLiveQosEntry qos[1];
@@ -1486,7 +1565,10 @@ int main(void)
             (const uint8_t *)"hi", 2u) == 2);
         check("qos starts on a send-only slot", recomp_live_transport_qos_start(0u, &asked_ina, 1u));
         recomp_live_transport_forget(asked_ina);
-        recomp_live_transport_pump(netplay_now_ms());
+        const uint64_t asked_t0 = netplay_now_ms();
+        for (unsigned i = 0u; i <= 7u; ++i) recomp_live_transport_pump(asked_t0 + (uint64_t)i * 100u);
+        while (read_socket(server_socket, packet, sizeof packet, &source, 50u) > 0) { /* its search probes */
+        }
         check("a send-only slot that goes keeps the shipped 50 ms",
             recomp_live_transport_qos_results(0u, qos, 1u, &qos_done) == 1u &&
             qos[0].state == RECOMP_LIVE_QOS_FALLBACK && qos[0].rtt_med_ms == 50u && qos_done);

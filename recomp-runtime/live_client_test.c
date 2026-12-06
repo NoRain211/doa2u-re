@@ -94,6 +94,18 @@ void recomp_live_transport_set_local(uint32_t virtual_ina)
     local_ina = virtual_ina;
 }
 
+/* The socket's LAN endpoint, which the vectors' runs leave unknown. */
+static bool lan_known;
+static uint32_t lan_address;
+static uint16_t lan_port;
+
+bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port)
+{
+    *address = lan_known ? lan_address : 0u;
+    *port = lan_known ? lan_port : 0u;
+    return lan_known;
+}
+
 static unsigned forget_calls;
 static uint32_t forget_ina;
 
@@ -666,6 +678,44 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     recomp_live_client_tick(60000u);
     recomp_live_client_tick(120000u);
     check("a logoff stops the heartbeat", captured_count == 0u);
+    recomp_live_client_detach();
+}
+
+/* With a LAN endpoint known, a logon says it at once and each heartbeat
+   again, after MEMBERS: request id, address, port, all as the wire has them. */
+static void checkLanEndpoint(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    const uint8_t address[4] = {192u, 168u, 1u, 20u};
+    memcpy(&lan_address, address, sizeof address);
+    lan_port = (uint16_t)(0xBA << 8 | 0x55); /* 0xBA55 in memory order, as a network-order port */
+    lan_known = true;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the LAN endpoint test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    const RecompLiveRequest request = backend->logon(backend->self);
+    answer_logon(false, 0u, 0x0a01000bu);
+    backend->release(backend->self, request);
+    captured_count = 0u;
+    recomp_live_client_tick(1100u);
+    uint8_t port_bytes[2];
+    memcpy(port_bytes, &lan_port, sizeof port_bytes);
+    check("a logon says its LAN endpoint", captured_count == 1u && captured[0][5] == LIVE_LAN_ENDPOINT &&
+        captured_size[0] == MATCH_ASKED + 10u && memcmp(captured[0] + MATCH_ASKED + 4u, address, 4u) == 0 &&
+        memcmp(captured[0] + MATCH_ASKED + 8u, port_bytes, 2u) == 0);
+    captured_count = 0u;
+    recomp_live_client_tick(1200u);
+    check("and only once until the heartbeat", captured_count == 0u);
+    recomp_live_client_tick(6200u);
+    check("a heartbeat says it again", captured_count == 3u && captured[0][5] == LIVE_CHALLENGE &&
+        captured[1][5] == LIVE_MEMBERS && captured[2][5] == LIVE_LAN_ENDPOINT);
+    answer_logon(true, 0u, 0x0a01000bu);
+    lan_known = false;
+    captured_count = 0u;
+    recomp_live_client_tick(11300u);
+    check("an unknown LAN endpoint is not said", captured_count == 2u && captured[1][5] == LIVE_MEMBERS);
+    backend->logoff(backend->self);
     recomp_live_client_detach();
 }
 
@@ -1516,6 +1566,7 @@ int main(int argc, char **argv)
     checkPushSlots(&mine);
     checkPushAfterTimeout(&mine);
     checkHeartbeat(&mine);
+    checkLanEndpoint(&mine);
     checkStatTypes(&mine);
     checkGroupChildren(&mine);
     checkInviteNeedsEverySlot(&mine);
