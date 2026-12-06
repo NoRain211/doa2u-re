@@ -5,9 +5,14 @@
 
 #include <string.h>
 
+bool recomp_game_in_fight(void)
+{
+    return *recomp_memory(0x008a56d0u, 1u) == 5u;
+}
+
 bool recomp_game_round_live(void)
 {
-    if (*recomp_memory(0x008a56d0u, 1u) != 5u || *recomp_memory(0x008783c9u, 1u) != 0u ||
+    if (!recomp_game_in_fight() || *recomp_memory(0x008783c9u, 1u) != 0u ||
         *recomp_memory(0x0087ae08u, 1u) == 0u)
         return false;
     for (uint32_t side = 0u; side < 2u; ++side) {
@@ -48,6 +53,19 @@ static uint64_t read_xuid(uint32_t address)
     uint64_t xuid;
     memcpy(&xuid, recomp_memory(address, sizeof xuid), sizeof xuid);
     return xuid;
+}
+
+static bool session_member_is_local(uint32_t member, bool check_local_xuid)
+{
+    if (*recomp_memory(member + SESSION_PLAYER_LOCAL, 1u) != 0u) return true;
+    const uint64_t xuid = read_xuid(member + SESSION_PLAYER_XUID);
+    if (xuid == 0u) return false;
+    if (check_local_xuid) {
+        const uint64_t local_xuid = read_xuid(LOCAL_XUID);
+        if (local_xuid != 0u && xuid == local_xuid) return true;
+    }
+    const uint64_t online_user = read_xuid(ONLINE_USERS);
+    return online_user != 0u && xuid == online_user;
 }
 
 /* The virtual address of the session member with this XUID, or 0. A XUID on
@@ -104,8 +122,6 @@ static bool lockstep_fight_pair(uint32_t *local, uint32_t *opponent, bool *flagg
 /* The two-player layout: slots 0 and 1 hold the fighters. */
 static bool slot_fight_pair(uint32_t *local, uint32_t *opponent)
 {
-    uint64_t user;
-    memcpy(&user, recomp_memory(ONLINE_USERS, sizeof user), sizeof user);
     uint32_t address[FIGHTER_SLOTS] = {0u, 0u};
     bool mine[FIGHTER_SLOTS] = {false, false};
     unsigned fighters = 0u;
@@ -114,13 +130,8 @@ static bool slot_fight_pair(uint32_t *local, uint32_t *opponent)
         if (member == 0u) continue;
         const uint32_t ina = *recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA);
         if (ina == 0u) continue;
-        uint64_t xuid;
-        memcpy(&xuid, recomp_memory(member + SESSION_PLAYER_XUID, sizeof xuid), sizeof xuid);
         address[fighters] = ina;
-        /* Two marks of the local member: the logged-on XUID and the game's own
-           byte at +0x2c. Exactly one fighter carries them while both are in
-           the match; the other reads zero either way. */
-        mine[fighters] = (user != 0u && xuid == user) || *recomp_memory(member + SESSION_PLAYER_LOCAL, 1u) != 0u;
+        mine[fighters] = session_member_is_local(member, false);
         ++fighters;
     }
     if (fighters != FIGHTER_SLOTS || mine[0] == mine[1] || address[0] == address[1]) return false;
@@ -208,71 +219,45 @@ uint32_t recomp_game_active_pad(void)
     return pad < 4u ? (uint32_t)pad : 0u;
 }
 
-bool recomp_game_live_is_host(void)
-{
-    return *recomp_memory_u32(ONLINE_HOST_TASK) != 0u;
-}
-
 static bool session_slot_is_host(uint32_t slot)
 {
     return (*recomp_memory(SESSION_PLAYER0_FLAGS + slot * SESSION_PLAYER_STRIDE, 1u) & 0x80u) != 0u;
 }
 
-static bool session_member_is_local(uint32_t member)
+RecompGameLiveLeave recomp_game_live_leave_action(uint32_t opponent_ina)
 {
-    if (*recomp_memory(member + SESSION_PLAYER_LOCAL, 1u) != 0u) return true;
-    const uint64_t xuid = read_xuid(member + SESSION_PLAYER_XUID);
-    if (xuid == 0u) return false;
-    const uint64_t local_xuid = read_xuid(LOCAL_XUID);
-    if (local_xuid != 0u && xuid == local_xuid) return true;
-    const uint64_t online_user = read_xuid(ONLINE_USERS);
-    return online_user != 0u && xuid == online_user;
-}
-
-bool recomp_game_live_player_info(uint32_t virtual_ina, uint64_t *xuid, bool *is_host)
-{
-    if (virtual_ina == 0u) return false;
+    RecompGameLiveLeave action = {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u};
+    if (opponent_ina == 0u) return action;
     uint32_t count = *recomp_memory_u32(SESSION_PLAYER_COUNT);
     if (count > SESSION_SLOTS) count = SESSION_SLOTS;
-    for (uint32_t slot = 0u; slot < count; ++slot) {
-        const uint32_t member = *recomp_memory_u32(SESSION_PLAYERS + 4u * slot);
-        if (member == 0u) continue;
-        if (*recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA) != virtual_ina) continue;
-        const uint64_t id = read_xuid(member + SESSION_PLAYER_XUID);
-        if (id == 0u) return false;
-        if (xuid != NULL) *xuid = id;
-        if (is_host != NULL) *is_host = session_slot_is_host(slot);
-        return true;
-    }
-    return false;
-}
 
-uint32_t recomp_game_live_leave_target(uint32_t opponent_ina, bool *handle_locally)
-{
-    if (handle_locally != NULL) *handle_locally = false;
-    if (opponent_ina == 0u) return 0u;
-    if (recomp_game_live_is_host()) {
-        if (handle_locally != NULL) *handle_locally = true;
-        return 0u;
-    }
-    uint32_t count = *recomp_memory_u32(SESSION_PLAYER_COUNT);
-    if (count > SESSION_SLOTS) count = SESSION_SLOTS;
+    /* One scan over g_session_players finds the opponent's XUID and the live host. */
     uint32_t host_ina = 0u;
+    bool host_is_local = false;
     for (uint32_t slot = 0u; slot < count; ++slot) {
-        if (!session_slot_is_host(slot)) continue;
         const uint32_t member = *recomp_memory_u32(SESSION_PLAYERS + 4u * slot);
         if (member == 0u) continue;
-        /* Local slot still carries the host bit while ONLINE_HOST_TASK is 0 (mid-teardown):
-           do not target our own address or queue locally into host migration. */
-        if (session_member_is_local(member)) return 0u;
         const uint32_t ina = *recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA);
-        if (ina != 0u) {
-            host_ina = ina;
-            break;
+        if (action.opponent_xuid == 0u && ina == opponent_ina)
+            action.opponent_xuid = read_xuid(member + SESSION_PLAYER_XUID);
+        if (host_ina == 0u && !host_is_local && session_slot_is_host(slot)) {
+            if (session_member_is_local(member, true)) host_is_local = true;
+            else host_ina = ina;
         }
     }
-    if (host_ina == 0u) return 0u;
-    if (host_ina != opponent_ina) return host_ina;
+    if (action.opponent_xuid == 0u) return action;
+    if (*recomp_memory_u32(ONLINE_HOST_TASK) != 0u) {
+        action.kind = RECOMP_GAME_LIVE_LEAVE_LOCAL;
+        return action;
+    }
+    /* Local slot still carries the host bit while ONLINE_HOST_TASK is 0 (mid-teardown):
+       do not target our own address or queue locally into host migration. */
+    if (host_is_local || host_ina == 0u) return action;
+    if (host_ina != opponent_ina) {
+        action.kind = RECOMP_GAME_LIVE_LEAVE_FORWARD;
+        action.target_ina = host_ina;
+        return action;
+    }
     /* The dropped opponent was the host: only the first remaining member in
        g_session_players should handle type 6 and call FUN_002a29c0 to migrate
        the session, matching retail's slot-0 election (FUN_00293610). */
@@ -281,13 +266,15 @@ uint32_t recomp_game_live_leave_target(uint32_t opponent_ina, bool *handle_local
         if (member == 0u) continue;
         const uint32_t ina = *recomp_memory_u32(member + SESSION_PLAYER_SOCKADDR_INA);
         if (ina == opponent_ina) continue;
-        if (session_member_is_local(member)) {
-            if (handle_locally != NULL) *handle_locally = true;
-            return 0u;
+        if (session_member_is_local(member, true)) {
+            action.kind = RECOMP_GAME_LIVE_LEAVE_LOCAL;
+        } else if (ina != 0u) {
+            action.kind = RECOMP_GAME_LIVE_LEAVE_FORWARD;
+            action.target_ina = ina;
         }
-        return ina;
+        return action;
     }
-    return 0u;
+    return action;
 }
 
 bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent)

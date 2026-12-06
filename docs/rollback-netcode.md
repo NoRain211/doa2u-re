@@ -515,7 +515,7 @@ rewind failed), also writes a compact dump to
 at most four per run: each confirmed check frame this side still holds (up to
 eight), as the kept spans' bytes exactly as hashed, with the own spans
 zeroed, beside their hashes, the span tables and the build digest (format in
-`writeDesyncSpans`, `netplay_session.cpp`). Each is about 120 KB a frame. A
+`RecompDesyncLog::writeDump`, `netplay_desync_dump.cpp`). Each is about 120 KB a frame. A
 failed write is logged and play goes on. With both players' dumps from one
 match,
 

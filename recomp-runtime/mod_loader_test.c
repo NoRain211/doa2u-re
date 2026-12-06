@@ -579,6 +579,15 @@ static void test_digest_reserved(const char *root)
     CHECK(recomp_mod_loader_count() == 0u && recomp_mod_loader_digest() == 0u);
     CHECK(recomp_mod_slot_size("doa2/bgm.afs", 0u) >= 5000u);
     recomp_mod_loader_shutdown();
+
+    /* Adding a real mod alongside the unmatched one reports count == 1 and the exact same digest. */
+    snprintf(path, sizeof path, "%s/real", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/real/doa2", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/real/doa2/bgm.afs", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/real/doa2/bgm.afs/bbb.adx", mods); write_file(path, "MMMMMMMMMM", 10u);
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_mod_loader_count() == 1u && recomp_mod_loader_digest() == digests[0]);
+    recomp_mod_loader_shutdown();
     recomp_mod_loader_reserve(NULL, 0u);
 }
 

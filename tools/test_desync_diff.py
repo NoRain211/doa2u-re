@@ -75,6 +75,8 @@ class DesyncDiffTest(unittest.TestCase):
             desync_diff.load(self.write("bad.bin", b"XXXX" + dump({30: bytes(24)})[4:]))
         with self.assertRaisesRegex(ValueError, "truncated"):
             desync_diff.load(self.write("short.bin", dump({30: bytes(24)})[:-1]))
+        with self.assertRaisesRegex(ValueError, "invalid span range"):
+            desync_diff.load(self.write("inverted.bin", dump({}, kept=[(0x2000, 0x1000)])))
         self.assertEqual(desync_diff.main([self.write("a.bin", dump({1: bytes(24)})),
                                            self.write("b.bin", dump({30: bytes(24)}))]), 1)
         with self.assertRaisesRegex(SystemExit, "desync_diff: .*too short"):

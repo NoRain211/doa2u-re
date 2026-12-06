@@ -179,28 +179,17 @@ bool recomp_input_host_sample(std::uint32_t port, RecompInputGamepad *gamepad)
 bool recomp_input_pulse_source_sample(RecompInputPulseSource *, RecompInputGamepad *) { return false; }
 
 static bool roundLive = true;
+bool recomp_game_in_fight(void) { return ram[modeAddress] == 5u; }
 bool recomp_game_round_live(void) { return roundLive; }
 static bool saveOverlay;
 bool recomp_game_live_overlay_saves(void) { return saveOverlay; }
 static std::uint32_t activePad;
 std::uint32_t recomp_game_active_pad(void) { return activePad; }
-static bool peerInfoKnown;
-static std::uint64_t peerInfoXuid;
-static bool leaveHandleLocally = true;
-static std::uint32_t leaveRemoteTarget = 0u;
-bool recomp_game_live_player_info(std::uint32_t virtual_ina, std::uint64_t *xuid, bool *is_host)
-{
-    (void)virtual_ina;
-    if (!peerInfoKnown) return false;
-    if (xuid != nullptr) *xuid = peerInfoXuid;
-    if (is_host != nullptr) *is_host = false;
-    return true;
-}
-std::uint32_t recomp_game_live_leave_target(std::uint32_t opponent_ina, bool *handle_locally)
+static RecompGameLiveLeave leaveAction = {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u};
+RecompGameLiveLeave recomp_game_live_leave_action(std::uint32_t opponent_ina)
 {
     (void)opponent_ina;
-    if (handle_locally != nullptr) *handle_locally = leaveHandleLocally;
-    return leaveHandleLocally ? 0u : leaveRemoteTarget;
+    return leaveAction;
 }
 
 static bool pairOk = true;
@@ -481,10 +470,7 @@ static void resetWorld()
     roundLive = true;
     saveOverlay = false;
     activePad = 0u;
-    peerInfoKnown = false;
-    peerInfoXuid = 0u;
-    leaveHandleLocally = true;
-    leaveRemoteTarget = 0u;
+    leaveAction = {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u};
     hostSampleCalls = 0u;
     hostSamplePort = UINT32_MAX;
     hostSampleButtons = 0u;
@@ -568,111 +554,46 @@ static std::vector<std::filesystem::path> dumpsWritten()
     return files;
 }
 
-struct DumpRecord {
-    std::uint32_t frame;
-    std::uint64_t hash;
-    std::vector<std::uint64_t> spans;
-    std::vector<std::uint8_t> raw;
-};
-struct Dump {
+struct DumpHeader {
     bool ok = false;
-    std::uint32_t reason = 0u, player = 0u, current = 0u, compared = 0u, peerFrame = 0u, rollbacks = 0u;
+    std::uint32_t reason = 0u, player = 0u, current = 0u, compared = 0u, peerFrame = 0u, records = 0u;
     std::uint64_t local = 0u, peerHash = 0u;
-    std::vector<RecompRamRange> kept, own;
-    std::vector<DumpRecord> records;
 };
 
-// netplay_session.cpp writeDesyncSpans' format v1.
-static Dump readDump(const std::filesystem::path &path)
+// Header check for session integration; full D2DS format/rehash/wraparound tests live in netplay_desync_dump_test.cpp.
+static DumpHeader readDumpHeader(const std::filesystem::path &path)
 {
-    Dump dump;
+    DumpHeader out;
     std::ifstream in(path, std::ios::binary);
-    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::uint8_t head[128]{};
+    in.read(reinterpret_cast<char *>(head), sizeof head);
+    if (in.gcount() < 120) return out;
     std::size_t at = 0u;
-    bool short_ = false;
-    const auto take = [&](void *to, std::size_t size) {
-        if (at + size > bytes.size()) {
-            short_ = true;
-            return;
-        }
-        std::memcpy(to, bytes.data() + at, size);
-        at += size;
-    };
-    const auto u32 = [&] { std::uint32_t v = 0u; take(&v, sizeof v); return v; };
-    const auto u64 = [&] { std::uint64_t v = 0u; take(&v, sizeof v); return v; };
-    char magic[4]{};
-    take(magic, sizeof magic);
-    if (std::memcmp(magic, "D2DS", 4u) != 0 || u32() != 1u) return dump;
-    dump.reason = u32();
-    dump.player = u32();
-    dump.current = u32();
-    dump.compared = u32();
-    dump.local = u64();
-    dump.peerFrame = u32();
-    dump.peerHash = u64();
-    dump.rollbacks = u32();
-    char digest[64];
-    take(digest, sizeof digest);
-    const std::uint32_t keptCount = u32(), ownCount = u32(), recordCount = u32();
-    std::size_t keptTotal = 0u;
-    for (std::uint32_t i = 0u; i < keptCount + ownCount && !short_; ++i) {
-        RecompRamRange range;
-        range.start = u32();
-        range.stop = u32();
-        (i < keptCount ? dump.kept : dump.own).push_back(range);
-        if (i < keptCount) keptTotal += range.stop - range.start;
-    }
-    for (std::uint32_t i = 0u; i < recordCount && !short_; ++i) {
-        DumpRecord record;
-        record.frame = u32();
-        record.hash = u64();
-        record.spans.resize(u32());
-        for (std::uint64_t &span : record.spans) span = u64();
-        record.raw.resize(keptTotal);
-        take(record.raw.data(), keptTotal);
-        dump.records.push_back(std::move(record));
-    }
-    dump.ok = !short_ && at == bytes.size();
-    return dump;
+    const auto u32 = [&](std::uint32_t &v) { std::memcpy(&v, head + at, 4u); at += 4u; };
+    const auto u64 = [&](std::uint64_t &v) { std::memcpy(&v, head + at, 8u); at += 8u; };
+    std::uint32_t version = 0u, rollbacks = 0u, keptCount = 0u, ownCount = 0u;
+    if (std::memcmp(head, "D2DS", 4u) != 0) return out;
+    at = 4u;
+    u32(version); u32(out.reason); u32(out.player); u32(out.current); u32(out.compared);
+    u64(out.local); u32(out.peerFrame); u64(out.peerHash); u32(rollbacks);
+    at += 64u; // build digest
+    u32(keptCount); u32(ownCount); u32(out.records);
+    out.ok = version == 1u && keptCount > 0u;
+    return out;
 }
 
-// The record's bytes, put back at their guest addresses, hash to the check it recorded.
-static std::uint64_t rehash(const Dump &dump, const DumpRecord &record)
-{
-    std::vector<std::uint8_t> guest(dump.kept.back().stop);
-    std::size_t at = 0u;
-    for (const RecompRamRange &range : dump.kept) {
-        std::memcpy(guest.data() + range.start, record.raw.data() + at, range.stop - range.start);
-        at += range.stop - range.start;
-    }
-    std::uint64_t hash = 0u;
-    CHECK(recomp_snapshots_hash_ranges(guest.data(), guest.size(), dump.kept.data(), dump.kept.size(),
-        dump.own.data(), dump.own.size(), &hash));
-    return hash;
-}
-
-// One dump, with a record of each frame whose bytes hash to both its recorded and its live hash.
-static Dump checkOneDump(std::initializer_list<std::uint32_t> recordFrames)
+static DumpHeader checkOneDump(std::uint32_t expectedRecords)
 {
     const std::vector<std::filesystem::path> files = dumpsWritten();
     CHECK(files.size() == 1u);
-    if (files.size() != 1u) return Dump{};
+    if (files.size() != 1u) return DumpHeader{};
     const std::string name = files[0].filename().string();
     CHECK(name.rfind("desync-", 0) == 0 && name.size() > 4u && name.substr(name.size() - 4u) == ".bin");
-    Dump dump = readDump(files[0]);
-    CHECK(dump.ok && dump.player == 0u && !dump.kept.empty());
-    CHECK(dump.records.size() == recordFrames.size());
-    std::size_t i = 0u;
-    for (const std::uint32_t frame : recordFrames) {
-        if (i >= dump.records.size()) break;
-        const DumpRecord &record = dump.records[i++];
-        CHECK(record.frame == frame && record.hash == frames[frame].hash);
-        CHECK(rehash(dump, record) == record.hash);
-        CHECK(record.spans.size() == dump.kept.size());
-    }
+    const DumpHeader head = readDumpHeader(files[0]);
+    CHECK(head.ok && head.player == 0u && head.records == expectedRecords);
     std::error_code error;
     std::filesystem::remove_all(dumpFolder, error);
-    return dump;
+    return head;
 }
 
 /* --- the tests ------------------------------------------------------------ */
@@ -1265,13 +1186,10 @@ static void testDesyncHandsBack()
     CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
-    // Frames 1 and 30, as hashed, beside the two hashes that differed.
-    const Dump dump = checkOneDump({1u, 30u});
+    // Frames 1 and 30 recorded beside the two hashes that differed.
+    const DumpHeader dump = checkOneDump(2u);
     CHECK(dump.reason == RECOMP_LIVE_END_DESYNC && dump.compared == 30u && dump.peerFrame == 30u);
     CHECK(dump.local == mine && dump.peerHash == (mine ^ 1u) && dump.current == 31u);
-    CHECK(dump.records.size() == 2u && dump.kept[0].start <= 0x00878393u && 0x00879cf0u < dump.kept[0].stop);
-    CHECK(dump.records[1].raw[0x00878393u - dump.kept[0].start] == 0u);
-    CHECK(dump.records[1].raw[0x00879cf0u - dump.kept[0].start] == 0u);
     ends();
     // The tail then keeps the route for the other player's last packets.
     CHECK(unbinds == 0u);
@@ -1301,13 +1219,11 @@ static void testSessionStartDesyncReportsOnly()
     std::sort(files.begin(), files.end());
     CHECK(files.size() == 2u);
     if (files.size() == 2u) {
-        const Dump first = readDump(files[0]);
-        const Dump second = readDump(files[1]);
+        const DumpHeader first = readDumpHeader(files[0]);
+        const DumpHeader second = readDumpHeader(files[1]);
         CHECK(first.ok && first.reason == RECOMP_LIVE_END_DESYNC && first.compared == 1u &&
-            first.peerHash == (frames[1].hash ^ 1u) && first.records.size() == 1u &&
-            first.records[0].frame == 1u);
-        CHECK(second.ok && second.reason == RECOMP_LIVE_END_PEER_ENDED && second.records.size() == 2u &&
-            second.records[0].frame == 1u && second.records[1].frame == 30u);
+            first.peerHash == (frames[1].hash ^ 1u) && first.records == 1u);
+        CHECK(second.ok && second.reason == RECOMP_LIVE_END_PEER_ENDED && second.records == 2u);
         CHECK(files[1].filename().string().find("-f" + std::to_string(second.current) + "-") != std::string::npos);
     }
     std::error_code error;
@@ -1326,7 +1242,7 @@ static void testPeerEndedWritesDump()
     while (recomp_live_rollback_frame() < 32u) runFrame();
     peer.goodbye(ENDED_MAGIC);
     CHECK(!runFrame().ran && stops == 0u);
-    const Dump dump = checkOneDump({1u, 30u});
+    const DumpHeader dump = checkOneDump(2u);
     CHECK(dump.reason == RECOMP_LIVE_END_PEER_ENDED && dump.compared == 0u && dump.peerFrame == 0u);
     ends();
 }
@@ -1360,23 +1276,14 @@ static void testPeerLeftHostAndClientDatagrams()
 {
     constexpr std::uint64_t opponentXuid = 0x0009000000123456ull;
     constexpr std::uint32_t thirdHostIna = 0x0300000au;
-    struct Case {
-        bool infoKnown;
-        bool handleLocally;
-        std::uint32_t remoteTarget;
+    const RecompGameLiveLeave cases[] = {
+        {RECOMP_GAME_LIVE_LEAVE_LOCAL, opponentXuid, 0u},            // host or slot-0 successor -> local type 6
+        {RECOMP_GAME_LIVE_LEAVE_FORWARD, opponentXuid, thirdHostIna}, // 3+ player client -> forward type 6 to live host
+        {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u},                       // opponent missing or migration in flight -> nothing
     };
-    const Case cases[] = {
-        {true, true, 0u},            // host sees client leave, or slot-0 client sees host leave -> local type 6
-        {true, false, thirdHostIna}, // 3-player lobby: client sees non-host opponent leave -> forward type 6 to live host
-        {true, false, 0u},           // host already missing from table during migration -> send nothing
-        {false, true, 0u},           // opponent already missing from table -> send nothing
-    };
-    for (const Case &c : cases) {
+    for (const RecompGameLiveLeave &c : cases) {
         resetWorld();
-        peerInfoKnown = c.infoKnown;
-        peerInfoXuid = opponentXuid;
-        leaveHandleLocally = c.handleLocally;
-        leaveRemoteTarget = c.remoteTarget;
+        leaveAction = c;
         peer.know(30u);
         peer.send();
         CHECK(startSession());
@@ -1384,13 +1291,13 @@ static void testPeerLeftHostAndClientDatagrams()
         peer.goodbye();
         const Frame ended = runFrame();
         CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
-        if (c.infoKnown && c.handleLocally) {
+        if (c.kind == RECOMP_GAME_LIVE_LEAVE_LOCAL) {
             CHECK(playerLeaves.size() == 1u && playerLeaves[0].virtualIna == opponentIna &&
                 playerLeaves[0].xuid == opponentXuid);
             CHECK(hostNotifies.empty());
-        } else if (c.infoKnown && c.remoteTarget != 0u) {
+        } else if (c.kind == RECOMP_GAME_LIVE_LEAVE_FORWARD) {
             CHECK(playerLeaves.empty());
-            CHECK(hostNotifies.size() == 1u && hostNotifies[0].virtualIna == c.remoteTarget &&
+            CHECK(hostNotifies.size() == 1u && hostNotifies[0].virtualIna == c.target_ina &&
                 hostNotifies[0].xuid == opponentXuid);
         } else {
             CHECK(playerLeaves.empty() && hostNotifies.empty());

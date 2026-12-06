@@ -11,8 +11,11 @@ extern "C" {
 
 /* DOA2U guest state a netplay session reads. */
 
+/* True while the game-mode task is in its match state (g_game_mode_state,
+   0x8a56d0, is 5). Leaving mode 5 ends a Live rollback session. */
+bool recomp_game_in_fight(void);
 /* A Live fight predicts only while a round is live: the game-mode task in
-   its match state (g_game_mode_state, 0x8a56d0, is 5), the fight not frozen
+   its match state (recomp_game_in_fight), the fight not frozen
    by the pause menu (g_game_tasks_suspended, 0x8783c9), time left
    (g_round_timer_seconds, 0x87ae08) and both fighters' life (0x87ae54,
    stride 0x94) above 0. A KO or time-over ends it seconds before the save
@@ -73,28 +76,27 @@ bool recomp_game_live_overlay_saves(void);
 /* The controller port the local player entered the menus with
    (g_frontend_active_pad, 0xdf57bc; 0..3, defaulting to 0 if out of range). */
 uint32_t recomp_game_active_pad(void);
-/* True while this console owns the Live session's host task handle
-   (0xf1c93c, FUN_002a0bf0). */
-bool recomp_game_live_is_host(void);
-/* Looks up a session member by virtual address (network order) in
-   g_session_player_record_ptrs. Writes its non-zero XUID and whether its
-   g_session_players entry carries the host flag (bit 7 at 0xf09754 + slot*0x5e,
-   FUN_00298cd0) when not NULL; returns false if not found or its XUID is 0. */
-bool recomp_game_live_player_info(uint32_t virtual_ina, uint64_t *xuid, bool *is_host);
-/* Chooses who should receive retail's type-6 player-left datagram when
-   opponent_ina drops during a Live fight:
-   - Host (recomp_game_live_is_host()): sets *handle_locally = true, returns 0.
-   - Client whose non-host opponent dropped in a 3+ player lobby with a live
-     host: sets *handle_locally = false and returns the host's virtual address
-     so the host removes the opponent and broadcasts type 10 without the client
-     hijacking hostship via FUN_002a29c0.
-   - Client whose host opponent dropped: sets *handle_locally = true and returns
-     0 when this console is the first remaining member in g_session_players
-     (retail's slot-0 successor); otherwise sets *handle_locally = false and
-     returns that first remaining member's virtual address so only one console
-     migrates host.
-   - Sets *handle_locally = false and returns 0 when no live target exists. */
-uint32_t recomp_game_live_leave_target(uint32_t opponent_ina, bool *handle_locally);
+/* How to deliver retail's type-6 player-left datagram when opponent_ina drops
+   during a Live fight:
+   - NONE: opponent is absent (or XUID 0), or no live host/successor exists.
+   - LOCAL: queue type 6 locally (this console owns ONLINE_HOST_TASK 0xf1c93c,
+     or is the slot-0 successor in g_session_players when the host dropped).
+   - FORWARD: send type 6 over the wire to target_ina (the live host in a 3+
+     player lobby, or the slot-0 successor when the host dropped) so a non-host
+     client never hijacks hostship via FUN_002a29c0. */
+typedef enum RecompGameLiveLeaveKind {
+    RECOMP_GAME_LIVE_LEAVE_NONE,
+    RECOMP_GAME_LIVE_LEAVE_LOCAL,
+    RECOMP_GAME_LIVE_LEAVE_FORWARD,
+} RecompGameLiveLeaveKind;
+
+typedef struct RecompGameLiveLeave {
+    RecompGameLiveLeaveKind kind;
+    uint64_t opponent_xuid;
+    uint32_t target_ina; /* virtual address (network order) when kind == FORWARD */
+} RecompGameLiveLeave;
+
+RecompGameLiveLeave recomp_game_live_leave_action(uint32_t opponent_ina);
 
 #ifdef __cplusplus
 }

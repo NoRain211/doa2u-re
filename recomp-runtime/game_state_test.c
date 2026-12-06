@@ -143,10 +143,10 @@ static void test_active_pad_and_session_members(void)
     *recomp_memory(0x00df57bcu, 1u) = 4u; /* out of range falls back to 0 */
     CHECK(recomp_game_active_pad() == 0u);
 
-    put32(0x00f1c93cu, 0u);
-    CHECK(!recomp_game_live_is_host());
-    put32(0x00f1c93cu, 0x1234u);
-    CHECK(recomp_game_live_is_host());
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    CHECK(recomp_game_in_fight());
 
     /* Two session records at 0x00f0a5a0 (stride 0x30): slot 0 host (bit 7 at 0xf09754), slot 1 client. */
     put32(0x00f099ecu, 2u);
@@ -162,12 +162,12 @@ static void test_active_pad_and_session_members(void)
     put32(0x00f0a5d0u + 0x18u, 0x0200000au);
     *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x00u;
 
-    uint64_t xuid = 0u;
-    bool is_host = false;
-    CHECK(recomp_game_live_player_info(0x0100000au, &xuid, &is_host) && xuid == host_xuid && is_host);
-    CHECK(recomp_game_live_player_info(0x0200000au, &xuid, &is_host) && xuid == peer_xuid && !is_host);
-    CHECK(!recomp_game_live_player_info(0x0300000au, &xuid, &is_host));
-    CHECK(!recomp_game_live_player_info(0u, &xuid, &is_host));
+    /* Host sees client drop -> local type 6 with opponent's XUID; unknown/zero opponent -> none. */
+    put32(0x00f1c93cu, 0x1234u);
+    RecompGameLiveLeave leave = recomp_game_live_leave_action(0x0200000au);
+    CHECK(leave.kind == RECOMP_GAME_LIVE_LEAVE_LOCAL && leave.opponent_xuid == peer_xuid && leave.target_ina == 0u);
+    CHECK(recomp_game_live_leave_action(0x0300000au).kind == RECOMP_GAME_LIVE_LEAVE_NONE);
+    CHECK(recomp_game_live_leave_action(0u).kind == RECOMP_GAME_LIVE_LEAVE_NONE);
 
     /* 3-player lobby after rotation: client A in slot 0 (local), client B in slot 1, host H in slot 2. */
     put32(0x00f099ecu, 3u);
@@ -187,44 +187,46 @@ static void test_active_pad_and_session_members(void)
     *recomp_memory(0x00f0a600u + 0x2cu, 1u) = 0u;
     *recomp_memory(0x00f09754u + 2u * 0x5eu, 1u) = 0x80u; /* host rotated to slot 2 */
 
-    /* Host flag tracks bit 7 in g_session_players, not slot 0. */
-    CHECK(recomp_game_live_player_info(0x0200000au, &xuid, &is_host) && xuid == peer_xuid && !is_host);
-    CHECK(recomp_game_live_player_info(0x0100000au, &xuid, &is_host) && xuid == host_xuid && is_host);
-
     /* Non-host client A sees non-host opponent B drop: forward type 6 to live host H in slot 2. */
-    bool handle_locally = true;
     put32(0x00f1c93cu, 0u);
-    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0x0100000au && !handle_locally);
+    leave = recomp_game_live_leave_action(0x0300000au);
+    CHECK(leave.kind == RECOMP_GAME_LIVE_LEAVE_FORWARD && leave.opponent_xuid == third_xuid &&
+        leave.target_ina == 0x0100000au);
 
     /* Host itself always handles locally. */
     put32(0x00f1c93cu, 0x1234u);
-    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0u && handle_locally);
+    leave = recomp_game_live_leave_action(0x0300000au);
+    CHECK(leave.kind == RECOMP_GAME_LIVE_LEAVE_LOCAL && leave.opponent_xuid == third_xuid);
 
     /* Client A (slot 0) sees host H drop: A is slot-0 successor -> handle locally. */
     put32(0x00f1c93cu, 0u);
-    CHECK(recomp_game_live_leave_target(0x0100000au, &handle_locally) == 0u && handle_locally);
+    leave = recomp_game_live_leave_action(0x0100000au);
+    CHECK(leave.kind == RECOMP_GAME_LIVE_LEAVE_LOCAL && leave.opponent_xuid == host_xuid);
 
     /* Client B (slot 1, local) sees host H (slot 0) drop -> B becomes slot 0 -> handle locally. */
     *recomp_memory(0x00f09754u, 1u) = 0x80u;
     *recomp_memory(0x00f09754u + 2u * 0x5eu, 1u) = 0x00u;
     *recomp_memory(0x00f0a5a0u + 0x2cu, 1u) = 0u;
     *recomp_memory(0x00f0a5d0u + 0x2cu, 1u) = 1u;
-    CHECK(recomp_game_live_leave_target(0x0200000au, &handle_locally) == 0u && handle_locally);
+    leave = recomp_game_live_leave_action(0x0200000au);
+    CHECK(leave.kind == RECOMP_GAME_LIVE_LEAVE_LOCAL && leave.opponent_xuid == peer_xuid);
 
     /* Client C (slot 2, local) sees host H (slot 1) drop while spectator S sits in slot 0 -> forward to S. */
     *recomp_memory(0x00f09754u, 1u) = 0x00u;
     *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x80u;
     *recomp_memory(0x00f0a5d0u + 0x2cu, 1u) = 0u;
     *recomp_memory(0x00f0a600u + 0x2cu, 1u) = 1u;
-    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0x0200000au && !handle_locally);
+    leave = recomp_game_live_leave_action(0x0300000au);
+    CHECK(leave.kind == RECOMP_GAME_LIVE_LEAVE_FORWARD && leave.opponent_xuid == third_xuid &&
+        leave.target_ina == 0x0200000au);
 
     /* No host bit anywhere in the table (host migration already in flight) -> do nothing. */
     *recomp_memory(0x00f09754u + 0x5eu, 1u) = 0x00u;
-    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0u && !handle_locally);
+    CHECK(recomp_game_live_leave_action(0x0300000au).kind == RECOMP_GAME_LIVE_LEAVE_NONE);
 
     /* Local slot still carries the host bit while ONLINE_HOST_TASK is 0 (mid-teardown) -> do not target self. */
     *recomp_memory(0x00f09754u + 2u * 0x5eu, 1u) = 0x80u;
-    CHECK(recomp_game_live_leave_target(0x0300000au, &handle_locally) == 0u && !handle_locally);
+    CHECK(recomp_game_live_leave_action(0x0300000au).kind == RECOMP_GAME_LIVE_LEAVE_NONE);
 }
 
 int main(void)

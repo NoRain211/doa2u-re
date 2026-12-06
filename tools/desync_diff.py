@@ -5,7 +5,7 @@
     python tools/desync_diff.py mine.bin theirs.bin
 
 Each runner writes its dump when a Live session's desync check fails, or when the
-other runner's session failed (recomp-runtime/netplay_session.cpp writeDesyncSpans).
+other runner's session failed (recomp-runtime/netplay_desync_dump.cpp).
 For each check frame both dumps hold, this prints which kept span differs and the
 exact guest address runs that differ.
 """
@@ -13,7 +13,7 @@ from pathlib import Path
 import struct
 import sys
 
-# writeDesyncSpans' format v1: magic, version, reason, player, current frame, compared frame,
+# RecompDesyncLog::writeDump's format v1: magic, version, reason, player, current frame, compared frame,
 # local hash, peer frame, peer hash, rollbacks, build digest, kept count, own count, record count.
 HEADER = struct.Struct("<4sIIIIIQIQI64sIII")
 REASONS = ("desync", "timeout", "rewind", "peer left", "peer ended", "save")
@@ -35,6 +35,8 @@ def load(path):
     at += 8 * (kept_count + own_count)
     kept = list(zip(spans[0:2 * kept_count:2], spans[1:2 * kept_count:2]))
     own = list(zip(spans[2 * kept_count::2], spans[2 * kept_count + 1::2]))
+    if any(stop < start for start, stop in kept + own):
+        raise ValueError(f"{path}: invalid span range (stop < start)")
     total = sum(stop - start for start, stop in kept)
     records = {}
     for _ in range(record_count):
