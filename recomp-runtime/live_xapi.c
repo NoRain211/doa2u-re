@@ -1346,9 +1346,12 @@ static void live_session_find(void)
    passes page+0xe0, a copy of its edit fields at page+0x100, through the same
    builder. Only slots 0/1/2/5/6 turn a zero into the 0xF00000 wildcard.
    The game filters the returned records itself in
-   online_search_filter_results 0x2a4740 using the parsed attributes and the
-   gate at record+0x50, so the matchmaker may return every open session; the
-   raw 112 bytes only need to be forwarded for a service that wants them. */
+   online_search_filter_results 0x2a4740 using the parsed attributes, so the
+   matchmaker may return every open session; the raw 112 bytes only need to be
+   forwarded for a service that wants them. record+0x50 is
+   XMATCH_SEARCHRESULT.dwNumAttributes, not a switch that turns filtering on:
+   the records written here leave it 0, which skips that function's own
+   checks. That is wanted, as XGetLanguage() returns 0 here. */
 static void live_search(void)
 {
     const RecompLiveBackend *backend = live_xapi_backend();
@@ -1394,7 +1397,8 @@ static void live_write_search_record(uint32_t record, const RecompLiveSession *s
     live_fill_xnaddr(header + LIVE_SEARCH_XNADDR, &session->host.address);
     memcpy(header + LIVE_SEARCH_KEY, session->id.key, sizeof session->id.key);
     live_record_slots(header, session->slots);
-    /* The gate at +0x50 stays 0: the game filters the records itself. */
+    /* +0x50 (dwNumAttributes) stays 0, so online_search_filter_results skips
+       its own attribute checks. */
     live_xapi_store(record, header, sizeof header);
     uint8_t attributes[LIVE_ATTRIBUTE_BYTES];
     memset(attributes, 0, sizeof attributes);
