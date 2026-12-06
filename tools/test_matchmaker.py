@@ -1191,6 +1191,30 @@ class LiveTest(unittest.TestCase):
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, C, ((2, 1, 1 << 40),))), C_AT, 2.0)
         self.assertEqual(read(39)[1][2], (1, mm.SUMMED_ROW_CAP))
 
+    def test_summed_totals_kept_up_to_date_match_a_recount(self):
+        self.online()
+        def write(xuid, stats, sender):
+            self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, xuid, stats)), sender, 0.0)
+        def check():
+            kept = list(self.server.summed[43])
+            self.server.summed.clear()
+            self.server.summed_row(0, 39, 1)
+            self.assertEqual(kept, self.server.summed[43])
+        write(A, ((0, 1, 3), (15, 1, 2), (0xFFFE, 2, 7)), A_AT)
+        self.server.summed_row(0, 39, 1)  # the totals are kept from here
+        write(B, ((0, 1, 1), (1, 1, 1 << 40), (2, 1, -5), (3, 1, 0)), B_AT)  # a new row, over the cap and below 1
+        check()
+        write(A, ((0, 1, 10), (1, 1, 1 << 20), (15, 2, 99), (29, 3, 0), (30, 1, 50)), A_AT)  # updates, kinds 2 and 3
+        check()
+        write(B, ((1, 1, 2), (2, 1, 4)), B_AT)  # down from the cap, up from below 1
+        check()
+        write(C, ((0, 1, 6),), C_AT)
+        self.assertEqual(self.server.summed[43][0], 17)
+        self.server.accounts[A].seen = self.server.accounts[C].seen = 100.0  # only B is offline at 100 s
+        self.assertTrue(self.server.evict_account(100.0))
+        check()
+        self.assertEqual(self.server.summed[43][:3], [16, mm.SUMMED_ROW_CAP, 0])
+
     def test_every_usage_board_sums_its_own_source_board(self):
         self.online()
         for source, summed in ((35, 31), (36, 32), (37, 33), (38, 34), (43, 39), (44, 40), (45, 41), (46, 42)):
@@ -1257,6 +1281,14 @@ class LiveTest(unittest.TestCase):
                                                     mm.DONE)), (req, 0))
             self.assertEqual(self.server.feedback[(B, 2)], {A, C})
             self.assertFalse(self.server.dirty)  # nothing changed, so nothing to rewrite
+
+    def test_only_a_type_3_value_must_be_a_finite_double(self):
+        bits = {value: struct.unpack(">q", struct.pack(">d", value))[0] for value in (1.5, float("inf"), -float("inf"))}
+        self.assertTrue(mm.sortable_stat((3, bits[1.5])))
+        self.assertFalse(mm.sortable_stat((3, bits[float("inf")])))
+        self.assertFalse(mm.sortable_stat((3, bits[-float("inf")])))
+        self.assertTrue(mm.sortable_stat((2, bits[float("inf")])))  # the same bits as a LONGLONG
+        self.assertEqual(mm.stat_number((3, bits[1.5])), 1.5)
 
     def test_a_non_finite_score_is_refused_and_an_empty_stored_row_is_dropped(self):
         self.online()
@@ -1391,10 +1423,29 @@ class LiveTest(unittest.TestCase):
         self.assertEqual([row[7] for row in self.stats(req=10, now=3.0, xuids=(A, B))], [1, 2])
 
     def test_the_ranking_cache_stays_bounded(self):
+        self.online()
         for board in range(mm.MAX_RANKINGS + 20):
+            self.server.stats[(board, A)] = {0: (1, 1)}
+            self.server.stats_by_board[board] = {A}
             self.server.board_ranking(board)
         self.assertEqual(len(self.server.rankings), mm.MAX_RANKINGS)
         self.assertNotIn(0, self.server.rankings)  # the oldest made room
+
+    def test_empty_boards_and_refused_reads_keep_the_ranking_cache(self):
+        self.online()
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A, ((0xFFFE, 2, 5),))), A_AT, 0.0)
+        self.assertEqual(self.server.board_ranking(1), [(1, A)])
+        for board in range(2, mm.MAX_RANKINGS + 20):
+            self.assertEqual(self.server.board_ranking(board), [])
+        for board in range(2, 20):
+            self.assertEqual(self.leaders(board=board, now=0.5)[0][3:5], (0, 0))
+        self.assertEqual(list(self.server.rankings), [1])
+        # Nor does a read from a client that is not logged on rank anything, nor name the board's size.
+        self.server.rankings.clear()
+        stranger = ("192.0.2.200", 4000)
+        for answers in (self.stats(stranger, now=0.5), self.leaders(stranger, now=0.5)):
+            self.assertEqual([row[1:5] for row in answers], [(mm.E_ACCESSDENIED, 0, 0, 0)])
+        self.assertEqual(self.server.rankings, {})
 
     def test_a_group_7_board_keeps_and_returns_its_62_entries(self):
         self.online()
@@ -1510,6 +1561,45 @@ class LiveTest(unittest.TestCase):
         self.assertGreater(sent, 0)
         # The next second has a new budget.
         self.assertTrue(self.send(live(mm.STAT_READ, read_body(self.next_request(), 1, (A,))), B_AT, 2.5))
+
+    def test_a_spent_budget_skips_reads_and_keeps_their_answers_out_of_the_cache(self):
+        self.online()
+        self.server.answer_bytes[B_AT[0]] = mm.LIVE_BYTES_PER_SECOND
+        with mock.patch.object(self.server, "live_request", wraps=self.server.live_request) as request:
+            self.assertEqual(self.send(live(mm.STAT_READ, read_body(self.next_request(), 1, (A,))), B_AT, 0.5), [])
+            request.assert_not_called()  # spent already: nothing is built to be dropped
+        self.assertEqual(self.server.over_cap, 1)
+        # A read the budget drops is not cached, so its retry next second is read afresh.
+        self.server.answer_bytes[B_AT[0]] = mm.LIVE_BYTES_PER_SECOND - 1
+        read = live(mm.STAT_READ, read_body(self.next_request(), 1, (A,)))
+        self.assertEqual(self.send(read, B_AT, 0.5), [])
+        self.assertEqual(self.server.live_cache, {})
+        self.assertTrue(self.send(read, B_AT, 1.5))
+        self.assertEqual(len(self.server.live_cache), 1)
+
+    def test_cached_answers_stay_under_their_byte_cap(self):
+        self.online()
+        stats = tuple((stat_id, 1, stat_id) for stat_id in range(mm.MAX_STATS))
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A, stats)), A_AT, 0.0)
+        done = self.server.cache_bytes  # the write's DONE
+        size = len(self.stats(req=1000, now=0.5)[0][9])
+        self.assertEqual(self.server.cache_bytes, done + size)
+        with mock.patch.object(mm, "MAX_CACHE_BYTES", 2 * size):
+            first = (A_AT, nonce(A_AT), struct.pack(">I", 1000), mm.STAT_READ)
+            self.assertIn(first, self.server.live_cache)
+            self.stats(B_AT, req=1001, now=0.5)
+            self.stats(C_AT, req=1002, now=0.5)
+            self.assertNotIn(first, self.server.live_cache)  # the oldest made room
+            self.assertNotIn(A_AT[0], self.server.cache_keys)
+            self.assertEqual(len(self.server.live_cache), 2)
+            self.assertEqual(self.server.cache_bytes, 2 * size)
+            self.assertEqual(sum(self.server.cache_sizes.values()), 2 * size)
+            # An answer past the whole cap is never kept, and costs no other answer.
+            self.assertEqual(len(self.stats(req=1003, now=0.5, xuids=(A, A, A))), 3)
+            self.assertEqual(len(self.server.live_cache), 2)
+        self.send(live(mm.MUTES, mutes_body(1)), A_AT, mm.CACHE_SECONDS + 1.0)  # a sweep drops them, counts too
+        self.assertEqual(list(self.server.cache_sizes), list(self.server.live_cache))
+        self.assertEqual(self.server.cache_bytes, sum(self.server.cache_sizes.values()))
 
     def test_a_full_cache_leaves_no_empty_address_entries(self):
         self.logon()

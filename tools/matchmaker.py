@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import hmac
 import itertools
+import math
 import os
 import re
 import socket
@@ -41,6 +42,7 @@ MAX_RELAY = 1200
 # The Live kinds. Big endian, like the relay's.
 (LOGON, LOGGED, SESSION_PUT, SESSION_OK, SESSION_DEL, SEARCH, RESULT, FIND, CONNECT, LPEER, FRIENDS,
  FRIEND, FRIEND_OP, DONE, PUSH, MUTES, MUTELIST, FEEDBACK, STAT_WRITE, STAT_READ, STATROW, LEADERS) = range(12, 34)
+READ_ONLY_KINDS = frozenset((SEARCH, FIND, FRIENDS, MUTES, STAT_READ, LEADERS))  # change nothing, so a drop is safe
 LIVE_RELAY = 34  # either player of a Live pair: destination virtual address, then one guest datagram
 CHALLENGE, NONCE = 35, 36  # before every LOGON: the server's nonce, which the LOGON answers
 MEMBERS = 37  # a host's list of who its game let into its session; nothing answers it
@@ -53,6 +55,7 @@ MAX_CHALLENGES = 3 * 4096  # nonces not yet ended, two a player from heartbeats;
 CHALLENGES_PER_ADDRESS = 32  # and from one address, whose own oldest makes room
 CACHE_SECONDS = 60.0  # a repeated request gets its first answer again, for this long
 MAX_CACHE = 2048  # cached answers in all
+MAX_CACHE_BYTES = 16 * 1024 * 1024  # and their bytes: 2,048 full 100-row reads would be 150 MiB
 CACHE_PER_ADDRESS = 64  # and from one address, past which answers simply are not kept
 MET_SECONDS = 6 * 3600.0  # both players CONNECTing lets each write the other's stats for this long
 MAX_ACCOUNTS = 4096
@@ -80,6 +83,7 @@ MAX_BOARDS = 48  # distinct boards an account's stats may name; DOA2U uses 0..47
 MAX_FEEDBACK_KINDS = 16  # distinct feedback types one target may receive
 MAX_FEEDBACK_COUNT = 1 << 20  # senders one type of one target keeps, so a flood cannot grow the store
 MAX_RANKINGS = 256  # cached board rankings; the oldest makes room for a new board
+EMPTY_TALLY = ([], {})  # a board with no rows, never cached, so it cannot push a real board out
 MAX_READ_STATS = 100  # xuids in one STAT_READ: a full friends list (RECOMP_LIVE_MAX_FRIENDS), 831 bytes
 MAX_LEADERS = 100  # RECOMP_LIVE_MAX_LEADER_ROWS
 MAX_RESULTS = 25  # RECOMP_LIVE_MAX_RESULTS
@@ -144,6 +148,7 @@ MUTES_BODY = struct.Struct(">I")  # request
 FEEDBACK_BODY = struct.Struct(">IQI")  # request, XUID, type
 STAT_WRITE_BODY = struct.Struct(">IIQB")  # request, board, XUID, count
 STAT_ITEM = struct.Struct(">HBq")  # stat id, type, value
+INT64_STRUCT, DOUBLE_STRUCT = struct.Struct(">q"), struct.Struct(">d")  # a type-3 value's bits, as a double
 # The offline record boards (ranking groups 2 and 3 in g_board_group 0x7bf940:
 # Time Attack, the shortest victory and Survival), which the game reads its own
 # row from before it uploads a record.
@@ -281,12 +286,18 @@ def padded(text, size):
 def stat_number(stat):
     """A stat's (kind, value) as a number to compare: a type-3 value is a double's bits."""
     kind, value = stat
-    return struct.unpack(">d", struct.pack(">q", value))[0] if kind == 3 else value
+    return DOUBLE_STRUCT.unpack(INT64_STRUCT.pack(value))[0] if kind == 3 else value
 
 
 def sortable_stat(stat):
     """False for a type-3 value that is not a finite double: it cannot be ranked."""
-    return stat_number(stat) - stat_number(stat) == 0
+    return stat[0] != 3 or math.isfinite(DOUBLE_STRUCT.unpack(INT64_STRUCT.pack(stat[1]))[0])
+
+
+def summed_share(stat):
+    """What one row's stat adds to a summed board's total."""
+    kind, value = stat
+    return min(value, SUMMED_ROW_CAP) if kind == 1 and value > 0 else 0
 
 
 def printable(tag):
@@ -553,6 +564,7 @@ class Matchmaker:
         self.challenge_keys = {}  # address -> its challenges' keys, oldest first, so a flood drops only its own
         self.live_cache = {}  # (endpoint, nonce, request, kind) -> (answers, expires)
         self.cache_keys = {}  # address -> its cached keys, oldest first, so one address cannot fill the cache
+        self.cache_sizes, self.cache_bytes = {}, 0  # each cached answer's bytes, and their total
         self.ina_next = 0x010000  # the first is 10.1.0.1
         self.connects = self.pushes = self.registered = 0
         self.store = store
@@ -663,12 +675,17 @@ class Matchmaker:
                 break
             stale.append(key)
         for key in stale:
-            del self.live_cache[key]
-            keys = self.cache_keys.get(key[0][0])
-            if keys is not None:
-                keys.pop(key, None)
-                if not keys:
-                    del self.cache_keys[key[0][0]]
+            self.uncache(key)
+
+    def uncache(self, key):
+        """Drops one cached answer, its bytes and its address's key."""
+        self.live_cache.pop(key, None)
+        self.cache_bytes -= self.cache_sizes.pop(key, 0)
+        keys = self.cache_keys.get(key[0][0])
+        if keys is not None:
+            keys.pop(key, None)
+            if not keys:
+                del self.cache_keys[key[0][0]]
 
     # Live. Answers start with the header and the receiver's
     # nonce; a request that repeats, as a client resends until it hears, gets its
@@ -684,6 +701,9 @@ class Matchmaker:
         if over(self.live_counts, sender[0], LIVE_PER_SECOND):
             self.over_cap += 1
             return refresh
+        if kind in READ_ONLY_KINDS and self.answer_bytes.get(sender[0], 0) >= LIVE_BYTES_PER_SECOND:
+            self.over_cap += 1  # spent already: budgeted() would drop whatever it built
+            return refresh
         key = (sender, nonce, body[:4], kind)
         cached = self.live_cache.get(key)
         if cached is not None and cached[1] > now:
@@ -696,18 +716,27 @@ class Matchmaker:
         # so a logon never depends on room in this cache.
         if not answers or kind in (CONNECT, CHALLENGE, LOGON):
             return self.budgeted(answers, sender) + refresh
+        sent = self.budgeted(answers, sender)
+        size = sum(len(packet) for packet, _ in answers)
+        # A dropped read changed nothing, so its retry may as well be answered afresh.
+        if (not sent and kind in READ_ONLY_KINDS) or size > MAX_CACHE_BYTES:
+            return sent + refresh
         keys = self.cache_keys.get(sender[0])
         if key not in self.live_cache:
             if keys is not None and len(keys) >= CACHE_PER_ADDRESS:
-                oldest = next(iter(keys))  # the address's oldest makes room, so its newest retries stay safe
-                del keys[oldest]
-                self.live_cache.pop(oldest, None)
+                self.uncache(next(iter(keys)))  # the address's oldest makes room, so its newest retries stay safe
             elif len(self.live_cache) >= MAX_CACHE:
-                return self.budgeted(answers, sender) + refresh
+                return sent + refresh
+        self.uncache(key)  # an expired entry refreshed in place would sit out of expiry order
+        while self.live_cache and self.cache_bytes + size > MAX_CACHE_BYTES:
+            self.uncache(next(iter(self.live_cache)))  # the oldest, as expiry would drop it
+        if not self.live_cache:
+            self.cache_bytes = 0  # nothing left to count, even if a test replaced the cache
         self.cache_keys.setdefault(sender[0], {})[key] = None
-        self.live_cache.pop(key, None)  # an expired entry refreshed in place would sit out of expiry order
         self.live_cache[key] = (answers, now + CACHE_SECONDS)
-        return self.budgeted(answers, sender) + refresh
+        self.cache_sizes[key] = size
+        self.cache_bytes += size
+        return sent + refresh
 
     def budgeted(self, answers, sender):
         """The answers, or none once they would take the address past its answer bytes this second.
@@ -800,6 +829,8 @@ class Matchmaker:
         """Adds an account whose virtual address is set, with every index that finds it."""
         self.accounts[account.xuid] = account
         self.by_ina[account.ina] = account
+        for board in self.boards_of.get(account.xuid, ()):
+            self.summed.pop(board, None)  # a row kept without its account was not counted; now it is
         self.tags_lower.setdefault(account.gamertag.lower(), set()).add(account.xuid)
 
     def untag(self, account):
@@ -870,14 +901,18 @@ class Matchmaker:
                 if not kinds:
                     self.feedback_kinds.pop(target, None)
         for board in self.boards_of.pop(xuid, ()):
-            self.stats.pop((board, xuid), None)
+            stats = self.stats.pop((board, xuid), {})
             rows = self.stats_by_board.get(board)
             if rows is not None:
                 rows.discard(xuid)
                 if not rows:
                     del self.stats_by_board[board]
             self.rankings.pop(board, None)
-            self.summed.pop(board, None)
+            totals = self.summed.get(board)
+            if totals is not None:
+                for stat_id, stat in stats.items():
+                    if stat_id < SUMMED_STATS:
+                        totals[stat_id] -= summed_share(stat)
         for key in [key for key in self.live_pairs if xuid in key]:
             del self.live_pairs[key]
         self.met = {key: when for key, when in self.met.items() if xuid not in key}
@@ -1384,11 +1419,15 @@ class Matchmaker:
             return self.done(req, E_FAIL, sender, nonce)
         if (board, xuid) not in self.stats and len(self.boards_of.get(xuid, ())) >= MAX_BOARDS:
             return self.done(req, E_INVALIDARG, sender, nonce)  # a new board past the account's cap
+        totals = self.summed.get(board)
+        if totals is not None:
+            for stat_id, stat in incoming.items():
+                if stat_id < SUMMED_STATS:
+                    totals[stat_id] += summed_share(stat) - summed_share(stats.get(stat_id, (1, 0)))
         self.stats.setdefault((board, xuid), {}).update(incoming)
         self.stats_by_board.setdefault(board, set()).add(xuid)
         self.boards_of.setdefault(xuid, set()).add(board)
         self.rankings.pop(board, None)
-        self.summed.pop(board, None)
         self.dirty = True
         return self.done(req, HRESULT_OK, sender, nonce)
 
@@ -1416,6 +1455,8 @@ class Matchmaker:
                 rows.append((0, -stat_number(stats[STAT_RATING]), xuid))
             else:
                 rows.append((1, -stat_number(stats[min(stats)]), xuid))
+        if not rows:
+            return EMPTY_TALLY
         rows.sort()  # scored rows first, highest score first, then the lower XUID
         ranking = [(rank + 1, row[2]) for rank, row in enumerate(rows)]
         cached = (ranking, {xuid: rank for rank, xuid in ranking})
@@ -1437,14 +1478,16 @@ class Matchmaker:
         stats = self.stats.get((board, xuid), {})
         account = self.accounts.get(xuid)
         items = sorted(stats.items())[:MAX_STATS]
-        body = STATROW_BODY.pack(req, hresult, index, total, len(ranking), xuid,
-                                 padded(account.gamertag if account is not None else b"", 16), rank, len(items))
-        for stat_id, (kind, value) in items:
-            body += STAT_ITEM.pack(stat_id, kind, value)
-        return body
+        body = bytearray(STATROW_BODY.size + len(items) * STAT_ITEM.size)
+        STATROW_BODY.pack_into(body, 0, req, hresult, index, total, len(ranking), xuid,
+                               padded(account.gamertag if account is not None else b"", 16), rank, len(items))
+        for offset, (stat_id, (kind, value)) in enumerate(items):
+            STAT_ITEM.pack_into(body, STATROW_BODY.size + offset * STAT_ITEM.size, stat_id, kind, value)
+        return bytes(body)
 
-    def stat_rows(self, req, board, xuids, sender, nonce, hresult=HRESULT_OK):
-        tally = self.board_tally(board)
+    def stat_rows(self, req, board, xuids, sender, nonce, hresult=HRESULT_OK, tally=None):
+        if tally is None:
+            tally = self.board_tally(board)
         if not xuids:
             return [(header(STATROW) + nonce + self.stat_row(req, board, 0, tally, 0, 0, hresult), sender)]
         return [(header(STATROW) + nonce + self.stat_row(req, board, xuid, tally, index, len(xuids), hresult),
@@ -1452,18 +1495,17 @@ class Matchmaker:
 
     def live_stat_read(self, body, nonce, sender, now):
         req, board, count = STAT_READ_BODY.unpack_from(body)
-        xuids = [struct.unpack_from(">Q", body, STAT_READ_BODY.size + index * 8)[0] for index in range(count)]
         if self.online_at(sender, now) is None:
-            return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED)
-        return self.stat_rows(req, board, xuids, sender, nonce)
+            return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED, EMPTY_TALLY)
+        return self.stat_rows(req, board, struct.unpack_from(f">{count}Q", body, STAT_READ_BODY.size), sender, nonce)
 
     def live_leaders(self, body, nonce, sender, now):
         req, board, pivot, first, count = LEADERS_BODY.unpack(body)
         if self.online_at(sender, now) is None:
-            return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED)
+            return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED, EMPTY_TALLY)
         if board in SUMMED_BOARDS and count:  # no row capacity gets the empty answer
             return [(header(STATROW) + nonce + self.summed_row(req, board, first), sender)]
-        ranking, ranks = self.board_tally(board)
+        tally = ranking, ranks = self.board_tally(board)
         if count and pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
             # A player with no row on a record board still gets their own empty
             # row, at the end of it. The game asks for its row this way, and with
@@ -1471,13 +1513,13 @@ class Matchmaker:
             # record is never written; with one it compares a zero score and
             # writes. The row has no stats, which the game reads as no data. The
             # other boards' pages would list it as a player with 0 points.
-            return [(header(STATROW) + nonce + self.stat_row(req, board, pivot, (ranking, ranks), 0, 1,
+            return [(header(STATROW) + nonce + self.stat_row(req, board, pivot, tally, 0, 1,
                                                             rank=len(ranking) + 1), sender)]
         start = ranks.get(pivot, 0) if pivot != 0 else 0
         if start == 0:
             start = max(first, 1)
         rows = [xuid for _, xuid in ranking[start - 1:start - 1 + min(count, MAX_LEADERS)]]  # rank r is at r - 1
-        return self.stat_rows(req, board, rows, sender, nonce)
+        return self.stat_rows(req, board, rows, sender, nonce, tally=tally)
 
     def summed_row(self, req, board, first):
         """Rank 1 of a summed board: each stat of every row on its source board
@@ -1492,9 +1534,7 @@ class Matchmaker:
                 if xuid not in self.accounts:
                     continue
                 for stat_id in range(SUMMED_STATS):
-                    kind, value = stats.get(stat_id, (1, 0))
-                    if kind == 1 and value > 0:
-                        totals[stat_id] += min(value, SUMMED_ROW_CAP)
+                    totals[stat_id] += summed_share(stats.get(stat_id, (1, 0)))
             self.summed[source] = totals
         total = 1 if any(totals) else 0
         if total == 0 or max(first, 1) != 1:
@@ -1503,7 +1543,8 @@ class Matchmaker:
         items = [(stat_id, 1, min(value, 0x7FFFFFFF)) for stat_id, value in enumerate(totals)]  # a LONG each
         items.append((STAT_DATE, 2, (when.tm_year << 16 | when.tm_mon << 8 | when.tm_mday) << 32 |
                       when.tm_hour << 16 | when.tm_min))
-        items.append((STAT_RATING, 2, int(time.strftime("%Y%m%d%H%M%S", when))))
+        items.append((STAT_RATING, 2, ((((when.tm_year * 100 + when.tm_mon) * 100 + when.tm_mday) * 100 +
+                                        when.tm_hour) * 100 + when.tm_min) * 100 + when.tm_sec))  # YYYYMMDDhhmmss
         body = STATROW_BODY.pack(req, HRESULT_OK, 0, 1, 1, 0, padded(b"", 16), 1, len(items))
         return body + b"".join(STAT_ITEM.pack(*item) for item in items)
 
