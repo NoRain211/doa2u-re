@@ -4,7 +4,7 @@
 
 /* Native DirectSoundCreateStream / IDirectSoundStream adapter for DOA2.xbe.
    Feeds decoded XHV voice chat, voice settings preview, and voicemail streams
-   directly into dedicated audio_output slots (260..275). */
+   directly into dedicated audio_output slots (260..271). */
 #include "runtime.h"
 
 #include <stdint.h>

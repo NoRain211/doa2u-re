@@ -49,7 +49,8 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   `xvoice_adapter.c` and `voice_capture_sdl.cpp` capture 16 kHz mono PCM from
   the host microphone through SDL3 (or silence if no microphone is present),
   and `dsound_stream_adapter.c` plays `DirectSoundCreateStream` 8 kHz mono PCM
-  into dedicated `audio_output` slots (`260..275`). The game's own XHV codec
+  into dedicated `audio_output` slots (`260..271`; XVoice headphone XMOs use
+  `272..275`). The game's own XHV codec
   and voice mask DSP run natively in guest code. Press **F7** to mute or
   unmute the microphone. During rollback fights, voice datagrams (msg type 7)
   arrive on live frames and stay off the rewind log, and voice completion
