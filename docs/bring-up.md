@@ -1210,9 +1210,11 @@ depth 1, `0x97830` drops the top list's sprites while it shows, and leaving
 it leaves Options for the main menu as the top list's back does
 (`0x134950`, `0x20a70`).
 
-Page 19 is used by no table. The page tables at
-`0x67af50` (reset), `0x67aff0` (draw) and `0x67afa0` (draw while leaving) get
-lookup keys for page 19's three functions, which do what page 8's do: rows
+Page 19 is used by no table. The five per-page tables of `options_draw`
+(`0x95a70`)—`0x67af00`/`0x67af50` (layout reset on enter/leave), `0x67afa0`
+(enter draw, flag 0), `0x67aff0` (leave draw, flag 1) and `0x67b040` (shown
+draw, flag 0)—get lookup keys for page 19's three functions (reset, flag-0
+draw and flag-1 leave draw), which do what page 8's do: rows
 through `0x91440`, values through `0x93270`, the cursor through `0x90f00`,
 reading the page's layout (`0x90ad0`, page 8's records 26 apart), labels and
 values (`0x910a0`, `0x91370`) and row count, all answered for page 19 by the

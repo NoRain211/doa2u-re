@@ -56,11 +56,11 @@ enum {
     MENU_STATE = 0x00df4ad0u,
     DEPTH = 0x00df4ad4u,
     PAGE = 0x00df4ad8u,
-    PAGE_START = 0x0067af00u,      /* the five per-page tables of 0x95a70 */
-    PAGE_ENTER = 0x0067af50u,
-    PAGE_LEAVE = 0x0067afa0u,
-    PAGE_DRAW = 0x0067aff0u,
-    PAGE_IN = 0x0067b040u,
+    PAGE_START = 0x0067af00u,      /* options_draw (0x95a70) enter reset */
+    PAGE_ENTER = 0x0067af50u,      /* options_draw leave reset (same reset fn) */
+    PAGE_LEAVE = 0x0067afa0u,      /* options_draw enter draw (flag 0) */
+    PAGE_DRAW = 0x0067aff0u,       /* options_draw leave draw (flag 1) */
+    PAGE_IN = 0x0067b040u,         /* options_draw steady shown draw (flag 0) */
     LAYOUT_TEMPLATE = 0x0067a540u, /* page 8's layout */
 
     OPTIONS_INIT = 0x0011afd0u,

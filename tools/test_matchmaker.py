@@ -105,7 +105,7 @@ def search_filters(*slots):
 
 
 def attributes(mode=3, first=0, second=0, ranks=(0, 19), voice=0, language=0):
-    """The 27-attribute blob a host packs from DAT_00f24918, zeros elsewhere.
+    """The 27-attribute blob a host packs from g_session_attributes (0xf24918), zeros elsewhere.
     ranks is (lowest, highest) in the game's rank points, as the create page stores
     them; the offsets are the guest's little-endian integers (0x7bfd00's spec)."""
     blob = bytearray(0x292)
