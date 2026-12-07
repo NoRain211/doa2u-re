@@ -44,7 +44,6 @@ enum {
     STAGE_CURSOR = 0x00df57c4u, /* the row Left and Right move */
     STAGE_CONFIRMING = 0x00df57ceu, /* u16, set once a row is confirmed */
     STAGE_SELECTION_RANDOM = 0x00df5812u, /* u8, set when Random is confirmed */
-    ONLINE_RETRY_TIMEOUT_PREVIEW = 0x001331cbu, /* return addr of 0x12f360 in 0x1330e0 */
     GAME_MODE = 0x00878392u,
     STAGE_PAD_PRESSED = 0x0087d268u, /* per pad: pressed edges, 0x30 apart */
     STAGE_TAG_MATCH = 0x0087d49du,
@@ -121,6 +120,11 @@ static const uint8_t *stage_alt_ids(uint8_t id, unsigned *count)
 }
 
 static uint8_t guest_byte(uint32_t address) { return *recomp_memory(address, 1u); }
+
+static bool stage_confirming(void)
+{
+    return (guest_byte(STAGE_CONFIRMING) | guest_byte(STAGE_CONFIRMING + 1u)) != 0u;
+}
 
 /* frontend_online_select_enabled (0xcfa20). Offline modes also set game mode
    5, so the mode alone does not mark a Live match. */
@@ -346,36 +350,30 @@ static void stage_select_find_stage(void)
     kernel_return(0u, 0u);
 }
 
-/* stage_select_open_grid (0x1357a0): every mode's Stage Select opens here with
-   row 2. Default to Random (the last row) in all modes unless Remember Picks
-   supplies a remembered offline stage, and clear any stale Random-confirm flag
-   from an earlier match. */
+/* stage_select_open_grid (0x1357a0): every mode opens here with row 2. Start
+   on Random unless Remember Picks overrides it offline, and clear any stale
+   Random-confirm flag from an earlier match. */
 static void stage_select_open_grid(void)
 {
     *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 0u;
     uint32_t row = stage_random_row();
     if (open_hook != NULL) row = open_hook((uint8_t)row);
-    kernel_call_lifted(sub_001357A0, &row, 1u);
-    kernel_return(0u, recomp_runtime.registers.eax);
+    kernel_return(0u, kernel_call_lifted(sub_001357A0, &row, 1u));
 }
 
 /* stage_preview_request (0x12f360, cdecl enable, stage, callback, slot): the
-   interactive Stage Select enters (0x139660, 0x131720, 0x132fd0) and the online
-   retry timeout (0x1330e0) pass stage_select_row_stage of the current row here.
-   When the cursor is on Random (stage 0xff) and both stage slots are occupied,
-   retail queues 0xff for stage_preview_task (0x12eb70), which rejects -1 in
-   0xd56b0 and waits forever on stage_find_slot(0xff), hanging Stage Select.
-   Skip 0xff loads so the preview task stays idle until a real stage or
-   stage_select_pick_random runs, and mark Random confirmed on the online retry
-   timeout (which unlike 0x1318e0 forgets to set 0xdf5812). */
+   interactive enters (0x139660, 0x131720, 0x132fd0) and the online retry
+   timeout (0x1330e0) pass stage_select_row_stage directly here. When the row
+   is Random (0xff) and both stage slots are occupied, retail queues 0xff for
+   stage_preview_task (0x12eb70), wedging it on stage_find_slot(0xff). Skip
+   0xff loads; if already confirming (0x1330e0 sets 0xdf57ce before calling
+   here, and unlike 0x1318e0 forgets 0xdf5812), mark Random confirmed. */
 static void stage_preview_request(void)
 {
-    const uint32_t from = *recomp_memory_u32(recomp_runtime.registers.esp);
     const uint32_t enable = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     const uint8_t stage = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
     if (enable != 0u && stage == 0xffu) {
-        if (from == ONLINE_RETRY_TIMEOUT_PREVIEW)
-            *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 1u;
+        if (stage_confirming()) *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 1u;
         kernel_return(0u, 0u);
         return;
     }
@@ -412,7 +410,7 @@ static void stage_select_confirm_input(void)
     /* X stays the game's own storm pick; A and Start keep the Up/Down choice. */
     const bool white_storm_x = !online && white_storm && (pressed & STAGE_PAD_X) != 0u;
     /* A second player's grid still runs after the first confirms; keep the chosen id. */
-    const bool confirming = (guest_byte(STAGE_CONFIRMING) | guest_byte(STAGE_CONFIRMING + 1u)) != 0u;
+    const bool confirming = stage_confirming();
     const bool up = (pressed & (STAGE_PAD_UP | STAGE_PAD_STICK_UP)) != 0u;
     const bool down = (pressed & (STAGE_PAD_DOWN | STAGE_PAD_STICK_DOWN)) != 0u;
     if ((!online || entry == MIYAMA_ENTRY_ADDRESS) && !confirming && (up || down)) {

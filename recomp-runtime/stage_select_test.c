@@ -577,12 +577,11 @@ static uint8_t test_open_hook(uint8_t default_row)
     return open_hook_return;
 }
 
-static uint32_t call_preview(uint32_t from, uint32_t enable, uint32_t stage)
+static uint32_t call_preview(uint32_t enable, uint32_t stage)
 {
     RecompFunction function = recomp_stage_select_lookup_manual(0x0012f360u);
     if (function == NULL) return 0xdeadu;
     recomp_runtime.registers.esp = 0x1000u;
-    *recomp_memory_u32(0x1000u) = from;
     *recomp_memory_u32(0x1004u) = enable;
     *recomp_memory_u32(0x1008u) = stage;
     *recomp_memory_u32(0x100cu) = 0x001364e0u;
@@ -594,8 +593,8 @@ static uint32_t call_preview(uint32_t from, uint32_t enable, uint32_t stage)
 /* Stage Select opens on Random in every mode (regular, offline Tag/Team,
    online Regular/Tag/Team) unless an open hook overrides it, and clears any
    stale Random-confirm flag. Preview requests for Random (0xff) are skipped so
-   stage_preview_task never deadlocks, and the online retry timeout marks
-   Random confirmed. */
+   stage_preview_task never deadlocks, and mark Random confirmed when already
+   confirming (online retry timeout). */
 static int test_default_random(void)
 {
     const char *failed = NULL;
@@ -637,15 +636,18 @@ static int test_default_random(void)
     recomp_stage_select_set_open_hook(NULL);
 
     commit_calls = 0u;
+    stage_confirming[0] = stage_confirming[1] = 0u;
     stage_selection_random = 0u;
-    if (failed == NULL && (call_preview(0x00139790u, 1u, 0xffu) != 0u ||
+    if (failed == NULL && (call_preview(1u, 0xffu) != 0u ||
         commit_calls != 0u || stage_selection_random != 0u)) failed = "enter random preview skipped";
-    if (failed == NULL && (call_preview(0x001331cbu, 1u, 0xffu) != 0u ||
+    stage_confirming[0] = 1u;
+    if (failed == NULL && (call_preview(1u, 0xffu) != 0u ||
         commit_calls != 0u || stage_selection_random != 1u)) failed = "online retry timeout random";
+    stage_confirming[0] = 0u;
     stage_selection_random = 0u;
-    if (failed == NULL && (call_preview(0x00139790u, 0u, 0xffu) != 2u ||
+    if (failed == NULL && (call_preview(0u, 0xffu) != 2u ||
         commit_calls != 1u || commit_side != 0u)) failed = "disable preview passes through";
-    if (failed == NULL && (call_preview(0x00139790u, 1u, 15u) != 1u ||
+    if (failed == NULL && (call_preview(1u, 15u) != 1u ||
         commit_calls != 2u || commit_id != 15u || stage_selection_random != 0u)) failed = "real stage preview passes through";
     if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
     return failed == NULL;

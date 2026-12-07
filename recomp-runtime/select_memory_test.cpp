@@ -165,7 +165,7 @@ void confirmPad(unsigned pad)
     recomp_select_memory_lookup_manual(0x00122fa0u)();
 }
 
-uint32_t openStageGrid(uint8_t defaultRow)
+uint8_t openStageGrid(uint8_t defaultRow)
 {
     return stageOpenHook != nullptr ? stageOpenHook(defaultRow) : defaultRow;
 }
