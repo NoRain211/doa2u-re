@@ -131,7 +131,7 @@ request id which its answer echoes, so a lost answer is asked for again
 rather than applied twice.
 
 Nothing about a player reaches the log: the status line says only
-`live: accounts 3, online 1, sessions 1, connects 0, pushes 0, friends 2,
+`live: accounts 3, online 1, sessions 1, spectators 0, connects 0, pushes 0, friends 2,
 requests 1, invites 0, mutes 0, stats 4, feedback 0, relayed 0 (0 KiB), over
 the cap 0`.
 
@@ -159,6 +159,11 @@ the cap 0`.
 | 34 LIVE_RELAY | either player of a Live pair | the other player's virtual address, then one guest datagram | 9 RELAY to that player: the datagram, with the sender's virtual address filled in |
 | 35 CHALLENGE | player, before each LOGON, so every 5 s | request, XUID | 36 NONCE: request, 1 when the XUID has an account and 0 when it has none, 16-byte nonce |
 | 37 MEMBERS | player in a session, when its game's player table changes and with every heartbeat | request, session id, count (at most 8), then the XUIDs in that table | none; the server keeps the list only from the session's host |
+| 38 TV_LIST | anyone online | request | 39 TV_ROW, one per public session (active fights first, open or full) |
+| 40 TV_WATCH | anyone online | request, session id, action (0 leave, 1 watch, 2 waitlist join, 3 waitlist leave/decline, 4 waitlist accept) | 41 TV_STATUS, plus cached TV_STATE / TV_FRAME header and TV_NOTIFY pushes |
+| 42 TV_LOBBY_STATE | session host | request, session id, flags, fighter XUIDs, settings bytes, player entries | 43 TV_STATE fanned out to that session's spectators |
+| 44 TV_PUBLISH | active fighter while spectators > 0 | session id, stream kind (0 header, 1 frame, 2 end), payload | 45 TV_FRAME fanned out to that session's spectators (first frame marked for mid-round sync) |
+| 46 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra, XUID | — |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the

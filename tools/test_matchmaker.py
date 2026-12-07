@@ -1975,7 +1975,7 @@ class LiveTest(unittest.TestCase):
         self.online()
         self.put(now=0.0)
         line = self.server.live_status(1.0)
-        self.assertEqual(line, "live: accounts 3, online 3, sessions 1, connects 0, pushes 0, friends 0, "
+        self.assertEqual(line, "live: accounts 3, online 3, sessions 1, spectators 0, connects 0, pushes 0, friends 0, "
                                "requests 0, invites 0, mutes 0, stats 0, feedback 0, relayed 0 (0 KiB), "
                                "over the cap 0")
         for secret in ("KASUMI", "AYANE", "HAYATE", A_AT[0], B_AT[0], str(A)):
@@ -1987,6 +1987,180 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((mm.RELAY, mm.COOKIE, mm.LOGON, mm.LIVE_RELAY), (9, 10, 12, 34))
         for kind in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
             self.assertEqual(self.send(mm.header(kind) + NO_TOKENS, A_AT, 0.0), [])
+
+    def _tv_watch(self, sender, kid, action, req=50, now=1.0):
+        return self.send(live(mm.TV_WATCH, mm.TV_WATCH_BODY.pack(req, kid, action)), sender, now)
+
+    def _tv_lobby_state(self, sender, kid, flags, f0, f1, settings=b"set", players=(), req=51, now=1.0):
+        body = mm.TV_LOBBY_STATE_HEAD.pack(req, kid, flags, f0, f1, len(settings), len(players))
+        body += settings + b"".join(mm.TV_PLAYER_ENTRY.pack(*p) for p in players)
+        return self.send(live(mm.TV_LOBBY_STATE, body), sender, now)
+
+    def _tv_publish(self, sender, kid, stream_kind, payload, now=1.0):
+        body = mm.TV_PUBLISH_HEAD.pack(kid, stream_kind, len(payload)) + payload
+        return self.send(live(mm.TV_PUBLISH, body), sender, now)
+
+    def test_tv_list_includes_full_public_excludes_private_and_sorts_fights_first(self):
+        self.online()
+        # A hosts a waiting public lobby (open), B hosts a FULL public lobby (in fight).
+        kid_wait = self.put(A_AT, req=10, slots=(1, 7, 0, 0), now=1.0)[2]
+        kid_full = self.put(B_AT, req=11, slots=(2, 0, 0, 0), now=1.1)[2]
+        # B also hosts an invite-only private lobby (0 public slots) which must stay hidden.
+        self.put(B_AT, req=12, slots=(0, 0, 1, 3), now=1.2)
+        self._tv_lobby_state(B_AT, kid_full, mm.TV_FLAG_IN_FIGHT, B, A,
+                             players=((B, 0x0a000102, b"AYANE".ljust(16, b"\0"), 0x80),), req=13, now=1.3)
+        answers = self.send(live(mm.TV_LIST, mm.TV_LIST_BODY.pack(14)), C_AT, 1.4)
+        rows = [p[mm.ASKED - mm.TOKEN:] for p, to in answers if to == C_AT and p[5] == mm.TV_ROW]
+        self.assertEqual(len(rows), 2)
+        # Active full fight must sort before waiting lobby, and private lobby must be absent.
+        req, hr, idx0, total0 = mm.TV_ROW_HEAD.unpack_from(rows[0])
+        self.assertEqual((req, hr, idx0, total0), (14, mm.HRESULT_OK, 0, 2))
+        r0 = mm.TV_ROW_BODY.unpack_from(rows[0], mm.TV_ROW_HEAD.size)
+        r1 = mm.TV_ROW_BODY.unpack_from(rows[1], mm.TV_ROW_HEAD.size)
+        self.assertEqual(r0[0], kid_full)
+        self.assertEqual(r0[9] & mm.TV_FLAG_IN_FIGHT, mm.TV_FLAG_IN_FIGHT)
+        self.assertEqual(r1[0], kid_wait)
+        self.assertEqual(r1[9] & mm.TV_FLAG_IN_FIGHT, 0)
+
+    def test_tv_watch_on_demand_publish_cached_header_and_first_frame_flag(self):
+        self.online()
+        kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]
+        self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 2) + struct.pack(">QQ", A, B)), A_AT, 1.1)
+        self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, settings=b"S" * 49, req=12, now=1.2)
+        # With 0 spectators, publishing fans out to nobody.
+        out0 = self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"frame0", now=1.3)
+        self.assertEqual([p for p, _ in out0 if p[5] == mm.TV_FRAME], [])
+        # C starts watching -> receives TV_STATUS + TV_STATE (public_open == 0 for full lobby); host/fighter receive TV_NOTIFY(VIEWERS=1).
+        out_w = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.4)
+        self.assertTrue(any(to == C_AT and p[5] == mm.TV_STATUS for p, to in out_w))
+        state_pkts = [p for p, to in out_w if to == C_AT and p[5] == mm.TV_STATE]
+        self.assertEqual(len(state_pkts), 1)
+        st_head = mm.TV_STATE_HEAD.unpack_from(state_pkts[0], mm.ASKED - mm.TOKEN)
+        self.assertEqual(st_head[5], 0)  # public_open == 0 on a 2/2 full lobby
+        notifies = [mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])
+                    for p, to in out_w if to == A_AT and p[5] == mm.TV_NOTIFY]
+        self.assertEqual(len(notifies), 1)
+        self.assertEqual((notifies[0][1], notifies[0][2], notifies[0][4]), (mm.TV_EVENT_VIEWERS, 1, A))
+        # Fighter publishes header + two frames: first frame carries TV_FRAME_FIRST, second does not.
+        self._tv_publish(A_AT, kid, mm.TV_STREAM_HEADER, b"HDR", now=1.5)
+        f1 = self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"F1", now=1.6)
+        f2 = self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"F2", now=1.7)
+        h1 = mm.TV_FRAME_HEAD.unpack_from(f1[0][0], mm.ASKED - mm.TOKEN)
+        h2 = mm.TV_FRAME_HEAD.unpack_from(f2[0][0], mm.ASKED - mm.TOKEN)
+        self.assertEqual((h1[1], h1[2]), (mm.TV_STREAM_FRAME, mm.TV_FRAME_FIRST))
+        self.assertEqual((h2[1], h2[2]), (mm.TV_STREAM_FRAME, 0))
+        # A 4th player tuning in mid-round immediately receives the cached TV_STREAM_HEADER.
+        d_proof = proof_for(bytes((3,)) * 32)
+        d_xuid = xuid_for(d_proof)
+        d_at = ("198.51.100.77", 45000)
+        self.logon(d_at, d_xuid, d_proof, b"RYU", now=1.8)
+        out_d = self._tv_watch(d_at, kid, mm.TV_ACTION_WATCH, req=14, now=1.9)
+        headers = [p for p, to in out_d if to == d_at and p[5] == mm.TV_FRAME]
+        self.assertEqual(len(headers), 1)
+        self.assertTrue(headers[0].endswith(b"HDR"))
+
+    def test_tv_publisher_failover_and_single_publisher_arbitration(self):
+        self.online()
+        kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]
+        self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 2) + struct.pack(">QQ", A, B)), A_AT, 1.1)
+        self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=12, now=1.2)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
+        # A publishes; B's simultaneous publish is dropped while A is fresh.
+        self.assertTrue(any(p[5] == mm.TV_FRAME for p, _ in self._tv_publish(A_AT, kid, mm.TV_STREAM_FRAME, b"A1", now=1.4)))
+        self.assertFalse(any(p[5] == mm.TV_FRAME for p, _ in self._tv_publish(B_AT, kid, mm.TV_STREAM_FRAME, b"B1", now=1.5)))
+        # After TV_PUBLISHER_SILENT (1.5 s), B seamlessly takes over.
+        out_b = self._tv_publish(B_AT, kid, mm.TV_STREAM_FRAME, b"B2", now=3.5)
+        self.assertTrue(any(to == C_AT and p[5] == mm.TV_FRAME and p.endswith(b"B2") for p, to in out_b))
+
+    def test_tv_waitlist_reserves_slot_blocks_sniping_and_advances_on_timeout(self):
+        self.online()
+        d_proof, e_proof = proof_for(bytes((4,)) * 32), proof_for(bytes((5,)) * 32)
+        d_xuid, e_xuid = xuid_for(d_proof), xuid_for(e_proof)
+        d_at, e_at = ("198.51.100.80", 45001), ("198.51.100.81", 45002)
+        self.logon(d_at, d_xuid, d_proof, b"HITOMI", now=0.1)
+        self.logon(e_at, e_xuid, e_proof, b"ZACK", now=0.2)
+        # Full 2/2 public lobby hosted by A.
+        kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=11, now=1.1)
+        self._tv_watch(d_at, kid, mm.TV_ACTION_WATCH, req=12, now=1.2)
+        # C then D join the waitlist.
+        out_c = self._tv_watch(C_AT, kid, mm.TV_ACTION_WAITLIST_JOIN, req=13, now=1.3)
+        st_c = mm.TV_STATUS_BODY.unpack(out_c[0][0][mm.ASKED - mm.TOKEN:])
+        self.assertEqual((st_c[5], st_c[6]), (1, 0))  # pos 1, no offer yet
+        out_d = self._tv_watch(d_at, kid, mm.TV_ACTION_WAITLIST_JOIN, req=14, now=1.4)
+        st_d = mm.TV_STATUS_BODY.unpack(out_d[0][0][mm.ASKED - mm.TOKEN:])
+        self.assertEqual((st_d[5], st_d[6]), (2, 0))  # pos 2
+        # A slot opens! C receives a 10 s slot offer.
+        out_open = self.send(live(mm.SESSION_PUT, put_body(req=15, kid=kid, slots=(1, 1, 0, 0))), A_AT, 2.0)
+        offers = [mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])
+                  for p, to in out_open if to == C_AT and p[5] == mm.TV_NOTIFY]
+        self.assertEqual(len(offers), 1)
+        self.assertEqual((offers[0][1], offers[0][2]), (mm.TV_EVENT_SLOT_OFFER, int(mm.TV_OFFER_SECONDS)))
+        # Random player E searching OptiMatch/FIND CANNOT snipe the reserved slot, and watching sees public_open == 0.
+        srch = self.send(live(mm.SEARCH, search_body(req=16)), e_at, 2.5)
+        self.assertEqual(mm.RESULT_BODY.unpack_from(srch[0][0], mm.ASKED - mm.TOKEN)[3], 0)
+        find_e = self.send(live(mm.FIND, mm.FIND_BODY.pack(17, kid)), e_at, 2.6)
+        self.assertEqual(mm.RESULT_BODY.unpack_from(find_e[0][0], mm.ASKED - mm.TOKEN)[1], mm.E_INVALIDARG)
+        out_ew = self._tv_watch(e_at, kid, mm.TV_ACTION_WATCH, req=19, now=2.65)
+        e_state = [p for p, to in out_ew if to == e_at and p[5] == mm.TV_STATE][0]
+        self.assertEqual(mm.TV_STATE_HEAD.unpack_from(e_state, mm.ASKED - mm.TOKEN)[5], 0)
+        self._tv_watch(e_at, kid, mm.TV_ACTION_LEAVE, req=20, now=2.66)
+        # C CAN FIND the reserved slot.
+        find_c = self.send(live(mm.FIND, mm.FIND_BODY.pack(18, kid)), C_AT, 2.7)
+        self.assertEqual(mm.RESULT_BODY.unpack_from(find_c[0][0], mm.ASKED - mm.TOKEN)[1], mm.HRESULT_OK)
+        # If C lets the 10 s hold expire, C gets OFFER_EXPIRED and D immediately gets SLOT_OFFER.
+        swept = self.server.sweep(12.5)
+        self.assertTrue(any(to == C_AT and p[5] == mm.TV_NOTIFY and
+                            mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_OFFER_EXPIRED
+                            for p, to in swept))
+        self.assertTrue(any(to == d_at and p[5] == mm.TV_NOTIFY and
+                            mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_SLOT_OFFER
+                            for p, to in swept))
+
+    def test_tv_lobby_close_notifies_spectators_and_friends_see_spectating(self):
+        self.online()
+        # Make B and C friends.
+        self.send(live(mm.FRIEND_OP, mm.FRIEND_OP_BODY.pack(10, 1, C, 0, NO_KID)), B_AT, 1.0)
+        self.send(live(mm.FRIEND_OP, mm.FRIEND_OP_BODY.pack(11, 2, B, 1, NO_KID)), C_AT, 1.1)
+        kid = self.put(A_AT, req=12, slots=(1, 7, 0, 0), now=1.2)[2]
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
+        # B queries friends list: sees C with FRIEND_ONLINE | FRIEND_SPECTATING and the watched kid (NOT FRIEND_PLAYING).
+        f_out = self.send(live(mm.FRIENDS, mm.FRIENDS_BODY.pack(14)), B_AT, 1.4)
+        frow = mm.FRIEND_BODY.unpack(f_out[0][0][mm.ASKED - mm.TOKEN:])
+        self.assertEqual(frow[3], C)
+        self.assertTrue(frow[5] & mm.FRIEND_SPECTATING)
+        self.assertFalse(frow[5] & mm.FRIEND_PLAYING)
+        self.assertEqual(frow[7], kid)
+        # A deletes the session -> C receives TV_EVENT_CLOSED.
+        del_out = self.send(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(15, kid)), A_AT, 1.5)
+        closed = [mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])
+                  for p, to in del_out if to == C_AT and p[5] == mm.TV_NOTIFY]
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed[0][1], mm.TV_EVENT_CLOSED)
+
+    def test_tv_private_lobby_rejected_and_per_address_cap_enforced(self):
+        self.online()
+        priv = self.put(A_AT, req=10, slots=(0, 0, 1, 3), now=1.0)[2]
+        out_priv = self._tv_watch(C_AT, priv, mm.TV_ACTION_WATCH, req=11, now=1.1)
+        self.assertEqual(mm.TV_STATUS_BODY.unpack(out_priv[0][0][mm.ASKED - mm.TOKEN:])[1], mm.E_INVALIDARG)
+        # Register 5 accounts across two minutes from one IP (to stay under ACCOUNTS_PER_ADDRESS=4/min),
+        # then refresh the first four so all 5 are online at once; the 5th TV_WATCH hits TV_SPECTATORS_PER_ADDRESS.
+        viewers = []
+        for i in range(mm.TV_SPECTATORS_PER_ADDRESS + 1):
+            pr = proof_for(bytes((20 + i,)) * 32)
+            xu = xuid_for(pr)
+            ep = ("198.51.100.99", 46000 + i)
+            t = 1.3 + i * 0.01 if i < mm.ACCOUNTS_PER_ADDRESS else 62.0 + i * 0.01
+            self.logon(ep, xu, pr, f"VIEW{i}".encode(), now=t)
+            viewers.append((ep, xu, pr, f"VIEW{i}".encode()))
+        # Keep A and all 5 viewers online at t=65.0.
+        self.logon(A_AT, A, PROOF, b"KASUMI", now=65.0)
+        pub = self.put(A_AT, req=12, slots=(1, 7, 0, 0), now=65.1)[2]
+        for i, (ep, xu, pr, tag) in enumerate(viewers):
+            self.logon(ep, xu, pr, tag, now=65.2 + i * 0.01)
+            res = self._tv_watch(ep, pub, mm.TV_ACTION_WATCH, req=20 + i, now=65.3 + i * 0.01)
+            hr = mm.TV_STATUS_BODY.unpack(res[0][0][mm.ASKED - mm.TOKEN:])[1]
+            self.assertEqual(hr, mm.HRESULT_OK if i < mm.TV_SPECTATORS_PER_ADDRESS else mm.E_FAIL)
 
 
 # The shared byte vectors: one session that sends every Live kind, so the C
