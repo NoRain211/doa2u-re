@@ -260,10 +260,11 @@ slots until the viewer decides to join:
   DOA2U's native lobby (`type 2`/`10`/`14`), match-role (`type 8`) and `msg10`
   (`type 16`) datagrams locally (placing the spectator in slot >= 2 so
   `online_get_local_player_slot` returns `-1` even in 1-player or 8/8 lobbies).
-- **Controls & transitions:** A hideable host overlay bar (`Back` toggles UI)
-  provides `A` Join Lobby (or join/leave a first-come-first-served waitlist on
-  full lobbies with a 10 s reserved slot hold and confirm prompt), `LB/RB`
-  Prev/Next channel-surfing, and `B` Leave. Non-host players in a real lobby
+- **Controls & transitions:** A hideable native watching HUD bar (`Back`
+  toggles UI) provides `A` Join Lobby (arming "Join after this match" mid-fight,
+  or join/leave a first-come-first-served waitlist on full lobbies with a 10 s
+  reserved slot hold and confirm prompt), `LB/RB` Prev/Next channel-surfing,
+  and `B` back to the DOA TV match boxes. Non-host players in a real lobby
   can press `RB / Black` to step back to spectating immediately between fights
   or toggle "Spectate after this match" mid-fight; the lobby host stays in
   slot 0.

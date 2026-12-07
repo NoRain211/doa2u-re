@@ -816,8 +816,11 @@ void recomp_live_tv_ui_install(uint32_t picture_palette)
     static const char TV_DESC[] = "Watch live public matches and join when ready.";
     ui_scratch_pair = recomp_runner_alloc(8u, 4u);
     ui_tv_desc_utf16 = recomp_runner_alloc((uint32_t)(sizeof TV_DESC) * 2u, 4u);
-    for (size_t i = 0u; i < sizeof TV_DESC; ++i)
-        *recomp_memory_u16(ui_tv_desc_utf16 + (uint32_t)(i * 2u)) = (uint16_t)(uint8_t)TV_DESC[i];
+    if (ui_scratch_pair == 0u) return; /* no asset space: leave the native carousel untouched */
+    if (ui_tv_desc_utf16 != 0u) {
+        for (size_t i = 0u; i < sizeof TV_DESC; ++i)
+            *recomp_memory_u16(ui_tv_desc_utf16 + (uint32_t)(i * 2u)) = (uint16_t)(uint8_t)TV_DESC[i];
+    }
     if (picture_palette == 0u) {
         uint32_t colours = 0u;
         picture_palette = recomp_runner_palette(&colours);
