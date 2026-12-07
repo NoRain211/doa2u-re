@@ -732,6 +732,12 @@ static void testSaveOnMispredictedFrameHandsBack()
     CHECK(sessionEnds == endsBefore + 1u);
     CHECK(leaves.empty()); // the other player is still connected
     CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
+    // Starting a new round clears the previous round's fallback HUD state right away,
+    // even if the new round cannot bind a rollback route.
+    bindOk = false;
+    recomp_live_round_started(opponentIna);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    bindOk = true;
     ends();
 }
 

@@ -1372,6 +1372,10 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
 void recomp_live_transport_forget(uint32_t virtual_ina)
 {
     if (virtual_ina == 0u) {
+        /* Drain datagrams already queued on the socket (e.g. stale LPEERs from
+           before logoff, which live_client.c and local_ina == 0 now drop) so
+           they cannot survive into an immediate relogon. */
+        if (live.open) receive_all();
         unsigned forgot = 0u;
         for (unsigned i = 0u; i < LIVE_PEERS; ++i)
             if (live.peers[i].state != PEER_FREE) {

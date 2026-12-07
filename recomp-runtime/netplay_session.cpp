@@ -1255,8 +1255,9 @@ void recomp_live_round_started(std::uint32_t opponent_ina)
         return;
     }
     rollback.player = recomp_live_player_index(local, opponent_ina);
-    // A new round supersedes the last fight's tail.
+    // A new round supersedes the last fight's tail and any prior fallback HUD state.
     if (rollback.cur.phase == LivePhase::Tail) rollback.cur.phase = LivePhase::Idle;
+    rollback.cur.fallback = RECOMP_NETPLAY_STATS_NONE;
     if (!recomp_live_transport_bind_rollback(opponent_ina, &rollback.net)) {
         std::fprintf(stderr, "recomp live: no route to the opponent; the game keeps its own lockstep\n");
         return;
