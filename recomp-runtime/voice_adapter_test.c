@@ -222,6 +222,12 @@ int main(void)
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u);
     check("third live packet rejected at max_packets=2",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0x80004005u);
+    *recomp_memory_u32(stat_addr) = 0u;
+    rollback_hidden = true;
+    check("hidden rollback Process still succeeds and sets PENDING when host queue is full",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
+        *recomp_memory_u32(stat_addr) == 1u);
+    rollback_hidden = false;
     /* Drain the extra queued packet with flush so the cadence test starts clean. */
     {
         const uint32_t flush_mic[1] = {mic_obj};
