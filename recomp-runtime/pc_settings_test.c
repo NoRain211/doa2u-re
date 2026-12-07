@@ -286,6 +286,7 @@ static unsigned listened = 99u, listened_device = 99u, reset_device = 99u;
 static bool listening_now;
 static const char *host_bound(unsigned binding, unsigned device)
 {
+    if (binding == RECOMP_INPUT_BIND_LTRIG) return "Backspace"; /* >15 chars with action: exercises NAME_CHARS = 32 */
     return binding == RECOMP_INPUT_BIND_A ? (device > 0u ? "LB" : "Space") : "W";
 }
 /* The screen name of a PlayStation pad, so the plates show it is label, not bound, that they draw. */
@@ -787,9 +788,9 @@ int main(void)
         strcmp(texts[2].s, "PS5 Controller") == 0 && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "DualSense Wireless...") == 0 && texts[1].y > texts[0].y && texts[4].y > texts[3].y);
     expect("device names are host-only", rd16(texts[2].text) == 0u && rd16(texts[4].text) == 0u);
-    /* The pad plate draws the label (host_label's "L1") and White/Black at entries 2/3. */
+    /* The pad plate draws the label (host_label's "L1"), White/Black at entries 2/3, and >15-char labels. */
     expect("plate names", strcmp(texts[5].s, "F+P = L1") == 0 && strcmp(texts[6].s, "P+K = W") == 0 &&
-        strcmp(texts[7].s, "F+P+K = W") == 0 && strcmp(texts[8].s, "NOT USED = W") == 0 &&
+        strcmp(texts[7].s, "F+P+K = W") == 0 && strcmp(texts[8].s, "NOT USED = Backspace") == 0 &&
         config_sprites == 4u && config_lines == 1u);
     /* An out-of-range profile code falls back to NOT USED (not F+P+K). */
     wr16(PROFILE + 0x1eu + 2u * 7u, 99u);
