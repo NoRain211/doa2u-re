@@ -201,6 +201,21 @@ def over(counts, address, cap):
     return count > cap
 
 
+def expire_prefix(table, is_expired, drop=None):
+    """Drops expired entries from the front of an oldest-first dict; returns how many went."""
+    expired = []
+    for key, value in table.items():
+        if not is_expired(value):
+            break
+        expired.append(key)
+    for key in expired:
+        if drop is None:
+            del table[key]
+        else:
+            drop(key)
+    return len(expired)
+
+
 class Links(dict):
     """(source XUID, target XUID) -> value, also found by either XUID without a scan."""
 
@@ -647,18 +662,10 @@ class Matchmaker:
 
     def sweep(self, now):
         self.swept = now
-        self.relay_counts.clear()
-        self.live_counts.clear()
-        self.answer_bytes.clear()
-        self.connect_counts.clear()
-        # Challenges and cached answers expire in the order they were made, so the walk stops at the first live one.
-        expired = []
-        for key, pending in self.challenges.items():
-            if pending[2] > now:
-                break
-            expired.append(key)
-        for key in expired:
-            self.take_challenge(key)
+        for counts in (self.relay_counts, self.live_counts, self.answer_bytes, self.connect_counts):
+            counts.clear()
+        # Entries expire in insertion order, so each walk stops at the first live one.
+        expire_prefix(self.challenges, lambda pending: pending[2] <= now, self.take_challenge)
         if int(now // 60) != self.minute:
             self.minute = int(now // 60)
             self.account_counts.clear()
@@ -668,41 +675,14 @@ class Matchmaker:
             self.day = int(now // 86400)
         for key in [key for key, pair in self.live_pairs.items() if now - pair.used > PAIR_SECONDS]:
             del self.live_pairs[key]
-        # met, requests and invites are kept oldest first too (Links and live_connect move a set
-        # entry to the end), so each walk also stops at the first that has not expired.
-        expired = []
-        for key, when in self.met.items():
-            if now - when <= MET_SECONDS:
-                break
-            expired.append(key)
-        for key in expired:
-            del self.met[key]
+        expire_prefix(self.met, lambda when: now - when > MET_SECONDS)
         # A session is only joinable while its host is online.
         gone = [kid for kid, session in self.sessions.items() if not online(session.host, now)]
         self.drop_session_invites([self.del_session(kid) for kid in gone])  # an invite to a session that has ended joins nothing
-        expired = []
-        for key, when in self.requests.items():
-            if now - when <= REQUEST_SECONDS:
-                break
-            expired.append(key)
-        for key in expired:
-            del self.requests[key]
-        invites = []
-        for key, invite in self.invites.items():
-            if now - invite.seen <= INVITE_SECONDS:
-                break
-            invites.append(key)
-        for key in invites:
-            del self.invites[key]
-        expired += invites
-        self.dirty = self.dirty or bool(expired)  # the store drops them too
-        stale = []
-        for key, (_, expires) in self.live_cache.items():
-            if expires > now:
-                break
-            stale.append(key)
-        for key in stale:
-            self.uncache(key)
+        dropped = expire_prefix(self.requests, lambda when: now - when > REQUEST_SECONDS)
+        dropped += expire_prefix(self.invites, lambda invite: now - invite.seen > INVITE_SECONDS)
+        self.dirty = self.dirty or bool(dropped)  # the store drops them too
+        expire_prefix(self.live_cache, lambda entry: entry[1] <= now, self.uncache)
 
     def uncache(self, key):
         """Drops one cached answer, its bytes and its address's key."""
