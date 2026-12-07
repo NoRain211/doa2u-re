@@ -181,19 +181,25 @@ int main(void)
     expect("again random p1", *b(PLAYERS) == 1u && *b(HUMAN + 1u) == 12u && *b(HUMAN + 2u) == 5u &&
         *b(HUMAN + 0x94u + 1u) == 7u && *b(HUMAN + 0x94u + 2u) == 2u);
 
-    /* CHARACTER: the select runs as Sparring again. */
+    /* CHARACTER: the select runs as Sparring again. While active in a non-Versus
+       game mode (9), 0x121580 passes through without changing PLAYERS or the mask. */
     call(0x00138e10u);
     expect("character", seen_game == 9u && seen_mode == 6u);
-
-    /* Back to the Normal/Tag screen with two pads: plain Versus. */
-    pads = 2u;
-    call(0x001389f0u);
-    expect("two pads", seen_mode == 5u && *u(SELECTED_MODE) == 5u);
-    *b(GAME_MODE) = 8u;
     *b(PLAYERS) = 0u;
     *b(HUMAN_SIDES) = 1u;
     call(0x00121580u);
-    expect("rematch untouched outside vs cpu", rematch_calls == 5u && seen_human_sides == 1u &&
+    expect("rematch untouched in non-versus mode", rematch_calls == 5u && seen_human_sides == 1u &&
+        *b(HUMAN_SIDES) == 1u && *b(PLAYERS) == 0u);
+
+    /* Back to the Normal/Tag screen with two pads: plain Versus (active is false). */
+    pads = 2u;
+    call(0x001389f0u);
+    expect("two pads", seen_mode == 5u && *u(SELECTED_MODE) == 5u);
+    *b(GAME_MODE) = 5u;
+    *b(PLAYERS) = 0u;
+    *b(HUMAN_SIDES) = 1u;
+    call(0x00121580u);
+    expect("rematch untouched outside vs cpu", rematch_calls == 6u && seen_human_sides == 1u &&
         *b(HUMAN_SIDES) == 1u && *b(PLAYERS) == 0u);
 
     /* Real Sparring is left alone. */

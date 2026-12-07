@@ -1188,15 +1188,17 @@ the post-match menu resets `0x8783a8` to 0 for one human and calls `0x121580`,
 which wipes any non-human side's picks when its human-side bitmask (`0x87cfb0`)
 lacks that side (for Team Battle's CPU team) before calling `0x137530` to
 re-roll Random-flagged slots (`0xe0c664`). Wrapping `0x121580` to restore
-`0x8783a8` to 1 and temporarily set `0x87cfb0 = 3` matches two-player Versus:
-fixed picks stay, Random picks cycle to a different character and unlocked
-costume, and the fight setup stays on Versus's path without calling `0xc6690`.
-Tag still needs two
+`0x8783a8` to 1 and temporarily set `0x87cfb0 = 3` is meant to match two-player
+Versus so fixed picks stay, Random picks re-roll, and the fight setup stays on
+Versus's path without calling `0xc6690`. Tag still needs two
 pads, as Sparring's tag select picks three fighters. The menu's help line for
-Versus is the runner's own (`menu_quit.c`). Played with one scripted pad:
-the menu, Normal, both picks, stage select, CPU fights, AGAIN, CHARACTER, Back
-to the main menu, and Sparring unchanged. Two-pad Versus, Tag, MAIN MENU from
-the post-match menu and a human win were not played.
+Versus is the runner's own (`menu_quit.c`). Played with one scripted pad
+(before the `0x121580` rematch wrap): the menu, Normal, both picks, stage
+select, CPU fights, AGAIN, CHARACTER, Back to the main menu, and Sparring
+unchanged. The `0x121580` rematch wrap and Random re-roll are checked only by
+the synthetic `vs_cpu` test and have not been played in a live build; two-pad
+Versus, Tag, MAIN MENU from the post-match menu and a human win were not
+played.
 
 PC SETTINGS (`pc_settings.c`) is a page of the game's Options menu that the
 main menu's PC SETTINGS entry opens alone. The menu
