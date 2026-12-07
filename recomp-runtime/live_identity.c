@@ -222,26 +222,48 @@ bool recomp_live_identity_load(const char *storage, RecompLiveIdentity *identity
     return true;
 }
 
-/* Whether the list names the server: 1, 0, or -1 for a list that is there but cannot be read. */
-static int listed_server(const RecompLiveIdentity *identity, const char *server)
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Scans the server list for server (bare line when key is NULL, or
+   "server <64 hex>" filling key). Returns 1 if found, 0 if absent, -1 on I/O error. */
+static int scan_servers(const RecompLiveIdentity *identity, const char *server, uint8_t *key)
 {
     char line[512];
-    bool known = false;
+    uint8_t parsed[RECOMP_LIVE_ED_KEY_BYTES];
+    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return 0;
     FILE *file = fopen(identity->servers, "rb");
     if (file == NULL) return errno == ENOENT ? 0 : -1;
-    while (!known && fgets(line, sizeof line, file) != NULL) {
+    const size_t named = strlen(server);
+    int found = 0;
+    while (found == 0 && fgets(line, sizeof line, file) != NULL) {
         line[strcspn(line, "\r\n")] = '\0';
-        known = strcmp(line, server) == 0;
+        if (key == NULL) {
+            found = strcmp(line, server) == 0;
+            continue;
+        }
+        if (strncmp(line, server, named) != 0 || line[named] != ' ' || strlen(line + named + 1u) != 64u) continue;
+        found = 1;
+        for (unsigned i = 0u; i < RECOMP_LIVE_ED_KEY_BYTES && found != 0; ++i) {
+            const int high = hex_value(line[named + 1u + 2u * i]), low = hex_value(line[named + 2u + 2u * i]);
+            if (high < 0 || low < 0) found = 0;
+            else parsed[i] = (uint8_t)(high << 4 | low);
+        }
+        if (found != 0) memcpy(key, parsed, sizeof parsed);
     }
     const bool failed = ferror(file) != 0;
     fclose(file);
-    return known ? 1 : failed ? -1 : 0;
+    return found != 0 ? 1 : failed ? -1 : 0;
 }
 
 bool recomp_live_identity_knows_server(const RecompLiveIdentity *identity, const char *server)
 {
-    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return false;
-    return listed_server(identity, server) != 0; /* an unreadable list may name it, so the proof stays here */
+    return scan_servers(identity, server, NULL) != 0; /* an unreadable list may name it, so the proof stays here */
 }
 
 /* Adds a line to the list, replacing the file whole as the secret is written. */
@@ -268,42 +290,15 @@ static bool append_line(const RecompLiveIdentity *identity, const char *line)
 bool recomp_live_identity_remember_server(const RecompLiveIdentity *identity, const char *server)
 {
     if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return true;
-    const int listed = listed_server(identity, server);
+    const int listed = scan_servers(identity, server, NULL);
     if (listed != 0) return listed > 0; /* unreadable: writing now would drop the servers it names */
     return append_line(identity, server);
-}
-
-static int hex_value(char c)
-{
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
 }
 
 int recomp_live_identity_server_key(const RecompLiveIdentity *identity, const char *server,
     uint8_t key[RECOMP_LIVE_ED_KEY_BYTES])
 {
-    char line[512];
-    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return 0;
-    FILE *file = fopen(identity->servers, "rb");
-    if (file == NULL) return errno == ENOENT ? 0 : -1;
-    const size_t named = strlen(server);
-    int found = 0;
-    while (found == 0 && fgets(line, sizeof line, file) != NULL) {
-        line[strcspn(line, "\r\n")] = '\0';
-        /* "host:port " then the key; a line that is not that pins nothing. */
-        if (strncmp(line, server, named) != 0 || line[named] != ' ' || strlen(line + named + 1u) != 64u) continue;
-        found = 1;
-        for (unsigned i = 0u; i < RECOMP_LIVE_ED_KEY_BYTES && found != 0; ++i) {
-            const int high = hex_value(line[named + 1u + 2u * i]), low = hex_value(line[named + 2u + 2u * i]);
-            if (high < 0 || low < 0) found = 0;
-            else key[i] = (uint8_t)(high << 4 | low);
-        }
-    }
-    const bool failed = ferror(file) != 0;
-    fclose(file);
-    return found != 0 ? 1 : failed ? -1 : 0;
+    return scan_servers(identity, server, key);
 }
 
 bool recomp_live_identity_pin_server(const RecompLiveIdentity *identity, const char *server,
@@ -312,7 +307,7 @@ bool recomp_live_identity_pin_server(const RecompLiveIdentity *identity, const c
     char line[600];
     uint8_t pinned[RECOMP_LIVE_ED_KEY_BYTES];
     if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return true;
-    const int listed = recomp_live_identity_server_key(identity, server, pinned);
+    const int listed = scan_servers(identity, server, pinned);
     if (listed < 0) return false; /* unreadable: writing now would drop the servers it names */
     if (listed > 0) return memcmp(pinned, key, sizeof pinned) == 0;
     int at = snprintf(line, sizeof line, "%s ", server);

@@ -175,7 +175,7 @@ def load_document(matchmaker, path):
         except BAD_ENTRY:
             skipped += 1
             continue
-        if account.xuid == 0 or account.xuid in matchmaker.accounts or len(account.key) != 32:
+        if account.xuid == 0 or account.xuid in matchmaker.accounts:
             continue
         account.ina = matchmaker.next_ina()
         matchmaker.add_account(account)

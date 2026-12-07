@@ -958,19 +958,13 @@ static void handle_ed_nonce(LiveRequestState *slot, const uint8_t *body, size_t 
     }
     slot->xuid = xuid;
     memcpy(slot->server_key, key, sizeof slot->server_key);
-    size_t built = 0u;
-    if (status == LIVE_ED_STATUS_UPGRADE) {
-        if (!build_ed_upgrade(packet, slot->id, xuid, nonce, key)) {
-            finish_request(slot, LIVE_HRESULT_FAIL);
-            return;
-        }
-        built = LIVE_ED_UPGRADE_BYTES;
-    } else {
-        if (!build_ed_logon(packet, slot->id, xuid, nonce)) {
-            finish_request(slot, LIVE_HRESULT_FAIL);
-            return;
-        }
-        built = LIVE_ED_LOGON_BYTES;
+    const size_t built = status == LIVE_ED_STATUS_UPGRADE ? LIVE_ED_UPGRADE_BYTES : LIVE_ED_LOGON_BYTES;
+    const bool ok = status == LIVE_ED_STATUS_UPGRADE
+        ? build_ed_upgrade(packet, slot->id, xuid, nonce, key)
+        : build_ed_logon(packet, slot->id, xuid, nonce);
+    if (!ok) {
+        finish_request(slot, LIVE_HRESULT_FAIL);
+        return;
     }
     memcpy(slot->packet, packet, built);
     slot->size = (uint16_t)built;
