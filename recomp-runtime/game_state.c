@@ -10,6 +10,7 @@ enum {
     GAME_MODE_STATE_MATCH = 5u,
     GAME_TASKS_SUSPENDED = 0x008783c9u,   /* g_game_tasks_suspended */
     PAUSE_MENU_OPEN = 0x0087ae02u,        /* g_pause_menu_open */
+    SPARRING_MENU_OPEN = 0x00eb8672u,     /* Sparring settings menu */
     ROUND_TIMER_SECONDS = 0x0087ae08u,    /* g_round_timer_seconds */
     FIGHTER_LIFE = 0x0087ae54u,           /* stride 0x94 per side */
     FIGHTER_LIFE_STRIDE = 0x94u,
@@ -224,6 +225,7 @@ bool recomp_game_in_fight(void)
     if (recomp_fast_ram == NULL) return false;
     if (*recomp_memory(GAME_MODE_STATE, 1u) != GAME_MODE_STATE_MATCH) return false;
     if (*recomp_memory(PAUSE_MENU_OPEN, 1u) != 0u) return false;
+    if (*recomp_memory(SPARRING_MENU_OPEN, 1u) != 0u) return false;
     if (*recomp_memory(BATTLE_DEMO_SCENE, 1u) != 0u) return false;
     if (*recomp_memory(BATTLE_PLAYERS, 1u) > 1u) return false;
     const uint8_t battle_mode = *recomp_memory(BATTLE_GAME_MODE, 1u);

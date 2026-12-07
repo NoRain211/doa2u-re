@@ -187,10 +187,13 @@ static void test_in_fight(void)
     *recomp_memory(0x0087cfa0u, 1u) = 9u;
     CHECK(recomp_game_in_fight());
 
-    /* Pause menu (offline, Sparring, Quick Settings, or online local pause) drops out of fight. */
+    /* Pause menu and Sparring settings menu drop out of fight. */
     *recomp_memory(0x0087ae02u, 1u) = 1u;
     CHECK(!recomp_game_in_fight());
     *recomp_memory(0x0087ae02u, 1u) = 0u;
+    *recomp_memory(0x00eb8672u, 1u) = 1u;
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x00eb8672u, 1u) = 0u;
     CHECK(recomp_game_in_fight());
 
     /* Intro (1), KO replay (4), round result/continue (5), online spectator wait (6) are not fights. */
@@ -223,10 +226,11 @@ static void test_in_fight(void)
     CHECK(recomp_game_in_fight());
 
     /* Frontend (4) and post-match screens (6..9) are not fights. */
-    *recomp_memory(0x008a56d0u, 1u) = 4u;
-    CHECK(!recomp_game_in_fight());
-    *recomp_memory(0x008a56d0u, 1u) = 7u;
-    CHECK(!recomp_game_in_fight());
+    const uint8_t non_match_modes[] = {4u, 6u, 7u, 8u, 9u};
+    for (size_t i = 0; i < sizeof non_match_modes / sizeof non_match_modes[0]; ++i) {
+        *recomp_memory(0x008a56d0u, 1u) = non_match_modes[i];
+        CHECK(!recomp_game_in_fight());
+    }
 }
 
 int main(void)

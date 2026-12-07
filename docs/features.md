@@ -66,10 +66,11 @@ has the short version.
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
   always match the game's page; the game saves them in its profile, so the
   launchers do not have them. Leaving the page saves the others for the
-  launcher too. **Controllers** only shows which
-  controller is on each player: **P1** is the keyboard until a controller
-  takes it, and the others read **None** until one is plugged in. It follows
-  pads being plugged in and removed.
+  launcher too. **Controllers** shows which controller is on each player
+  (**P1** is the keyboard until a controller takes it, and the others read
+  **None** until one is plugged in), lets you choose the **Keyboard** player
+  port, and has a **Rebind** row that opens the Button Config rebind screen
+  (outside Quick Settings). It follows pads being plugged in and removed.
 - **Last picks.** PC SETTINGS' **Remember Picks** row (under **Gameplay**, off
   by default) makes Character Select start each controller on the character and
   costume it last confirmed, in every offline mode that opens it, and Stage
