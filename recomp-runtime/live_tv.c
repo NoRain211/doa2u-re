@@ -324,7 +324,7 @@ static void on_tv_state(const RecompLiveTvState *state, void *user)
         tv.watch_session.host.address.virtual_ina = state->players[0].virtual_ina;
         tv.watch_session.host.address.port = 1000u;
         snprintf(tv.watch_session.host.gamertag, sizeof tv.watch_session.host.gamertag,
-            "%s", state->players[0].gamertag);
+            "%.*s", (int)sizeof state->players[0].gamertag, state->players[0].gamertag);
         tv.watch_session.slots[0] = state->player_count;
         tv.watch_session.slots[1] = state->public_open;
         tv.has_watch_session = true;
@@ -521,15 +521,19 @@ void recomp_live_tv_ui_snapshot(RecompLiveTvUiSnapshot *out)
     out->waitlist_pos = tv.waitlist_pos;
     out->offer_seconds = tv.offer_seconds;
     if (tv.has_watch_session)
-        snprintf(out->host_name, sizeof out->host_name, "%s", tv.watch_session.host.gamertag);
+        snprintf(out->host_name, sizeof out->host_name, "%.*s",
+            (int)sizeof tv.watch_session.host.gamertag, tv.watch_session.host.gamertag);
     else if (tv.has_watch_state && tv.watch_state.player_count > 0u)
-        snprintf(out->host_name, sizeof out->host_name, "%s", tv.watch_state.players[0].gamertag);
+        snprintf(out->host_name, sizeof out->host_name, "%.*s",
+            (int)sizeof tv.watch_state.players[0].gamertag, tv.watch_state.players[0].gamertag);
     if (tv.has_watch_state) {
         for (uint8_t i = 0u; i < tv.watch_state.player_count && i < RECOMP_LIVE_TV_MAX_PLAYERS; ++i) {
             if (tv.watch_state.fighter0_xuid != 0u && tv.watch_state.players[i].xuid == tv.watch_state.fighter0_xuid)
-                snprintf(out->fighter0, sizeof out->fighter0, "%s", tv.watch_state.players[i].gamertag);
+                snprintf(out->fighter0, sizeof out->fighter0, "%.*s",
+                    (int)sizeof tv.watch_state.players[i].gamertag, tv.watch_state.players[i].gamertag);
             else if (tv.watch_state.fighter1_xuid != 0u && tv.watch_state.players[i].xuid == tv.watch_state.fighter1_xuid)
-                snprintf(out->fighter1, sizeof out->fighter1, "%s", tv.watch_state.players[i].gamertag);
+                snprintf(out->fighter1, sizeof out->fighter1, "%.*s",
+                    (int)sizeof tv.watch_state.players[i].gamertag, tv.watch_state.players[i].gamertag);
         }
     }
     if (tv.notice[0] != '\0' && tv.now_ms < tv.notice_until_ms) {
