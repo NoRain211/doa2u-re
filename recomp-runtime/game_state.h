@@ -11,8 +11,11 @@ extern "C" {
 
 /* DOA2U guest state a netplay session reads. */
 
+/* True while the game-mode task is in its match state (g_game_mode_state,
+   0x8a56d0, is 5). Leaving mode 5 ends a Live rollback session. */
+bool recomp_game_in_fight(void);
 /* A Live fight predicts only while a round is live: the game-mode task in
-   its match state (g_game_mode_state, 0x8a56d0, is 5), the fight not frozen
+   its match state (recomp_game_in_fight), the fight not frozen
    by the pause menu (g_game_tasks_suspended, 0x8783c9), time left
    (g_round_timer_seconds, 0x87ae08) and both fighters' life (0x87ae54,
    stride 0x94) above 0. A KO or time-over ends it seconds before the save

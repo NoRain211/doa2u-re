@@ -57,6 +57,7 @@ enum class RollbackMode { Off, Loopback, Live };
    went quiet, so the game's own session ends with this one. Tail: the fight is over and
    its last pads repeat over the frames that follow, instead of sleeping on the frame thread. */
 enum class LivePhase { Idle, Pending, Running, Ending, EndingPeerGone, Tail };
+enum class LiveStop { None, Lockstep, FightLeft };
 
 // What lasts the whole process: the mode, its settings and the transport.
 struct RollbackConfig {
@@ -116,8 +117,10 @@ struct RollbackSession {
     bool rumblePending = false;
     std::uint16_t rumbleLeft = 0u, rumbleRight = 0u;
     // Live: the game's lockstep stop. The game asked (the request rides this side's next pad), and
-    // a pad carrying either side's request has run.
+    // a pad carrying either side's request has run (earliest frame recorded in lockstepStopFrame).
     bool stopPending = false, lockstepStopped = false;
+    std::uint32_t lockstepStopFrame = UINT32_MAX, stopSource = UINT32_MAX;
+    LiveStop liveStop = LiveStop::None;
     std::chrono::steady_clock::time_point liveTailUntil{};
     // Live: the goodbye this side sent, which the tail sends again as it ends.
     bool liveTailTell = false, liveTailLeaving = false;
@@ -378,7 +381,7 @@ static std::uint32_t awaitFrontier(bool last)
         const Clock::time_point checked = Clock::now();
         const bool started = checked >= rollback.cur.next_frame;
         if (started && due == Clock::time_point{}) due = checked;
-        const std::uint32_t target = started ? recomp_rollback_take_rewind(&s) : RECOMP_ROLLBACK_NONE;
+        const std::uint32_t target = (started || last) ? recomp_rollback_take_rewind(&s) : RECOMP_ROLLBACK_NONE;
         if (target != RECOMP_ROLLBACK_NONE) {
             resumed(began);
             measured();
@@ -484,12 +487,22 @@ static void finishLiveSession()
     const bool peerGone = rollback.cur.phase == LivePhase::EndingPeerGone;
     rollback.cur.phase = LivePhase::Tail;
     rollback.cur.liveTailUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    if (rollback.cur.liveStop == LiveStop::FightLeft && !rollback.cur.liveTailTell) {
+        /* The other side may still be fighting and would wait out its timeout for pads past
+           the stop. The tail tells it once its last pads are out, so a side that left on
+           the same frame finishes its own stop first. */
+        rollback.cur.liveTailTell = true;
+        rollback.cur.liveTailLeaving = false;
+    }
     rollback.cur.active = false;
     // A rumble change on the last hidden rerun before the match end still reaches the pad.
     flushRumble();
     rollback.cur.hidden = false;
     recomp_hit_voice_set_rollback_frame(UINT32_MAX, false);
     rollback.cur.stop = UINT32_MAX;
+    rollback.cur.stopSource = UINT32_MAX;
+    rollback.cur.lockstepStopFrame = UINT32_MAX;
+    rollback.cur.liveStop = LiveStop::None;
     rollback.cur.frontier = 0u;
     rollback.cur.checkFrame = 0u;
     rollback.cur.stopPending = rollback.cur.lockstepStopped = false;
@@ -987,11 +1000,16 @@ static void onRollbackFrame(std::uint32_t swap)
             if (rollback.cur.lockstepStopped && rollback.cur.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: lockstep stopped, session ends at frame %u\n", s.frame);
                 rollback.cur.stop = s.frame;
+                rollback.cur.stopSource = rollback.cur.lockstepStopFrame;
+                rollback.cur.liveStop = LiveStop::Lockstep;
             }
             rollback.cur.lockstepStopped = false;
-            if (*recomp_memory(0x008a56d0u, 1u) != 5u && rollback.cur.stop > s.frame) {
+            rollback.cur.lockstepStopFrame = UINT32_MAX;
+            if (!recomp_game_in_fight() && rollback.cur.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: fight left at session frame %u\n", s.frame);
                 rollback.cur.stop = s.frame;
+                rollback.cur.stopSource = s.frame > 0u ? s.frame - 1u : 0u;
+                rollback.cur.liveStop = LiveStop::FightLeft;
             }
         }
         if (networked() && rollback.cur.paced != s.frame) {
@@ -1017,6 +1035,14 @@ static void onRollbackFrame(std::uint32_t swap)
         // Live: the other side left or this session failed; hand the fight back, runner running.
         if (liveSessionEnded()) return;
         if (target != RECOMP_ROLLBACK_NONE) {
+            if (rollback.mode == RollbackMode::Live && rollback.cur.stop != UINT32_MAX &&
+                target <= rollback.cur.stopSource) {
+                /* Undo a stop only when the rewind reruns the frame that caused it;
+                   a confirmed earlier lockstep stop is kept. */
+                rollback.cur.stop = UINT32_MAX;
+                rollback.cur.stopSource = UINT32_MAX;
+                rollback.cur.liveStop = LiveStop::None;
+            }
             rollback.cur.rerunFrom = std::chrono::steady_clock::now();
             rollback.cur.rerunDepth = rollback.cur.frontier - target;
             rollback.cur.lastRewind = rollback.cur.rerunDepth;
@@ -1081,6 +1107,8 @@ static void onRollbackFrame(std::uint32_t swap)
         rollback.cur.pads[1].buttons = recomp_live_pad_mask_stop(rollback.cur.pads[1].buttons);
         recomp_live_stop_lockstep();
         rollback.cur.lockstepStopped = true;
+        const std::uint32_t ranFrame = s.frame > 0u ? s.frame - 1u : 0u;
+        if (ranFrame < rollback.cur.lockstepStopFrame) rollback.cur.lockstepStopFrame = ranFrame;
     }
     if (s.frame > rollback.cur.frontier) rollback.cur.frontier = s.frame;
 }

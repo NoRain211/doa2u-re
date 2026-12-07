@@ -136,6 +136,11 @@ static void test_overlay_saves(void)
 
 static void test_active_pad_and_session_members(void)
 {
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    CHECK(recomp_game_in_fight());
+
     *recomp_memory(0x00df57bcu, 1u) = 0u;
     CHECK(recomp_game_active_pad() == 0u);
     *recomp_memory(0x00df57bcu, 1u) = 2u;
