@@ -29,6 +29,8 @@ enum {
     MATCH_LIVE_RELAY = 34u, /* the Live client asks for one addressee */
     LIVE_CHALLENGE = 35u, LIVE_NONCE,
     LIVE_MEMBERS = 37u, /* a host names who its game let into its session */
+    LIVE_TV_LIST = 38u, LIVE_TV_ROW, LIVE_TV_WATCH, LIVE_TV_STATUS, LIVE_TV_LOBBY_STATE,
+    LIVE_TV_STATE, LIVE_TV_PUBLISH, LIVE_TV_FRAME, LIVE_TV_NOTIFY,
     MATCH_HEADER = 6u,
     MATCH_BODY = MATCH_HEADER + RECOMP_NETPLAY_TOKEN_BYTES, /* after the nonce */
     MATCH_ASKED = MATCH_BODY + RECOMP_NETPLAY_TOKEN_BYTES,  /* after the cookie */

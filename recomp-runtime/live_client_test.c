@@ -1451,6 +1451,155 @@ static char *readFile(const char *path, size_t *size)
     return text;
 }
 
+static RecompLiveTvState tv_got_state;
+static unsigned tv_state_calls;
+static RecompLiveTvFrame tv_got_frame;
+static unsigned tv_frame_calls;
+static RecompLiveTvNotify tv_got_notify;
+static unsigned tv_notify_calls;
+
+static void on_tv_state(const RecompLiveTvState *st, void *user)
+{
+    (void)user;
+    tv_got_state = *st;
+    ++tv_state_calls;
+}
+
+static void on_tv_frame(const RecompLiveTvFrame *fr, void *user)
+{
+    (void)user;
+    tv_got_frame = *fr;
+    ++tv_frame_calls;
+}
+
+static void on_tv_notify(const RecompLiveTvNotify *nt, void *user)
+{
+    (void)user;
+    tv_got_notify = *nt;
+    ++tv_notify_calls;
+}
+
+static void checkTvProtocol(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "KASUMI", transcript_digest, NULL);
+    check("attach for DOA TV test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    const RecompLiveRequest logon = backend->logon(backend->self);
+    answer_logon(false, 0u, 0x0a010005u);
+    check("DOA TV logon completes", done(logon));
+    backend->release(backend->self, logon);
+
+    tv_state_calls = tv_frame_calls = tv_notify_calls = 0u;
+    const RecompLiveTvCallbacks cbs = {on_tv_state, on_tv_frame, on_tv_notify, NULL};
+    backend->tv_set_callbacks(backend->self, &cbs);
+
+    /* TV_LIST + TV_ROW */
+    captured_count = 0u;
+    const RecompLiveRequest list_req = backend->tv_list(backend->self);
+    check("tv_list sends LIVE_TV_LIST", captured_count == 1u && captured[0][5] == LIVE_TV_LIST);
+    const uint32_t list_id = read32be(captured[0] + MATCH_ASKED);
+    uint8_t row_body[116u + 4u];
+    memset(row_body, 0, sizeof row_body);
+    put32be(row_body, list_id);
+    row_body[8] = 0u;
+    row_body[9] = 1u;
+    const uint8_t kid[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+    memcpy(row_body + 10u, kid, 8u);
+    memcpy(row_body + 10u + 32u, "AYANE", 5u);
+    row_body[10u + 68u] = RECOMP_LIVE_TV_FLAG_IN_FIGHT;
+    row_body[10u + 69u] = 3u;
+    row_body[10u + 70u] = 16u;
+    row_body[10u + 71u] = 1u;
+    memcpy(row_body + 10u + 72u, "AYANE", 5u);
+    memcpy(row_body + 10u + 88u, "HAYATE", 6u);
+    row_body[10u + 105u] = 4u; /* attr_len = 4 */
+    feed_body(LIVE_TV_ROW, row_body, sizeof row_body);
+    RecompLiveTvRow rows[2];
+    check("tv_list finishes and parses row", done(list_req) &&
+        backend->tv_rows(backend->self, list_req, rows, 2u) == 1u &&
+        memcmp(rows[0].session.id.kid, kid, 8u) == 0 &&
+        rows[0].flags == RECOMP_LIVE_TV_FLAG_IN_FIGHT &&
+        rows[0].spectator_count == 3u && rows[0].spectator_max == 16u &&
+        rows[0].waitlist_count == 1u &&
+        strcmp(rows[0].fighter0, "AYANE") == 0 && strcmp(rows[0].fighter1, "HAYATE") == 0);
+    backend->release(backend->self, list_req);
+
+    /* TV_WATCH + TV_STATUS */
+    captured_count = 0u;
+    const RecompLiveRequest w_req = backend->tv_watch(backend->self, kid, RECOMP_LIVE_TV_ACTION_WATCH);
+    check("tv_watch sends LIVE_TV_WATCH", captured_count == 1u && captured[0][5] == LIVE_TV_WATCH);
+    uint8_t st_body[21];
+    memset(st_body, 0, sizeof st_body);
+    put32be(st_body, read32be(captured[0] + MATCH_ASKED));
+    memcpy(st_body + 8u, kid, 8u);
+    st_body[16] = 4u;
+    st_body[17] = 16u;
+    st_body[18] = 2u;
+    st_body[19] = 9u;
+    st_body[20] = RECOMP_LIVE_TV_FLAG_IN_FIGHT;
+    feed_body(LIVE_TV_STATUS, st_body, sizeof st_body);
+    RecompLiveTvStatus status;
+    check("tv_watch parses TV_STATUS", done(w_req) && backend->tv_status(backend->self, w_req, &status) &&
+        status.spectator_count == 4u && status.waitlist_pos == 2u && status.offer_seconds == 9u);
+    backend->release(backend->self, w_req);
+
+    /* TV_LOBBY_STATE + TV_PUBLISH outbound */
+    captured_count = 0u;
+    RecompLiveTvState out_st;
+    memset(&out_st, 0, sizeof out_st);
+    memcpy(out_st.kid, kid, 8u);
+    out_st.flags = RECOMP_LIVE_TV_FLAG_IN_FIGHT;
+    out_st.player_count = 1u;
+    out_st.players[0].xuid = 0x123456789abcdef0ull;
+    snprintf(out_st.players[0].gamertag, sizeof out_st.players[0].gamertag, "KASUMI");
+    backend->tv_lobby_state(backend->self, &out_st);
+    const uint8_t sample[4] = {'T', 'V', '0', '1'};
+    backend->tv_publish(backend->self, kid, RECOMP_LIVE_TV_STREAM_FRAME, sample, sizeof sample);
+    check("tv_lobby_state and tv_publish send expected kinds",
+        captured_count == 2u && captured[0][5] == LIVE_TV_LOBBY_STATE && captured[1][5] == LIVE_TV_PUBLISH);
+
+    /* TV_STATE, TV_FRAME, TV_NOTIFY inbound pushes */
+    uint8_t state_pkt[32u + 2u + 29u];
+    memset(state_pkt, 0, sizeof state_pkt);
+    memcpy(state_pkt, kid, 8u);
+    state_pkt[8] = RECOMP_LIVE_TV_FLAG_IN_FIGHT;
+    state_pkt[9] = 5u;
+    state_pkt[12] = 3u; /* public_open = 3 */
+    state_pkt[30] = 2u; /* settings_len = 2 */
+    state_pkt[31] = 1u; /* player_count = 1 */
+    memcpy(state_pkt + 32u + 2u + 12u, "RYU", 3u);
+    feed_body(LIVE_TV_STATE, state_pkt, sizeof state_pkt);
+    check("TV_STATE callback fires", tv_state_calls == 1u && tv_got_state.spectator_count == 5u &&
+        tv_got_state.public_open == 3u && tv_got_state.player_count == 1u &&
+        strcmp(tv_got_state.players[0].gamertag, "RYU") == 0);
+
+    uint8_t frame_pkt[12u + 4u];
+    memset(frame_pkt, 0, sizeof frame_pkt);
+    memcpy(frame_pkt, kid, 8u);
+    frame_pkt[8] = RECOMP_LIVE_TV_STREAM_FRAME;
+    frame_pkt[9] = RECOMP_LIVE_TV_FRAME_FIRST;
+    frame_pkt[11] = 4u;
+    memcpy(frame_pkt + 12u, sample, 4u);
+    feed_body(LIVE_TV_FRAME, frame_pkt, sizeof frame_pkt);
+    check("TV_FRAME callback fires", tv_frame_calls == 1u && tv_got_frame.flags == RECOMP_LIVE_TV_FRAME_FIRST &&
+        tv_got_frame.size == 4u && memcmp(tv_got_frame.data, sample, 4u) == 0);
+
+    uint8_t notify_pkt[19];
+    memset(notify_pkt, 0, sizeof notify_pkt);
+    memcpy(notify_pkt, kid, 8u);
+    notify_pkt[8] = RECOMP_LIVE_TV_EVENT_SLOT_OFFER;
+    notify_pkt[9] = 10u;
+    notify_pkt[10] = 1u;
+    feed_body(LIVE_TV_NOTIFY, notify_pkt, sizeof notify_pkt);
+    check("TV_NOTIFY callback fires", tv_notify_calls == 1u &&
+        tv_got_notify.event == RECOMP_LIVE_TV_EVENT_SLOT_OFFER && tv_got_notify.value == 10u);
+
+    recomp_live_client_detach();
+}
+
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : getenv("RECOMP_LIVE_VECTORS");
@@ -1523,6 +1672,7 @@ int main(int argc, char **argv)
     checkLoggedTagLength(&mine);
     checkRowsAfterReuse(&mine);
     checkDowngradeGuard(&mine);
+    checkTvProtocol(&mine);
     checkIdentityFile();
     checkLocalBackend();
 

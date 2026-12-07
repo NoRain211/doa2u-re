@@ -27,6 +27,8 @@ enum {
     LOCAL_REQUEST_SESSION,
     LOCAL_REQUEST_STATS,
     LOCAL_REQUEST_LEADER,
+    LOCAL_REQUEST_TV_LIST,
+    LOCAL_REQUEST_TV_WATCH,
     LOCAL_REQUEST_OTHER,
 };
 
@@ -41,6 +43,7 @@ typedef struct LocalRequest {
     uint32_t count;
     uint64_t xuids[RECOMP_LIVE_MAX_FRIENDS];
     uint32_t xuid_count;
+    RecompLiveTvStatus tv_status;
 } LocalRequest;
 
 typedef struct LocalStatRow {
@@ -69,6 +72,11 @@ typedef struct LocalState {
     uint8_t presence_kid[8];
     LocalStatRow stats[LOCAL_STAT_ROWS];
     unsigned stat_count;
+    RecompLiveTvCallbacks tv_callbacks;
+    uint8_t tv_watching_kid[8];
+    bool tv_watching;
+    bool tv_waitlisted;
+    uint8_t tv_offer_seconds;
 } LocalState;
 
 static LocalState local;
@@ -784,6 +792,123 @@ static void local_tick(void *self, uint64_t now_ms)
     (void)now_ms;
 }
 
+static RecompLiveRequest local_tv_list(void *self)
+{
+    (void)self;
+    return local_request_finish(LOCAL_REQUEST_TV_LIST);
+}
+
+static uint32_t local_tv_rows(void *self, RecompLiveRequest id, RecompLiveTvRow *out, uint32_t capacity)
+{
+    (void)self;
+    LocalRequest *request = local_request_at(id);
+    if (request == NULL || request->kind != LOCAL_REQUEST_TV_LIST || out == NULL || capacity == 0u) return 0u;
+    uint32_t count = 0u;
+    for (unsigned i = 0u; i < LOCAL_SESSIONS && count < capacity; ++i) {
+        if (!local.session_used[i]) continue;
+        const RecompLiveSession *s = &local.sessions[i];
+        if (s->slots[0] + s->slots[1] == 0u) continue;
+        RecompLiveTvRow *row = &out[count++];
+        memset(row, 0, sizeof *row);
+        row->session = *s;
+        row->spectator_max = 16u;
+        if (local.tv_watching && memcmp(local.tv_watching_kid, s->id.kid, 8u) == 0) row->spectator_count = 1u;
+    }
+    return count;
+}
+
+static RecompLiveRequest local_tv_watch(void *self, const uint8_t kid[8], uint8_t action)
+{
+    (void)self;
+    LocalRequest *request = local_request_new(LOCAL_REQUEST_TV_WATCH);
+    if (request == NULL) return 0u;
+    if (action == RECOMP_LIVE_TV_ACTION_LEAVE) {
+        local.tv_watching = false;
+        local.tv_waitlisted = false;
+        local.tv_offer_seconds = 0u;
+        memset(local.tv_watching_kid, 0, sizeof local.tv_watching_kid);
+        return request->id;
+    }
+    const int idx = kid != NULL ? local_session_at(kid) : -1;
+    if (idx < 0 || local.sessions[idx].slots[0] + local.sessions[idx].slots[1] == 0u) {
+        request->hresult = 0x80070057u;
+        request->tv_status.flags = RECOMP_LIVE_TV_STATUS_CLOSED;
+        return request->id;
+    }
+    const RecompLiveSession *s = &local.sessions[idx];
+    if (action == RECOMP_LIVE_TV_ACTION_WATCH) {
+        local.tv_watching = true;
+        local.tv_waitlisted = false;
+        local.tv_offer_seconds = 0u;
+        memcpy(local.tv_watching_kid, kid, 8u);
+        if (local.tv_callbacks.on_state != NULL) {
+            RecompLiveTvState st;
+            memset(&st, 0, sizeof st);
+            memcpy(st.kid, s->id.kid, 8u);
+            st.spectator_count = 1u;
+            st.player_count = 1u;
+            st.players[0].xuid = s->host.xuid;
+            st.players[0].virtual_ina = s->host.address.virtual_ina;
+            local_copy_tag(st.players[0].gamertag, s->host.gamertag);
+            st.players[0].flags = 0x80u;
+            local.tv_callbacks.on_state(&st, local.tv_callbacks.user);
+        }
+    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN) {
+        local.tv_waitlisted = true;
+        if (s->slots[1] > 0u) local.tv_offer_seconds = 10u;
+    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE) {
+        local.tv_waitlisted = false;
+        local.tv_offer_seconds = 0u;
+    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_ACCEPT) {
+        if (local.tv_offer_seconds == 0u) request->hresult = 0x80070057u;
+    }
+    memcpy(request->tv_status.kid, kid, 8u);
+    request->tv_status.spectator_count = local.tv_watching ? 1u : 0u;
+    request->tv_status.spectator_max = 16u;
+    request->tv_status.waitlist_pos = local.tv_waitlisted ? 1u : 0u;
+    request->tv_status.offer_seconds = local.tv_offer_seconds;
+    return request->id;
+}
+
+static bool local_tv_status(void *self, RecompLiveRequest id, RecompLiveTvStatus *out)
+{
+    (void)self;
+    LocalRequest *request = local_request_at(id);
+    if (request == NULL || request->kind != LOCAL_REQUEST_TV_WATCH || out == NULL) return false;
+    *out = request->tv_status;
+    return true;
+}
+
+static void local_tv_lobby_state(void *self, const RecompLiveTvState *state)
+{
+    (void)self;
+    if (state != NULL && local.tv_watching && memcmp(local.tv_watching_kid, state->kid, 8u) == 0 &&
+        local.tv_callbacks.on_state != NULL)
+        local.tv_callbacks.on_state(state, local.tv_callbacks.user);
+}
+
+static void local_tv_publish(void *self, const uint8_t kid[8], uint8_t stream_kind,
+    const uint8_t *payload, uint16_t size)
+{
+    (void)self;
+    if (kid == NULL || !local.tv_watching || memcmp(local.tv_watching_kid, kid, 8u) != 0 ||
+        local.tv_callbacks.on_frame == NULL || size > RECOMP_LIVE_TV_MAX_PAYLOAD) return;
+    RecompLiveTvFrame frame;
+    memset(&frame, 0, sizeof frame);
+    memcpy(frame.kid, kid, 8u);
+    frame.stream_kind = stream_kind;
+    frame.size = size;
+    if (size != 0u && payload != NULL) memcpy(frame.data, payload, size);
+    local.tv_callbacks.on_frame(&frame, local.tv_callbacks.user);
+}
+
+static void local_tv_set_callbacks(void *self, const RecompLiveTvCallbacks *callbacks)
+{
+    (void)self;
+    if (callbacks != NULL) local.tv_callbacks = *callbacks;
+    else memset(&local.tv_callbacks, 0, sizeof local.tv_callbacks);
+}
+
 static const RecompLiveBackend local_backend = {
     NULL,
     local_local_user,
@@ -818,6 +943,14 @@ static const RecompLiveBackend local_backend = {
     local_poll,
     local_release,
     local_tick,
+    NULL, /* members */
+    local_tv_list,
+    local_tv_rows,
+    local_tv_watch,
+    local_tv_status,
+    local_tv_lobby_state,
+    local_tv_publish,
+    local_tv_set_callbacks,
 };
 
 const RecompLiveBackend *recomp_live_backend_local(void)

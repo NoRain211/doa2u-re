@@ -2,6 +2,7 @@
 #include "live_client.h"
 
 #include "live_transport.h"
+#include "live_tv_wire.h"
 #include "matchmaker_wire.h"
 
 #include <ctype.h>
@@ -37,6 +38,8 @@ enum {
     LIVE_LEADERS_BYTES = MATCH_ASKED + 4u + 4u + 8u + 4u + 1u,
     LIVE_MEMBERS_BYTES = MATCH_ASKED + 4u + 8u + 1u, /* then 8 bytes per XUID */
     LIVE_MAX_MEMBERS = 8u,                           /* g_session_players' slots */
+    LIVE_TV_LIST_BYTES = MATCH_ASKED + 4u,
+    LIVE_TV_WATCH_BYTES = MATCH_ASKED + 4u + 8u + 1u,
     LIVE_GROUP_BYTES = LIVE_FRIEND_OP_BYTES,
 
     /* Answer body sizes, after the header and nonce. */
@@ -124,6 +127,8 @@ typedef struct LiveRequestState {
     bool owned; /* the client started it (a push), so the client frees it too */
     union {
         RecompLiveSession sessions[RECOMP_LIVE_MAX_RESULTS];
+        RecompLiveTvRow tv_rows[RECOMP_LIVE_MAX_RESULTS];
+        RecompLiveTvStatus tv_status;
         RecompLiveFriend friends[RECOMP_LIVE_MAX_FRIENDS];
         uint64_t mutes[RECOMP_LIVE_MAX_MUTES];
         RecompLiveLeaderRow rows[RECOMP_LIVE_MAX_LEADER_ROWS];
@@ -181,6 +186,8 @@ typedef struct LiveClient {
     uint32_t invite_count;
     /* FRIENDS requests in flight, so a push while one is out asks nothing more. */
     uint32_t friends_asking_count;
+    /* DOA TV push callbacks (live_tv.c). */
+    RecompLiveTvCallbacks tv_callbacks;
 } LiveClient;
 
 /* One player per process: Live runs with the game, not beside it. */
@@ -1034,6 +1041,51 @@ static void handle_heartbeat(const uint8_t *body)
     fprintf(stderr, "recomp live: the matchmaker moved this player to a new address\n");
 }
 
+static void handle_tv_row(LiveRequestState *slot, const uint8_t *body, size_t size)
+{
+    uint32_t req = 0u, hresult = 0u;
+    uint8_t index = 0u, total = 0u;
+    RecompLiveTvRow row;
+    if (!recomp_live_tv_decode_row(body, size, &req, &hresult, &index, &total, &row) || req != slot->id) return;
+    if (hresult != 0u || total == 0u) {
+        slot->total = total;
+        finish_request(slot, hresult);
+        return;
+    }
+    if ((slot->count != 0u && total != slot->total) || index >= total || index >= RECOMP_LIVE_MAX_RESULTS) return;
+    slot->total = total;
+    slot->answer_at.tv_rows[index] = row;
+    if (mark_row(slot, index) && slot->count == slot->total) finish_request(slot, 0u);
+}
+
+static void handle_tv_status(LiveRequestState *slot, const uint8_t *body, size_t size)
+{
+    uint32_t req = 0u, hresult = 0u;
+    if (!recomp_live_tv_decode_status(body, size, &req, &hresult, &slot->answer_at.tv_status) || req != slot->id) return;
+    finish_request(slot, hresult);
+}
+
+static void handle_tv_state(const uint8_t *body, size_t size)
+{
+    RecompLiveTvState st;
+    if (live.tv_callbacks.on_state != NULL && recomp_live_tv_decode_state(body, size, &st))
+        live.tv_callbacks.on_state(&st, live.tv_callbacks.user);
+}
+
+static void handle_tv_frame(const uint8_t *body, size_t size)
+{
+    RecompLiveTvFrame frame;
+    if (live.tv_callbacks.on_frame != NULL && recomp_live_tv_decode_frame(body, size, &frame))
+        live.tv_callbacks.on_frame(&frame, live.tv_callbacks.user);
+}
+
+static void handle_tv_notify(const uint8_t *body, size_t size)
+{
+    RecompLiveTvNotify notify;
+    if (live.tv_callbacks.on_notify != NULL && recomp_live_tv_decode_notify(body, size, &notify))
+        live.tv_callbacks.on_notify(&notify, live.tv_callbacks.user);
+}
+
 static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
 {
     if (kind == LIVE_PUSH) {
@@ -1042,6 +1094,18 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     }
     if (kind == LIVE_LPEER) {
         handle_lpeer(body, size);
+        return;
+    }
+    if (kind == LIVE_TV_STATE) {
+        handle_tv_state(body, size);
+        return;
+    }
+    if (kind == LIVE_TV_FRAME) {
+        handle_tv_frame(body, size);
+        return;
+    }
+    if (kind == LIVE_TV_NOTIFY) {
+        handle_tv_notify(body, size);
         return;
     }
     if (size < 4u) return;
@@ -1056,6 +1120,8 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     case LIVE_DONE: handle_done(slot, body, size); break;
     case LIVE_MUTELIST: handle_mutelist(slot, body, size); break;
     case LIVE_STATROW: handle_statrow(slot, body, size); break;
+    case LIVE_TV_ROW: handle_tv_row(slot, body, size); break;
+    case LIVE_TV_STATUS: handle_tv_status(slot, body, size); break;
     default: break;
     }
     drop_owned(slot);
@@ -1392,6 +1458,72 @@ static void client_release(void *self, RecompLiveRequest request)
     clear_request(slot);
 }
 
+static RecompLiveRequest client_tv_list(void *self)
+{
+    uint8_t packet[LIVE_TV_LIST_BYTES];
+    (void)self;
+    return build_query(LIVE_TV_LIST, packet, sizeof packet);
+}
+
+static uint32_t client_tv_rows(void *self, RecompLiveRequest request, RecompLiveTvRow *out, uint32_t capacity)
+{
+    LiveRequestState *slot = find_request(request);
+    (void)self;
+    if (slot == NULL || slot->status != RECOMP_LIVE_DONE || slot->kind != LIVE_TV_LIST || out == NULL) return 0u;
+    uint32_t count = slot->count < capacity ? slot->count : capacity;
+    if (count > RECOMP_LIVE_MAX_RESULTS) count = RECOMP_LIVE_MAX_RESULTS;
+    if (count != 0u) memcpy(out, slot->answer_at.tv_rows, count * sizeof *out);
+    return count;
+}
+
+static RecompLiveRequest client_tv_watch(void *self, const uint8_t kid[8], uint8_t action)
+{
+    static const uint8_t zero_kid[8] = {0u};
+    uint8_t packet[LIVE_TV_WATCH_BYTES];
+    uint8_t *body = NULL;
+    (void)self;
+    LiveRequestState *slot = start_request(LIVE_TV_WATCH, packet, sizeof packet, sizeof packet, &body);
+    if (slot == NULL) return 0u;
+    memcpy(body, kid != NULL ? kid : zero_kid, 8u);
+    body[8] = action;
+    return send_request(slot, packet, sizeof packet) ? slot->id : 0u;
+}
+
+static bool client_tv_status(void *self, RecompLiveRequest request, RecompLiveTvStatus *out)
+{
+    LiveRequestState *slot = find_request(request);
+    (void)self;
+    if (slot == NULL || out == NULL || slot->status != RECOMP_LIVE_DONE || slot->kind != LIVE_TV_WATCH) return false;
+    *out = slot->answer_at.tv_status;
+    return true;
+}
+
+static void client_tv_lobby_state(void *self, const RecompLiveTvState *state)
+{
+    (void)self;
+    if (!live.logged_on || state == NULL) return;
+    uint8_t packet[RECOMP_LIVE_PACKET_BYTES];
+    const size_t size = recomp_live_tv_encode_lobby_state(packet, sizeof packet, next_request_id(), state);
+    if (size != 0u) send_packet(packet, size);
+}
+
+static void client_tv_publish(void *self, const uint8_t kid[8], uint8_t stream_kind,
+    const uint8_t *payload, uint16_t payload_size)
+{
+    (void)self;
+    if (!live.logged_on) return;
+    uint8_t packet[RECOMP_LIVE_PACKET_BYTES];
+    const size_t size = recomp_live_tv_encode_publish(packet, sizeof packet, kid, stream_kind, payload, payload_size);
+    if (size != 0u) send_packet(packet, size);
+}
+
+static void client_tv_set_callbacks(void *self, const RecompLiveTvCallbacks *callbacks)
+{
+    (void)self;
+    if (callbacks != NULL) live.tv_callbacks = *callbacks;
+    else memset(&live.tv_callbacks, 0, sizeof live.tv_callbacks);
+}
+
 static void client_tick(void *self, uint64_t now_ms)
 {
     (void)self;
@@ -1508,6 +1640,13 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
     live.backend.accepted_invite = client_accepted_invite;
     live.backend.presence = client_presence;
     live.backend.members = client_members;
+    live.backend.tv_list = client_tv_list;
+    live.backend.tv_rows = client_tv_rows;
+    live.backend.tv_watch = client_tv_watch;
+    live.backend.tv_status = client_tv_status;
+    live.backend.tv_lobby_state = client_tv_lobby_state;
+    live.backend.tv_publish = client_tv_publish;
+    live.backend.tv_set_callbacks = client_tv_set_callbacks;
     live.backend.mutelist = client_mutelist;
     live.backend.mutes = client_mutes;
     live.backend.feedback = client_feedback;
