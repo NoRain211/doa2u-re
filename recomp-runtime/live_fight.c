@@ -35,8 +35,13 @@
      round's level update skips it while the player flag 0x8783a8 is 1); the
      KO replay's position, which every replay ends at 299; the hurtbox slots a
      move leaves off, which nothing clears and only the slots a move turns on
-     are read from; and fighters 2 and 3's bone banks, which a Tag match
-     leaves and a Single match never rewrites.
+     are read from; fighters 2 and 3's bone banks, which a Tag match
+     leaves and a Single match never rewrites; g_side_has_two_human_pads
+     (0x878398, 2 bytes), which offline 4P Tag sets and Live never clears;
+     g_team_battle_rosters (0x87ad3c, 44 bytes) outside Team Battle (mode 8),
+     which select_init_new_match_online leaves untouched; and
+     g_round_end_banner_id (0x87d492), which starts at 0x00 on a fresh boot
+     until battle_round_end resets it to the 0xff no-banner sentinel.
    - online_lockstep_request_stop 0x293980 (cdecl) asks the game's lockstep to
      stop at the match end. In a session the request rides this side's next
      session pad and both sides reset the lockstep on that frame, so the stop
@@ -71,6 +76,11 @@ enum {
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
     MATCH_SIDE_SETUP = 0x0087ae30u, /* g_match_side_setup: 1 while human-controlled */
     FIGHTER_STRIDE = 0x94u,
+    BATTLE_GAME_MODE = 0x0087cfa0u, /* g_battle_game_mode */
+    BATTLE_MODE_TEAM = 8u,
+    TEAM_BATTLE_ROSTERS = 0x0087ad3cu, /* g_team_battle_rosters: 2 teams x 22 bytes */
+    TEAM_BATTLE_ROSTERS_BYTES = 0x2cu,
+    ROUND_END_BANNER = 0x0087d492u, /* g_round_end_banner_id: 0xff when no banner pending */
 };
 
 /* Zeroed at each match's round start, before the session's first save. */
@@ -78,6 +88,7 @@ static const struct { uint32_t address, bytes; } leftovers[] = {
     {0x00875c20u, 4u * 0x800u}, /* g_fighter_bone_matrices: 4 fighters, 32 bones */
     {0x00877f00u, 32u * 0x20u}, /* capsule hurtbox ends: 2 fighters, 16 slots */
     {0x00878310u, 32u * 4u},    /* sphere hurtbox radii */
+    {0x00878398u, 2u},          /* g_side_has_two_human_pads: offline 4P Tag only */
     {0x00878bf0u, 2u * 0x400u}, /* fighters 2 and 3's bone positions, this frame and last */
     {0x008797f0u, 2u * 0x200u}, /* fighters 2 and 3's bone positions */
     {0x0087a948u, 32u * 0x10u}, /* sphere hurtbox centres */
@@ -219,6 +230,9 @@ static void live_round_start(void)
     if (recomp_runtime.registers.eax != 0u) return;
     for (size_t i = 0u; i < sizeof leftovers / sizeof *leftovers; ++i)
         memset(recomp_memory(leftovers[i].address, leftovers[i].bytes), 0, leftovers[i].bytes);
+    if (*recomp_memory(BATTLE_GAME_MODE, 1u) != BATTLE_MODE_TEAM)
+        memset(recomp_memory(TEAM_BATTLE_ROSTERS, TEAM_BATTLE_ROSTERS_BYTES), 0, TEAM_BATTLE_ROSTERS_BYTES);
+    *recomp_memory(ROUND_END_BANNER, 1u) = 0xffu;
     if (recomp_game_live_fight_pair(&local, &opponent)) recomp_live_round_started(opponent);
     else
         fprintf(stderr, "recomp live: the session names no lockstep fighter pair; "

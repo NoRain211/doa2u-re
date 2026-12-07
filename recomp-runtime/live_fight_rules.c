@@ -84,20 +84,37 @@ static const RecompRamRange kept[] = {
    (g_stage_slot, 0x8783a9) and what the other holds (g_stage_ids,
    0x87cfa4) follow each side's earlier fights; the fight reads the stage
    through the slot, so both sides play the same one.
-   Offline 2P Versus's stage rotation (0x8783b5) is never read in Live, and
-   the attack hitbox radii 0x87d408-0x87d480 are read only for the slots
-   a move turns on, whose positions (0x877cb8) already stay out.
+   Offline 2P Versus's stage rotation (0x8783b5) and its Tag (0x87d3ec) and
+   Team (0x87d48c) siblings in FUN_000c7c80 are never read in Live (DAT_00877c9b
+   is 1 online), and the attack hitbox radii 0x87d408-0x87d480 are read only for
+   the slots a move turns on, whose positions (0x877cb8) already stay out.
+   Also per-player or never read by a Live fight: g_language (0x878393, UI/HUD
+   text only); XGetLaunchInfo's result (0x877ca8), launch type (0x87d230) and
+   3 KB LAUNCH_DATA buffer (0x879cf0-0x87a8f0); the dynamic XPhysicalAlloc /
+   VirtualAlloc and model-section pointer table (0x87cfc0-0x87d0c8, written by
+   FUN_000d8500, fighter_slot_model_setup and FUN_00282390); write-only round-end
+   and offline 1P bytes (0x877c98-0x877c9a, 0x877cb5, 0x8783a0-0x8783a2, zero
+   readers in the XBE); offline continue countdown (0x879c58), ladder check
+   (0x87d3f0-0x87d3f2) and score/win accumulators (0x87d3f8-0x87d400); the
+   HUD-only stage-effect flash flag (0x87d22c, written using CRT _rand() in
+   FUN_00188d90); and the full demo scene manager block (0x87f534-0x87f53c,
+   whose 0x87f537 and 0x87f53b bytes demo_scene_state_reset leaves behind).
    Sorted, inside kept. */
 static const RecompRamRange own[] = {
     {0x00877c24u, 0x00877c28u}, {0x00877c6cu, 0x00877c70u}, /* g_view_half_sin_x */
     {0x00877c78u, 0x00877c94u}, /* demo */
-    {0x00877c96u, 0x00877c97u}, {0x00877ca4u, 0x00877ca6u}, /* demo */
+    {0x00877c96u, 0x00877c97u}, /* demo */
+    {0x00877c98u, 0x00877c9au}, /* battle_round_end write-only */
+    {0x00877ca4u, 0x00877ca6u}, /* demo */
+    {0x00877ca8u, 0x00877cacu}, /* g_launch_info_result */
+    {0x00877cb5u, 0x00877cb6u}, /* battle_one_human_fight_setup write-only */
     {0x00877cb8u, 0x00877e98u}, /* demo */
     {0x00877e9cu, 0x00877ea0u}, /* g_view_half_tan_y */
     {0x00877ea4u, 0x00877ea8u}, {0x00877eb0u, 0x00877ef0u}, /* the world matrix */
     {0x00877ef4u, 0x00877ef8u}, {0x00878300u, 0x00878304u}, /* g_view_half_sin_y */
     {0x00878390u, 0x00878391u}, /* g_pause_menu_player */
-    {0x0087839cu, 0x008783a0u}, /* g_view_half_cos_y */
+    {0x00878393u, 0x00878394u}, /* g_language */
+    {0x0087839cu, 0x008783a2u}, /* g_view_half_cos_y, battle_round_end write-only */
     {0x008783a4u, 0x008783a8u}, {0x008783a9u, 0x008783aau}, /* g_stage_slot */
     {0x008783b5u, 0x008783b6u}, /* the 2P stage rotation */
     {0x008783e0u, 0x008783e1u}, {0x008783e8u, 0x008783ecu},
@@ -108,6 +125,8 @@ static const RecompRamRange own[] = {
     {0x00879bf0u, 0x00879bf1u}, /* the music rotation */
     {0x00879bf4u, 0x00879bfcu}, /* g_view_half_tan_x, the field of view */
     {0x00879c00u, 0x00879c04u}, {0x00879c10u, 0x00879c50u}, /* the view matrix */
+    {0x00879c58u, 0x00879c59u}, /* g_continue_countdown */
+    {0x00879cf0u, 0x0087a8f0u}, /* g_launch_data */
     {0x0087a900u, 0x0087a940u}, /* a view-projection matrix */
     {0x0087ad6cu, 0x0087ad70u}, {0x0087ae02u, 0x0087ae03u}, /* g_pause_menu_open */
     {0x0087ae1cu, 0x0087ae2cu},
@@ -115,22 +134,24 @@ static const RecompRamRange own[] = {
     {0x0087bfa0u, 0x0087c7a0u}, /* demo */
     {0x0087cfa4u, 0x0087cfa6u}, /* g_stage_ids */
     {0x0087cfacu, 0x0087cfb0u},
-    {0x0087d03cu, 0x0087d04cu}, {0x0087d068u, 0x0087d078u}, /* demo */
+    {0x0087cfc0u, 0x0087d0c8u}, /* dynamic allocator and fighter model-section pointers */
     {0x0087d128u, 0x0087d208u}, /* demo: matrix rows */
-    {0x0087d214u, 0x0087d224u}, {0x0087d228u, 0x0087d22cu}, /* g_view_half_cos_x */
+    {0x0087d214u, 0x0087d224u}, {0x0087d228u, 0x0087d22du}, /* g_view_half_cos_x, g_hud_stage_flash */
+    {0x0087d230u, 0x0087d234u}, /* g_launch_data_type */
     {0x0087d238u, 0x0087d23cu}, /* demo: g_match_winner_side */
     {0x0087d320u, 0x0087d340u}, /* demo: four fighters' bone weight lists */
     {0x0087d344u, 0x0087d35cu}, /* demo */
     {0x0087d360u, 0x0087d3a0u}, /* the projection matrix */
     {0x0087d3a4u, 0x0087d3a8u}, {0x0087d3b4u, 0x0087d3b6u}, /* demo */
-    {0x0087d3f4u, 0x0087d3f8u},
+    {0x0087d3ecu, 0x0087d3edu}, /* g_tag_stage_rotation_index */
+    {0x0087d3f0u, 0x0087d400u}, /* offline ladder, view cone, offline score counters */
     {0x0087d408u, 0x0087d480u}, /* the attack hitbox radii */
-    {0x0087d488u, 0x0087d48cu}, {0x0087d49eu, 0x0087d4a0u}, /* demo */
+    {0x0087d488u, 0x0087d48du}, {0x0087d49eu, 0x0087d4a0u}, /* demo, g_team_stage_rotation_index */
     {0x0087d4e0u, 0x0087d550u}, /* demo */
     {0x0087d578u, 0x0087d5a4u}, {0x0087d5a8u, 0x0087d5dcu}, /* demo: the scene manager */
     {0x0087d618u, 0x0087d63cu}, {0x0087d640u, 0x0087d644u}, /* demo */
     {0x0087f2b0u, 0x0087f51cu}, /* demo: the scene manager */
-    {0x0087f538u, 0x0087f539u}, /* the music track */
+    {0x0087f534u, 0x0087f53cu}, /* demo: g_demo_scene_active..0x87f53b */
 };
 
 /* Every kept span, the ignored gap after it and each own span become one ignored
