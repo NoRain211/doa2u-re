@@ -1248,7 +1248,7 @@ class Matchmaker:
     def _auth_ed(self, xuid, public, signature, body, sender, account, issued, ed_nonce):
         """Authenticates an ED_LOGON: public key matches xuid_of_ed on registration, or stored key on logon."""
         if (ed_nonce is None or ed_nonce[0] != xuid or ed_nonce[1] != issued or
-                ed_nonce[2] not in (ED_STATUS_NEW, ED_STATUS_KNOWN) or not ed25519.valid_public_key(public)):
+                ed_nonce[2] not in (ED_STATUS_NEW, ED_STATUS_KNOWN) or ed25519.is_small_order(public)):
             return ("deny",)
         if account is None:
             if xuid != xuid_of_ed(public):
@@ -1264,7 +1264,7 @@ class Matchmaker:
     def _auth_ed_upgrade(self, xuid, public, signature, answer, body, sender, account, issued, ed_nonce):
         """Authenticates a one-time ED_UPGRADE: checks HMAC first (zero Ed CPU), then Ed25519, and upgrades in place."""
         if (ed_nonce is None or ed_nonce[:3] != (xuid, issued, ED_STATUS_UPGRADE) or
-                account is None or account.auth != "hmac" or not ed25519.valid_public_key(public)):
+                account is None or account.auth != "hmac" or ed25519.is_small_order(public)):
             return ("deny",)
         if not hmac.compare_digest(answer, ed_upgrade_hmac(account.key, issued, self.server_public, body)):
             return ("deny",)

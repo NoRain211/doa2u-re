@@ -2838,7 +2838,7 @@ class LiveTest(unittest.TestCase):
             ("corrupt", "{not json"),
             ("future version", json.dumps({"version": mm.STORE_VERSION + 1})),
             ("malformed server_key", json.dumps({"version": mm.STORE_VERSION, "server_key": "deadbeef"})),
-            ("whitespace server_key", json.dumps({"version": mm.STORE_VERSION, "server_key": "aa " * 21 + "a"})),
+            ("whitespace server_key", json.dumps({"version": mm.STORE_VERSION, "server_key": "aa " * 16 + "aa" * 8})),
         )
         for label, contents in cases:
             with self.subTest(label), tempfile.TemporaryDirectory() as folder:
