@@ -24,6 +24,7 @@ void (*recomp_live_online_hook)(bool online) = NULL;
 /* DOA TV lifecycle hooks (live_tv.c); weak fallbacks keep standalone tests linkable. */
 void recomp_live_tv_tick(uint64_t now_ms);
 void recomp_live_tv_reset(void);
+void recomp_live_tv_on_logoff(void);
 bool recomp_live_tv_spectating(void);
 
 static const void *live_logon_task; /* the task of the newest logon */
@@ -536,9 +537,10 @@ bool live_xapi_task_start(LiveTask *task, RecompLiveRequest request, uint32_t ta
 static void live_xnet_startup(void) { kernel_return(1u, 0u); }
 static void live_wsa_startup(void) { kernel_return(2u, 0u); }
 static void live_xonline_startup(void) { kernel_return(1u, 0u); }
-static void live_logoff_backend(void)
+static void live_logoff_backend(bool guest_alive)
 {
-    recomp_live_tv_reset();
+    if (guest_alive) recomp_live_tv_on_logoff();
+    else recomp_live_tv_reset();
     const RecompLiveBackend *backend = live_xapi_backend();
     if (backend != NULL && backend->logoff != NULL) backend->logoff(backend->self);
 }
@@ -547,7 +549,7 @@ static void live_xonline_cleanup(void)
 {
     live_notification_valid = false;
     live_members_valid = false;
-    live_logoff_backend();
+    live_logoff_backend(true);
     /* Logged off: every peer slot and route this account introduced is gone. */
     recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
@@ -568,7 +570,7 @@ void recomp_live_xapi_reset(void)
     for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i)
         if (live_qos_slots[i].started) recomp_live_transport_qos_stop(i);
     memset(live_qos_slots, 0, sizeof live_qos_slots);
-    live_logoff_backend();
+    live_logoff_backend(false);
     recomp_live_transport_forget(0u);
     live_logon_task = NULL;
     live_logon_users = 0u;
@@ -693,7 +695,7 @@ static void live_task_close(void)
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
         if (task == live_logon_task) {
             live_logon_task = NULL;
-            live_logoff_backend();
+            live_logoff_backend(true);
             live_online_changed(false);
             fprintf(stderr, "recomp live: logoff\n");
         } else if (!task->complete && !(task->kind == LIVE_KIND_FRIENDS_ENUMERATE && task->delivered)) {
@@ -1899,18 +1901,22 @@ __attribute__((weak)) bool recomp_live_rollback_hidden(void) { return false; }
 #if defined(_M_IX86)
 #pragma comment(linker, "/alternatename:_recomp_live_tv_tick=_recomp_live_tv_tick_unbound")
 #pragma comment(linker, "/alternatename:_recomp_live_tv_reset=_recomp_live_tv_reset_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_tv_on_logoff=_recomp_live_tv_on_logoff_unbound")
 #pragma comment(linker, "/alternatename:_recomp_live_tv_spectating=_recomp_live_tv_spectating_unbound")
 #else
 #pragma comment(linker, "/alternatename:recomp_live_tv_tick=recomp_live_tv_tick_unbound")
 #pragma comment(linker, "/alternatename:recomp_live_tv_reset=recomp_live_tv_reset_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_tv_on_logoff=recomp_live_tv_on_logoff_unbound")
 #pragma comment(linker, "/alternatename:recomp_live_tv_spectating=recomp_live_tv_spectating_unbound")
 #endif
 void recomp_live_tv_tick_unbound(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_reset_unbound(void) {}
+void recomp_live_tv_on_logoff_unbound(void) {}
 bool recomp_live_tv_spectating_unbound(void) { return false; }
 #else
 __attribute__((weak)) void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
 __attribute__((weak)) void recomp_live_tv_reset(void) {}
+__attribute__((weak)) void recomp_live_tv_on_logoff(void) {}
 __attribute__((weak)) bool recomp_live_tv_spectating(void) { return false; }
 #endif
 

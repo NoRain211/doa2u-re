@@ -236,12 +236,31 @@ static void shadow_inject_role(uint32_t match_role, uint8_t subtype)
     if (n != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), buf, n);
 }
 
+static bool valid_relayed_msg10(uint8_t stream_kind, const uint8_t *record, uint16_t size)
+{
+    if (record == NULL || size < 0x18u || size > RECOMP_LIVE_TV_MAX_PAYLOAD) return false;
+    const uint32_t subtype = get32(record + 0x10u) & 0x7fffffffu;
+    const uint32_t embedded = get32(record + 0x14u);
+    if (embedded != (uint32_t)size) return false;
+    switch (stream_kind) {
+    case RECOMP_LIVE_TV_STREAM_HEADER:
+        return (subtype == 2u && size == 0x1du) || (subtype == 3u && size == 0x21u);
+    case RECOMP_LIVE_TV_STREAM_FRAME:
+        return (subtype == 4u && size == 0x170u) || (subtype == 5u && size == 0x19du);
+    case RECOMP_LIVE_TV_STREAM_END:
+        return subtype == 10u && size == 0x19u;
+    default:
+        return false;
+    }
+}
+
 static void shadow_inject_msg10(const uint8_t *record, uint16_t size, bool first)
 {
     if (record == NULL || size < 0x18u) return;
     uint8_t buf[3u + RECOMP_LIVE_TV_MAX_PAYLOAD];
     const size_t n = recomp_live_tv_wrap_msg10(buf, sizeof buf, record, size, shadow_slot0_xuid(), first);
-    if (n != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), buf, n);
+    if (n != 0u && recomp_live_game_datagram_ok(buf, n))
+        recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), buf, n);
 }
 
 /* Intercepts outgoing guest datagrams while slotless spectating OR addressed
@@ -333,7 +352,7 @@ static void on_tv_frame(const RecompLiveTvFrame *frame, void *user)
     (void)user;
     if (frame == NULL || tv.mode != RECOMP_LIVE_TV_WATCHING) return;
     if (memcmp(frame->kid, tv.watch_kid, 8u) != 0) return;
-    if (frame->size < 0x18u || frame->size > RECOMP_LIVE_TV_MAX_PAYLOAD) return;
+    if (!valid_relayed_msg10(frame->stream_kind, frame->data, frame->size)) return;
 
     if (frame->stream_kind == RECOMP_LIVE_TV_STREAM_HEADER) {
         memcpy(tv.cached_header, frame->data, frame->size);
@@ -457,7 +476,6 @@ void recomp_live_tv_on_msg10_end(void)
 
 void recomp_live_tv_reset(void)
 {
-    if (tv.mode == RECOMP_LIVE_TV_WATCHING || tv.shadow_joined) close_shadow_session();
     release_req(&tv.list_req);
     release_req(&tv.watch_req);
     release_req(&tv.watch_find_req);
@@ -472,6 +490,12 @@ void recomp_live_tv_reset(void)
     RecompOverlayText empty;
     recomp_overlay_clear(&empty);
     recomp_overlay_publish(RECOMP_OVERLAY_SPECTATOR, &empty);
+}
+
+void recomp_live_tv_on_logoff(void)
+{
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING || tv.shadow_joined) close_shadow_session();
+    recomp_live_tv_reset();
 }
 
 void recomp_live_tv_set_native_ui(bool enabled)
@@ -570,14 +594,11 @@ bool recomp_live_tv_watch_kid(const uint8_t kid[8])
 {
     sync_backend();
     if (kid == NULL || kid_zero(kid) || tv.backend == NULL || tv.backend->tv_watch == NULL) return false;
-    const RecompLiveTvMode prev_mode = tv.mode;
-    if (tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(tv.watch_kid, kid, 8u) != 0) close_shadow_session();
     if (!send_tv_watch(kid, RECOMP_LIVE_TV_ACTION_WATCH)) {
-        tv.mode = prev_mode == RECOMP_LIVE_TV_WATCHING ? RECOMP_LIVE_TV_BROWSER : prev_mode;
-        tv.shadow_join_pending = false;
         tv_set_notice("Could not spectate lobby");
         return false;
     }
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(tv.watch_kid, kid, 8u) != 0) close_shadow_session();
     release_req(&tv.watch_find_req);
     memcpy(tv.watch_kid, kid, 8u);
     const RecompLiveTvRow *row = find_row_by_kid(kid);
@@ -734,6 +755,8 @@ static void poll_requests(void)
                     tv.watch_max = status.spectator_max != 0u ? status.spectator_max : 16u;
                     tv.waitlist_pos = status.waitlist_pos;
                     tv.offer_seconds = status.offer_seconds;
+                    tv.offer_deadline_ms = status.offer_seconds != 0u
+                        ? tv.now_ms + (uint64_t)status.offer_seconds * 1000u : 0u;
                 } else if (tv.mode == RECOMP_LIVE_TV_WATCHING) {
                     tv.mode = RECOMP_LIVE_TV_BROWSER;
                     tv.shadow_join_pending = false;

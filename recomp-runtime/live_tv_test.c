@@ -667,13 +667,31 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     recomp_live_tv_filter_pad(0u, &held_b, 400u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
 
-    /* Resetting while watching tears down the active shadow session instead of leaving DOA2U stuck. */
+    /* Malformed relayed msg10 frame (wrong subtype/size) MUST be rejected before injection. */
     CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
     recomp_live_tv_tick(420u);
     CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    const unsigned inj_before_bad = injected_count;
+    RecompLiveTvFrame bad_frame;
+    memset(&bad_frame, 0, sizeof bad_frame);
+    memcpy(bad_frame.kid, mock.rows[0].session.id.kid, 8u);
+    bad_frame.stream_kind = RECOMP_LIVE_TV_STREAM_FRAME;
+    bad_frame.size = 0x20u; /* invalid length for subtype 4 */
+    bad_frame.data[0x10] = 4u;
+    bad_frame.data[0x14] = 0x20u;
+    mock.cbs.on_frame(&bad_frame, mock.cbs.user);
+    CHECK(injected_count == inj_before_bad);
+
+    /* Logoff tears down the active shadow session; host-only reset does not call guest code. */
+    const unsigned leaves_before_logoff = guest_leave_calls;
+    recomp_live_tv_on_logoff();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_logoff + 1u);
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(440u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
     const unsigned leaves_before_reset = guest_leave_calls;
     recomp_live_tv_reset();
-    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset + 1u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset);
 }
 
 int main(void)

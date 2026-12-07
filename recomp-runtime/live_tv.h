@@ -51,8 +51,13 @@ typedef struct RecompLiveTvUiSnapshot {
 void recomp_live_tv_ui_snapshot(RecompLiveTvUiSnapshot *out);
 void recomp_live_tv_set_native_ui(bool enabled);
 
-/* Lifecycle: called when Live starts/stops or resets (e.g. logoff / tests). */
+/* Lifecycle:
+   - recomp_live_tv_reset: host-only reset (never runs guest code; safe during
+     runtime teardown when guest memory may already be freed).
+   - recomp_live_tv_on_logoff: live logoff while guest is running; tears down
+     any active shadow session before resetting host state. */
 void recomp_live_tv_reset(void);
+void recomp_live_tv_on_logoff(void);
 void recomp_live_tv_attach_backend(const RecompLiveBackend *backend);
 
 /* True while slotless spectating is active (shadow host owns guest datagrams). */

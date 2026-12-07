@@ -236,7 +236,12 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
                 sel = (sel + 1) % n;
                 recomp_live_tv_play_ui_sfx(TV_SFX_MOVE);
             } else if (btn_up) {
-                sel = n > 2 ? (sel >= 2 ? sel - 2 : n - 1) : (sel > 0 ? sel - 1 : n - 1);
+                if (n > 2) {
+                    const int last = ((n - 1) & ~1) + (sel & 1);
+                    sel = sel >= 2 ? sel - 2 : (last < n ? last : n - 1);
+                } else {
+                    sel = sel > 0 ? sel - 1 : n - 1;
+                }
                 recomp_live_tv_play_ui_sfx(TV_SFX_MOVE);
             } else if (btn_down) {
                 sel = n > 2 ? (sel + 2 < n ? sel + 2 : (sel & 1)) : (sel + 1) % n;
