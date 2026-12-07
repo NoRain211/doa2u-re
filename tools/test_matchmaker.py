@@ -2188,6 +2188,12 @@ class LiveTest(unittest.TestCase):
         self.assertFalse(any(to == d_at and p[5] == mm.TV_NOTIFY and
                              mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_SLOT_OFFER
                              for p, to in logon_c))
+        # A subsequent host MEMBERS packet before SESSION_PUT must also NOT offer the occupied slot to D.
+        members_out = self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(20, kid, 3) + struct.pack(">QQQ", A, B, C)),
+                                A_AT, 3.5)
+        self.assertFalse(any(to == d_at and p[5] == mm.TV_NOTIFY and
+                             mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_SLOT_OFFER
+                             for p, to in members_out))
         # Active fight: A is publisher; if A goes silent past TV_PUBLISHER_SILENT, sweep fails over to B.
         self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=17, now=4.0)
         self.assertEqual(self.server.sessions[kid].tv.publisher_xuid, A)

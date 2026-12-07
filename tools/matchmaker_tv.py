@@ -88,6 +88,7 @@ class TvSession:
         self.reserved_xuid = None
         self.reserved_until = 0.0
         self.reserved_accepted = False
+        self.pending_join_xuid = None  # cleared on next host SESSION_PUT so MEMBERS cannot re-offer a taken slot
         self.flags = 0  # bit 0: in_fight
         self.fighter0_xuid = 0
         self.fighter1_xuid = 0
@@ -103,6 +104,7 @@ class TvSession:
         self.reserved_xuid = None
         self.reserved_until = 0.0
         self.reserved_accepted = False
+        self.pending_join_xuid = None  # cleared on next host SESSION_PUT so MEMBERS cannot re-offer a taken slot
 
     def has_reservation(self, now):
         return self.reserved_xuid is not None and self.reserved_until > now
@@ -254,6 +256,8 @@ class MatchmakerTv:
             tv.clear_reservation()
             if advance:
                 pushes.extend(self.advance_waitlist(session, now))
+            else:
+                tv.pending_join_xuid = xuid
         pushes.extend(self.notify_lobby_viewers(session, now))
         return pushes
 
@@ -267,6 +271,7 @@ class MatchmakerTv:
         tv.spectators.clear()
         tv.waitlist.clear()
         tv.clear_reservation()
+        tv.pending_join_xuid = None
         return pushes
 
     def on_members_changed(self, session, now):
@@ -274,11 +279,12 @@ class MatchmakerTv:
         pushes = []
         consumed_reservation = tv.reserved_xuid is not None and tv.reserved_xuid in session.members
         if consumed_reservation:
+            tv.pending_join_xuid = tv.reserved_xuid
             tv.clear_reservation()
         if tv.publisher_xuid is not None and tv.publisher_xuid not in session.members:
             tv.publisher_xuid = None
             pushes.extend(self.notify_lobby_viewers(session, now))
-        if not consumed_reservation:
+        if not consumed_reservation and tv.pending_join_xuid is None:
             pushes.extend(self.advance_waitlist(session, now))
         return pushes
 

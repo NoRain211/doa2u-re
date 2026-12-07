@@ -992,6 +992,7 @@ class Matchmaker:
         if session is None or session.host is not me:
             return ok(E_INVALIDARG)
         session.slots, session.attributes, session.updated = [s0, s1, s2, s3], bytes(attributes), now
+        session.tv.pending_join_xuid = None
         if not session.public_session:
             pushes = self.tv.on_session_deleted(session, now)
         else:
