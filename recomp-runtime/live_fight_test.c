@@ -123,6 +123,9 @@ void sub_00011810(void)
     ++original_crouch_calls;
     kernel_return_caller_cleanup(crouch_return_eax);
 }
+void sub_00294C90(void) { recomp_runtime.registers.esp += 4u; }
+void sub_00295250(void) { recomp_runtime.registers.esp += 4u; }
+void sub_00295720(void) { recomp_runtime.registers.esp += 4u; }
 
 /* Stubs for the 30 hidden-draw hooks in live_fight.c. */
 static unsigned hidden_draw_body_calls;

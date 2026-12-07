@@ -32,6 +32,7 @@
 #include "input_pulse_source.h"
 #include "rebind.h"
 #include "live_session.h"
+#include "live_tv.h"
 #include "live_xapi.h"
 #include "netplay_session.h"
 #include "netplay_stats.h"
@@ -120,6 +121,9 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
         return;
     }
     if (recomp_quit_prompt_open()) return;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (recomp_live_tv_filter_pad(port, gamepad, static_cast<std::uint64_t>(now))) return;
     recomp_rebind_filter(port, gamepad);
 }
 

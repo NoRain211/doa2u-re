@@ -640,6 +640,11 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c guest_snapshot.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
+# DOA TV: slotless public lobby spectating, shadow-host datagrams, waitlist and publisher gating.
+add_executable(recomp_live_tv_test live_tv.c live_tv_shadow.c live_game_datagram.c live_backend.c game_state.c overlay_text.c
+    live_tv_test.c)
+add_test(NAME recomp-runtime-live-tv COMMAND recomp_live_tv_test)
+
 # WP4, rollback for Live fights: the session itself (netplay_session.cpp) over a
 # fake guest RAM, driven through the frame-boundary hook. The runner, presenter
 # and transport are stubbed; the rollback route is an in-memory queue.
@@ -1177,5 +1182,5 @@ if(RECOMP_PROGRAM_DIR)
     # Xbox Live: the guest XOnline/XNet API and the one socket it shares with
     # the matchmaker and every peer (live_transport.c).
     target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
-        live_transport.c live_game_datagram.c)
+        live_transport.c live_game_datagram.c live_tv.c live_tv_shadow.c)
 endif()

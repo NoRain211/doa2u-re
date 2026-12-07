@@ -268,6 +268,7 @@ static struct {
     size_t asked_size;
     uint64_t asked_ms;
     RecompLiveServerHandler handler;
+    RecompLiveGuestSendInterceptor guest_send_interceptor;
     /* The rollback session of a Live fight, and its opponent's datagrams. */
     bool rollback_bound;
     uint32_t rollback_ina;
@@ -1090,9 +1091,11 @@ bool recomp_live_transport_open(const char *server_host, uint16_t server_port)
        caller's settings, not socket state: a caller may register them before
        it opens, so opening keeps them. */
     const RecompLiveServerHandler handler = live.handler;
+    const RecompLiveGuestSendInterceptor interceptor = live.guest_send_interceptor;
     const uint32_t local_ina = live.local_ina;
     recomp_live_transport_close();
     live.handler = handler;
+    live.guest_send_interceptor = interceptor;
     live.local_ina = local_ina;
     if (server_host == NULL || server_port == 0u || strlen(server_host) >= sizeof live.server_host) return false;
     memcpy(live.server_host, server_host, strlen(server_host) + 1u);
@@ -1384,6 +1387,8 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
     /* The frame ran once and sent this already; its effects were rewound with
        the rest of guest RAM, so say it went out. */
     if (session_frame() != UINT32_MAX && replaying()) return (int)size;
+    if (live.guest_send_interceptor != NULL && live.guest_send_interceptor(virtual_ina, data, size))
+        return (int)size;
     LivePeer *peer = peer_for_send(virtual_ina);
     if (peer == NULL) return -1;
     if (!peer->relay || size <= LIVE_RELAY_BYTES) ++peer->sent_types[log_type(data, size)];
@@ -1590,6 +1595,17 @@ void recomp_live_transport_session_leave(uint32_t virtual_ina)
     static const uint8_t leave[3] = {1u, 0u, 17u};
     if (virtual_ina == 0u) return;
     queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
+}
+
+void recomp_live_transport_set_guest_send_interceptor(RecompLiveGuestSendInterceptor interceptor)
+{
+    live.guest_send_interceptor = interceptor;
+}
+
+void recomp_live_transport_inject_guest(uint32_t virtual_ina, const uint8_t *data, size_t size)
+{
+    if (virtual_ina == 0u || data == NULL || size == 0u || size > LIVE_GUEST_BYTES) return;
+    queue_guest(virtual_ina, live.guest_port, data, size);
 }
 
 /* Type 6 (online_receive_datagrams 0x2a50a1 -> FUN_0029ce40): removes the

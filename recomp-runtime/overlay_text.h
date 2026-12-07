@@ -39,6 +39,7 @@ bool recomp_overlay_empty(const RecompOverlayText *text);
    quit prompt covers the free camera's panel until it closes. */
 typedef enum RecompOverlaySource {
     RECOMP_OVERLAY_QUIT_PROMPT,
+    RECOMP_OVERLAY_SPECTATOR,
     RECOMP_OVERLAY_FREE_CAMERA,
     RECOMP_OVERLAY_SOURCES,
 } RecompOverlaySource;
