@@ -11,8 +11,9 @@
 extern "C" {
 #endif
 
-/* Host pad button sources a binding can take, indexed in private/controller.json
-   order. input_host_win32.c maps each entry to its SDL gamepad button or axis. */
+/* Host pad button sources a binding can take. pad_source_names in
+   input_bindings.c and sdl_pad_sources in input_host_win32.c are indexed in
+   this order. */
 enum {
     RECOMP_INPUT_PAD_SOURCE_A, RECOMP_INPUT_PAD_SOURCE_B, RECOMP_INPUT_PAD_SOURCE_X, RECOMP_INPUT_PAD_SOURCE_Y,
     RECOMP_INPUT_PAD_SOURCE_BACK, RECOMP_INPUT_PAD_SOURCE_START, RECOMP_INPUT_PAD_SOURCE_LB, RECOMP_INPUT_PAD_SOURCE_RB,
