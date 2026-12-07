@@ -38,12 +38,15 @@ extern "C" {
 #include "stop_report.h"
 }
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <string>
 #include <vector>
@@ -336,10 +339,10 @@ struct Peer {
         packet.resize(recomp_netplay_encode(&net, &session, 0, packet.data()));
         inbox.push_back(std::move(packet));
     }
-    void goodbye()
+    void goodbye(std::uint32_t magic = GOODBYE_MAGIC)
     {
         Packet packet(4);
-        put32(packet.data(), GOODBYE_MAGIC);
+        put32(packet.data(), magic);
         inbox.push_back(std::move(packet));
     }
 };
@@ -532,6 +535,73 @@ static bool ringHolds(std::uint32_t frame)
     return recomp_rollback_ring_load(frame);
 }
 
+/* --- desync spans --------------------------------------------------------- */
+
+static RecompNetplaySessionHost testHost;
+static const std::filesystem::path dumpFolder = std::filesystem::temp_directory_path() /
+    ("doa2u-netplay-session-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+
+// Desync spans go to an empty dumpFolder until dumpsWritten; other tests write none.
+static void collectDumps()
+{
+    std::error_code error;
+    std::filesystem::remove_all(dumpFolder, error);
+    testHost.logs = dumpFolder;
+    recomp_netplay_session_init(testHost);
+}
+
+static std::vector<std::filesystem::path> dumpsWritten()
+{
+    testHost.logs.clear();
+    recomp_netplay_session_init(testHost);
+    std::vector<std::filesystem::path> files;
+    std::error_code error;
+    for (const auto &entry : std::filesystem::directory_iterator(dumpFolder, error)) files.push_back(entry.path());
+    return files;
+}
+
+struct DumpHeader {
+    bool ok = false;
+    std::uint32_t reason = 0u, player = 0u, current = 0u, compared = 0u, peerFrame = 0u, records = 0u;
+    std::uint64_t local = 0u, peerHash = 0u;
+};
+
+// Header check for session integration; full D2DS format/rehash/wraparound tests live in netplay_desync_dump_test.cpp.
+static DumpHeader readDumpHeader(const std::filesystem::path &path)
+{
+    DumpHeader out;
+    std::ifstream in(path, std::ios::binary);
+    std::uint8_t head[128]{};
+    in.read(reinterpret_cast<char *>(head), sizeof head);
+    if (in.gcount() < 120) return out;
+    std::size_t at = 0u;
+    const auto u32 = [&](std::uint32_t &v) { std::memcpy(&v, head + at, 4u); at += 4u; };
+    const auto u64 = [&](std::uint64_t &v) { std::memcpy(&v, head + at, 8u); at += 8u; };
+    std::uint32_t version = 0u, rollbacks = 0u, keptCount = 0u, ownCount = 0u;
+    if (std::memcmp(head, "D2DS", 4u) != 0) return out;
+    at = 4u;
+    u32(version); u32(out.reason); u32(out.player); u32(out.current); u32(out.compared);
+    u64(out.local); u32(out.peerFrame); u64(out.peerHash); u32(rollbacks);
+    at += 64u; // build digest
+    u32(keptCount); u32(ownCount); u32(out.records);
+    out.ok = version == 1u && keptCount > 0u;
+    return out;
+}
+
+static DumpHeader checkOneDump(std::uint32_t expectedRecords)
+{
+    const std::vector<std::filesystem::path> files = dumpsWritten();
+    CHECK(files.size() == 1u);
+    if (files.size() != 1u) return DumpHeader{};
+    const std::string name = files[0].filename().string();
+    CHECK(name.rfind("desync-", 0) == 0 && name.size() > 4u && name.substr(name.size() - 4u) == ".bin");
+    const DumpHeader head = readDumpHeader(files[0]);
+    CHECK(head.ok && head.player == 0u && head.records == expectedRecords);
+    std::error_code error;
+    std::filesystem::remove_all(dumpFolder, error);
+    return head;
+}
+
 /* --- the tests ------------------------------------------------------------ */
 
 static void ends()
@@ -598,8 +668,10 @@ static void testConfirmedCheckFrameSkipsSave()
     peer.send(30u, mine);
     runFrames(2u);
     CHECK(recomp_live_rollback_active()); // the other player's matching hash ends nothing
-    CHECK(boundNet != nullptr && boundNet->check_count == 1u);
-    CHECK(boundNet->check_frames[0] == 30u && boundNet->check_hashes[0] == mine);
+    // Frame 1's check, then frame 30's.
+    CHECK(boundNet != nullptr && boundNet->check_count == 2u);
+    CHECK(boundNet->check_frames[0] == 1u && boundNet->check_hashes[0] == frames[1].hash);
+    CHECK(boundNet->check_frames[1] == 30u && boundNet->check_hashes[1] == mine);
     CHECK(boundNet->peer_check_frame == 30u && boundNet->peer_check_hash == mine);
     CHECK(stops == 0u);
 
@@ -1095,6 +1167,10 @@ static void testStopBitHandshake()
 static void testDesyncHandsBack()
 {
     resetWorld();
+    collectDumps();
+    // Non-zero bytes inside own[] must be zeroed in the dumped spans so the file matches what was hashed.
+    ram[0x00878390u] = 0x5au;
+    ram[0x0087ae02u] = 0xa5u;
     peer.know(60u);
     peer.send();
     CHECK(startSession());
@@ -1112,10 +1188,65 @@ static void testDesyncHandsBack()
     CHECK(leaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
+    // Frames 1 and 30 recorded beside the two hashes that differed.
+    const DumpHeader dump = checkOneDump(2u);
+    CHECK(dump.reason == RECOMP_LIVE_END_DESYNC && dump.compared == 30u && dump.peerFrame == 30u);
+    CHECK(dump.local == mine && dump.peerHash == (mine ^ 1u) && dump.current == 31u);
     ends();
     // The tail then keeps the route for the other player's last packets.
     CHECK(unbinds == 0u);
     recomp_netplay_session_on_swap();
+}
+
+// Frame 1's check only reports: the fight goes on to frame 30's, which decides.
+// A later peer-ended dump in the same second gets its own filename and does not overwrite frame 1's.
+static void testSessionStartDesyncReportsOnly()
+{
+    resetWorld();
+    collectDumps();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 2u) runFrame();
+    peer.send(1u, frames[1].hash ^ 1u);
+    runFrames(2u);
+    CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
+    while (recomp_live_rollback_frame() < 31u) runFrame();
+    peer.send(30u, frames[30].hash);
+    runFrames(2u);
+    CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
+    peer.goodbye(ENDED_MAGIC);
+    CHECK(!runFrame().ran && stops == 0u);
+    std::vector<std::filesystem::path> files = dumpsWritten();
+    std::sort(files.begin(), files.end());
+    CHECK(files.size() == 2u);
+    if (files.size() == 2u) {
+        const DumpHeader first = readDumpHeader(files[0]);
+        const DumpHeader second = readDumpHeader(files[1]);
+        CHECK(first.ok && first.reason == RECOMP_LIVE_END_DESYNC && first.compared == 1u &&
+            first.peerHash == (frames[1].hash ^ 1u) && first.records == 1u);
+        CHECK(second.ok && second.reason == RECOMP_LIVE_END_PEER_ENDED && second.records == 2u);
+        CHECK(files[1].filename().string().find("-f" + std::to_string(second.current) + "-") != std::string::npos);
+    }
+    std::error_code error;
+    std::filesystem::remove_all(dumpFolder, error);
+    ends();
+}
+
+// The other side's session failed, perhaps on a check this side never compared: this side's checks go too.
+static void testPeerEndedWritesDump()
+{
+    resetWorld();
+    collectDumps();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 32u) runFrame();
+    peer.goodbye(ENDED_MAGIC);
+    CHECK(!runFrame().ran && stops == 0u);
+    const DumpHeader dump = checkOneDump(2u);
+    CHECK(dump.reason == RECOMP_LIVE_END_PEER_ENDED && dump.compared == 0u && dump.peerFrame == 0u);
+    ends();
 }
 
 static void testPeerLeft()
@@ -1204,7 +1335,7 @@ static void testRematchResetsSession()
     peer.send(30u, frames.back().hash);
     runFrames(2u);
     CHECK(recomp_live_rollback_active() && stops == 0u);
-    CHECK(boundNet->check_count == 1u);
+    CHECK(boundNet->check_count == 2u); // frames 1 and 30
     peer.goodbye();
     runFrame();
     CHECK(!recomp_live_rollback_active() && leaves.size() == 1u);
@@ -1355,10 +1486,9 @@ int main()
     recomp_synctest_set_guest_ram(ram, ramSize, watch);
     fiberModel.current_handle = 1u;
 
-    RecompNetplaySessionHost host{};
-    host.scriptedInput = true;
-    host.guestRam = ram;
-    recomp_netplay_session_init(host);
+    testHost.scriptedInput = true;
+    testHost.guestRam = ram;
+    recomp_netplay_session_init(testHost);
     recomp_netplay_session_set_live(true);
     CHECK(recomp_netplay_session_live() && recomp_netplay_session_enabled());
     CHECK(recomp_netplay_session_read_env());
@@ -1377,6 +1507,8 @@ int main()
     run("player 1's hidden rumble reaches port 0", testPlayerOneHiddenRumble);
     run("stop bit handshake", testStopBitHandshake);
     run("desync hands the fight back", testDesyncHandsBack);
+    run("a session-start desync only reports", testSessionStartDesyncReportsOnly);
+    run("the other side's failed session writes desync spans", testPeerEndedWritesDump);
     run("peer left", testPeerLeft);
     run("peer left host vs client datagrams", testPeerLeftHostAndClientDatagrams);
     run("rematch resets the session", testRematchResetsSession);
