@@ -171,6 +171,8 @@ RecompFunction recomp_render_mesh_lookup_manual(uint32_t address);
 RecompFunction recomp_render_state_lookup_manual(uint32_t address);
 RecompFunction recomp_fighter_mesh_lookup_manual(uint32_t address);
 RecompFunction recomp_fighter_pose_lookup_manual(uint32_t address);
+RecompFunction recomp_pose_shapes_lookup_manual(uint32_t address);
+RecompFunction recomp_stage_height_lookup_manual(uint32_t address);
 RecompFunction recomp_game_math_lookup_manual(uint32_t address);
 RecompFunction recomp_render_draw_lookup_manual(uint32_t address);
 RecompFunction recomp_library_hot_lookup_manual(uint32_t address);

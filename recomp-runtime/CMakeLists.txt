@@ -344,9 +344,11 @@ set(RECOMP_GAME_DECOMP_SOURCES
     game_render_xform.c
     game_render_mesh.c
     game_fighter_pose.c
+    game_pose_shapes.c
+    game_stage_height.c
     game_fighter_mesh.c)
 add_library(recomp_game_decomp_test_objects OBJECT ${RECOMP_GAME_DECOMP_SOURCES})
-foreach(recomp_suite IN ITEMS decomp math_xform)
+foreach(recomp_suite IN ITEMS decomp math_xform pose_stage)
     string(REPLACE "_" "-" recomp_test_suffix "${recomp_suite}")
     add_executable(recomp_game_${recomp_suite}_test
         game_${recomp_suite}_test.c

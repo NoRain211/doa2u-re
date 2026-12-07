@@ -98,11 +98,11 @@ function by function, into readable source.
 <!-- function-status-grid:start -->
 | Area | Named | Decompiled | Bound / tested | Total | Progress |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Game | 157 | 62 | 70 | 289 | 46% |
+| Game | 157 | 60 | 89 | 306 | 49% |
 | CRI middleware | 15 | 1 | 17 | 33 | 55% |
 | SDK / CRT | 138 | 131 | 5 | 274 | 50% |
-| Untagged | 521 | 132 | 1 | 654 | 20% |
-| **Total** | **831** | **326** | **93** | **1,250** | **34%** |
+| Untagged | 521 | 131 | 1 | 653 | 20% |
+| **Total** | **831** | **323** | **112** | **1,266** | **34%** |
 <!-- function-status-grid:end -->
 
 Progress counts decompiled, bound and tested functions.

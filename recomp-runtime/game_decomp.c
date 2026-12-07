@@ -13,6 +13,8 @@ static const struct {
     {"render_state", recomp_render_state_lookup_manual},
     {"fighter_mesh", recomp_fighter_mesh_lookup_manual},
     {"fighter_pose", recomp_fighter_pose_lookup_manual},
+    {"pose_shapes", recomp_pose_shapes_lookup_manual},
+    {"stage_height", recomp_stage_height_lookup_manual},
     {"game_math", recomp_game_math_lookup_manual},
     {"render_draw", recomp_render_draw_lookup_manual},
     {"library_hot", recomp_library_hot_lookup_manual},

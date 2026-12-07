@@ -73,10 +73,36 @@
     "status": "decompiled"
   },
   {
+    "start": "0x0002DAA0",
+    "name": "stage_lagrange_interp4",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "stage_lagrange_interp4"
+  },
+  {
+    "start": "0x0002DBE0",
+    "name": "stage_curve_eval",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "stage_curve_eval"
+  },
+  {
+    "start": "0x0002DC70",
+    "name": "stage_curve_subdivide",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "stage_curve_subdivide"
+  },
+  {
     "start": "0x0002E040",
     "name": "segment_triangle_crossing",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "segment_triangle_crossing"
   },
   {
     "start": "0x0002E1C0",
@@ -85,6 +111,38 @@
     "status": "bound",
     "source": "recomp-runtime/game_fighter_pose.c",
     "symbol": "fighter_segment_triangle_score"
+  },
+  {
+    "start": "0x0002E640",
+    "name": "point_triangle_distance",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "point_triangle_distance"
+  },
+  {
+    "start": "0x0002ECE0",
+    "name": "approach_with_deadzone",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "approach_with_deadzone"
+  },
+  {
+    "start": "0x0004B8A0",
+    "name": "limb_axis_matrix_build",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "limb_axis_matrix_build"
+  },
+  {
+    "start": "0x0004B920",
+    "name": "fighter_limb_axis_matrices_build",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "fighter_limb_axis_matrices_build"
   },
   {
     "start": "0x0004BA60",
@@ -113,12 +171,68 @@
     "symbol": "fighter_pose_constraints_apply"
   },
   {
+    "start": "0x0004C140",
+    "name": "pose_box_push_out",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "pose_box_push_out"
+  },
+  {
+    "start": "0x0004C290",
+    "name": "pose_rounded_box_push_out",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "pose_rounded_box_push_out"
+  },
+  {
+    "start": "0x0004C450",
+    "name": "pose_box_clamp",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "pose_box_clamp"
+  },
+  {
     "start": "0x0004C4D0",
     "name": "pose_circle_constraint",
     "tag": "GAME",
     "status": "bound",
     "source": "recomp-runtime/game_fighter_pose.c",
     "symbol": "pose_circle_constraint"
+  },
+  {
+    "start": "0x0004C610",
+    "name": "pose_tapered_capsule_push_out",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "pose_tapered_capsule_push_out"
+  },
+  {
+    "start": "0x0004C770",
+    "name": "pose_circle_keep_inside",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "pose_circle_keep_inside"
+  },
+  {
+    "start": "0x0004C8B0",
+    "name": "pose_sphere_push_out",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "pose_sphere_push_out"
+  },
+  {
+    "start": "0x0004C9A0",
+    "name": "pose_ellipsoid_push_out",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_pose_shapes.c",
+    "symbol": "pose_ellipsoid_push_out"
   },
   {
     "start": "0x0004FD00",
@@ -1182,12 +1296,33 @@
     "start": "0x00146920",
     "name": "stage_ground_height_query",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_stage_height.c",
+    "symbol": "stage_ground_height"
+  },
+  {
+    "start": "0x00146E90",
+    "name": "stage_floor_height_at",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_stage_height.c",
+    "symbol": "stage_floor_height_at"
   },
   {
     "start": "0x0014A6C0",
     "name": "sweep_triangle_callback",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "stage_tri_segment_callback",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x0014A7B0",
+    "name": "stage_tri_point_callback",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_pose.c",
+    "symbol": "stage_tri_point_callback"
   },
   {
     "start": "0x001A7520",
