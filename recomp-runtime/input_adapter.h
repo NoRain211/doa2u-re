@@ -22,6 +22,11 @@ typedef void (*RecompInputFeedbackSink)(
     uint16_t left_motor,
     uint16_t right_motor);
 void recomp_input_adapter_set_feedback_sink(RecompInputFeedbackSink sink);
+/* Port bitmask (bits 0..3) reporting virtual Xbox Communicator mic+headphone
+   presence to XPeekDevices / XGetDevices / XGetDeviceChanges. Default is port
+   0 (1u) unless RECOMP_VOICE=0. */
+void recomp_input_adapter_set_voice_mask(uint32_t mask);
+uint32_t recomp_input_adapter_voice_mask(void);
 const RecompInputModel *recomp_input_adapter_model(void);
 /* Guest-visible pad state. The host sample source is not part of it. */
 size_t recomp_input_adapter_state_size(void);

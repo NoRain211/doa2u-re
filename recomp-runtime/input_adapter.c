@@ -4,11 +4,13 @@
 #include "kernel_abi.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
     XINIT_DEVICES_ADDRESS = 0x003b87b3u,
     XINIT_DEVICES_THUNK_ADDRESS = 0x003b990eu,
+    XPEEK_DEVICES_ADDRESS = 0x003b98d2u,
     XGET_DEVICES_ADDRESS = 0x003b9913u,
     XGET_DEVICE_CHANGES_ADDRESS = 0x003b9935u,
     XINPUT_OPEN_ADDRESS = 0x003b9e12u,
@@ -17,6 +19,8 @@ enum {
     XINPUT_GET_STATE_ADDRESS = 0x003ba04cu,
     XINPUT_SET_STATE_ADDRESS = 0x003ba0bfu,
     XAPI_GAMEPAD_DEVICE_TYPE = 0x003b845cu,
+    XAPI_VOICE_MIC_DEVICE_TYPE = 0x003b8594u,
+    XAPI_VOICE_HEADPHONE_DEVICE_TYPE = 0x003b85a0u,
     XINPUT_CAPABILITIES_SIZE = 25u,
     XINPUT_CAPABILITIES_RUMBLE_OFFSET = 0x15u,
     XINPUT_CAPABILITIES_RUMBLE_SIZE = 4u,
@@ -31,6 +35,39 @@ enum {
 static RecompInputModel input_model;
 static RecompInputFeedbackSink feedback_sink;
 static RecompInputSampleSource input_source;
+static bool voice_mask_overridden;
+static uint32_t voice_mask;
+static uint32_t voice_last_mask[2]; /* 0: mic, 1: headphone */
+
+static uint32_t default_voice_mask(void)
+{
+    const char *env = getenv("RECOMP_VOICE");
+    return env != NULL && strcmp(env, "0") == 0 ? 0u : 1u;
+}
+
+static bool voice_type_index(uint32_t address, unsigned *index)
+{
+    if (address == XAPI_VOICE_MIC_DEVICE_TYPE) {
+        if (index != NULL) *index = 0u;
+        return true;
+    }
+    if (address == XAPI_VOICE_HEADPHONE_DEVICE_TYPE) {
+        if (index != NULL) *index = 1u;
+        return true;
+    }
+    return false;
+}
+
+void recomp_input_adapter_set_voice_mask(uint32_t mask)
+{
+    voice_mask_overridden = true;
+    voice_mask = mask & 0x0fu;
+}
+
+uint32_t recomp_input_adapter_voice_mask(void)
+{
+    return voice_mask_overridden ? voice_mask : default_voice_mask();
+}
 
 static uint32_t stack_argument(uint32_t entry_esp, uint32_t index)
 {
@@ -67,6 +104,10 @@ void recomp_input_adapter_reset(void)
     recomp_input_reset(&input_model, 1u);
     feedback_sink = NULL;
     input_source = NULL;
+    voice_mask_overridden = false;
+    voice_mask = 0u;
+    voice_last_mask[0] = 0u;
+    voice_last_mask[1] = 0u;
 }
 
 void recomp_input_adapter_set_source(RecompInputSampleSource source)
@@ -109,15 +150,38 @@ static void xinit_devices_adapter(void)
     finish(entry_esp, 2u, 0u);
 }
 
-static void xget_devices_adapter(void)
+static void xpeek_devices_adapter(void)
 {
     uint32_t entry_esp = recomp_runtime.registers.esp;
     uint32_t type = stack_argument(entry_esp, 0u);
+    uint32_t pending_address = stack_argument(entry_esp, 1u);
+    uint32_t removed_address = stack_argument(entry_esp, 2u);
     uint32_t mask = 0u;
 
     if (gamepad_type(type)) {
         refresh_connections();
         mask = recomp_input_get_devices(&input_model);
+    } else if (voice_type_index(type, NULL)) {
+        mask = recomp_input_adapter_voice_mask();
+    }
+    if (pending_address != 0u) *recomp_memory_u32(pending_address) = 0u;
+    if (removed_address != 0u) *recomp_memory_u32(removed_address) = 0u;
+    finish(entry_esp, 3u, mask);
+}
+
+static void xget_devices_adapter(void)
+{
+    uint32_t entry_esp = recomp_runtime.registers.esp;
+    uint32_t type = stack_argument(entry_esp, 0u);
+    uint32_t mask = 0u;
+    unsigned voice_slot = 0u;
+
+    if (gamepad_type(type)) {
+        refresh_connections();
+        mask = recomp_input_get_devices(&input_model);
+    } else if (voice_type_index(type, &voice_slot)) {
+        mask = recomp_input_adapter_voice_mask();
+        voice_last_mask[voice_slot] = mask;
     }
     finish(entry_esp, 1u, mask);
 }
@@ -131,12 +195,22 @@ static void xget_device_changes_adapter(void)
     uint32_t insertions = 0u;
     uint32_t removals = 0u;
     bool changed = false;
+    unsigned voice_slot = 0u;
 
     if (gamepad_type(type) && insertions_address != 0u &&
         removals_address != 0u) {
         refresh_connections();
         changed = recomp_input_get_device_changes(
             &input_model, &insertions, &removals);
+        *recomp_memory_u32(insertions_address) = insertions;
+        *recomp_memory_u32(removals_address) = removals;
+    } else if (voice_type_index(type, &voice_slot) && insertions_address != 0u &&
+        removals_address != 0u) {
+        const uint32_t current = recomp_input_adapter_voice_mask();
+        insertions = current & ~voice_last_mask[voice_slot];
+        removals = voice_last_mask[voice_slot] & ~current;
+        voice_last_mask[voice_slot] = current;
+        changed = insertions != 0u || removals != 0u;
         *recomp_memory_u32(insertions_address) = insertions;
         *recomp_memory_u32(removals_address) = removals;
     }
@@ -300,6 +374,8 @@ RecompFunction recomp_input_lookup_manual(uint32_t guest_address)
     case XINIT_DEVICES_ADDRESS:
     case XINIT_DEVICES_THUNK_ADDRESS:
         return xinit_devices_adapter;
+    case XPEEK_DEVICES_ADDRESS:
+        return xpeek_devices_adapter;
     case XGET_DEVICES_ADDRESS:
         return xget_devices_adapter;
     case XGET_DEVICE_CHANGES_ADDRESS:

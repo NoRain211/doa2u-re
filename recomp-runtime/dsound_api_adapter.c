@@ -3,7 +3,9 @@
 #include "dsound_device_model.h"
 #include "dsound_buffer_adapter.h"
 #include "dsound_effects_adapter.h"
+#include "dsound_stream_adapter.h"
 #include "audio_output.h"
+#include "host_time.h"
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
@@ -180,6 +182,7 @@ static void do_work(void)
     if (device.handle != 0u) {
         recomp_dsound_require_device(device.handle);
         recomp_dsound_buffers_pump();
+        recomp_dsound_streams_pump(recomp_host_monotonic_ms_u64());
     }
     recomp_runtime.registers.esp += 4u;
 }
@@ -188,10 +191,6 @@ static void do_work(void)
 static void unsupported_device(void)
 {
     recomp_stop(2, "dsound:device-api-unbound:ret=%08x", *recomp_memory_u32(recomp_runtime.registers.esp));
-}
-static void unsupported_stream(void)
-{
-    recomp_stop(2, "dsound:stream-api-unbound:ret=%08x", *recomp_memory_u32(recomp_runtime.registers.esp));
 }
 
 RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
@@ -206,12 +205,10 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
     case 0x00364721u: return speaker_config;
     case 0x0036492cu: return do_work;
     case 0x00364955u: case 0x00363419u: return unsupported_device;
-    case 0x00366257u: case 0x00363f70u: case 0x00363fb7u:
-    case 0x00364005u: case 0x00364104u: case 0x00364155u:
-    case 0x0036406cu: case 0x003640b9u: case 0x0036490au:
-    case 0x0036490fu: case 0x00364914u: case 0x00365253u: return unsupported_stream;
     default: {
-        RecompFunction function = recomp_dsound_effects_lookup_manual(address);
+        RecompFunction function = recomp_dsound_stream_lookup_manual(address);
+        if (function != NULL) return function;
+        function = recomp_dsound_effects_lookup_manual(address);
         return function != NULL ? function : recomp_dsound_buffer_lookup_manual(address);
     }
     }
@@ -219,6 +216,7 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
 
 void recomp_dsound_api_reset(void)
 {
+    recomp_dsound_streams_reset();
     recomp_dsound_buffers_reset();
     recomp_dsound_effects_reset();
     recomp_dsound_device_reset(&device);

@@ -1446,7 +1446,9 @@ int recomp_live_transport_guest_receive(uint8_t *data, size_t capacity, uint32_t
     if (copied != 0u) memcpy(data, slot->data, copied);
     if (virtual_ina != NULL) *virtual_ina = slot->virtual_ina;
     if (port != NULL) *port = slot->port;
-    if (frame != UINT32_MAX) {
+    if (frame != UINT32_MAX && !(size >= 3u && slot->data[2] == 7u)) {
+        /* Voice datagrams (type 7) stay off the rollback replay log: they do not
+           affect gameplay state and must not replay or evict gameplay packets. */
         const uint32_t at = live.log_head++ % LIVE_RECV_LOG;
         LiveLogEntry *entry = &live.log[at];
         entry->frame = frame;

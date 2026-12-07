@@ -7,9 +7,8 @@ Match, met in the game's lobby and played three Team Battle matches without
 a desync. The matchmaker pairs lobby members with each other, which the
 game's own spectating needs: a spectator subscribes to one fighter's state
 stream, and a match whose two fighters both joined a host who is not
-fighting needs the same path. Friends, invites, rankings and two machines
-across the internet have only run in unit tests. Voice chat is not
-supported.
+fighting needs the same path. Friends, invites, rankings, voice chat and two
+machines across the internet have only run in unit tests.
 
 ## Turning it on
 
@@ -44,6 +43,17 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   request. A logon sends the player's IP address and port, XUID, build
   digest and profile name (the gamertag). Any player who joins a host, or
   CONNECTs to it, gets the host's IP address and port, as on the Xbox.
+- **Voice chat.** Native Xbox Live voice chat is on unless the runner starts
+  with `RECOMP_VOICE=0`. `input_adapter.c` reports a virtual Xbox Communicator
+  on port 0 (`XPeekDevices` / `XGetDevices` / `XGetDeviceChanges`),
+  `xvoice_adapter.c` and `voice_capture_sdl.cpp` capture 16 kHz mono PCM from
+  the host microphone through SDL3 (or silence if no microphone is present),
+  and `dsound_stream_adapter.c` plays `DirectSoundCreateStream` 8 kHz mono PCM
+  into dedicated `audio_output` slots (`260..275`). The game's own XHV codec
+  and voice mask DSP run natively in guest code. Press **F7** to mute or
+  unmute the microphone. During rollback fights, voice datagrams (msg type 7)
+  arrive on live frames and stay off the rewind log, and voice completion
+  pumps skip hidden rollback reruns.
 
 ## Online and offline
 
@@ -178,7 +188,11 @@ game's own lockstep works.
 
 ## Limits
 
-- No voice: the voice engine's stream creation fails and the game carries on.
+- Voice chat has only run in unit tests so far; live two-machine audio and
+  voice-mask sessions have not been tested yet. Remote voicemail
+  upload/download (`XOnline` attachment transfer) is not wired to the
+  matchmaker (local voicemail record/playback and live voice masks use the
+  voice stream path).
 - Lobby spectating ran on one machine only: three and then four runners
   against a local matchmaker, with the session-membership rule. With three,
   the third watched the other two's match with the live stage, both fighters

@@ -1,0 +1,265 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "xvoice_adapter.h"
+
+#include "input_adapter.h"
+#include "kernel_abi.h"
+#include "voice_capture.h"
+#include "xmo_queue.h"
+
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Verified retail DOA2.xbe addresses (SHA-256 30d5bd3f...8a0c, base 0x10000). */
+enum {
+    XVOICE_CREATE_ADDR = 0x003c1007u,    /* stdcall 5 args (RET 0x14) */
+    XVOICE_CREATE_EX_ADDR = 0x003c123eu, /* stdcall 7 args (RET 0x1c) */
+    XVOICE_VTABLE_ADDR = 0x0046c30cu,
+    XVOICE_ADDREF_ADDR = 0x003c068au,        /* RET 0x4 */
+    XVOICE_RELEASE_ADDR = 0x003c13d7u,       /* RET 0x4 */
+    XVOICE_GETINFO_ADDR = 0x003c06a6u,       /* RET 0x8 */
+    XVOICE_GETSTATUS_ADDR = 0x003c06feu,     /* RET 0x8 */
+    XVOICE_PROCESS_ADDR = 0x003c0f72u,       /* RET 0xc */
+    XVOICE_DISCONTINUITY_ADDR = 0x003c06f9u, /* RET 0x4 */
+    XVOICE_FLUSH_ADDR = 0x003c06f1u,         /* RET 0x4 */
+
+    XVOICE_TYPE_MIC = 0x003b8594u,
+    XVOICE_TYPE_HEADPHONE = 0x003b85a0u,
+    XVOICE_TYPE_HIFI_MIC = 0x003b85acu,
+
+    XVOICE_OBJECT_BYTES = 0x1cu,
+    XVOICE_MAX_OBJECTS = 8u,
+    XVOICE_DEFAULT_PACKET_BYTES = 0x280u, /* 20 ms at 16 kHz mono 16-bit */
+
+    XMO_STATUS_ACCEPT_INPUT = 1u,
+    XMO_STATUS_ACCEPT_OUTPUT = 2u,
+    XVOICE_E_NOT_CONNECTED = 0x8007048fu,
+};
+
+typedef struct XvoiceObject {
+    bool active;
+    bool is_mic;
+    uint32_t port;
+    uint32_t guest_addr;
+    uint32_t ref_count;
+    RecompXmoQueue queue;
+} XvoiceObject;
+
+static XvoiceObject objects[XVOICE_MAX_OBJECTS];
+static unsigned active_mics;
+static bool mute_key_was_down;
+
+static XvoiceObject *find_object(uint32_t guest_addr)
+{
+    if (guest_addr == 0u) return NULL;
+    for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
+        if (objects[i].active && objects[i].guest_addr == guest_addr) return &objects[i];
+    }
+    return NULL;
+}
+
+static void release_object(XvoiceObject *obj)
+{
+    const uint32_t guest = obj->guest_addr;
+    const bool was_mic = obj->is_mic;
+    /* Clear slot before freeing so callbacks cannot re-enter a dying XMO. */
+    memset(obj, 0, sizeof *obj);
+    if (guest != 0u) {
+        recomp_guest_memset(guest, 0, XVOICE_OBJECT_BYTES);
+        recomp_kernel_free_pool(guest);
+    }
+    if (was_mic && active_mics > 0u) {
+        --active_mics;
+        if (active_mics == 0u) recomp_voice_capture_close();
+    }
+}
+
+static uint32_t create_xmo(uint32_t type, uint32_t port, uint32_t max_packets, uint32_t format_addr,
+    uint32_t callback_addr, uint32_t callback_context, uint32_t out_addr)
+{
+    if (out_addr == 0u) return RECOMP_XMO_E_INVALIDARG;
+    *recomp_memory_u32(out_addr) = 0u;
+    if (!recomp_voice_capture_enabled()) return XVOICE_E_NOT_CONNECTED;
+    const bool is_mic = type == XVOICE_TYPE_MIC || type == XVOICE_TYPE_HIFI_MIC;
+    const bool is_hp = type == XVOICE_TYPE_HEADPHONE;
+    if (!is_mic && !is_hp) return RECOMP_XMO_E_INVALIDARG;
+    if (port >= 4u || (recomp_input_adapter_voice_mask() & (1u << port)) == 0u) return XVOICE_E_NOT_CONNECTED;
+
+    XvoiceObject *slot = NULL;
+    for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
+        if (!objects[i].active) {
+            slot = &objects[i];
+            break;
+        }
+    }
+    if (slot == NULL) return RECOMP_XMO_E_OUTOFMEMORY;
+
+    uint32_t rate = 16000u, channels = 1u, bits = 16u;
+    recomp_xmo_parse_waveformat(format_addr, &rate, &channels, &bits);
+
+    const uint32_t guest = recomp_kernel_allocate_pool(XVOICE_OBJECT_BYTES);
+    if (guest == 0u) return RECOMP_XMO_E_OUTOFMEMORY;
+    recomp_guest_memset(guest, 0, XVOICE_OBJECT_BYTES);
+    *recomp_memory_u32(guest + 0x00u) = XVOICE_VTABLE_ADDR;
+    *recomp_memory_u32(guest + 0x0cu) = 1u;
+    *recomp_memory_u32(guest + 0x10u) = callback_addr;
+    *recomp_memory_u32(guest + 0x14u) = callback_context;
+
+    memset(slot, 0, sizeof *slot);
+    slot->active = true;
+    slot->is_mic = is_mic;
+    slot->port = port;
+    slot->guest_addr = guest;
+    slot->ref_count = 1u;
+    recomp_xmo_init(&slot->queue, max_packets, rate, channels, bits, callback_addr, callback_context);
+
+    if (is_mic) {
+        if (active_mics == 0u) (void)recomp_voice_capture_open(rate, channels, bits);
+        ++active_mics;
+    }
+    *recomp_memory_u32(out_addr) = guest;
+    return RECOMP_XMO_S_OK;
+}
+
+static void xvoice_create(void)
+{
+    kernel_return(5u, create_xmo(kernel_arg(1u), kernel_arg(2u), kernel_arg(3u),
+        kernel_arg(4u), 0u, 0u, kernel_arg(5u)));
+}
+
+static void xvoice_create_ex(void)
+{
+    kernel_return(7u, create_xmo(kernel_arg(1u), kernel_arg(2u), kernel_arg(3u),
+        kernel_arg(4u), kernel_arg(5u), kernel_arg(6u), kernel_arg(7u)));
+}
+
+static void xvoice_addref(void)
+{
+    XvoiceObject *obj = find_object(kernel_arg(1u));
+    const uint32_t count = obj != NULL ? ++obj->ref_count : 0u;
+    if (obj != NULL) *recomp_memory_u32(obj->guest_addr + 0x0cu) = count;
+    kernel_return(1u, count);
+}
+
+static void xvoice_release(void)
+{
+    XvoiceObject *obj = find_object(kernel_arg(1u));
+    if (obj == NULL) {
+        kernel_return(1u, 0u);
+        return;
+    }
+    const uint32_t count = obj->ref_count > 0u ? --obj->ref_count : 0u;
+    if (count == 0u) release_object(obj);
+    else *recomp_memory_u32(obj->guest_addr + 0x0cu) = count;
+    kernel_return(1u, count);
+}
+
+static void xvoice_getinfo(void)
+{
+    XvoiceObject *obj = find_object(kernel_arg(1u));
+    const uint32_t info_addr = kernel_arg(2u);
+    if (obj == NULL || info_addr == 0u) {
+        kernel_return(2u, RECOMP_XMO_E_INVALIDARG);
+        return;
+    }
+    /* XMEDIAINFO: dwFlags, dwInputSize, dwOutputSize, dwMaxLookahead. */
+    *recomp_memory_u32(info_addr + 0x00u) = 0x03u;
+    *recomp_memory_u32(info_addr + 0x04u) = obj->is_mic ? 0u : XVOICE_DEFAULT_PACKET_BYTES;
+    *recomp_memory_u32(info_addr + 0x08u) = obj->is_mic ? XVOICE_DEFAULT_PACKET_BYTES : 0u;
+    *recomp_memory_u32(info_addr + 0x0cu) = XVOICE_DEFAULT_PACKET_BYTES;
+    kernel_return(2u, RECOMP_XMO_S_OK);
+}
+
+static void xvoice_getstatus(void)
+{
+    XvoiceObject *obj = find_object(kernel_arg(1u));
+    const uint32_t status_addr = kernel_arg(2u);
+    if (obj == NULL || status_addr == 0u) {
+        kernel_return(2u, RECOMP_XMO_E_INVALIDARG);
+        return;
+    }
+    uint32_t flags = 0u;
+    if (obj->queue.count < obj->queue.max_packets)
+        flags = obj->is_mic ? XMO_STATUS_ACCEPT_OUTPUT : XMO_STATUS_ACCEPT_INPUT;
+    *recomp_memory_u32(status_addr) = flags;
+    kernel_return(2u, RECOMP_XMO_S_OK);
+}
+
+static void xvoice_process(void)
+{
+    XvoiceObject *obj = find_object(kernel_arg(1u));
+    const uint32_t pkt_addr = obj != NULL ? (obj->is_mic ? kernel_arg(3u) : kernel_arg(2u)) : 0u;
+    if (obj == NULL) {
+        kernel_return(3u, RECOMP_XMO_E_INVALIDARG);
+        return;
+    }
+    kernel_return(3u, recomp_xmo_enqueue(&obj->queue, pkt_addr, NULL));
+}
+
+static void xvoice_discontinuity(void)
+{
+    kernel_return(1u, find_object(kernel_arg(1u)) != NULL ? RECOMP_XMO_S_OK : RECOMP_XMO_E_INVALIDARG);
+}
+
+static void xvoice_flush(void)
+{
+    XvoiceObject *obj = find_object(kernel_arg(1u));
+    if (obj == NULL) {
+        kernel_return(1u, RECOMP_XMO_E_INVALIDARG);
+        return;
+    }
+    recomp_xmo_flush(&obj->queue, true);
+    kernel_return(1u, RECOMP_XMO_S_OK);
+}
+
+static void fill_mic_packet(const RecompXmoPacket *pkt, void *user)
+{
+    const XvoiceObject *obj = (const XvoiceObject *)user;
+    if (!obj->is_mic) return;
+    uint8_t *dst = recomp_memory(pkt->buffer_addr, pkt->max_size);
+    (void)recomp_voice_capture_read(dst, pkt->max_size);
+}
+
+void recomp_xvoice_pump(uint64_t now_ms)
+{
+    for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
+        XvoiceObject *obj = &objects[i];
+        if (obj->active) recomp_xmo_pump(&obj->queue, now_ms, &obj->active, fill_mic_packet, obj);
+    }
+}
+
+void recomp_xvoice_poll_mute_key(bool key_down, bool text_wanted)
+{
+    if (key_down && !mute_key_was_down && !text_wanted) {
+        const bool muted = !recomp_voice_capture_muted();
+        recomp_voice_capture_set_muted(muted);
+        fprintf(stderr, "recomp voice: microphone %s\n", muted ? "muted" : "unmuted");
+    }
+    mute_key_was_down = key_down;
+}
+
+void recomp_xvoice_reset(void)
+{
+    for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
+        if (objects[i].active) release_object(&objects[i]);
+    }
+    active_mics = 0u;
+    mute_key_was_down = false;
+    recomp_voice_capture_close();
+}
+
+RecompFunction recomp_xvoice_lookup_manual(uint32_t guest_address)
+{
+    switch (guest_address) {
+    case XVOICE_CREATE_ADDR: return xvoice_create;
+    case XVOICE_CREATE_EX_ADDR: return xvoice_create_ex;
+    case XVOICE_ADDREF_ADDR: return xvoice_addref;
+    case XVOICE_RELEASE_ADDR: return xvoice_release;
+    case XVOICE_GETINFO_ADDR: return xvoice_getinfo;
+    case XVOICE_GETSTATUS_ADDR: return xvoice_getstatus;
+    case XVOICE_PROCESS_ADDR: return xvoice_process;
+    case XVOICE_DISCONTINUITY_ADDR: return xvoice_discontinuity;
+    case XVOICE_FLUSH_ADDR: return xvoice_flush;
+    default: return NULL;
+    }
+}

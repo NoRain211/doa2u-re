@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef DOA2U_RECOMP_VOICE_CAPTURE_H
+#define DOA2U_RECOMP_VOICE_CAPTURE_H
+
+/* Host microphone capture for Xbox Live voice chat (SDL3 recording stream). */
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uint32_t (*RecompVoiceCaptureSource)(uint8_t *out, uint32_t bytes);
+
+/* True unless disabled by RECOMP_VOICE=0. */
+bool recomp_voice_capture_enabled(void);
+/* Opens the host recording device converting into the requested PCM format
+   (typically 16000 Hz, 1 channel, 16-bit signed PCM). Returns false when no
+   device is available; read() then outputs silence cleanly. */
+bool recomp_voice_capture_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample);
+void recomp_voice_capture_close(void);
+/* Non-blocking read of up to bytes PCM frames; zero-fills any shortfall or
+   when muted / unavailable. Returns the number of live captured bytes copied. */
+uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes);
+void recomp_voice_capture_set_muted(bool muted);
+bool recomp_voice_capture_muted(void);
+/* Test hook: replaces the SDL3 capture stream with a synthetic PCM source. */
+void recomp_voice_capture_set_source(RecompVoiceCaptureSource source);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -21,6 +21,7 @@
 #include "mwply_adapter.h"
 #include "live_fight.h"
 #include "live_xapi.h"
+#include "xvoice_adapter.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
@@ -264,6 +265,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     /* XAPI fibers: native Windows fibers replace the SDK stack switch. */
     if (function == NULL) function = recomp_fiber_lookup_manual(guest_address);
     if (function == NULL) function = recomp_input_lookup_manual(guest_address);
+    if (function == NULL) function = recomp_xvoice_lookup_manual(guest_address);
     /* CRI Sofdec: movies decode on a host thread (mwply_adapter.c). */
     if (function == NULL) function = recomp_mwply_lookup_manual(guest_address);
     /* The free camera wraps the camera build, only while it is allowed. */
