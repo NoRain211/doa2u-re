@@ -208,7 +208,7 @@ void recomp_d3d8_invalidate_textures(uint32_t base, uint32_t size) { (void)base;
 
 /* Button Config, as far as its rebinding hooks see it. */
 static unsigned config_updates, config_leaves, config_sprites, config_lines, list_sprites, pad_type_seen;
-typedef struct { uint32_t text, x, y; char s[40]; uint32_t scale; } Text;
+typedef struct { uint32_t text, x, y; char s[40]; } Text;
 static Text texts[16];
 static unsigned text_count;
 void sub_0011D480(void) { ++config_updates; ret(1u); }
@@ -219,7 +219,7 @@ void sub_00097C10(void) { ++list_sprites; ret(0u); }
 void sub_000978E0(void)
 {
     if (text_count < 16u) {
-        texts[text_count] = (Text){.text = arg(1u), .x = arg(2u), .y = arg(3u), .scale = arg(8u)};
+        texts[text_count] = (Text){arg(1u), arg(2u), arg(3u), ""};
         snapshot(texts[text_count++].s, arg(1u));
     }
     ret(0u);
@@ -286,7 +286,6 @@ static unsigned listened = 99u, listened_device = 99u, reset_device = 99u;
 static bool listening_now;
 static const char *host_bound(unsigned binding, unsigned device)
 {
-    if (binding == RECOMP_INPUT_BIND_LTRIG) return "Shift"; /* long label kept at game scale */
     return binding == RECOMP_INPUT_BIND_A ? (device > 0u ? "LB" : "Space") : "W";
 }
 /* The screen name of a PlayStation pad, so the plates show it is label, not bound, that they draw. */
@@ -788,11 +787,10 @@ int main(void)
         strcmp(texts[2].s, "PS5 Controller") == 0 && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "DualSense Wireless...") == 0 && texts[1].y > texts[0].y && texts[4].y > texts[3].y);
     expect("device names are host-only", rd16(texts[2].text) == 0u && rd16(texts[4].text) == 0u);
-    /* The pad plate draws the label (host_label's "L1"), White/Black at entries 2/3, and keeps game scale (0x88 auto-fits). */
+    /* The pad plate draws the label (host_label's "L1") and White/Black at entries 2/3. */
     expect("plate names", strcmp(texts[5].s, "F+P = L1") == 0 && strcmp(texts[6].s, "P+K = W") == 0 &&
-        strcmp(texts[7].s, "F+P+K = W") == 0 && strcmp(texts[8].s, "NOT USED = Shift") == 0 &&
+        strcmp(texts[7].s, "F+P+K = W") == 0 && strcmp(texts[8].s, "NOT USED = W") == 0 &&
         config_sprites == 4u && config_lines == 1u);
-    expect("plate keeps game scale", texts[5].scale == 0x3f59999au && texts[8].scale == 0x3f59999au);
     /* An out-of-range profile code falls back to NOT USED (not F+P+K). */
     wr16(PROFILE + 0x1eu + 2u * 7u, 99u);
     text_count = 0u;

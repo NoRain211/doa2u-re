@@ -421,18 +421,17 @@ static void draw_text(uint32_t text, uint32_t x, uint32_t y, uint32_t fade, uint
 
 /* The game's text for what a plate's pad button does in the shown device's
    profile (F+P, KICK, FREE...); 0 for none. Its Free Settings draw reads the
-   same slots: a plate's code sits at 7 - row, and White and Black at 2 and 3. */
-static uint32_t plate_action(unsigned row)
+   same slots: A..Y at 7..4, White/Black at 2/3, and L/R at 1/0. */
+static uint32_t plate_action(unsigned row, unsigned device)
 {
+    static const uint8_t ENTRY_OF_ROW[PLATES] = {7, 6, 5, 4, 2, 3, 1, 0};
     static const uint8_t ACTION_OF_CODE[8] = {7, 0, 1, 3, 2, 4, 5, 6}; /* code 0 -> 7: not used */
     const uint32_t profile = *recomp_memory_u32(PROFILE_POINTER);
-    const unsigned device = shown_device();
     const unsigned slot = device >= 1u && device <= PORTS ? device - 1u
         : device == 0u && host.keyboard_port != NULL ? host.keyboard_port()
         : u16(ACTIVE_SLOT);
-    if (profile == 0u || slot >= PORTS) return 0u;
-    const unsigned entry = row == 4u ? 2u : row == 5u ? 3u : 7u - row;
-    const unsigned code = u16(profile + PROFILE_MAPPING + PROFILE_SLOT_STEP * slot + 2u * entry);
+    if (profile == 0u || row >= PLATES || slot >= PORTS) return 0u;
+    const unsigned code = u16(profile + PROFILE_MAPPING + PROFILE_SLOT_STEP * slot + 2u * ENTRY_OF_ROW[row]);
     const uint32_t message[2] = {u16(ACTION_TEXTS + 2u * ACTION_OF_CODE[code < 8u ? code : 0u]), 0xffu};
     return kernel_call_lifted(sub_0006A3E0, message, 2u);
 }
@@ -445,12 +444,13 @@ static uint32_t plate_name(unsigned row, unsigned binding)
     const unsigned device = shown_device();
     const char *name = host.label != NULL ? host.label(binding, device) : host.bound(binding, device);
     if (name == NULL) name = "-";
-    const uint32_t action = shown_set() == 0u ? plate_action(row) : 0u;
+    const uint32_t action = shown_set() == 0u ? plate_action(row, device) : 0u;
     unsigned i = 0u;
     for (; action != 0u && u16(action + 2u * i) != 0u && i + 1u < NAME_CHARS / 2u; ++i)
         set_u16(text + 2u * i, u16(action + 2u * i));
     if (i != 0u)
-        for (const char *join = " = "; *join != '\0'; ++join) set_u16(text + 2u * i++, (uint8_t)*join);
+        for (const char *join = " = "; *join != '\0' && i + 1u < NAME_CHARS; ++join)
+            set_u16(text + 2u * i++, (uint8_t)*join);
     for (unsigned n = 0u; name[n] != '\0' && i + 1u < NAME_CHARS; ++n) set_u16(text + 2u * i++, (uint8_t)name[n]);
     set_u16(text + 2u * i, 0u);
     return text;
