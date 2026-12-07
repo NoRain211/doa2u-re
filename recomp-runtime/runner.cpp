@@ -124,7 +124,7 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
     if (recomp_quit_prompt_open()) return;
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (recomp_live_tv_filter_pad(port, gamepad, static_cast<std::uint64_t>(now))) return;
+    recomp_live_tv_filter_pad(port, gamepad, static_cast<std::uint64_t>(now));
     recomp_rebind_filter(port, gamepad);
 }
 
