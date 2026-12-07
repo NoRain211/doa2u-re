@@ -46,14 +46,27 @@ typedef enum RecompInputPadFamily {
     RECOMP_INPUT_PAD_FAMILY_PS5 = 5,
 } RecompInputPadFamily;
 
+/* Per-port transition state for fight-scoped pad rebinds: suppresses physical
+   sources whose binding changed across a menu <-> fight switch until released. */
+typedef struct RecompInputPadTransition {
+    bool initialized;
+    bool rebind_active;
+    uint32_t masked_sources;
+} RecompInputPadTransition;
+
 /* Display label for a source under the given pad family (PlayStation names its
    own face, shoulder, trigger, stick and start/back buttons). */
 const char *recomp_input_bindings_source_label(RecompInputPadFamily family, bool pad, int source);
 
-/* Applies pad bindings (per-model set when present, else shared) to sampled
-   host source values and writes into gamepad. */
+/* Built-in default host pad source for a binding, or -1 if out of range. */
+int recomp_input_bindings_default_pad_source(unsigned binding);
+
+/* Applies pad bindings (custom per-model/shared when rebind_active, default
+   1:1 Xbox otherwise) to sampled host source values and writes into gamepad. */
 void recomp_input_bindings_apply_pad(
+    RecompInputPadTransition *state,
     const char *pad_id,
+    bool rebind_active,
     const uint8_t source_values[RECOMP_INPUT_PAD_SOURCE_COUNT],
     RecompInputGamepad *gamepad);
 

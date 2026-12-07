@@ -5,13 +5,32 @@
 
 #include <string.h>
 
+enum {
+    GAME_MODE_STATE = 0x008a56d0u,        /* g_game_mode_state: 5 during a match */
+    GAME_MODE_STATE_MATCH = 5u,
+    GAME_TASKS_SUSPENDED = 0x008783c9u,   /* g_game_tasks_suspended */
+    PAUSE_MENU_OPEN = 0x0087ae02u,        /* g_pause_menu_open */
+    ROUND_TIMER_SECONDS = 0x0087ae08u,    /* g_round_timer_seconds */
+    FIGHTER_LIFE = 0x0087ae54u,           /* stride 0x94 per side */
+    FIGHTER_LIFE_STRIDE = 0x94u,
+    BATTLE_DEMO_SCENE = 0x0087d5a8u,      /* battle_is_demo_scene */
+    BATTLE_PLAYERS = 0x008783a8u,         /* g_battle_players: 0=1P, 1=2P/Live, 2=Watch, 3=Spectator, 4=Demo */
+    BATTLE_GAME_MODE = 0x0087cfa0u,       /* g_battle_game_mode */
+    BATTLE_MODE_WATCH_FIRST = 0xdu,
+    BATTLE_MODE_WATCH_LAST = 0x10u,
+    BATTLE_STATE = 0x008a3968u,           /* g_battle_state: 2=fight, 3=post-KO */
+    BATTLE_STATE_FIGHT = 2u,
+    BATTLE_STATE_ROUND_END = 3u,
+};
+
 bool recomp_game_round_live(void)
 {
-    if (*recomp_memory(0x008a56d0u, 1u) != 5u || *recomp_memory(0x008783c9u, 1u) != 0u ||
-        *recomp_memory(0x0087ae08u, 1u) == 0u)
+    if (*recomp_memory(GAME_MODE_STATE, 1u) != GAME_MODE_STATE_MATCH ||
+        *recomp_memory(GAME_TASKS_SUSPENDED, 1u) != 0u ||
+        *recomp_memory(ROUND_TIMER_SECONDS, 1u) == 0u)
         return false;
     for (uint32_t side = 0u; side < 2u; ++side) {
-        const uint8_t *life = recomp_memory(0x0087ae54u + side * 0x94u, 2u);
+        const uint8_t *life = recomp_memory(FIGHTER_LIFE + side * FIGHTER_LIFE_STRIDE, 2u);
         if ((int16_t)(life[0] | life[1] << 8) <= 0) return false;
     }
     return true;
@@ -198,6 +217,21 @@ bool recomp_game_live_page_saves(int32_t page)
 bool recomp_game_live_overlay_saves(void)
 {
     return recomp_game_live_page_saves(live_top_page(LIVE_OVERLAY_PAGES));
+}
+
+bool recomp_game_in_fight(void)
+{
+    if (recomp_fast_ram == NULL) return false;
+    if (*recomp_memory(GAME_MODE_STATE, 1u) != GAME_MODE_STATE_MATCH) return false;
+    if (*recomp_memory(PAUSE_MENU_OPEN, 1u) != 0u) return false;
+    if (*recomp_memory(BATTLE_DEMO_SCENE, 1u) != 0u) return false;
+    if (*recomp_memory(BATTLE_PLAYERS, 1u) > 1u) return false;
+    const uint8_t battle_mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
+    if (battle_mode >= BATTLE_MODE_WATCH_FIRST && battle_mode <= BATTLE_MODE_WATCH_LAST) return false;
+    const uint32_t battle_state = *recomp_memory_u32(BATTLE_STATE);
+    if (battle_state != BATTLE_STATE_FIGHT && battle_state != BATTLE_STATE_ROUND_END) return false;
+    if (live_top_page(LIVE_OVERLAY_PAGES) >= 0) return false;
+    return true;
 }
 
 uint32_t recomp_game_active_pad(void)

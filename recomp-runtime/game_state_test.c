@@ -167,6 +167,68 @@ static void test_active_pad_and_session_members(void)
     CHECK(!recomp_game_live_player_info(0u, &xuid, &is_host));
 }
 
+static void test_in_fight(void)
+{
+    memset(recomp_fast_ram, 0, RECOMP_XBOX_RAM_SIZE);
+    CHECK(!recomp_game_in_fight()); /* boot/frontend */
+
+    /* Active human fight: mode state 5, battle state 2, unpaused, 1P vs CPU (Story). */
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* g_game_mode_state */
+    *recomp_memory(0x0087ae02u, 1u) = 0u; /* g_pause_menu_open */
+    *recomp_memory(0x0087d5a8u, 1u) = 0u; /* battle_is_demo_scene */
+    *recomp_memory(0x008783a8u, 1u) = 0u; /* g_battle_players */
+    *recomp_memory(0x0087cfa0u, 1u) = 3u; /* g_battle_game_mode: Story */
+    put32(0x008a3968u, 2u);               /* g_battle_state: active fight */
+    CHECK(recomp_game_in_fight());
+
+    /* Post-KO slow-mo window (state 3), 2P/Online (g_battle_players == 1), Sparring (9/10). */
+    put32(0x008a3968u, 3u);
+    *recomp_memory(0x008783a8u, 1u) = 1u;
+    *recomp_memory(0x0087cfa0u, 1u) = 9u;
+    CHECK(recomp_game_in_fight());
+
+    /* Pause menu (offline, Sparring, Quick Settings, or online local pause) drops out of fight. */
+    *recomp_memory(0x0087ae02u, 1u) = 1u;
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x0087ae02u, 1u) = 0u;
+    CHECK(recomp_game_in_fight());
+
+    /* Intro (1), KO replay (4), round result/continue (5), online spectator wait (6) are not fights. */
+    const uint32_t non_fight_states[] = {0u, 1u, 4u, 5u, 6u};
+    for (size_t i = 0; i < sizeof non_fight_states / sizeof non_fight_states[0]; ++i) {
+        put32(0x008a3968u, non_fight_states[i]);
+        CHECK(!recomp_game_in_fight());
+    }
+    put32(0x008a3968u, 2u);
+
+    /* Demo scene, Watch/Spectator/Title-demo players, Watch/Replay modes, and Live overlay menus. */
+    *recomp_memory(0x0087d5a8u, 1u) = 1u;
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x0087d5a8u, 1u) = 0u;
+
+    *recomp_memory(0x008783a8u, 1u) = 2u; /* Watch */
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x008783a8u, 1u) = 3u; /* Online spectator */
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x008783a8u, 1u) = 1u;
+
+    *recomp_memory(0x0087cfa0u, 1u) = 0xdu; /* Watch / Replay */
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x0087cfa0u, 1u) = 5u; /* Versus */
+
+    put32(0x00f25bc0u, 7u); /* Live overlay friend_list */
+    *recomp_memory(0x00f25c5cu, 1u) = 1u;
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x00f25c5cu, 1u) = 0u;
+    CHECK(recomp_game_in_fight());
+
+    /* Frontend (4) and post-match screens (6..9) are not fights. */
+    *recomp_memory(0x008a56d0u, 1u) = 4u;
+    CHECK(!recomp_game_in_fight());
+    *recomp_memory(0x008a56d0u, 1u) = 7u;
+    CHECK(!recomp_game_in_fight());
+}
+
 int main(void)
 {
     recomp_fast_ram = calloc(1u, RECOMP_XBOX_RAM_SIZE);
@@ -174,6 +236,7 @@ int main(void)
     test_screen();
     test_overlay_saves();
     test_active_pad_and_session_members();
+    test_in_fight();
     free(recomp_fast_ram);
     if (failures != 0) {
         fprintf(stderr, "game_state_test: %d failure(s)\n", failures);

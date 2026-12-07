@@ -11,6 +11,7 @@
 #include "free_camera_adapter.h"
 #include "combo_hud.h"
 #include "game_hud_text.h"
+#include "game_state.h"
 #include "hold_feedback.h"
 #include "hit_voice.h"
 #include "jukebox.h"
@@ -138,6 +139,18 @@ static void updateButtonPrompts()
             labels[i] = recomp_input_host_source_name(false, recomp_input_host_bound(kPromptBindings[i], false));
         recomp_playstation_buttons_set_keyboard_labels(labels);
     }
+}
+
+static const char *rebindConfirmLabel()
+{
+    return recomp_input_host_binding_label(RECOMP_INPUT_BIND_A);
+}
+
+static bool padRebindActive()
+{
+    return recomp_game_in_fight() &&
+        !recomp_free_camera_active() &&
+        !recomp_quit_prompt_open();
 }
 
 static bool sampleInput(std::uint32_t port, RecompInputGamepad *gamepad)
@@ -349,7 +362,8 @@ static void installPcSettings(bool online)
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
     recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choices[RECOMP_PC_FPS]));
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
-        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName};
+        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName,
+        rebindConfirmLabel};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();
@@ -878,6 +892,7 @@ static void bootGuest()
         }
     }
     recomp_input_adapter_reset();
+    recomp_input_host_set_pad_rebind_predicate(padRebindActive);
     recomp_input_adapter_set_source(sampleInput);
     recomp_d3d_present_hook = onSwap;
     recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_PERF] = [](const RecompD3dPresenterTarget *target) {

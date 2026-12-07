@@ -22,6 +22,8 @@ void recomp_free_camera_set_online(bool online);
 bool recomp_free_camera_enabled(void);
 /* The camera can fly this run: allowed, installed and offline. */
 bool recomp_free_camera_available(void);
+/* True while the free camera or photo mode currently holds the camera. */
+bool recomp_free_camera_active(void);
 /* Photo mode (fight_menu.c, the pause menu's PHOTO MODE, and F1 in a fight):
    the camera flies, the scene is frozen and the HUD is hidden, with a help
    strip the saved shot leaves out. Back (B) or Escape asks to leave, the next

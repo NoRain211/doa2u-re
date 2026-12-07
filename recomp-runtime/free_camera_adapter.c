@@ -237,6 +237,7 @@ void recomp_free_camera_set_online(bool online)
 
 bool recomp_free_camera_enabled(void) { return enabled() && !state.online; }
 bool recomp_free_camera_available(void) { return enabled() && !state.online && state.installed; }
+bool recomp_free_camera_active(void) { return state.active; }
 bool recomp_free_camera_photo_active(void) { return state.photo; }
 
 bool recomp_free_camera_enter_photo(bool from_pause, uint32_t port)

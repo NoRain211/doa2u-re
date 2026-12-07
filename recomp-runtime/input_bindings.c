@@ -163,6 +163,11 @@ const char *recomp_input_bindings_source_label(RecompInputPadFamily family, bool
     return recomp_input_host_source_name(pad, source);
 }
 
+int recomp_input_bindings_default_pad_source(unsigned binding)
+{
+    return binding < RECOMP_INPUT_BIND_COUNT ? bindings[binding].defaults[1] : -1;
+}
+
 int recomp_input_host_source(bool pad, const char *name)
 {
     const int count = pad ? RECOMP_INPUT_PAD_SOURCE_COUNT : RECOMP_INPUT_KEY_COUNT;
@@ -317,21 +322,47 @@ void recomp_input_host_bind(unsigned binding, bool pad, int source)
     unlock_bindings();
 }
 
+static bool source_changed_across_rebind(const int custom[RECOMP_INPUT_BIND_COUNT], int source)
+{
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
+        if ((bindings[i].defaults[1] == source) != (custom[i] == source)) return true;
+    return false;
+}
+
 void recomp_input_bindings_apply_pad(
+    RecompInputPadTransition *state,
     const char *pad_id,
+    bool rebind_active,
     const uint8_t source_values[RECOMP_INPUT_PAD_SOURCE_COUNT],
     RecompInputGamepad *gamepad)
 {
-    int sources[RECOMP_INPUT_BIND_COUNT];
-    ensure_loaded();
-    lock_bindings();
-    const int *set = pad_id != NULL && pad_id[0] != '\0' ? find_pad_set(pad_id) : NULL;
-    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
-        sources[i] = set != NULL ? set[i] : bindings[i].source[1];
-    unlock_bindings();
+    const bool switched = state->initialized && rebind_active != state->rebind_active;
+    int custom[RECOMP_INPUT_BIND_COUNT];
+    if (rebind_active || switched) {
+        ensure_loaded();
+        lock_bindings();
+        const int *set = pad_id != NULL && pad_id[0] != '\0' ? find_pad_set(pad_id) : NULL;
+        for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
+            custom[i] = set != NULL ? set[i] : bindings[i].source[1];
+        unlock_bindings();
+    }
+    state->initialized = true;
+    state->rebind_active = rebind_active;
+    /* Suppress rebound physical sources held across a menu <-> fight switch
+       until released, so pausing/unpausing never fires a spurious edge. */
+    if (switched || state->masked_sources != 0u) {
+        for (int s = 0; s < RECOMP_INPUT_PAD_SOURCE_COUNT; ++s) {
+            const uint32_t bit = 1u << s;
+            if (source_values[s] <= RECOMP_INPUT_ANALOG_DOWN)
+                state->masked_sources &= ~bit;
+            else if (switched && source_changed_across_rebind(custom, s))
+                state->masked_sources |= bit;
+        }
+    }
     for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
-        const int s = sources[i];
+        const int s = rebind_active ? custom[i] : bindings[i].defaults[1];
         if (s < 0 || s >= RECOMP_INPUT_PAD_SOURCE_COUNT) continue;
+        if ((state->masked_sources & (1u << s)) != 0u) continue;
         const uint8_t value = source_values[s];
         if (bindings[i].button != 0u) {
             if (value > RECOMP_INPUT_ANALOG_DOWN) gamepad->buttons |= bindings[i].button;

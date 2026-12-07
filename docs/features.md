@@ -267,7 +267,8 @@ the last second; it starts off. F11 or Alt+Enter switches between a window and
 fullscreen, borderless or exclusive as **Display Mode** in the game's **PC
 SETTINGS** page chooses.
 
-To rebind, open **Options**, **Controller**, **Rebind**. This opens the game's
+To rebind, open **Options**, **Controller**, **Rebind** (or **PC SETTINGS**,
+**Controllers**, **Rebind**). This opens the game's
 Button Config screen with **Keyboard**, **All Controllers** and each connected
 controller, by name, in its left list. (With four controllers the six entries
 scroll as the cursor passes the last row.) Choose one, pick a button's plate,
@@ -275,8 +276,10 @@ press A, then press the new key or controller button on that device; a press
 on the keyboard (for a controller) or on a controller (for the keyboard)
 cancels. The key or button swaps with the Xbox button that had it. Left/Right
 turns the plates to Up, Down, Left, Right, Start and Back. **Default** restores
-that device's defaults, B goes back, and leaving the screen saves. A
-controller's buttons belong to its model, so two pads of one model share them,
+that device's defaults, B goes back, and leaving the screen saves. Controller
+rebinds apply during fights, while menus, pause screens, photo mode and the
+quit prompt keep the standard pad buttons; keyboard bindings apply everywhere.
+A controller's buttons belong to its model, so two pads of one model share them,
 they come back when it is plugged in again, and they change at once.
 **All Controllers** edits the shared buttons, which every model you have not
 rebound uses; there, a press on any controller sets the button, and **Default**

@@ -288,6 +288,11 @@ static const char *host_label(unsigned binding, unsigned device)
 static void host_listen(unsigned binding, unsigned device) { ++rebinds; listened = binding; listened_device = device; }
 static bool host_listening(void) { return listening_now; }
 static void host_reset(unsigned device) { reset_device = device; }
+static const char *host_confirm_label(void)
+{
+    return "Cross";
+}
+
 static const char *host_button_pad_name(unsigned port) { return pad_names[port]; }
 static unsigned rebind_saves;
 static void host_rebind_closed(void) { ++rebind_saves; }
@@ -370,7 +375,7 @@ int main(void)
     const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     host.pad_name = host_pad_name;
-    const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name};
+    const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_confirm_label};
     recomp_runner_assets_reset();
     wr32(PROFILE_POINTER, PROFILE);
     *recomp_memory(PROFILE + 0x1au, 1u) = 80u;
@@ -774,6 +779,10 @@ int main(void)
     confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
     expect("all plates", rd16(DEPTH) == 4u && rd16(PAGE) == 0x11u);
+    /* Plate help uses the menu confirm button ("Cross"), not the rebound fight button ("L1"). */
+    const uint32_t plate_help[3] = {0x11u, 0u, 0u};
+    hook(0x00091560u, plate_help, 3u);
+    expect("plate help keeps menu confirm label", ascii(help_text) == 'C' && rd16(help_text + 2u) == 'r');
     hook(0x0011d480u, &config, 1u);
     expect("listen on all", rebinds == 1u && listened == RECOMP_INPUT_BIND_A && listened_device == RECOMP_REBIND_ALL);
     text_count = 0u;

@@ -119,6 +119,8 @@ static const struct { int button, axis; } sdl_pad_sources[RECOMP_INPUT_PAD_SOURC
 static char pad_ids[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_ID_MAX];
 /* SDL frees its name string with the pad, so the menus get this copy. */
 static char pad_names[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_NAME_MAX];
+static RecompInputPadRebindPredicate pad_rebind_predicate;
+static RecompInputPadTransition pad_transitions[RECOMP_INPUT_PORT_COUNT];
 static bool test_unplugged(void);
 
 /* SDL frees a pad's handle when it closes it, so one thread owns the handles:
@@ -204,8 +206,8 @@ const char *recomp_input_host_port_source_label(uint32_t port, int source)
 
 const char *recomp_input_host_binding_label(unsigned binding)
 {
-    if (binding >= RECOMP_INPUT_BIND_COUNT) return NULL;
-    return recomp_input_host_source_label(true, recomp_input_host_bound(binding, true));
+    const int source = recomp_input_bindings_default_pad_source(binding);
+    return source >= 0 ? recomp_input_host_source_label(true, source) : NULL;
 }
 
 bool recomp_input_host_pad_id(uint32_t port, char id[RECOMP_INPUT_PAD_ID_MAX])
@@ -216,6 +218,21 @@ bool recomp_input_host_pad_id(uint32_t port, char id[RECOMP_INPUT_PAD_ID_MAX])
     strcpy(id, present ? pad_ids[port] : "");
     unlock_host();
     return present;
+}
+
+void recomp_input_host_set_pad_rebind_predicate(RecompInputPadRebindPredicate predicate)
+{
+    lock_host();
+    pad_rebind_predicate = predicate;
+    unlock_host();
+}
+
+static bool pad_rebind_active(void)
+{
+    lock_host();
+    const RecompInputPadRebindPredicate predicate = pad_rebind_predicate;
+    unlock_host();
+    return predicate == NULL || predicate();
 }
 
 /* recomp_input_host_test has no window; only its target defines RECOMP_INPUT_TEST_FOCUSED,
@@ -318,6 +335,7 @@ static void update_pads(void)
             SDL_CloseGamepad(pads[port]);
             pads[port] = NULL;
             set_pad_id(port, "", "");
+            memset(&pad_transitions[port], 0, sizeof pad_transitions[port]);
         }
     }
     int count = 0;
@@ -427,7 +445,7 @@ static void read_pad(uint32_t port, SDL_Gamepad *host, RecompInputGamepad *gamep
     for (int s = 0; s < RECOMP_INPUT_PAD_SOURCE_COUNT; ++s) values[s] = source_value(host, s);
     if (SDL_GetGamepadButton(host, SDL_GAMEPAD_BUTTON_LEFT_STICK)) gamepad->buttons |= XBOX_LEFT_THUMB;
     if (SDL_GetGamepadButton(host, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) gamepad->buttons |= XBOX_RIGHT_THUMB;
-    recomp_input_bindings_apply_pad(pad_ids[port], values, gamepad);
+    recomp_input_bindings_apply_pad(&pad_transitions[port], pad_ids[port], pad_rebind_active(), values, gamepad);
     gamepad->thumb_lx = SDL_GetGamepadAxis(host, SDL_GAMEPAD_AXIS_LEFTX);
     gamepad->thumb_ly = up_axis(host, SDL_GAMEPAD_AXIS_LEFTY);
     gamepad->thumb_rx = SDL_GetGamepadAxis(host, SDL_GAMEPAD_AXIS_RIGHTX);

@@ -19,6 +19,16 @@ extern "C" {
    at the end of a match, so menus and saves run in lockstep, which never
    rewinds. */
 bool recomp_game_round_live(void);
+/* True while a human-played fight is active (including Sparring and Live
+   matches) and no pause menu or Live overlay is open: g_game_mode_state
+   (0x8a56d0) == 5, g_pause_menu_open (0x87ae02) == 0, g_battle_state
+   (0x8a3968) is 2 (fighting) or 3 (post-KO), not a demo scene (0x87d5a8),
+   human players active (g_battle_players 0x8783a8 <= 1, excluding Watch,
+   replay playback and online spectators), not a Watch/Replay mode
+   (g_battle_game_mode 0x87cfa0 outside 0xd..0x10), and no Live overlay page
+   is shown. Used to scope controller button rebinds to fights so menus keep
+   their standard pad layout. */
+bool recomp_game_in_fight(void);
 /* A Live match's two fighters. In a session the game's own lockstep picks them
    (g_lockstep_player0_id/player1_id, 0xf1a190/0xf1a198, valid while bit 0 of
    g_online_lockstep_flags 0xf0a548 is set), so a 3+ player lobby's fighters
