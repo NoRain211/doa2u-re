@@ -766,16 +766,17 @@ class Matchmaker:
         refresh, refused = self.check_cookie(sender, cookie, nonce, now, self.by_endpoint.get(sender))
         if refused is not None:
             return refused
-        if over(self.live_counts, source(sender), LIVE_PER_SECOND):
+        src = source(sender)
+        if over(self.live_counts, src, LIVE_PER_SECOND):
             self.over_cap += 1
             return refresh
-        if kind in READ_ONLY_KINDS and self.answer_bytes.get(source(sender), 0) >= LIVE_BYTES_PER_SECOND:
+        if kind in READ_ONLY_KINDS and self.answer_bytes.get(src, 0) >= LIVE_BYTES_PER_SECOND:
             self.over_cap += 1  # spent already: budgeted() would drop whatever it built
             return refresh
         key = (sender, nonce, body[:4], kind)
         cached = self.live_cache.get(key)
         if cached is not None and cached[1] > now:
-            return self.budgeted(cached[0], sender) + refresh
+            return self.budgeted(cached[0], sender, src) + refresh
         answers = self.live_request(kind, body, nonce, sender, now)
         # Nothing to repeat for an empty answer: a retry may yet succeed, so it is asked again.
         # CONNECT is not cached either: it changes nothing twice, its answer must name the
@@ -783,13 +784,13 @@ class Matchmaker:
         # CHALLENGE and LOGON: the challenges repeat a nonce and its LOGON's answer themselves,
         # so a logon never depends on room in this cache.
         if not answers or kind in (CONNECT, CHALLENGE, LOGON):
-            return self.budgeted(answers, sender) + refresh
-        sent = self.budgeted(answers, sender)
+            return self.budgeted(answers, sender, src) + refresh
+        sent = self.budgeted(answers, sender, src)
         size = sum(len(packet) for packet, _ in answers)
         # A dropped read changed nothing, so its retry may as well be answered afresh.
         if (not sent and kind in READ_ONLY_KINDS) or size > MAX_CACHE_BYTES:
             return sent + refresh
-        keys = self.cache_keys.get(source(sender))
+        keys = self.cache_keys.get(src)
         if key not in self.live_cache:
             if keys is not None and len(keys) >= CACHE_PER_ADDRESS:
                 self.uncache(next(iter(keys)))  # the address's oldest makes room, so its newest retries stay safe
@@ -800,23 +801,25 @@ class Matchmaker:
             self.uncache(next(iter(self.live_cache)))  # the oldest, as expiry would drop it
         if not self.live_cache:
             self.cache_bytes = 0  # nothing left to count, even if a test replaced the cache
-        self.cache_keys.setdefault(source(sender), {})[key] = None
+        self.cache_keys.setdefault(src, {})[key] = None
         self.live_cache[key] = (answers, now + CACHE_SECONDS)
         self.cache_sizes[key] = size
         self.cache_bytes += size
         return sent + refresh
 
-    def budgeted(self, answers, sender):
+    def budgeted(self, answers, sender, src=None):
         """The answers, or none once they would take the address past its answer bytes this second.
 
         A request is small and its answer may not be (100 rows of stats), so counting requests
         alone lets one address pull megabytes a second out of the server."""
+        if src is None:
+            src = source(sender)
         size = sum(len(packet) for packet, _ in answers)
-        spent = self.answer_bytes.get(source(sender), 0)
+        spent = self.answer_bytes.get(src, 0)
         if spent + size > LIVE_BYTES_PER_SECOND:
             self.over_cap += 1
             return []
-        self.answer_bytes[source(sender)] = spent + size
+        self.answer_bytes[src] = spent + size
         return answers
 
     def live_relay(self, data, sender, now):
