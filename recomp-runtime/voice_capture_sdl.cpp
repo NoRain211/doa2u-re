@@ -130,16 +130,24 @@ void recomp_voice_capture_trim(void)
 
 void recomp_voice_capture_set_muted(bool muted)
 {
-    capture_muted.store(muted, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(capture_mutex);
-    if (capture_stream == nullptr) return;
     if (muted) {
-        SDL_PauseAudioStreamDevice(capture_stream);
-        SDL_ClearAudioStream(capture_stream);
-    } else {
-        SDL_ClearAudioStream(capture_stream);
-        SDL_ResumeAudioStreamDevice(capture_stream);
+        capture_muted.store(true, std::memory_order_relaxed);
+        if (capture_stream != nullptr) {
+            SDL_PauseAudioStreamDevice(capture_stream);
+            SDL_ClearAudioStream(capture_stream);
+        }
+        return;
     }
+    if (capture_stream != nullptr) {
+        SDL_ClearAudioStream(capture_stream);
+        if (!SDL_ResumeAudioStreamDevice(capture_stream)) {
+            std::fprintf(stderr, "recomp voice: failed to resume microphone (%s); staying muted\n", SDL_GetError());
+            capture_muted.store(true, std::memory_order_relaxed);
+            return;
+        }
+    }
+    capture_muted.store(false, std::memory_order_relaxed);
 }
 
 bool recomp_voice_capture_muted(void)

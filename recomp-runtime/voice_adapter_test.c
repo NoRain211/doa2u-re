@@ -224,7 +224,7 @@ int main(void)
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0x80004005u);
     *recomp_memory_u32(stat_addr) = 0u;
     rollback_hidden = true;
-    check("hidden rollback Process still succeeds and sets PENDING when host queue is full",
+    check("hidden rollback Process still succeeds and sets PENDING when buffer is queued",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
         *recomp_memory_u32(stat_addr) == 1u);
     rollback_hidden = false;
@@ -239,6 +239,14 @@ int main(void)
             call_fn(recomp_xvoice_lookup_manual(0x003c06f1u), flush_mic, 1u) == 0u && cb_count == 2u);
         cb_count = 0u;
     }
+    /* Hidden replay of an already-completed buffer reapplies SUCCESS + completed size. */
+    *recomp_memory_u32(comp_addr) = 0u;
+    *recomp_memory_u32(stat_addr) = 1u;
+    rollback_hidden = true;
+    check("hidden rollback replay of completed buffer reapplies SUCCESS",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
+        *recomp_memory_u32(stat_addr) == 0u && *recomp_memory_u32(comp_addr) == 0x280u);
+    rollback_hidden = false;
     check("requeue single mic packet for cadence test",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u);
 
@@ -289,7 +297,8 @@ int main(void)
     const uint32_t hp_proc[3] = {hp_obj, xmp, 0u};
     check("headphone Process plays PCM on slot 272",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), hp_proc, 3u) == 0u &&
-        submit_count == 1u && last_slot == RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + 12u &&
+        submit_count == 1u &&
+        last_slot == RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + RECOMP_AUDIO_OUTPUT_VOICE_STREAM_SLOTS &&
         last_bytes == 0x280u && last_rate == 16000u && last_pcm[0] == 0x77u);
     const uint32_t rel_hp[1] = {hp_obj};
     check("headphone Release resets slot",
@@ -373,6 +382,16 @@ int main(void)
     check("GetStatus clears PLAYING after FlushEx",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364104u), gst_args, 2u) == 0u &&
         (*recomp_memory_u32(st_out) & 0x10000u) == 0u);
+
+    /* Hidden FlushEx defers audio reset until the next live pump. */
+    const unsigned resets_before = reset_count;
+    rollback_hidden = true;
+    check("hidden FlushEx defers audio reset",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u &&
+        reset_count == resets_before);
+    rollback_hidden = false;
+    recomp_dsound_streams_pump(6000u);
+    check("deferred FlushEx audio reset applies on resume", reset_count == resets_before + 1u);
 
     /* Re-entrant Release() inside a FlushEx callback must flush remaining packets safely. */
     cb_count = 0u;

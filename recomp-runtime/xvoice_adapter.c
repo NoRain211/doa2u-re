@@ -32,7 +32,8 @@ enum {
 
     XVOICE_OBJECT_BYTES = 0x1cu,
     XVOICE_MAX_OBJECTS = 8u,
-    XVOICE_HEADPHONE_SLOT_BASE = RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + 12u, /* slots 272..275 */
+    XVOICE_HEADPHONE_SLOT_BASE =
+        RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + RECOMP_AUDIO_OUTPUT_VOICE_STREAM_SLOTS,
     XVOICE_DEFAULT_PACKET_BYTES = 0x280u, /* 20 ms at 16 kHz mono 16-bit */
 
     XMO_STATUS_ACCEPT_INPUT = 1u,
@@ -257,7 +258,7 @@ void recomp_xvoice_pump(uint64_t now_ms)
         if (obj->is_mic && obj->queue.count > 0u) mic_pending = true;
         recomp_xmo_pump(&obj->queue, now_ms, &obj->active, fill_mic_packet, obj);
     }
-    if (active_mics > 0u && !mic_pending) recomp_voice_capture_trim();
+    if (!recomp_live_rollback_hidden() && active_mics > 0u && !mic_pending) recomp_voice_capture_trim();
 }
 
 void recomp_xvoice_poll_mute_key(bool key_down, bool text_wanted)

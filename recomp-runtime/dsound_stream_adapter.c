@@ -28,7 +28,7 @@ enum {
     DSSTREAM_SETMIXBINS_ADDR = 0x00365253u,    /* RET 0x8 */
 
     DSSTREAM_OBJECT_BYTES = 0x28u,
-    DSSTREAM_MAX_STREAMS = 12u, /* slots 260..271; 272..275 hold XVoice headphone ports 0..3 */
+    DSSTREAM_MAX_STREAMS = RECOMP_AUDIO_OUTPUT_VOICE_STREAM_SLOTS,
     DSSTREAM_MAX_MIXBINS = 8u,
 
     DSSTREAM_STATUS_READY = 0x00000001u,
@@ -43,6 +43,7 @@ typedef struct StreamMixBin {
 
 typedef struct StreamSlot {
     bool active;
+    bool hidden_reset;
     uint32_t index;
     uint32_t guest_addr;
     uint32_t ref_count;
@@ -126,7 +127,11 @@ static void reset_voice_slot(uint32_t slot)
 
 static void flush_stream(StreamSlot *s)
 {
-    if (recomp_live_rollback_hidden()) return;
+    if (recomp_live_rollback_hidden()) {
+        s->hidden_reset = true;
+        return;
+    }
+    s->hidden_reset = false;
     reset_voice_slot(audio_slot(s));
     recomp_xmo_flush(&s->queue, true);
 }
@@ -266,12 +271,18 @@ static void stream_process(void)
         return;
     }
     const int32_t vol = effective_volume_db(s);
-    if (vol > DSSTREAM_VOL_MIN && !recomp_live_rollback_hidden()) {
-        const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
-        recomp_dsound_output_lock();
-        recomp_audio_output_submit(audio_slot(s), pcm, pkt.max_size,
-            s->queue.sample_rate, s->queue.channels, s->queue.bits_per_sample, vol);
-        recomp_dsound_output_unlock();
+    if (!recomp_live_rollback_hidden()) {
+        if (s->hidden_reset) {
+            s->hidden_reset = false;
+            reset_voice_slot(audio_slot(s));
+        }
+        if (vol > DSSTREAM_VOL_MIN) {
+            const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
+            recomp_dsound_output_lock();
+            recomp_audio_output_submit(audio_slot(s), pcm, pkt.max_size,
+                s->queue.sample_rate, s->queue.channels, s->queue.bits_per_sample, vol);
+            recomp_dsound_output_unlock();
+        }
     }
     kernel_return(3u, RECOMP_XMO_S_OK);
 }
@@ -338,9 +349,15 @@ static void stream_set_mixbin_volumes(void)
 
 void recomp_dsound_streams_pump(uint64_t now_ms)
 {
+    const bool hidden = recomp_live_rollback_hidden();
     for (unsigned i = 0u; i < DSSTREAM_MAX_STREAMS; ++i) {
         StreamSlot *s = &streams[i];
-        if (s->active) recomp_xmo_pump(&s->queue, now_ms, &s->active, NULL, NULL);
+        if (!s->active) continue;
+        if (!hidden && s->hidden_reset) {
+            s->hidden_reset = false;
+            reset_voice_slot(audio_slot(s));
+        }
+        recomp_xmo_pump(&s->queue, now_ms, &s->active, NULL, NULL);
     }
 }
 

@@ -61,11 +61,28 @@ uint32_t recomp_xmo_enqueue(RecompXmoQueue *q, uint32_t pkt_addr, RecompXmoPacke
     pkt.status_addr = *recomp_memory_u32(pkt_addr + 0x0cu);
     pkt.packet_context = *recomp_memory_u32(pkt_addr + 0x10u);
     if (pkt.buffer_addr == 0u || pkt.max_size == 0u) return RECOMP_XMO_E_INVALIDARG;
-    if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = RECOMP_XMO_PKT_PENDING;
     if (out_pkt != NULL) *out_pkt = pkt;
     /* Hidden rollback reruns replay frames whose live Process() already queued
-       this packet; keep the host queue unchanged so packets never duplicate. */
-    if (hidden) return RECOMP_XMO_S_OK;
+       this packet; keep the host queue unchanged so packets never duplicate. If
+       the live queue already finished this buffer, reapply SUCCESS instead of
+       leaving guest RAM stuck at PENDING. */
+    if (hidden) {
+        bool still_queued = false;
+        for (uint32_t i = 0u; i < q->count; ++i) {
+            if (q->packets[(q->head + i) % RECOMP_XMO_MAX_PACKETS].buffer_addr == pkt.buffer_addr) {
+                still_queued = true;
+                break;
+            }
+        }
+        if (still_queued) {
+            if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = RECOMP_XMO_PKT_PENDING;
+        } else {
+            if (pkt.completed_size_addr != 0u) *recomp_memory_u32(pkt.completed_size_addr) = pkt.max_size;
+            if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = RECOMP_XMO_PKT_SUCCESS;
+        }
+        return RECOMP_XMO_S_OK;
+    }
+    if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = RECOMP_XMO_PKT_PENDING;
     const uint32_t tail = (q->head + q->count++) % RECOMP_XMO_MAX_PACKETS;
     q->packets[tail] = pkt;
     return RECOMP_XMO_S_OK;

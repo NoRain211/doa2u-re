@@ -144,9 +144,9 @@ size_t recomp_input_adapter_state_size(void)
 void recomp_input_adapter_state_save(void *state)
 {
     InputAdapterState saved;
-    saved.model = input_model;
-    saved.voice_last_mask[0] = voice_last_mask[0];
-    saved.voice_last_mask[1] = voice_last_mask[1];
+    memset(&saved, 0, sizeof saved);
+    memcpy(&saved.model, &input_model, sizeof input_model);
+    memcpy(saved.voice_last_mask, voice_last_mask, sizeof voice_last_mask);
     memcpy(state, &saved, sizeof saved);
 }
 
@@ -154,9 +154,8 @@ void recomp_input_adapter_state_restore(const void *state)
 {
     InputAdapterState saved;
     memcpy(&saved, state, sizeof saved);
-    input_model = saved.model;
-    voice_last_mask[0] = saved.voice_last_mask[0];
-    voice_last_mask[1] = saved.voice_last_mask[1];
+    memcpy(&input_model, &saved.model, sizeof input_model);
+    memcpy(voice_last_mask, saved.voice_last_mask, sizeof voice_last_mask);
 }
 
 static void xinit_devices_adapter(void)
