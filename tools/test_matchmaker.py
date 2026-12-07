@@ -2194,6 +2194,25 @@ class LiveTest(unittest.TestCase):
         self.assertFalse(any(to == d_at and p[5] == mm.TV_NOTIFY and
                              mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_SLOT_OFFER
                              for p, to in members_out))
+        # Also verify the MEMBERS-before-LOGON path: if MEMBERS consumes a reservation, a second MEMBERS
+        # before SESSION_PUT must still keep pending_join_xuid and not offer the occupied slot.
+        e_proof = proof_for(b"\x08" * 32)
+        e_xuid = xuid_for(e_proof)
+        e_at = ("198.51.100.88", 47008)
+        self.logon(e_at, e_xuid, e_proof, b"LEIFANG", now=3.6)
+        self._tv_watch(e_at, kid, mm.TV_ACTION_WATCH, req=21, now=3.65)
+        self._tv_watch(e_at, kid, mm.TV_ACTION_WAITLIST_JOIN, req=22, now=3.7)
+        self.send(live(mm.SESSION_PUT, put_body(23, kid, (2, 1, 0, 0))), A_AT, 3.75)  # offers slot to D
+        self.assertEqual(self.server.sessions[kid].tv.reserved_xuid, d_xuid)
+        m1 = self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(24, kid, 4) + struct.pack(">QQQQ", A, B, C, d_xuid)),
+                       A_AT, 3.8)
+        m2 = self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(25, kid, 4) + struct.pack(">QQQQ", A, B, C, d_xuid)),
+                       A_AT, 3.85)
+        self.assertFalse(any(to == e_at and p[5] == mm.TV_NOTIFY and
+                             mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_SLOT_OFFER
+                             for p, to in m1 + m2))
+        self.send(live(mm.SESSION_PUT, put_body(26, kid, (3, 0, 0, 0))), A_AT, 3.9)
+        self._tv_watch(e_at, kid, mm.TV_ACTION_LEAVE, req=27, now=3.95)
         # Active fight: A is publisher; if A goes silent past TV_PUBLISHER_SILENT, sweep fails over to B.
         self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=17, now=4.0)
         self.assertEqual(self.server.sessions[kid].tv.publisher_xuid, A)

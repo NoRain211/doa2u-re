@@ -104,7 +104,6 @@ class TvSession:
         self.reserved_xuid = None
         self.reserved_until = 0.0
         self.reserved_accepted = False
-        self.pending_join_xuid = None  # cleared on next host SESSION_PUT so MEMBERS cannot re-offer a taken slot
 
     def has_reservation(self, now):
         return self.reserved_xuid is not None and self.reserved_until > now
