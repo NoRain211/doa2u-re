@@ -2814,6 +2814,18 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(self.serving("127.0.0.1", lambda port: ask_cookie(socket.AF_INET, ("127.0.0.1", port))),
                          mm.COOKIE)
 
+    def test_scoped_ipv6_senders_are_dropped(self):
+        async def run():
+            protocol = mm.Server(mm.Matchmaker(), dual_stack=True)
+            sent = []
+            protocol.connection_made(mock.Mock(sendto=lambda packet, target: sent.append((packet, target))))
+            packet = mm.header(mm.CHALLENGE) + bytes(2 * mm.TOKEN) + mm.CHALLENGE_BODY.pack(1, A)
+            protocol.datagram_received(packet, ("fe80::1", 47701, 0, 2))
+            protocol.datagram_received(packet, ("fe80::1%eth0", 47701, 0, 0))
+            self.assertEqual(sent, [])
+
+        asyncio.run(run())
+
     def test_the_socket_buffers_are_raised_and_a_refusal_is_no_error(self):
         raised, setsockopt = [], socket.socket.setsockopt
 

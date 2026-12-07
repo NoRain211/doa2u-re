@@ -270,7 +270,11 @@ bool recomp_netplay_resolve_addr(const char *host, RecompNetAddr *address)
     bool ok = false;
     int resolved = getaddrinfo(host, NULL, &hints, &found);
 #ifdef AI_ADDRCONFIG
-    if (resolved != 0) {
+    if (resolved == EAI_NONAME || resolved == EAI_BADFLAGS
+#ifdef EAI_NODATA
+        || resolved == EAI_NODATA
+#endif
+    ) {
         hints.ai_flags = 0; /* loopback-only hosts can reject AI_ADDRCONFIG */
         resolved = getaddrinfo(host, NULL, &hints, &found);
     }
