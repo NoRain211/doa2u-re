@@ -28,6 +28,15 @@ bool recomp_game_decomp_enabled(const char *list, const char *group)
     return false;
 }
 
+RecompFunction recomp_game_decomp_lookup_unfiltered(uint32_t address)
+{
+    for (size_t i = 0u; i < sizeof groups / sizeof groups[0]; ++i) {
+        const RecompFunction function = groups[i].lookup(address);
+        if (function != NULL) return function;
+    }
+    return NULL;
+}
+
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 {
     static bool initialized;

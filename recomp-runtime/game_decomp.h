@@ -163,6 +163,7 @@ static inline void game_transform_direction_m4(
    unset binds all, "none" none, else a comma list such as "game_math", so
    each group can be checked against the lifted code alone. */
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address);
+RecompFunction recomp_game_decomp_lookup_unfiltered(uint32_t address);
 bool recomp_game_decomp_enabled(const char *list, const char *group);
 
 RecompFunction recomp_render_xform_lookup_manual(uint32_t address);

@@ -337,12 +337,26 @@ add_test(NAME recomp-runtime-models COMMAND recomp_model_test)
 
 add_executable(recomp_manual_test program_manual.c program_manual_test.c)
 add_test(NAME recomp-runtime-unbound-lookups COMMAND recomp_manual_test)
-add_executable(recomp_game_decomp_test game_decomp.c game_decomp_test.c
-    game_library_hot.c game_math.c game_fighter_pose.c game_fighter_mesh.c)
-if(NOT MSVC)
-    target_link_libraries(recomp_game_decomp_test PRIVATE m)
-endif()
-add_test(NAME recomp-runtime-game-decomp COMMAND recomp_game_decomp_test)
+set(RECOMP_GAME_DECOMP_SOURCES
+    game_decomp.c
+    game_library_hot.c
+    game_math.c
+    game_render_xform.c
+    game_render_mesh.c
+    game_fighter_pose.c
+    game_fighter_mesh.c)
+add_library(recomp_game_decomp_test_objects OBJECT ${RECOMP_GAME_DECOMP_SOURCES})
+foreach(recomp_suite IN ITEMS decomp math_xform)
+    string(REPLACE "_" "-" recomp_test_suffix "${recomp_suite}")
+    add_executable(recomp_game_${recomp_suite}_test
+        game_${recomp_suite}_test.c
+        $<TARGET_OBJECTS:recomp_game_decomp_test_objects>)
+    if(NOT MSVC)
+        target_link_libraries(recomp_game_${recomp_suite}_test PRIVATE m)
+    endif()
+    add_test(NAME recomp-runtime-game-${recomp_test_suffix}
+        COMMAND recomp_game_${recomp_suite}_test)
+endforeach()
 add_executable(recomp_game_render_decomp_test game_decomp.c game_render_decomp_test.c
     game_render_xform.c game_render_mesh.c game_render_state.c game_render_draw.c)
 if(NOT MSVC)
@@ -1055,8 +1069,7 @@ if(RECOMP_PROGRAM_DIR)
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     # Both Windows renderers link these once-compiled runner objects.
     add_library(recomp_runner_objects OBJECT runner.cpp program_adapters.c program_manual.c
-        game_decomp.c game_render_xform.c game_render_mesh.c game_render_state.c game_fighter_mesh.c game_fighter_pose.c game_math.c
-        game_render_draw.c game_library_hot.c
+        ${RECOMP_GAME_DECOMP_SOURCES} game_render_state.c game_render_draw.c
         d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
         d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
         d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c

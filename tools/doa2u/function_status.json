@@ -175,7 +175,9 @@
     "start": "0x00063630",
     "name": "world_matrix_orthonormalize",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "world_matrix_orthonormalize"
   },
   {
     "start": "0x000636D0",
@@ -189,7 +191,9 @@
     "start": "0x00063780",
     "name": "node_list_transform",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "node_list_transform"
   },
   {
     "start": "0x00069180",
@@ -1162,7 +1166,17 @@
     "start": "0x00144940",
     "name": "bone_segment_distance",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "bone_segment_distance"
+  },
+  {
+    "start": "0x00145750",
+    "name": "stage_object_pick",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "stage_object_pick"
   },
   {
     "start": "0x00146920",
@@ -1293,12 +1307,108 @@
     "symbol": "render_fast_rsqrt"
   },
   {
+    "start": "0x00283110",
+    "name": "sincos_f32",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "sincos_f32"
+  },
+  {
+    "start": "0x00283230",
+    "name": "sincos_f32_pair",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "sincos_f32_pair"
+  },
+  {
+    "start": "0x00283370",
+    "name": "atan_fast",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "atan_fast"
+  },
+  {
+    "start": "0x002835B0",
+    "name": "sin_u16",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "sin_u16"
+  },
+  {
+    "start": "0x002835C0",
+    "name": "cos_u16",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "cos_u16"
+  },
+  {
+    "start": "0x002835E0",
+    "name": "sincos_u16_split",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "sincos_u16_split"
+  },
+  {
+    "start": "0x00283610",
+    "name": "sincos_u16",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "sincos_u16"
+  },
+  {
+    "start": "0x002836C0",
+    "name": "atan2_u16",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "atan2_u16"
+  },
+  {
+    "start": "0x00283760",
+    "name": "render_matrix_copy",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_mesh.c",
+    "symbol": "render_matrix_copy"
+  },
+  {
+    "start": "0x00283780",
+    "name": "render_vec3_distance",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_mesh.c",
+    "symbol": "render_vec3_distance"
+  },
+  {
+    "start": "0x002837D0",
+    "name": "render_vec3_normalize_return_length",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_mesh.c",
+    "symbol": "render_vec3_normalize_return_length"
+  },
+  {
     "start": "0x00283840",
     "name": "render_vec3_normalize",
     "tag": "GAME",
     "status": "bound",
     "source": "recomp-runtime/game_render_mesh.c",
     "symbol": "render_vec3_normalize"
+  },
+  {
+    "start": "0x00283A90",
+    "name": "render_vec4_copy",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_mesh.c",
+    "symbol": "render_vec4_copy"
   },
   {
     "start": "0x00283AA0",
@@ -1317,6 +1427,22 @@
     "symbol": "render_vec3_cross"
   },
   {
+    "start": "0x00283B20",
+    "name": "render_vec3_length",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_mesh.c",
+    "symbol": "render_vec3_length"
+  },
+  {
+    "start": "0x00283B60",
+    "name": "render_vec3_length_squared_x87",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_mesh.c",
+    "symbol": "render_vec3_length_squared_x87"
+  },
+  {
     "start": "0x00283B80",
     "name": "render_vec3_set_length",
     "tag": "GAME",
@@ -1333,12 +1459,60 @@
     "symbol": "render_vec4_remove_axis"
   },
   {
+    "start": "0x00283D30",
+    "name": "matrix_stack_scale_local",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_scale_local"
+  },
+  {
+    "start": "0x00283E00",
+    "name": "matrix_stack_scale_local_2d",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_scale_local_2d"
+  },
+  {
+    "start": "0x00283E50",
+    "name": "matrix_stack_load_identity",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_load_identity"
+  },
+  {
     "start": "0x00283EA0",
     "name": "matrix_stack_load",
     "tag": "GAME",
     "status": "bound",
     "source": "recomp-runtime/game_render_xform.c",
     "symbol": "matrix_stack_load"
+  },
+  {
+    "start": "0x00283ED0",
+    "name": "matrix_stack_store",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_store"
+  },
+  {
+    "start": "0x00283FA0",
+    "name": "matrix_stack_set_translation",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_set_translation"
+  },
+  {
+    "start": "0x00283FB0",
+    "name": "matrix_stack_get_translation",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_get_translation"
   },
   {
     "start": "0x00283FC0",
@@ -1352,7 +1526,33 @@
     "start": "0x00284070",
     "name": "matrix_stack_translate_vector",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_translate_local_vec3"
+  },
+  {
+    "start": "0x002840D0",
+    "name": "matrix_stack_push",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_push"
+  },
+  {
+    "start": "0x00284140",
+    "name": "matrix_stack_pop",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_pop"
+  },
+  {
+    "start": "0x002841F0",
+    "name": "matrix_stack_transform_point_args",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_transform_point_args"
   },
   {
     "start": "0x00284260",
@@ -1371,10 +1571,20 @@
     "symbol": "matrix_stack_transform_point"
   },
   {
+    "start": "0x00284320",
+    "name": "matrix_stack_transform_direction_in_place",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_transform_direction_in_place"
+  },
+  {
     "start": "0x00284370",
     "name": "matrix_stack_transform_direction",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_transform_direction_to"
   },
   {
     "start": "0x00284480",
@@ -1393,12 +1603,84 @@
     "symbol": "matrix_transform_direction"
   },
   {
+    "start": "0x00284570",
+    "name": "matrix_stack_load_rigid_inverse",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_load_rigid_inverse"
+  },
+  {
     "start": "0x002847F0",
     "name": "matrix_stack_invert",
     "tag": "GAME",
     "status": "bound",
     "source": "recomp-runtime/game_render_xform.c",
     "symbol": "matrix_stack_invert"
+  },
+  {
+    "start": "0x00284E10",
+    "name": "matrix_invert_sse",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_invert_sse"
+  },
+  {
+    "start": "0x00285240",
+    "name": "matrix_stack_premultiply",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_render_xform.c",
+    "symbol": "matrix_stack_premultiply"
+  },
+  {
+    "start": "0x002852C0",
+    "name": "matrix_stack_rotate_x",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "matrix_stack_rotate_x"
+  },
+  {
+    "start": "0x00285330",
+    "name": "matrix_stack_rotate_x_rad",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "matrix_stack_rotate_x_rad"
+  },
+  {
+    "start": "0x002853E0",
+    "name": "matrix_stack_rotate_y",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "matrix_stack_rotate_y"
+  },
+  {
+    "start": "0x00285450",
+    "name": "matrix_stack_rotate_y_rad",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "matrix_stack_rotate_y_rad"
+  },
+  {
+    "start": "0x00285500",
+    "name": "matrix_stack_rotate_z",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "matrix_stack_rotate_z"
+  },
+  {
+    "start": "0x00285570",
+    "name": "matrix_stack_rotate_z_rad",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_math.c",
+    "symbol": "matrix_stack_rotate_z_rad"
   },
   {
     "start": "0x00286790",
