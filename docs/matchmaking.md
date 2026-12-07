@@ -79,17 +79,20 @@ These steps set up one like it.
 
    Oracle's Ubuntu images end the INPUT chain with a REJECT, so the port
    is opened there as well as in the security list. To update the server,
-   install `matchmaker.py`, `matchmaker_store.py` and `ed25519.py` again with
-   the first command and run `sudo systemctl restart doa2u-matchmaker`.
+   reinstall `matchmaker.py`, `matchmaker_store.py`, `ed25519.py` and
+   `matchmaker.service` with the first two commands, then run
+   `sudo systemctl daemon-reload` and `sudo systemctl restart doa2u-matchmaker`.
    The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
    (systemd makes the folder, readable by the service alone), so accounts,
    friends, stats and the server's Ed25519 key outlive a restart.
    `journalctl -u doa2u-matchmaker -f` shows a status line every minute.
 6. From home, run the game with `RECOMP_LIVE_SERVER=<VM address>:47700`
+   (or `[<VM IPv6 address>]:47700` for a literal IPv6 address)
    and log on. The next status line
    counts the account, and `online 1` while it stays logged on, which proves
    both firewalls let the port through.
-7. In Cloudflare DNS, add an A record such as `mm` with the VM's public
+7. In Cloudflare DNS, add an A record (and an AAAA record if the VM has a
+   public IPv6 address) such as `mm` with the VM's public
    address and proxy status DNS only. Cloudflare's proxy carries HTTP, so a
    proxied name would not reach a UDP server.
 8. Start the game with `RECOMP_LIVE_SERVER=<name from step 7>:47700` on two
@@ -137,7 +140,8 @@ amplifier.
 
 The game's own Live menus talk to the same server, on the same socket and
 port, in kinds 12 and up. Every packet is at most 1,200 bytes, except a
-LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY carries a
+LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY and
+SEARCH_QOS carries a
 request id which its answer echoes, so a lost answer is asked for again
 rather than applied twice.
 

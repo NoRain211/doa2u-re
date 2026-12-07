@@ -578,6 +578,11 @@ class LiveTest(unittest.TestCase):
         # 125, 875, 250, 1000 (capped), 500, 1000: the sixth pushes the first out.
         self.assertEqual(medians, [125, 875, 250, 875, 500, 875])
         self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
+        # A resent CHALLENGE skips the sample so a lost NONCE does not inflate RTT with resend delay.
+        req, _, nonce = self.challenge(now=70.0)
+        self.challenge(now=70.5, req=req)
+        self.one(live(mm.LOGON, logon_body(req, A, nonce=nonce)), A_AT, 70.55, mm.LOGGED)
+        self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
 
     def test_the_gamertag_and_session_indexes_follow_accounts_and_sessions(self):
         self.logon(A_AT, A, tag=b"KASUMI")
@@ -917,7 +922,7 @@ class LiveTest(unittest.TestCase):
         pair.used = later - 1.0
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, later)), 2)
         self.assertEqual(pair.met, 0.0)
-        self.assertEqual(self.server.met[frozenset((A, B))], 0.0)
+        self.assertNotIn(frozenset((A, B)), self.server.met)
         self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A,
                                                                            ((1, 1, 1),))), B_AT, later, mm.DONE))[1],
                          mm.E_ACCESSDENIED)
@@ -1076,6 +1081,33 @@ class LiveTest(unittest.TestCase):
                    for seq in range(mm.QOS_PER_SECOND + 3))
         self.assertEqual(sent, mm.QOS_PER_SECOND)
 
+    def test_lan_endpoint_accepts_only_private_cgnat_and_link_local_ipv4(self):
+        self.logon(A_AT, A, now=0.0)
+        for allowed in ("10.0.0.5", "172.16.4.2", "192.168.1.9", "100.64.0.1", "169.254.1.2"):
+            self.lan(A_AT, allowed, 47701, now=0.0)
+            self.assertEqual(self.server.accounts[A].lan_endpoint,
+                             socket.inet_aton(allowed) + struct.pack(">H", 47701), allowed)
+        for refused in ("0.0.0.0", "127.0.0.1", "8.8.8.8", "172.32.0.1", "224.0.0.1", "255.255.255.255"):
+            self.lan(A_AT, "192.168.1.9", 47701, now=0.0)
+            self.lan(A_AT, refused, 47701, now=0.0)
+            self.assertIsNone(self.server.accounts[A].lan_endpoint, refused)
+
+    def test_search_qos_replies_do_not_consume_host_cap_and_pending_is_capped_per_searcher(self):
+        host_ina = self.logon(A_AT, A, now=0.0)[2]
+        searcher_ina = self.logon(B_AT, B, now=0.0)[2]
+        third_ina = self.logon(C_AT, C, now=0.0)[2]
+        self.assertEqual(self.put(A_AT, now=0.0)[1], 0)
+        with mock.patch.object(mm, "QOS_PER_SECOND", 10), mock.patch.object(mm, "QOS_PENDING_PER_SEARCHER", 2):
+            for seq in (1, 2):
+                body = struct.pack(">HBBB", 1, 0, seq, 0)
+                self.assertEqual(len(self.search_qos(B_AT, host_ina, body, 0.0)), 1)
+            self.assertEqual(self.search_qos(B_AT, host_ina, struct.pack(">HBBB", 1, 0, 3, 0), 0.0), [])
+            self.assertEqual(len(self.search_qos(C_AT, host_ina, struct.pack(">HBBB", 2, 0, 1, 0), 0.0)), 1)
+            for target, tag, seq in ((searcher_ina, 1, 1), (searcher_ina, 1, 2), (third_ina, 2, 1)):
+                self.assertEqual(len(self.search_qos(A_AT, target, struct.pack(">HBBB", tag, 0, seq, 1), 0.0)), 1)
+            self.assertEqual(self.server.qos_counts.get(A_AT[0], 0), 0)
+            self.assertEqual(self.server.qos_pending, {})
+            self.assertEqual(self.server.qos_pending_by_searcher, {})
     def test_connect_is_capped_per_address(self):
         self.online()
         self.put(sender=B_AT, now=0.0)  # B hosts
@@ -1145,9 +1177,10 @@ class LiveTest(unittest.TestCase):
         self.logon(B6_AT, B, now=0.0)
         self.put(sender=A6_AT, now=0.0)
         ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
-        for found in self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)),
-                                           B6_AT, 0.0)).values():
-            self.assertEqual((found[0], found[2:5], found[-1]), (mm.LPEER6, (0, bytes(16), 0), 1))
+        found = self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B6_AT, 0.0))
+        self.assertEqual(set(found), {A6_AT, B6_AT})
+        for intro in found.values():
+            self.assertEqual((intro[0], intro[2:5], intro[-1]), (mm.LPEER6, (0, bytes(16), 0), 1))
 
     def test_an_ipv4_and_an_ipv6_player_meet_on_the_relay(self):
         self.logon(A_AT, A, now=0.0)
@@ -1769,7 +1802,7 @@ class LiveTest(unittest.TestCase):
         # A sweep drops the expired answers and their keys. A bad cookie
         # changes nothing, so this request is not cached itself.
         self.send(live(mm.MUTES, mutes_body(1)), B_AT, mm.CACHE_SECONDS + 1.0, cookie=bytes(mm.TOKEN))
-        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
+        self.assertEqual(self.server.live_cache, {})
         self.assertEqual(self.server.cache_keys, {})
 
     def test_a_connect_is_never_cached(self):
@@ -1813,7 +1846,7 @@ class LiveTest(unittest.TestCase):
         self.server.answer_bytes[B_AT[0]] = mm.LIVE_BYTES_PER_SECOND - 1
         read = live(mm.STAT_READ, read_body(self.next_request(), 1, (A,)))
         self.assertEqual(self.send(read, B_AT, 0.5), [])
-        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
+        self.assertEqual(self.server.live_cache, {})
         self.assertTrue(self.send(read, B_AT, 1.5))
         self.assertEqual(len(self.server.live_cache), 1)
 
@@ -2843,44 +2876,6 @@ class LiveTest(unittest.TestCase):
             self.assertFalse(reloaded.store_unreadable)
             self.assertEqual(set(reloaded.accounts), {B})
 
-    def test_lan_endpoint_accepts_only_private_cgnat_and_link_local_ipv4(self):
-        self.logon(A_AT, A, now=0.0)
-        for allowed in ("10.0.0.5", "172.16.4.2", "192.168.1.9", "100.64.0.1", "169.254.1.2"):
-            self.lan(A_AT, allowed, 47701, now=0.0)
-            self.assertEqual(self.server.accounts[A].lan_endpoint,
-                             socket.inet_aton(allowed) + struct.pack(">H", 47701), allowed)
-        for refused in ("0.0.0.0", "127.0.0.1", "8.8.8.8", "172.32.0.1", "224.0.0.1", "255.255.255.255"):
-            self.lan(A_AT, "192.168.1.9", 47701, now=0.0)
-            self.lan(A_AT, refused, 47701, now=0.0)
-            self.assertIsNone(self.server.accounts[A].lan_endpoint, refused)
-
-    def test_search_qos_replies_do_not_consume_host_cap_and_pending_is_capped_per_searcher(self):
-        host_ina = self.logon(A_AT, A, now=0.0)[2]
-        searcher_ina = self.logon(B_AT, B, now=0.0)[2]
-        third_ina = self.logon(C_AT, C, now=0.0)[2]
-        self.assertEqual(self.put(A_AT, now=0.0)[1], 0)
-        with mock.patch.object(mm, "QOS_PER_SECOND", 2), mock.patch.object(mm, "QOS_PENDING_PER_SEARCHER", 2):
-            # Searcher B sends 2 probes (hits per-searcher pending cap); third probe is dropped.
-            for seq in (1, 2):
-                body = struct.pack(">HBBB", 1, 0, seq, 0)
-                out = self.send(live(mm.SEARCH_QOS, struct.pack(">I", host_ina) + body), B_AT, 0.0)
-                self.assertEqual(len(out), 1)
-            out = self.send(live(mm.SEARCH_QOS, struct.pack(">I", host_ina) + struct.pack(">HBBB", 1, 0, 3, 0)),
-                            B_AT, 0.0)
-            self.assertEqual(out, [])
-            # Searcher C still has its own pending budget.
-            out = self.send(live(mm.SEARCH_QOS, struct.pack(">I", host_ina) + struct.pack(">HBBB", 2, 0, 1, 0)),
-                            C_AT, 0.0)
-            self.assertEqual(len(out), 1)
-            # Host A answers all 3 probes even though QOS_PER_SECOND is 2 (valid replies are exempt).
-            for target, tag, seq in ((searcher_ina, 1, 1), (searcher_ina, 1, 2), (third_ina, 2, 1)):
-                reply = struct.pack(">HBBB", tag, 0, seq, 1)
-                out = self.send(live(mm.SEARCH_QOS, struct.pack(">I", target) + reply), A_AT, 0.0)
-                self.assertEqual(len(out), 1)
-            self.assertEqual(self.server.qos_counts.get(mm.source(A_AT), 0), 0)
-            self.assertEqual(self.server.qos_pending, {})
-            self.assertEqual(self.server.qos_pending_by_searcher, {})
-
     def test_every_live_kind_has_a_handler(self):
         self.assertEqual(set(mm.LIVE_HANDLERS), set(mm.LIVE_CHECKS))
         self.assertEqual(mm.DONE_HEAD, mm.header(mm.DONE))
@@ -3216,9 +3211,10 @@ class ServeTest(unittest.TestCase):
         if not socket.has_ipv6:
             self.skipTest("no IPv6")
         try:
+            mm.bind_udp("::", 0, dual_stack=True).close()
             mm.bind_udp("::1", 0).close()
         except OSError:
-            self.skipTest("no IPv6 loopback")
+            self.skipTest("no dual-stack IPv6 loopback")
         kinds = self.serving(None, lambda port: (ask_cookie(socket.AF_INET, ("127.0.0.1", port)),
                                                  ask_cookie(socket.AF_INET6, ("::1", port))))
         self.assertEqual(kinds, (mm.COOKIE, mm.COOKIE))

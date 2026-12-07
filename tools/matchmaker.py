@@ -274,6 +274,12 @@ def lan_ipv4_ok(address):
             (first == 100 and 64 <= second <= 127) or (first == 169 and second == 254))
 
 
+def cgnat_ipv4(host):
+    """True when an observed IPv4 address is in RFC 6598 CGNAT (100.64.0.0/10)."""
+    raw = socket.inet_aton(host)
+    return raw[0] == 100 and 64 <= raw[1] <= 127
+
+
 def over(counts, address, cap):
     """Counts one more for the address since the last sweep; true once that passes the cap."""
     count = counts.get(address, 0) + 1
@@ -729,6 +735,7 @@ class Matchmaker:
         # (endpoint, socket nonce, request) -> (XUID, nonce, expires, its LOGON's hash and answer once it has one)
         self.challenges = {}  # oldest first
         self.challenge_keys = {}  # address -> its challenges' keys, oldest first, so a flood drops only its own
+        self.challenge_resent = set()  # challenge keys repeated before their LOGON, excluded from RTT samples
         self.live_cache = {}  # (endpoint, nonce, request, kind) -> (answers, expires)
         self.cache_keys = {}  # address -> its cached keys, oldest first, so one address cannot fill the cache
         self.cache_sizes, self.cache_bytes = {}, 0  # each cached answer's bytes, and their total
@@ -1195,12 +1202,15 @@ class Matchmaker:
                 self.take_challenge(next(iter(self.challenges)))
             pending = self.challenges[key] = (xuid, self.random_bytes(CHALLENGE_BYTES), now + CHALLENGE_SECONDS, None)
             self.challenge_keys.setdefault(src, {})[key] = None
+        else:
+            self.challenge_resent.add(key)  # a resent CHALLENGE makes the NONCE->LOGON RTT ambiguous
         # A repeat says the same nonce while it lasts, so a resend never outdates an answer on its way.
         return pending[1]
 
     def take_challenge(self, key):
         """Removes one challenge, with its address's note and cached ED_NONCE signature, and returns it or None."""
         self.ed_nonce_cache.pop(key, None)
+        self.challenge_resent.discard(key)
         src = source(key[0])
         keys = self.challenge_keys.get(src)
         if keys is not None:
@@ -1347,7 +1357,7 @@ class Matchmaker:
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
         self.keep_pair(account, now)
-        if now > issued_at:  # NONCE out to this LOGON in: one round trip, timed by the server alone
+        if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
         self.by_endpoint[sender] = account
         return logged(HRESULT_OK, account.ina, account.gamertag)
@@ -1553,10 +1563,9 @@ class Matchmaker:
             if len(pair.connected) == 2:
                 pair.met = now  # the first time both connected, which a repeat must not push later
         met = frozenset(key)
-        # Fixed per pair, so a repeat cannot push it later, but a rematch can. Only a new time
-        # moves it to the end, which keeps met oldest first for sweep(); one swept and set
-        # again is already past MET_SECONDS, and waits for the entries before it to go.
-        if pair.met is not None and self.met.get(met) != pair.met:
+        # Fixed per pair, so a repeat cannot push it later, but a rematch can. Only a live new time
+        # moves it to the end, keeping met oldest first for sweep(); an expired one is never reinserted.
+        if pair.met is not None and now - pair.met <= MET_SECONDS and self.met.get(met) != pair.met:
             self.met.pop(met, None)
             self.met[met] = pair.met
         self.connects += 1
@@ -1569,7 +1578,8 @@ class Matchmaker:
             ina = ina_bytes(peer_account.ina)
             if not target_v6:
                 public = bytes(6) if use_relay else endpoint(peer_account.endpoint)
-                same_router = not use_relay and target.endpoint[0] == peer_account.endpoint[0]
+                same_router = (not use_relay and target.endpoint[0] == peer_account.endpoint[0]
+                               and not cgnat_ipv4(target.endpoint[0]))
                 lan = peer_account.lan_endpoint if same_router and peer_account.lan_endpoint else bytes(6)
                 return (LPEER_HEAD + target.nonce + LPEER_BODY.pack(ina, public, lan, pair.token, use_relay),
                         target.endpoint)
@@ -2018,6 +2028,9 @@ class Server(asyncio.DatagramProtocol):
         self.transport = transport
 
     def datagram_received(self, data, sender):
+        # Scoped link-local IPv6 addresses cannot be introduced over LPEER6 or replied to without scope.
+        if (len(sender) >= 4 and sender[3] != 0) or "%" in sender[0]:
+            return
         for packet, target in self.matchmaker.handle(data, normalize_sender(sender), self.loop.time()):
             if self.dual_stack:
                 # Windows' proactor drops a 2-tuple to an IPv6 socket's peer.

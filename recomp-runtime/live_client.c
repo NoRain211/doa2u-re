@@ -191,7 +191,8 @@ typedef struct LiveClient {
     uint32_t member_count;
     uint8_t members_kid[8];
     bool members_due;
-    bool lan_due; /* a logon's LAN_ENDPOINT, before the first heartbeat repeats it */
+    bool lan_due;  /* a logon's LAN_ENDPOINT, before the first heartbeat repeats it */
+    bool lan_sent; /* a non-zero LAN_ENDPOINT was reported, so losing it clears it with zero */
     LiveRequestState requests[LIVE_REQUEST_SLOTS];
     uint32_t next_id;
     /* The pairings this side asked for and whose LPEER has not come. */
@@ -696,15 +697,17 @@ static void send_members(void)
 static void send_lan_endpoint(void)
 {
     live.lan_due = false;
-    uint32_t address;
-    uint16_t port;
-    if (!recomp_live_transport_local_endpoint(&address, &port)) return;
+    uint32_t address = 0u;
+    uint16_t port = 0u;
+    const bool known = recomp_live_transport_local_endpoint(&address, &port);
+    if (!known && !live.lan_sent) return;
     uint8_t packet[LIVE_LAN_ENDPOINT_BYTES];
     uint8_t *at = begin_request(LIVE_LAN_ENDPOINT, next_request_id(), packet, sizeof packet, sizeof packet);
     if (at == NULL) return;
-    memcpy(at, &address, 4u); /* both already in network order */
+    memcpy(at, &address, 4u); /* both already in network order; zeros clear a stale endpoint */
     memcpy(at + 4u, &port, 2u);
     send_packet(packet, sizeof packet);
+    live.lan_sent = known;
 }
 
 /* An Ed25519 account's heartbeat is one HEARTBEAT, which the matchmaker takes
@@ -1197,13 +1200,18 @@ static void handle_push(const uint8_t *body, size_t size)
     if (slot != NULL) slot->owned = true;
 }
 
-/* An LPEER's IPv4 endpoint: address and port, network order. */
+/* An LPEER's IPv4 endpoint: address and port, network order; port 0 is none. */
 static RecompNetAddr lpeer_endpoint(const uint8_t *at)
 {
     uint32_t address;
     uint16_t port;
     memcpy(&address, at, 4u);
     memcpy(&port, at + 4u, 2u);
+    if (port == 0u) {
+        RecompNetAddr none;
+        memset(&none, 0, sizeof none);
+        return none;
+    }
     return recomp_net_addr_from_ipv4(address, port);
 }
 
@@ -1266,6 +1274,7 @@ static void handle_lpeer6(const uint8_t *body, size_t size)
 static void sign_out(void)
 {
     live.logged_on = false;
+    live.lan_sent = false;
     live.virtual_ina = 0u;
     fill_address(&live.user);
     recomp_live_transport_set_local(0u);

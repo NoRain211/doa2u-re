@@ -56,7 +56,7 @@ void recomp_live_transport_nonce(uint8_t nonce[8]);
    tests use it before the pump, which reads without waiting. */
 bool recomp_live_transport_wait_readable(unsigned milliseconds);
 
-/* Peers, from the matchmaker's PEER. */
+/* Peers, from the matchmaker's LPEER or LPEER6. */
 void recomp_live_transport_peer(const RecompLivePeerIntro *intro);
 /* Drops one player's slot and route, or every one of them for address 0 (a
    logoff). The table also evicts its stalest peer when a new one needs a slot. */

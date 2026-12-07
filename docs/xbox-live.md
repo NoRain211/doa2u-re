@@ -196,8 +196,8 @@ game's own lockstep works.
   sent and received probe counts carry the loss, but the game reads only the
   median and the flags. An old runner that ignores probes keeps the shipped
   50 ms. A search result has no direct route yet, so `SEARCH_QOS` probes the
-  listed host through the matchmaker without revealing endpoints (an upper
-  bound on direct latency; an unresponsive host keeps the shipped 50 ms). The
+  listed host through the matchmaker without revealing endpoints (a relay-path
+  measurement that may differ from direct latency; an unresponsive host keeps the shipped 50 ms). The
   game turns the median into its own delay batches and clamps them to 2..7:
   50 ms gives the shipped 3, 20 ms gives 2, and 167 ms or more gives 7, so a
   measurement never needs another clamp here. Rollback replaces the fight's
