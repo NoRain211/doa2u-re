@@ -821,7 +821,7 @@ class LiveTest(unittest.TestCase):
         pair.used = later - 1.0
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, later)), 2)
         self.assertEqual(pair.met, 0.0)
-        self.assertEqual(self.server.met[frozenset((A, B))], 0.0)
+        self.assertNotIn(frozenset((A, B)), self.server.met)
         self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A,
                                                                            ((1, 1, 1),))), B_AT, later, mm.DONE))[1],
                          mm.E_ACCESSDENIED)

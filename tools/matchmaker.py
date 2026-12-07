@@ -1205,10 +1205,9 @@ class Matchmaker:
             if len(pair.connected) == 2:
                 pair.met = now  # the first time both connected, which a repeat must not push later
         met = frozenset(key)
-        # Fixed per pair, so a repeat cannot push it later, but a rematch can. Only a new time
-        # moves it to the end, which keeps met oldest first for sweep(); one swept and set
-        # again is already past MET_SECONDS, and waits for the entries before it to go.
-        if pair.met is not None and self.met.get(met) != pair.met:
+        # Fixed per pair, so a repeat cannot push it later, but a rematch can. Only a live new time
+        # moves it to the end, keeping met oldest first for sweep(); an expired one is never reinserted.
+        if pair.met is not None and now - pair.met <= MET_SECONDS and self.met.get(met) != pair.met:
             self.met.pop(met, None)
             self.met[met] = pair.met
         self.connects += 1
