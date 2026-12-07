@@ -32,6 +32,8 @@ typedef struct RecompButtonConfigHost {
     void (*closed)(void);
     /* The name of the pad on a 0-based port (device - 1), or NULL for no pad. */
     const char *(*pad_name)(unsigned port);
+    /* The 0-based player port the keyboard drives, or NULL to use the active menu slot. */
+    uint32_t (*keyboard_port)(void);
 } RecompButtonConfigHost;
 
 /* Without it the Rebind row does nothing. */

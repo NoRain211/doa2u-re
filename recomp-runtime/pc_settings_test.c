@@ -141,7 +141,13 @@ void sub_00091560(void)
     help_text = hook(0x0006a3e0u, message, 2u);
     ret(0u);
 }
-void sub_0006A3E0(void) { ret(0x1234u); }
+/* The game's action names (FREE, PUNCH...) are messages 0x33b to 0x342, held at ACTION_TEXT. */
+enum { ACTION_TEXT = 0x00350000u };
+void sub_0006A3E0(void)
+{
+    const uint32_t id = arg(1u);
+    ret(id >= 0x33bu && id <= 0x342u ? ACTION_TEXT + 0x40u * (id - 0x33bu) : 0x1234u);
+}
 void sub_000AA970(void) { ret(0x5555u); }
 void sub_000AA9B0(void) { ret(0x6666u); }
 void sub_00090AD0(void) { ret(0x0067a540u); }
@@ -202,7 +208,7 @@ void recomp_d3d8_invalidate_textures(uint32_t base, uint32_t size) { (void)base;
 
 /* Button Config, as far as its rebinding hooks see it. */
 static unsigned config_updates, config_leaves, config_sprites, config_lines, list_sprites, pad_type_seen;
-typedef struct { uint32_t text, x, y; char s[40]; } Text;
+typedef struct { uint32_t text, x, y; char s[40]; uint32_t scale; } Text;
 static Text texts[16];
 static unsigned text_count;
 void sub_0011D480(void) { ++config_updates; ret(1u); }
@@ -213,7 +219,7 @@ void sub_00097C10(void) { ++list_sprites; ret(0u); }
 void sub_000978E0(void)
 {
     if (text_count < 16u) {
-        texts[text_count] = (Text){arg(1u), arg(2u), arg(3u), ""};
+        texts[text_count] = (Text){.text = arg(1u), .x = arg(2u), .y = arg(3u), .scale = arg(8u)};
         snapshot(texts[text_count++].s, arg(1u));
     }
     ret(0u);
@@ -234,12 +240,14 @@ void sub_000955E0(void)
     }
     ret(0u);
 }
-/* The scene's draw: the list, then plates 0 and 6 (text, icon) and a line. */
+/* The scene's draw: the list, then plates 0, 4, 5 and 6 (text, icon) and a line. */
 void sub_00096720(void)
 {
+    static const uint32_t rows[4] = {0u, 4u, 5u, 6u};
     const uint32_t context = arg(1u);
     hook(0x000955e0u, &context, 1u);
-    for (uint32_t row = 0u; row < 8u; row += 6u) {
+    for (unsigned i = 0u; i < 4u; ++i) {
+        const uint32_t row = rows[i];
         const uint32_t text[8] = {0x9999u, 0x252u, 0x58u + 0x22u * row, 3u, 0u, 0x3f800000u, 1u, 0x3f59999au};
         hook(0x000978e0u, text, 8u);
         const uint32_t icon[7] = {0x19a0009u + row, 500u, 0x4fu + 0x22u * row, 1u, 0u, 0x3f800000u, 0x3f800000u};
@@ -278,6 +286,7 @@ static unsigned listened = 99u, listened_device = 99u, reset_device = 99u;
 static bool listening_now;
 static const char *host_bound(unsigned binding, unsigned device)
 {
+    if (binding == RECOMP_INPUT_BIND_LTRIG) return "Shift"; /* long label kept at game scale */
     return binding == RECOMP_INPUT_BIND_A ? (device > 0u ? "LB" : "Space") : "W";
 }
 /* The screen name of a PlayStation pad, so the plates show it is label, not bound, that they draw. */
@@ -289,6 +298,8 @@ static void host_listen(unsigned binding, unsigned device) { ++rebinds; listened
 static bool host_listening(void) { return listening_now; }
 static void host_reset(unsigned device) { reset_device = device; }
 static const char *host_button_pad_name(unsigned port) { return pad_names[port]; }
+static uint32_t kb_port;
+static uint32_t host_keyboard_port(void) { return kb_port; }
 static unsigned rebind_saves;
 static void host_rebind_closed(void) { ++rebind_saves; }
 
@@ -370,9 +381,19 @@ int main(void)
     const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     host.pad_name = host_pad_name;
-    const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name};
+    const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_keyboard_port};
     recomp_runner_assets_reset();
     wr32(PROFILE_POINTER, PROFILE);
+    /* Slot 0 plays Type A (A=F+P, White=P+K, Black=F+P+K, LT=NOT USED); slot 1 plays Type B (A=FREE). */
+    static const char *const actions[8] = {"FREE", "PUNCH", "KICK", "F+P", "F+K", "P+K", "F+P+K", "NOT USED"};
+    static const uint16_t type_a_codes[8] = {5, 0, 6, 7, 2, 1, 4, 3};
+    static const uint16_t type_b_codes[8] = {5, 0, 6, 7, 4, 2, 3, 1};
+    for (unsigned a = 0u; a < 8u; ++a) {
+        wr16(0x00414ea0u + 2u * a, (uint16_t)(0x33bu + a));
+        for (unsigned c = 0u; actions[a][c] != '\0'; ++c) wr16(ACTION_TEXT + 0x40u * a + 2u * c, (uint8_t)actions[a][c]);
+        wr16(PROFILE + 0x1eu + 2u * a, type_a_codes[a]);
+        wr16(PROFILE + 0x1eu + 0x14u + 2u * a, type_b_codes[a]);
+    }
     *recomp_memory(PROFILE + 0x1au, 1u) = 80u;
     *recomp_memory(PROFILE + 0x1bu, 1u) = 70u;
     *recomp_memory(PROFILE + 0x1cu, 1u) = 100u;
@@ -762,14 +783,27 @@ int main(void)
     nav_delta = 0; text_count = 0u;
     hook(0x00096720u, &config, 1u);
     /* Each connected pad by name (port 1 has none; a pad whose name has no letter is Controller). */
-    expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count == 7u &&
+    expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count == 9u &&
         strcmp(texts[0].s, "Keyboard") == 0 && strcmp(texts[1].s, "All Controllers") == 0 &&
         strcmp(texts[2].s, "PS5 Controller") == 0 && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "DualSense Wireless...") == 0 && texts[1].y > texts[0].y && texts[4].y > texts[3].y);
     expect("device names are host-only", rd16(texts[2].text) == 0u && rd16(texts[4].text) == 0u);
-    /* The pad plate draws the label (host_label's "L1"), not the bound name. */
-    expect("plate names", strcmp(texts[5].s, "L1") == 0 && strcmp(texts[6].s, "W") == 0 &&
-        config_sprites == 2u && config_lines == 1u);
+    /* The pad plate draws the label (host_label's "L1"), White/Black at entries 2/3, and keeps game scale (0x88 auto-fits). */
+    expect("plate names", strcmp(texts[5].s, "F+P = L1") == 0 && strcmp(texts[6].s, "P+K = W") == 0 &&
+        strcmp(texts[7].s, "F+P+K = W") == 0 && strcmp(texts[8].s, "NOT USED = Shift") == 0 &&
+        config_sprites == 4u && config_lines == 1u);
+    expect("plate keeps game scale", texts[5].scale == 0x3f59999au && texts[8].scale == 0x3f59999au);
+    /* An out-of-range profile code falls back to NOT USED (not F+P+K). */
+    wr16(PROFILE + 0x1eu + 2u * 7u, 99u);
+    text_count = 0u;
+    hook(0x00096720u, &config, 1u);
+    expect("invalid code is not used", strcmp(texts[5].s, "NOT USED = L1") == 0);
+    wr16(PROFILE + 0x1eu + 2u * 7u, 3u);
+    /* Keyboard reads its configured player port's slot (here slot 1 = Type B) even while active menu slot is 0. */
+    kb_port = 1u; wr16(CURSORS + 6u, 0u); text_count = 0u;
+    hook(0x00096720u, &config, 1u);
+    expect("keyboard uses keyboard port", strcmp(texts[5].s, "FREE = Space") == 0);
+    kb_port = 0u; wr16(CURSORS + 6u, 1u);
     /* All Controllers opens the shared set's plates; its buttons listen and reset as a device of their own. */
     confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
@@ -788,6 +822,9 @@ int main(void)
     expect("back to the devices", rd16(DEPTH) == 3u && rd16(PAGE) == 0x10u);
     /* Four pads make six items: the rows scroll when the cursor leaves them, and wrap. */
     pad_names[1] = "Pad Two";
+    wr16(CURSORS + 6u, 3u); text_count = 0u; /* row 3 is port 1's Pad Two -> slot 1 (Type B) */
+    hook(0x00096720u, &config, 1u);
+    expect("second port pad reads slot 1", strcmp(texts[5].s, "FREE = L1") == 0);
     wr16(CURSORS + 6u, 4u); nav_delta = 1; text_count = 0u;
     hook(0x0011d480u, &config, 1u);
     hook(0x00096720u, &config, 1u);
@@ -813,7 +850,7 @@ int main(void)
     /* Four items in five rows: the fifth row is blank, not a dash. */
     text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("empty row blank", text_count == 6u && strcmp(texts[3].s, "Controller") == 0 &&
+    expect("empty row blank", text_count == 8u && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "-") != 0);
     pad_names[3] = "DualSense Wireless ControllerÃ©";
     /* A pad's own item opens its plates; A on a plate listens on that device. */
@@ -834,8 +871,10 @@ int main(void)
     hook(0x0011d480u, &config, 1u);
     step_delta = 0; text_count = 0u; config_sprites = config_lines = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("second set", config_sprites == 0u && config_lines == 0u && text_count == 3u &&
-        strcmp(texts[1].s, "W") == 0 && strcmp(texts[2].s, "Up") == 0 && texts[2].x == 500u);
+    expect("second set", config_sprites == 0u && config_lines == 0u && text_count == 7u &&
+        strcmp(texts[1].s, "W") == 0 && strcmp(texts[2].s, "Up") == 0 && texts[2].x == 500u &&
+        strcmp(texts[3].s, "W") == 0 && strcmp(texts[4].s, "Start") == 0 &&
+        strcmp(texts[5].s, "W") == 0 && strcmp(texts[6].s, "Back") == 0);
     wr16(CURSORS + 8u, 5u); nav_delta = 1;
     hook(0x0011d480u, &config, 1u);
     expect("skip missing plates", rd16(CURSORS + 8u) == 8u);

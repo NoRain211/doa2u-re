@@ -48,8 +48,13 @@ enum {
     PLATES = 8, DEFAULT_ROW = 8, PLATE_ROWS = 9, SECOND_SET = 6,
     PLATE_X = 0x252, PLATE_Y = 0x58, PLATE_STEP = 0x22, PLATE_TOP = 0x4d, ICON_X = 500,
     LIST_X = 0xa1, LIST_Y = 0x6b, LIST_STEP = 0x1e,
-    NAME_CHARS = 16,
+    NAME_CHARS = 32,
     HELP_CHARS = 96,
+    /* The plates say what each pad button does, from the profile's mapping
+       (eight codes a slot at +0x1e, 0x14 apart): the action's text id comes
+       from a table of the game's, as its Free Settings draw reads them. */
+    PROFILE_POINTER = 0x0087cfa8u, ACTIVE_SLOT = 0x00df4adcu, ACTION_TEXTS = 0x00414ea0u,
+    PROFILE_MAPPING = 0x1e, PROFILE_SLOT_STEP = 0x14,
     PORTS = RECOMP_INPUT_PORT_COUNT, LIST_ROWS = 5, NO_DEVICE = 99,
     DEVICE_TEXT = 32, /* UTF-16 units of a row's label */
     SPRITE_PLATE = 0x019a0006u, SPRITE_ICONS = 0x019a0009u, SPRITE_ICONS_END = 0x019a0019u,
@@ -70,6 +75,7 @@ enum {
 };
 
 extern void sub_000212E0(void);
+extern void sub_0006A3E0(void);
 extern void sub_00091440(void);
 extern void sub_000955E0(void);
 extern void sub_00096720(void);
@@ -413,15 +419,39 @@ static void draw_text(uint32_t text, uint32_t x, uint32_t y, uint32_t fade, uint
     kernel_call_lifted(sub_000978E0, args, 8u);
 }
 
-/* What presses a plate's button, as text in the plate's own buffer. */
+/* The game's text for what a plate's pad button does in the shown device's
+   profile (F+P, KICK, FREE...); 0 for none. Its Free Settings draw reads the
+   same slots: a plate's code sits at 7 - row, and White and Black at 2 and 3. */
+static uint32_t plate_action(unsigned row)
+{
+    static const uint8_t ACTION_OF_CODE[8] = {7, 0, 1, 3, 2, 4, 5, 6}; /* code 0 -> 7: not used */
+    const uint32_t profile = *recomp_memory_u32(PROFILE_POINTER);
+    const unsigned device = shown_device();
+    const unsigned slot = device >= 1u && device <= PORTS ? device - 1u
+        : device == 0u && host.keyboard_port != NULL ? host.keyboard_port()
+        : u16(ACTIVE_SLOT);
+    if (profile == 0u || slot >= PORTS) return 0u;
+    const unsigned entry = row == 4u ? 2u : row == 5u ? 3u : 7u - row;
+    const unsigned code = u16(profile + PROFILE_MAPPING + PROFILE_SLOT_STEP * slot + 2u * entry);
+    const uint32_t message[2] = {u16(ACTION_TEXTS + 2u * ACTION_OF_CODE[code < 8u ? code : 0u]), 0xffu};
+    return kernel_call_lifted(sub_0006A3E0, message, 2u);
+}
+
+/* What a plate's button does and what presses it ("F+P = Z"), as text in the
+   plate's own buffer. The second set's Up to Back have no action. */
 static uint32_t plate_name(unsigned row, unsigned binding)
 {
     const uint32_t text = plate_names + 2u * NAME_CHARS * row;
     const unsigned device = shown_device();
     const char *name = host.label != NULL ? host.label(binding, device) : host.bound(binding, device);
     if (name == NULL) name = "-";
+    const uint32_t action = shown_set() == 0u ? plate_action(row) : 0u;
     unsigned i = 0u;
-    for (; name[i] != '\0' && i + 1u < NAME_CHARS; ++i) set_u16(text + 2u * i, (uint8_t)name[i]);
+    for (; action != 0u && u16(action + 2u * i) != 0u && i + 1u < NAME_CHARS / 2u; ++i)
+        set_u16(text + 2u * i, u16(action + 2u * i));
+    if (i != 0u)
+        for (const char *join = " = "; *join != '\0'; ++join) set_u16(text + 2u * i++, (uint8_t)*join);
+    for (unsigned n = 0u; name[n] != '\0' && i + 1u < NAME_CHARS; ++n) set_u16(text + 2u * i++, (uint8_t)name[n]);
     set_u16(text + 2u * i, 0u);
     return text;
 }
