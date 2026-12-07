@@ -5,6 +5,7 @@
 #include "game_state.h"
 #include "kernel_abi.h"
 #include "live_tv.h"
+#include "live_tv_internal.h"
 #include "live_tv_shadow.h"
 #include "menu_quit.h"
 #include "quit_icon.h"
@@ -37,7 +38,6 @@ enum {
     LIVE_CAROUSEL_POLL = 0x0012b330u,
     GET_ONLINE_STATE = 0x0029f7d0u,
     ONLINE_STATE_COMMIT = 0x0029f8f0u,
-    GAME_SFX_PLAY_EX = 0x000fe450u,
     UI_SPRITE_GET_RECT = 0x000aa970u,
     UI_DRAW_STATE_RESET = 0x0006baa0u,
     UI_SPRITE_DRAW_PACKED = 0x00075a50u,
@@ -52,7 +52,6 @@ enum {
     LIVE_LEAVE_OFFSETS = 0x006e1dccu,   /* s8[5] */
     VIDEO_MODE_FLAGS = 0x00e65a98u,     /* u32: bit 0 = widescreen */
     PAD_PRESSED_BUTTONS = 0x00a94a78u,  /* stride 0x30 */
-    LIVE_PAGE_TABLE = 0x007c0040u,      /* stride 20; +0x0c begin_leave */
 
     UI_SPRITE_ALIGN = 0x0088ee94u,
     UI_SPRITE_ALPHA = 0x008a098cu,
@@ -60,9 +59,6 @@ enum {
     UI_SPRITE_SCALE_Y = 0x008a0994u,
 
     TV_LOGICAL_SLOT = 8,
-    SFX_MOVE = 0x23u,
-    SFX_CONFIRM = 0x24u,
-    SFX_CANCEL = 0x29u,
 
     CARD_TEX_LOG_W = 8, /* 256 */
     CARD_TEX_LOG_H = 7, /* 128 */
@@ -519,13 +515,6 @@ static void tv_ui_draw(void)
 
 /* ---- Native DOA ONLINE carousel hooks (0x128370, 0x12acc0, 0x2ae270) --- */
 
-static void play_sfx(uint32_t sfx_id)
-{
-    if (!recomp_live_tv_guest_ready()) return;
-    const uint32_t args[2] = {sfx_id, 0u};
-    kernel_call_guest(GAME_SFX_PLAY_EX, args, 2u);
-}
-
 static void tv_live_carousel_init(void)
 {
     sub_00128370();
@@ -740,7 +729,7 @@ static void tv_live_main_menu_update(void)
     if (recomp_runtime.registers.eax == 0xdu) kernel_call_guest(ONLINE_STATE_COMMIT, NULL, 0u);
 
     kernel_call_guest(LIVE_CAROUSEL_POLL, NULL, 0u);
-    if (recomp_runtime.registers.eax != 0u) play_sfx(SFX_MOVE);
+    if (recomp_runtime.registers.eax != 0u) recomp_live_tv_play_ui_sfx(TV_SFX_MOVE);
 
     /* Keep logical cursor (0..8, skipping 4 when !has_recent) locked to the carousel's visual index. */
     const bool has_recent = *recomp_memory(ctx + 0xd5u, 1u) != 0u;
@@ -756,7 +745,7 @@ static void tv_live_main_menu_update(void)
 
     if ((pressed & 0x110u) != 0u) {
         *recomp_memory(ctx + 0x97u, 1u) = 0u;
-        play_sfx(SFX_CONFIRM);
+        recomp_live_tv_play_ui_sfx(TV_SFX_CONFIRM);
         if (logical == TV_LOGICAL_SLOT) {
             recomp_live_tv_open_browser();
             kernel_return_caller_cleanup(1u);
@@ -771,7 +760,7 @@ static void tv_live_main_menu_update(void)
         if (depth >= 0) {
             const int32_t cur_page = (int32_t)*recomp_memory_u32(ctx + (uint32_t)depth * 4u);
             if (cur_page >= 0 && cur_page < 0x1b && cur_page != 0x1c) {
-                const uint32_t leave_fn = *recomp_memory_u32(LIVE_PAGE_TABLE + (uint32_t)cur_page * 20u + 0x0cu);
+                const uint32_t leave_fn = *recomp_memory_u32(TV_LIVE_PAGE_TABLE + (uint32_t)cur_page * 20u + 0x0cu);
                 if (leave_fn != 0u) {
                     const uint32_t arg[1] = {ctx};
                     kernel_call_guest(leave_fn, arg, 1u);
@@ -783,7 +772,7 @@ static void tv_live_main_menu_update(void)
     }
 
     if ((pressed & 0x220u) != 0u) {
-        play_sfx(SFX_CANCEL);
+        recomp_live_tv_play_ui_sfx(TV_SFX_CANCEL);
         *recomp_memory_u32(ctx + 0xd0u) = 1u;
     }
     kernel_return_caller_cleanup(1u);
