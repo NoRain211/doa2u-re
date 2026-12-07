@@ -612,9 +612,13 @@ if(WIN32)
 endif()
 add_test(NAME recomp-runtime-live-transport COMMAND recomp_live_transport_test)
 
+# Ed25519 and SHA-512 against RFC 8032's vectors, which the Live identity signs with.
+add_executable(recomp_ed25519_test ed25519.c ed25519_test.c)
+add_test(NAME recomp-runtime-ed25519 COMMAND recomp_ed25519_test)
+
 # The Live identity: the secret file, the proof and XUID it gives, and a name
 # left in the storage folder by an interrupted run.
-add_executable(recomp_live_identity_test live_identity.c live_identity_test.c ../xbe/sha.cpp)
+add_executable(recomp_live_identity_test live_identity.c ed25519.c live_identity_test.c ../xbe/sha.cpp)
 target_include_directories(recomp_live_identity_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../xbe")
 if(WIN32)
     target_link_libraries(recomp_live_identity_test PRIVATE bcrypt)
@@ -627,7 +631,7 @@ add_test(NAME recomp-runtime-live-identity COMMAND recomp_live_identity_test)
 # tests hold to the same bytes. The in-memory backend (live_backend.h's vtable)
 # is compiled here too, so its leader pages and session bookkeeping stay built
 # and checked before live_xapi.c links them.
-add_executable(recomp_live_client_test live_client.c live_identity.c
+add_executable(recomp_live_client_test live_client.c live_identity.c ed25519.c
     live_backend.c live_backend_local.c live_client_test.c)
 target_include_directories(recomp_live_client_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../xbe")
 target_link_libraries(recomp_live_client_test PRIVATE recomp_xbe)
@@ -1072,7 +1076,7 @@ if(RECOMP_PROGRAM_DIR)
         fight_menu.c
         story_roster.c vs_cpu.c
         netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
-        live_client.c live_identity.c live_bridge.cpp
+        live_client.c live_identity.c ed25519.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c
         host_diagnostics.cpp live_fight.c live_fight_rules.c)

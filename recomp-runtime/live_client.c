@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_client.h"
 
+#include "ed25519.h"
 #include "live_transport.h"
 #include "matchmaker_wire.h"
 
@@ -20,9 +21,18 @@ enum {
 
     /* Request sizes. SESSION_PUT, SEARCH, STAT_WRITE and STAT_READ add their list. */
     LIVE_CHALLENGE_BYTES = MATCH_ASKED + 4u + 8u,
+    LIVE_ED_CHALLENGE_BYTES = MATCH_ASKED + 4u + 8u + 8u, /* request, Ed25519 XUID, legacy HMAC XUID */
     LIVE_LOGON_BYTES = MATCH_ASKED + 4u + 8u + 32u + 64u + 4u + 4u + 8u + 1u + 15u,
     LIVE_LOGON_ANSWER = MATCH_ASKED + 4u + 8u, /* where a LOGON's 32-byte answer is */
     LIVE_NONCE_BYTES = 16u,                    /* the server's nonce, which that answer is made over */
+    LIVE_ED_LOGON_BYTES = MATCH_ASKED + 4u + 8u + 32u + 64u + 64u + 4u + 4u + 8u + 1u + 15u,
+    LIVE_ED_UPGRADE_BYTES = MATCH_ASKED + 4u + 8u + 32u + 64u + 32u + 64u + 4u + 4u + 8u + 1u + 15u,
+    LIVE_ED_SIGNATURE = MATCH_ASKED + 4u + 8u + 32u, /* where an ED_LOGON or ED_UPGRADE's signature is */
+    LIVE_ED_UPGRADE_HMAC = LIVE_ED_SIGNATURE + RECOMP_ED25519_SIGNATURE_BYTES,
+    LIVE_ED_STATUS_NEW = 0u,
+    LIVE_ED_STATUS_KNOWN = 1u,
+    LIVE_ED_STATUS_UPGRADE = 2u,
+    LIVE_HEARTBEAT_BYTES = MATCH_ASKED + 4u + 8u + 4u + 8u,
     LIVE_SESSION_PUT_BYTES = MATCH_ASKED + 4u + 8u + 16u + 2u,
     LIVE_SESSION_DEL_BYTES = MATCH_ASKED + 4u + 8u,
     LIVE_SEARCH_BYTES = MATCH_ASKED + 4u + 4u + 2u,
@@ -42,6 +52,7 @@ enum {
 
     /* Answer body sizes, after the header and nonce. */
     LIVE_CHALLENGED_BYTES = 4u + 1u + LIVE_NONCE_BYTES, /* a NONCE */
+    LIVE_ED_NONCED_BYTES = 4u + 1u + 8u + LIVE_NONCE_BYTES + 32u + 64u, /* ED_NONCE: req, status, XUID, nonce, key, sig */
     LIVE_LOGGED_BYTES = 4u + 4u + 4u + 1u + 15u,
     LIVE_SESSION_OK_BYTES = 4u + 4u + 8u + 16u,
     LIVE_RESULT_BYTES = 4u + 4u + 1u + 1u,
@@ -60,6 +71,10 @@ enum {
     LIVE_RETRY_MS = 500u,
     LIVE_TIMEOUT_MS = 5000u,
     LIVE_HEARTBEAT_MS = 5000u,
+    /* An ED_CHALLENGE that has gone five sends unanswered is a matchmaker that
+       predates it, which drops the kind; the HMAC logon goes for the rest of
+       the 5 s window, unless a late ED_NONCE answers first. */
+    LIVE_ED_FALLBACK_MS = 2500u,
     /* A CONNECT repeats this often while its LPEER is missing, for as long as
        the matchmaker keeps a repeated request's answer (60 s). */
     LIVE_CONNECT_MS = 1000u,
@@ -125,6 +140,8 @@ typedef struct LiveRequestState {
     uint8_t kid[8];
     uint8_t answer;
     bool owned; /* the client started it (a push), so the client frees it too */
+    bool ed_fallback; /* this ED_CHALLENGE fell back to CHALLENGE, and can still take a late ED_NONCE */
+    uint8_t server_key[RECOMP_LIVE_ED_KEY_BYTES]; /* the key an ED_NONCE for this logon was signed with */
     union {
         RecompLiveSession sessions[RECOMP_LIVE_MAX_RESULTS];
         RecompLiveFriend friends[RECOMP_LIVE_MAX_FRIENDS];
@@ -152,6 +169,14 @@ typedef struct LiveClient {
     RecompLiveIdentity identity;
     char server[256]; /* the matchmaker as "host:port" in lowercase, which the identity's list names it by */
     bool server_known; /* logged on there in this run, whatever came of writing the list */
+    /* Logs on with the HMAC account: the identity has no Ed25519 key, or this
+       matchmaker never answered an ED_CHALLENGE. */
+    bool legacy;
+    /* The matchmaker's pinned key: pin is 1 when server_key holds it, 0 when
+       none is pinned yet, -1 when the list could not be read. */
+    int pin;
+    uint8_t server_key[RECOMP_LIVE_ED_KEY_BYTES];
+    bool key_refused; /* an answer under another key was reported */
     char digest[LIVE_DIGEST_BYTES];
     RecompLiveUser user;
     bool logged_on;
@@ -251,9 +276,9 @@ static void fill_address(RecompLiveUser *user)
     user->address.mac[0] = 0x00u;
     user->address.mac[1] = 0x50u;
     user->address.mac[2] = 0xF2u;
-    user->address.mac[3] = (uint8_t)live.identity.xuid;
-    user->address.mac[4] = (uint8_t)(live.identity.xuid >> 8);
-    user->address.mac[5] = (uint8_t)(live.identity.xuid >> 16);
+    user->address.mac[3] = (uint8_t)user->xuid;
+    user->address.mac[4] = (uint8_t)(user->xuid >> 8);
+    user->address.mac[5] = (uint8_t)(user->xuid >> 16);
 }
 
 static void send_packet(const uint8_t *packet, size_t size)
@@ -511,27 +536,71 @@ static size_t tag_length(const char *tag)
     return length;
 }
 
-/* A logon, and every heartbeat, is two requests under one id: CHALLENGE asks
-   the matchmaker for a nonce, and LOGON answers it. The slot holds whichever
-   is out, so each goes again every 500 ms until its answer comes. A heartbeat
-   is the client's own (owned), which the game never polls. */
+/* A logon is two requests under one id: ED_CHALLENGE asks the matchmaker for
+   a signed nonce, and ED_LOGON answers it (CHALLENGE and LOGON for the HMAC
+   account). The slot holds whichever is out, so each goes again every 500 ms
+   until its answer comes. A logon the client starts itself (owned), the HMAC
+   account's heartbeat or a fresh logon a refused HEARTBEAT asks for, is one
+   the game never polls. */
 static uint32_t start_logon(bool owned)
 {
-    uint8_t packet[LIVE_CHALLENGE_BYTES];
+    uint8_t packet[LIVE_ED_CHALLENGE_BYTES];
     uint32_t id;
     LiveRequestState *slot = new_request(LIVE_LOGON, &id);
-    uint8_t *at = slot != NULL ? begin_request(LIVE_CHALLENGE, id, packet, sizeof packet, sizeof packet) : NULL;
+    const uint8_t kind = live.legacy ? LIVE_CHALLENGE : LIVE_ED_CHALLENGE;
+    const size_t size = live.legacy ? LIVE_CHALLENGE_BYTES : LIVE_ED_CHALLENGE_BYTES;
+    uint8_t *at = slot != NULL ? begin_request(kind, id, packet, sizeof packet, size) : NULL;
     if (at == NULL) {
         if (slot != NULL) slot->id = 0u;
         return 0u;
     }
-    put64be(at, live.identity.xuid);
+    if (live.legacy) {
+        put64be(at, live.identity.xuid);
+    } else {
+        put64be(at, live.identity.ed_xuid);
+        put64be(at + 8u, live.identity.xuid);
+    }
     slot->owned = owned;
-    if (!send_request(slot, packet, sizeof packet)) {
+    if (!send_request(slot, packet, size)) {
         slot->id = 0u;
         return 0u;
     }
     return id;
+}
+
+/* The 96-byte metadata tail shared by LOGON, ED_LOGON and ED_UPGRADE:
+   digest (64), title (4), presence (4), presence_kid (8), tag_len (1), tag (15). */
+static void write_logon_tail(uint8_t *tail)
+{
+    const size_t length = tag_length(live.user.gamertag);
+    memcpy(tail, live.digest, sizeof live.digest);
+    put32be(tail + 64u, LIVE_TITLE);
+    put32be(tail + 68u, live.presence);
+    memcpy(tail + 72u, live.presence_kid, 8u);
+    tail[80] = (uint8_t)length;
+    memcpy(tail + 81u, live.user.gamertag, length);
+}
+
+/* Packs the authenticated logon transcript: nonce, optional server_key, kind,
+   then packet[MATCH_ASKED..skip_start) and packet[skip_end..size). */
+static size_t pack_auth_transcript(uint8_t *out, const uint8_t nonce[LIVE_NONCE_BYTES],
+    const uint8_t *server_key, uint8_t kind, const uint8_t *packet, size_t size,
+    size_t skip_start, size_t skip_end)
+{
+    size_t at = 0u;
+    memcpy(out + at, nonce, LIVE_NONCE_BYTES);
+    at += LIVE_NONCE_BYTES;
+    if (server_key != NULL) {
+        memcpy(out + at, server_key, RECOMP_LIVE_ED_KEY_BYTES);
+        at += RECOMP_LIVE_ED_KEY_BYTES;
+    }
+    out[at++] = kind;
+    const size_t head = skip_start - MATCH_ASKED;
+    memcpy(out + at, packet + MATCH_ASKED, head);
+    at += head;
+    const size_t tail = size - skip_end;
+    memcpy(out + at, packet + skip_end, tail);
+    return at + tail;
 }
 
 /* The LOGON that answers a NONCE. An XUID the matchmaker has no account for
@@ -541,28 +610,68 @@ static uint32_t start_logon(bool owned)
 static bool build_logon(uint8_t packet[LIVE_LOGON_BYTES], uint32_t id, bool registered,
     const uint8_t nonce[LIVE_NONCE_BYTES])
 {
-    enum { ANSWERED = LIVE_LOGON_ANSWER + RECOMP_LIVE_HMAC_BYTES }; /* the fields after the answer */
+    enum { ANSWERED = LIVE_LOGON_ANSWER + RECOMP_LIVE_HMAC_BYTES };
     uint8_t message[LIVE_NONCE_BYTES + 1u + LIVE_LOGON_BYTES - MATCH_ASKED - RECOMP_LIVE_HMAC_BYTES];
     uint8_t *at = begin_request(LIVE_LOGON, id, packet, LIVE_LOGON_BYTES, LIVE_LOGON_BYTES);
     if (at == NULL) return false;
-    const size_t length = tag_length(live.user.gamertag);
     put64be(at, live.identity.xuid);
-    memcpy(at + 40u, live.digest, sizeof live.digest);
-    put32be(at + 104u, LIVE_TITLE);
-    put32be(at + 108u, live.presence);
-    memcpy(at + 112u, live.presence_kid, 8u);
-    at[120] = (uint8_t)length;
-    memcpy(at + 121u, live.user.gamertag, length);
+    write_logon_tail(packet + ANSWERED);
     if (!registered) {
         memcpy(packet + LIVE_LOGON_ANSWER, live.identity.proof, RECOMP_LIVE_IDENTITY_PROOF_BYTES);
         return true;
     }
-    memcpy(message, nonce, LIVE_NONCE_BYTES);
-    message[LIVE_NONCE_BYTES] = LIVE_LOGON;
-    memcpy(message + LIVE_NONCE_BYTES + 1u, packet + MATCH_ASKED, LIVE_LOGON_ANSWER - MATCH_ASKED);
-    memcpy(message + LIVE_NONCE_BYTES + 1u + LIVE_LOGON_ANSWER - MATCH_ASKED, packet + ANSWERED,
-        LIVE_LOGON_BYTES - ANSWERED);
-    return recomp_live_hmac(live.identity.key, message, sizeof message, packet + LIVE_LOGON_ANSWER);
+    const size_t size = pack_auth_transcript(message, nonce, NULL, LIVE_LOGON, packet, LIVE_LOGON_BYTES,
+        LIVE_LOGON_ANSWER, ANSWERED);
+    return recomp_live_hmac(live.identity.key, message, size, packet + LIVE_LOGON_ANSWER);
+}
+
+/* The ED_LOGON that answers an ED_NONCE: the account's public key and its
+   signature of the nonce, the kind and every other field, which nobody can use
+   for another logon. Registering sends nothing more, so a matchmaker that lost
+   its accounts is simply registered with again. */
+static bool build_ed_logon(uint8_t packet[LIVE_ED_LOGON_BYTES], uint32_t id, uint64_t xuid,
+    const uint8_t nonce[LIVE_NONCE_BYTES])
+{
+    enum { SIGNED = LIVE_ED_SIGNATURE + RECOMP_ED25519_SIGNATURE_BYTES };
+    uint8_t message[LIVE_NONCE_BYTES + 1u + LIVE_ED_LOGON_BYTES - MATCH_ASKED - RECOMP_ED25519_SIGNATURE_BYTES];
+    uint8_t *at = begin_request(LIVE_ED_LOGON, id, packet, LIVE_ED_LOGON_BYTES, LIVE_ED_LOGON_BYTES);
+    if (at == NULL) return false;
+    put64be(at, xuid);
+    memcpy(at + 8u, live.identity.ed_key, RECOMP_ED25519_KEY_BYTES);
+    write_logon_tail(packet + SIGNED);
+    const size_t size = pack_auth_transcript(message, nonce, NULL, LIVE_ED_LOGON, packet, LIVE_ED_LOGON_BYTES,
+        LIVE_ED_SIGNATURE, SIGNED);
+    recomp_ed25519_sign(live.identity.ed_seed, message, size, packet + LIVE_ED_SIGNATURE);
+    return true;
+}
+
+/* The ED_UPGRADE that converts an existing HMAC account in place to Ed25519,
+   keeping its XUID, friends and stats: an HMAC under the old key bound to this
+   server, nonce, kind and new public key (never sending the proof), then an
+   Ed25519 signature over everything including that HMAC. */
+static bool build_ed_upgrade(uint8_t packet[LIVE_ED_UPGRADE_BYTES], uint32_t id, uint64_t xuid,
+    const uint8_t nonce[LIVE_NONCE_BYTES], const uint8_t server_key[RECOMP_LIVE_ED_KEY_BYTES])
+{
+    enum {
+        HMAC_END = LIVE_ED_UPGRADE_HMAC + RECOMP_LIVE_HMAC_BYTES,
+        HMAC_MSG_BYTES = LIVE_NONCE_BYTES + RECOMP_LIVE_ED_KEY_BYTES + 1u +
+            (LIVE_ED_SIGNATURE - MATCH_ASKED) + (LIVE_ED_UPGRADE_BYTES - HMAC_END),
+        SIG_MSG_BYTES = HMAC_MSG_BYTES + RECOMP_LIVE_HMAC_BYTES,
+    };
+    _Static_assert((size_t)HMAC_MSG_BYTES <= (size_t)RECOMP_LIVE_HMAC_MESSAGE_BYTES, "ED_UPGRADE HMAC message must fit");
+    uint8_t message[SIG_MSG_BYTES];
+    uint8_t *at = begin_request(LIVE_ED_UPGRADE, id, packet, LIVE_ED_UPGRADE_BYTES, LIVE_ED_UPGRADE_BYTES);
+    if (at == NULL) return false;
+    put64be(at, xuid);
+    memcpy(at + 8u, live.identity.ed_key, RECOMP_ED25519_KEY_BYTES);
+    write_logon_tail(packet + HMAC_END);
+    const size_t hmac_size = pack_auth_transcript(message, nonce, server_key, LIVE_ED_UPGRADE, packet,
+        LIVE_ED_UPGRADE_BYTES, LIVE_ED_SIGNATURE, HMAC_END);
+    if (!recomp_live_hmac(live.identity.key, message, hmac_size, packet + LIVE_ED_UPGRADE_HMAC)) return false;
+    const size_t sig_size = pack_auth_transcript(message, nonce, server_key, LIVE_ED_UPGRADE, packet,
+        LIVE_ED_UPGRADE_BYTES, LIVE_ED_SIGNATURE, LIVE_ED_UPGRADE_HMAC);
+    recomp_ed25519_sign(live.identity.ed_seed, message, sig_size, packet + LIVE_ED_SIGNATURE);
+    return true;
 }
 
 /* MEMBERS is not a request the guest waits on: it goes on a change and with
@@ -598,11 +707,25 @@ static void send_lan_endpoint(void)
     send_packet(packet, sizeof packet);
 }
 
-/* A heartbeat is a whole logon, so no LOGON goes out that the matchmaker did
-   not just ask for. With no slot free, the next tick tries again. */
+/* An Ed25519 account's heartbeat is one HEARTBEAT, which the matchmaker takes
+   only from the socket that logged the account on, so it needs no signature.
+   The HMAC account's is a whole logon, so no LOGON goes out that the
+   matchmaker did not just ask for. With no slot free, the next tick tries again. */
 static void send_heartbeat(void)
 {
-    if (start_logon(true) == 0u) return;
+    if (live.legacy) {
+        if (start_logon(true) == 0u) return;
+    } else {
+        uint8_t packet[LIVE_HEARTBEAT_BYTES];
+        uint8_t *at;
+        LiveRequestState *slot = start_request(LIVE_HEARTBEAT, packet, sizeof packet, sizeof packet, &at);
+        if (slot == NULL) return;
+        put64be(at, live.user.xuid);
+        put32be(at + 8u, live.presence);
+        memcpy(at + 12u, live.presence_kid, 8u);
+        slot->owned = true;
+        if (send_started(slot, packet, sizeof packet) == 0u) return;
+    }
     live.heartbeat_ms = live.now_ms;
     live.heartbeat_due = false;
 }
@@ -785,14 +908,102 @@ static void handle_nonce(LiveRequestState *slot, const uint8_t *body, size_t siz
     send_packet(slot->packet, slot->size);
 }
 
-static void handle_heartbeat(const uint8_t *body);
+/* The matchmaker's signed nonce for an Ed25519 logon. The signature covers
+   the nonce, the request and XUID the ED_CHALLENGE sent, and whether the
+   account exists, under the key the server first signed with, which is pinned
+   then. An answer under another key, or with a bad signature, is dropped: a
+   forged one neither logs on nor ends the wait for the real one. */
+static void handle_ed_nonce(LiveRequestState *slot, const uint8_t *body, size_t size)
+{
+    static const char label[] = "doa2u-nonce";
+    enum { LABEL = sizeof label - 1u };
+    uint8_t packet[LIVE_ED_UPGRADE_BYTES], message[LABEL + LIVE_NONCE_BYTES + 4u + 8u + 1u];
+    if (size < LIVE_ED_NONCED_BYTES || get32be(body) != slot->id) return;
+    const bool waiting_ed = slot->packet[5] == LIVE_ED_CHALLENGE ||
+        (slot->packet[5] == LIVE_CHALLENGE && slot->ed_fallback);
+    if (slot->kind != LIVE_LOGON || slot->status != RECOMP_LIVE_PENDING || !waiting_ed) {
+        return;
+    }
+    if (slot->owned && !live.logged_on) { /* a fresh logon the player's logoff overtook */
+        finish_request(slot, LIVE_HRESULT_FAIL);
+        return;
+    }
+    const uint8_t status = body[4];
+    const uint64_t xuid = get64be(body + 5u);
+    const bool valid_xuid =
+        (status == LIVE_ED_STATUS_NEW && xuid == live.identity.ed_xuid) ||
+        (status == LIVE_ED_STATUS_KNOWN && (xuid == live.identity.ed_xuid || xuid == live.identity.xuid)) ||
+        (status == LIVE_ED_STATUS_UPGRADE && xuid == live.identity.xuid);
+    if (!valid_xuid || xuid == 0u) return;
+    const uint8_t *nonce = body + 13u;
+    const uint8_t *key = nonce + LIVE_NONCE_BYTES, *signature = key + RECOMP_ED25519_KEY_BYTES;
+    memcpy(message, label, LABEL);
+    memcpy(message + LABEL, nonce, LIVE_NONCE_BYTES);
+    put32be(message + LABEL + LIVE_NONCE_BYTES, slot->id);
+    put64be(message + LABEL + LIVE_NONCE_BYTES + 4u, xuid);
+    message[sizeof message - 1u] = status;
+    if (!recomp_ed25519_verify(key, message, sizeof message, signature)) return;
+    if (live.pin > 0 && memcmp(key, live.server_key, sizeof live.server_key) != 0) {
+        if (!live.key_refused)
+            fprintf(stderr, "recomp live: %s answered under a key other than the one it first signed with, "
+                "which %s pins, so the answer was refused. If that server's operator replaced its key, remove "
+                "its line from that file\n", live.server, live.identity.servers);
+        live.key_refused = true;
+        return;
+    }
+    if (slot->ed_fallback) {
+        /* A late ED_NONCE arrived before any legacy NONCE: return to the Ed25519 path. */
+        slot->ed_fallback = false;
+        live.legacy = false;
+    }
+    slot->xuid = xuid;
+    memcpy(slot->server_key, key, sizeof slot->server_key);
+    size_t built = 0u;
+    if (status == LIVE_ED_STATUS_UPGRADE) {
+        if (!build_ed_upgrade(packet, slot->id, xuid, nonce, key)) {
+            finish_request(slot, LIVE_HRESULT_FAIL);
+            return;
+        }
+        built = LIVE_ED_UPGRADE_BYTES;
+    } else {
+        if (!build_ed_logon(packet, slot->id, xuid, nonce)) {
+            finish_request(slot, LIVE_HRESULT_FAIL);
+            return;
+        }
+        built = LIVE_ED_LOGON_BYTES;
+    }
+    memcpy(slot->packet, packet, built);
+    slot->size = (uint16_t)built;
+    slot->last_ms = live.now_ms;
+    send_packet(slot->packet, slot->size);
+}
+
+/* A matchmaker's key is pinned once an Ed25519 logon it signed for succeeds. */
+static void pin_server_key(const uint8_t key[RECOMP_LIVE_ED_KEY_BYTES])
+{
+    if (live.pin > 0) return;
+    memcpy(live.server_key, key, sizeof live.server_key);
+    live.pin = 1;
+    if (!recomp_live_identity_pin_server(&live.identity, live.server, key))
+        fprintf(stderr, "recomp live: cannot write %s, so %s's key is pinned only until the game closes\n",
+            live.identity.servers, live.server);
+}
+
+static void handle_heartbeat(const LiveRequestState *slot, const uint8_t *body);
 
 static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t size)
 {
     if (size < LIVE_LOGGED_BYTES || get32be(body) != slot->id) return;
     const uint32_t hresult = get32be(body + 4u);
+    if (hresult == 0u && (slot->packet[5] == LIVE_ED_LOGON || slot->packet[5] == LIVE_ED_UPGRADE)) {
+        pin_server_key(slot->server_key);
+        if (slot->xuid != 0u && live.user.xuid != slot->xuid) {
+            live.user.xuid = slot->xuid;
+            fill_address(&live.user);
+        }
+    }
     if (slot->owned) {
-        handle_heartbeat(body);
+        handle_heartbeat(slot, body);
         finish_request(slot, hresult);
         return;
     }
@@ -805,14 +1016,12 @@ static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t si
         live.heartbeat_ms = live.now_ms;
         live.heartbeat_due = false;
         live.lan_due = true;
-        if (slot->gamertag[0] != '\0') {
-            memcpy(live.user.gamertag, slot->gamertag, RECOMP_LIVE_GAMERTAG_BYTES);
-            fill_address(&live.user);
-        }
+        if (slot->gamertag[0] != '\0') memcpy(live.user.gamertag, slot->gamertag, RECOMP_LIVE_GAMERTAG_BYTES);
+        fill_address(&live.user);
         recomp_live_transport_set_local(live.virtual_ina);
         /* From here on this matchmaker has the account, and is never sent the proof again. */
         live.server_known = true;
-        if (!recomp_live_identity_remember_server(&live.identity, live.server))
+        if (live.legacy && !recomp_live_identity_remember_server(&live.identity, live.server))
             fprintf(stderr, "recomp live: cannot write %s, so %s is remembered only until the game closes: after "
                 "that an answer forged as its own can still ask for this account's proof\n",
                 live.identity.servers, live.server);
@@ -1071,12 +1280,21 @@ static void sign_out(void)
     memset(live.connects, 0, sizeof live.connects);
 }
 
-/* A heartbeat's LOGGED: a new virtual address is adopted here and the
-   transport told. One that a logoff overtook changes nothing. */
-static void handle_heartbeat(const uint8_t *body)
+/* The LOGGED of a heartbeat, or of a logon the client started itself: a new
+   virtual address is adopted here and the transport told. One that a logoff
+   overtook changes nothing. */
+static void handle_heartbeat(const LiveRequestState *slot, const uint8_t *body)
 {
     if (!live.logged_on) return;
     const uint32_t hresult = get32be(body + 4u);
+    if (hresult != 0u && slot->kind == LIVE_HEARTBEAT) {
+        /* The matchmaker does not know this socket as the account any more: it
+           restarted, or a NAT moved the socket. A fresh signed logon takes the
+           heartbeat's place, and only its refusal signs the account out. */
+        fprintf(stderr, "recomp live: the matchmaker asked this account to log on again\n");
+        (void)start_logon(true);
+        return;
+    }
     if (hresult != 0u) {
         /* The matchmaker no longer accepts this account, as a logon it refused
            would have said: the game's Live pages report no account again. */
@@ -1113,6 +1331,7 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     if (slot == NULL) return; /* a late answer for a request the game already dropped */
     switch (kind) {
     case LIVE_NONCE: handle_nonce(slot, body, size); break;
+    case LIVE_ED_NONCE: handle_ed_nonce(slot, body, size); break;
     case LIVE_LOGGED: handle_logged(slot, body, size); break;
     case LIVE_SESSION_OK: handle_session_ok(slot, body, size); break;
     case LIVE_RESULT: handle_result(slot, body, size); break;
@@ -1462,6 +1681,27 @@ static void client_tick(void *self, uint64_t now_ms)
     recomp_live_client_tick(now_ms);
 }
 
+/* A matchmaker that never answered an ED_CHALLENGE predates it: the rest of
+   this run logs on with the HMAC account, whose own guard keeps its proof. A
+   server whose key is pinned is known to have the newer logon, so a dropped
+   answer there cannot force the older one. */
+static void fall_back(LiveRequestState *slot)
+{
+    if (!live.legacy) {
+        fprintf(stderr, "recomp live: %s does not answer an Ed25519 logon, so this account logs on there with "
+            "its older key\n", live.server[0] != '\0' ? live.server : "the matchmaker");
+        live.legacy = true;
+        live.user.xuid = live.identity.xuid;
+        fill_address(&live.user);
+    }
+    slot->ed_fallback = true;
+    slot->packet[5] = LIVE_CHALLENGE;
+    slot->size = LIVE_CHALLENGE_BYTES;
+    put64be(slot->packet + MATCH_ASKED + 4u, live.identity.xuid);
+    slot->last_ms = live.now_ms;
+    send_packet(slot->packet, slot->size);
+}
+
 void recomp_live_client_tick(uint64_t now_ms)
 {
     if (!live.attached) return;
@@ -1484,6 +1724,11 @@ void recomp_live_client_tick(uint64_t now_ms)
             }
             if (slot->head != 0u) settle_group(slot->head - 1u);
             drop_owned(slot);
+            continue;
+        }
+        if (slot->kind == LIVE_LOGON && slot->packet[5] == LIVE_ED_CHALLENGE && live.pin == 0 &&
+            elapsed_ms(now_ms, slot->sent_ms) >= LIVE_ED_FALLBACK_MS) {
+            fall_back(slot);
             continue;
         }
         if (elapsed_ms(now_ms, slot->last_ms) < LIVE_RETRY_MS || slot->size < MATCH_ASKED) continue;
@@ -1542,7 +1787,9 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
         while (digest[length] != '\0' && length < sizeof live.digest) ++length;
         memcpy(live.digest, digest, length);
     }
-    live.user.xuid = identity->xuid;
+    live.legacy = identity->ed_xuid == 0u;
+    live.user.xuid = live.legacy ? identity->xuid : identity->ed_xuid;
+    if (!live.legacy) live.pin = recomp_live_identity_server_key(&live.identity, live.server, live.server_key);
     if (gamertag != NULL) {
         const size_t length = tag_length(gamertag);
         memcpy(live.user.gamertag, gamertag, length);

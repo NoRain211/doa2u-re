@@ -6,6 +6,7 @@
    there; neither may keep Live unavailable or hand the secret to the target. */
 
 #include "live_identity.h"
+#include "ed25519.h"
 #include "platform_random.h"
 
 #include <stdio.h>
@@ -148,6 +149,36 @@ int main(void)
     check("second use", recomp_live_identity_load(storage, &again));
     check("the same account", again.xuid == identity.xuid &&
         memcmp(again.proof, identity.proof, sizeof again.proof) == 0);
+
+    /* The Ed25519 account comes from the same secret: its XUID is the public
+       key's, and the next launch gives the same one. */
+    uint8_t ed_key[RECOMP_ED25519_KEY_BYTES];
+    recomp_ed25519_public_key(identity.ed_seed, ed_key);
+    check("the Ed25519 key is the seed's", memcmp(ed_key, identity.ed_key, sizeof ed_key) == 0);
+    check("the Ed25519 account has a type-9 XUID of its own", (identity.ed_xuid >> 48) == RECOMP_LIVE_XUID_TYPE &&
+        identity.ed_xuid != identity.xuid);
+    check("the same Ed25519 account", again.ed_xuid == identity.ed_xuid &&
+        memcmp(again.ed_key, identity.ed_key, sizeof again.ed_key) == 0);
+
+    /* A server's pinned key shares the list with the HMAC account's lines,
+       and a pin is never replaced by another key. */
+    uint8_t pinned[RECOMP_LIVE_ED_KEY_BYTES], other[RECOMP_LIVE_ED_KEY_BYTES];
+    memset(other, 0x11, sizeof other);
+    check("no key is pinned at first", recomp_live_identity_server_key(&identity, "example.test:47700", pinned) == 0);
+    check("an HMAC line pins no key", recomp_live_identity_remember_server(&identity, "example.test:47700") &&
+        recomp_live_identity_server_key(&identity, "example.test:47700", pinned) == 0);
+    check("a key is pinned", recomp_live_identity_pin_server(&identity, "example.test:47700", ed_key) &&
+        recomp_live_identity_server_key(&identity, "example.test:47700", pinned) == 1 &&
+        memcmp(pinned, ed_key, sizeof pinned) == 0);
+    check("and the HMAC line stays", recomp_live_identity_knows_server(&identity, "example.test:47700"));
+    check("the same pin again is kept", recomp_live_identity_pin_server(&identity, "example.test:47700", ed_key));
+    check("another key is not pinned over it",
+        !recomp_live_identity_pin_server(&identity, "example.test:47700", other) &&
+        recomp_live_identity_server_key(&identity, "example.test:47700", pinned) == 1 &&
+        memcmp(pinned, ed_key, sizeof pinned) == 0);
+    check("a server named as a prefix pins nothing",
+        recomp_live_identity_server_key(&identity, "example.test:4770", pinned) == 0);
+    remove(identity.servers);
 
     /* The shared CSPRNG fills valid buffers, accepts length 0, and rejects NULL with length > 0. */
     uint8_t draw_a[16], draw_b[16];

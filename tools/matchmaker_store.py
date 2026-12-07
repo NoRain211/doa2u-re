@@ -98,19 +98,21 @@ def _write_file(path, sections):
 
 
 def load_document(matchmaker, path):
-    """Reads path into matchmaker; a missing, unreadable or foreign file leaves it empty."""
+    """Reads path into matchmaker and returns "missing", "loaded", or "unreadable".
+
+    An unreadable or foreign file leaves matchmaker empty so the caller refuses to overwrite it."""
     domain = _domain(matchmaker)
     try:
         with open(path, "r", encoding="utf-8") as file:
             data = json.load(file)
     except FileNotFoundError:
-        return
+        return "missing"
     except (OSError, ValueError) as error:
         print(f"matchmaker: cannot read {path}: {error}", file=sys.stderr, flush=True)
-        return
+        return "unreadable"
     if not isinstance(data, dict) or data.get("version") != STORE_VERSION:
         print(f"matchmaker: {path} is not version {STORE_VERSION}", file=sys.stderr, flush=True)
-        return
+        return "unreadable"
     loaded = matchmaker.clock()  # a store from before seen existed counts as seen now
     wall = matchmaker.wall()
     skipped = 0
@@ -142,11 +144,31 @@ def load_document(matchmaker, path):
             raise ValueError("not a pair")
         return xuids(entry[0], entry[1])
 
+    if "server_key" in data:
+        server_key = data["server_key"]
+        try:
+            if not isinstance(server_key, str) or len(server_key) != 64:
+                raise ValueError("not a 32-byte hex key")
+            seed = bytes.fromhex(server_key)
+        except ValueError as error:
+            print(f"matchmaker: invalid server_key in {path}: {error}", file=sys.stderr, flush=True)
+            return "unreadable"
+        if not matchmaker.server_key_given:
+            matchmaker.set_server_key(seed)
+        matchmaker.server_key_stored = seed
     for entry in entries("accounts"):
         try:
-            account = domain.Account(xuids(entry["xuid"])[0], bytes.fromhex(entry["proof"])[:32],
+            # An Ed25519 account keeps its public key; any other, the hash of its proof.
+            auth = "ed25519" if entry.get("auth") == "ed25519" else "hmac"
+            raw_key = bytes.fromhex(entry["pubkey" if auth == "ed25519" else "proof"])
+            if len(raw_key) != 32:
+                raise ValueError("not a 32-byte key")
+            if auth == "ed25519" and domain.ed25519.is_small_order(raw_key):
+                raise ValueError("small-order public key")
+            account = domain.Account(xuids(entry["xuid"])[0],
+                                     raw_key,
                                      domain.printable(entry["gamertag"].encode("utf-8")) or b"PLAYER",
-                                     int(entry["title"]))
+                                     int(entry["title"]), auth)
             if not 0 <= account.title <= 0xffffffff:  # a FRIEND row carries it
                 raise ValueError("not a title id")
             account.seen = heard(entry.get("seen", loaded))
@@ -238,6 +260,7 @@ def load_document(matchmaker, path):
         matchmaker.boards_of.setdefault(xuid, set()).add(board)
     if skipped:
         print(f"matchmaker: skipped {skipped} malformed entries in {path}", file=sys.stderr, flush=True)
+    return "loaded"
 
 
 def snapshot_state(matchmaker, now):
@@ -246,8 +269,9 @@ def snapshot_state(matchmaker, now):
     return {
         "now": matchmaker.clock() if now is None else now,
         "wall": matchmaker.wall(),
-        "accounts": [(account.xuid, account.key, account.gamertag, account.title, account.seen)
+        "accounts": [(account.xuid, account.key, account.gamertag, account.title, account.seen, account.auth)
                      for account in matchmaker.accounts.values()],
+        "server_key": matchmaker.server_seed,
         "feedback": [(key, tuple(senders)) for key, senders in matchmaker.feedback.items()],
         "friends": [(first, tuple(others)) for first, others in matchmaker.friends.items()],
         "requests": list(matchmaker.requests.items()),
@@ -273,11 +297,17 @@ def _sections(snapshot):
             by_target.setdefault(xuid, []).append([kind, sorted(senders)])
         return ({"xuid": xuid, "types": sorted(types)} for xuid, types in sorted(by_target.items()))
 
-    return [
+    def account_row(xuid, key, gamertag, title, seen, auth):
         # "proof" is the name earlier stores gave this hash of the proof, so they still load.
-        ("accounts", ({"xuid": xuid, "proof": key.hex(), "gamertag": gamertag.decode("ascii", "replace"),
-                       "title": title, "seen": heard(seen)}
-                      for xuid, key, gamertag, title, seen in snapshot["accounts"])),
+        row = {"xuid": xuid, "gamertag": gamertag.decode("ascii", "replace"), "title": title, "seen": heard(seen)}
+        if auth == "ed25519":
+            row.update(auth=auth, pubkey=key.hex())
+        else:
+            row["proof"] = key.hex()
+        return row
+
+    return [
+        ("accounts", (account_row(*account) for account in snapshot["accounts"])),
         ("feedback", feedback_rows()),
         ("friends", sorted([first, second] for first, others in snapshot["friends"] for second in others
                            if first < second)),
@@ -285,6 +315,7 @@ def _sections(snapshot):
                      for (source, target), kid, answer, seen in sorted(snapshot["invites"]))),
         ("mutes", sorted([owner, muted] for owner, mutes in snapshot["mutes"] for muted in mutes)),
         ("requests", sorted([source, target, heard(when)] for (source, target), when in snapshot["requests"])),
+        ("server_key", snapshot["server_key"].hex()),  # the seed ED_NONCE answers are signed with
         ("stats", ({"board": board, "xuid": xuid,
                     "stats": [[stat_id, kind, value] for stat_id, (kind, value) in sorted(stats.items())]}
                    for (board, xuid), stats in sorted(snapshot["stats"]))),

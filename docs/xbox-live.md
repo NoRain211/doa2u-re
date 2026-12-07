@@ -20,9 +20,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
 - **Matchmaker.** Live uses the built-in matchmaker.
   `RECOMP_LIVE_SERVER=host:port` (or just `host`) overrides it.
 - **Identity.** The first start writes a random 32-byte secret to
-  `.recomp-storage/live-identity.bin`. The account's XUID, the proof that
-  registers it and the key that answers the matchmaker's challenge at every
-  logon all come from it ([Accounts](matchmaking.md#accounts)), so copying
+  `.recomp-storage/live-identity.bin`. The account's Ed25519 key pair and
+  XUID, and the older HMAC account's XUID, proof and key, all come from it
+  ([Accounts](matchmaking.md#accounts)), so copying
   the file moves the account and losing it loses the account. Anyone who
   reads the file can log on as the account. `RECOMP_LIVE_IDENTITY=<file>` uses
   another file, which is how two runners on one machine get two accounts.
@@ -31,11 +31,15 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   player alone (0600) on Linux and macOS; on Windows the file takes its
   folder's permissions. It never changes the permissions of a file that is
   already there.
-- **Known servers.** After the first logon on a matchmaker, the runner adds
-  its `host:port` as a line to `live-identity.bin.servers.txt` beside the
-  identity file (the identity file's name and `.servers.txt`), and never
-  sends that server the proof again. Keep the list with the identity file
-  when you move the account. If a matchmaker lost its accounts, the logon
+- **Known servers.** After the first Ed25519 logon on a matchmaker, the
+  runner adds its `host:port` and the key it signs with as a line to
+  `live-identity.bin.servers.txt` beside the identity file (the identity
+  file's name and `.servers.txt`), and refuses that server's answers under
+  any other key; stderr names the line to remove if its operator replaced
+  the key. A matchmaker that predates the Ed25519 logon gets the HMAC logon,
+  and its line is `host:port` alone: the runner never sends that server the
+  proof again. Keep the list with the identity file
+  when you move the account. If such a matchmaker lost its accounts, the logon
   fails and stderr names the line to remove from that file to register
   again; that registration sends the proof once more. A list that is there
   but cannot be read counts as naming every server, so a matchmaker that
