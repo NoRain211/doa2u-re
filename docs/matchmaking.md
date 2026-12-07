@@ -136,7 +136,8 @@ amplifier.
 
 The game's own Live menus talk to the same server, on the same socket and
 port, in kinds 12 and up. Every packet is at most 1,200 bytes, except a
-LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY carries a
+LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY and
+SEARCH_QOS carries a
 request id which its answer echoes, so a lost answer is asked for again
 rather than applied twice.
 

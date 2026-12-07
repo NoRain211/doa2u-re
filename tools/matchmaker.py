@@ -212,6 +212,12 @@ def lan_ipv4_ok(address):
             (first == 100 and 64 <= second <= 127) or (first == 169 and second == 254))
 
 
+def cgnat_ipv4(host):
+    """True when an observed IPv4 address is in RFC 6598 CGNAT (100.64.0.0/10)."""
+    raw = socket.inet_aton(host)
+    return raw[0] == 100 and 64 <= raw[1] <= 127
+
+
 def over(counts, address, cap):
     """Counts one more for the address since the last sweep; true once that passes the cap."""
     count = counts.get(address, 0) + 1
@@ -1325,10 +1331,11 @@ class Matchmaker:
         empty = ("0.0.0.0", 0)
 
         def intro(target, peer_account):
-            # A LAN endpoint goes only to a player behind the same public address,
+            # A LAN endpoint goes only to a player behind the same non-CGNAT public address,
             # so players behind one router can reach each other without hairpin NAT.
             public = empty if relay else peer_account.endpoint
-            same_router = not relay and target.endpoint[0] == peer_account.endpoint[0]
+            same_router = (not relay and target.endpoint[0] == peer_account.endpoint[0]
+                           and not cgnat_ipv4(target.endpoint[0]))
             lan = peer_account.lan_endpoint if same_router and peer_account.lan_endpoint else bytes(6)
             return (LPEER_HEAD + target.nonce + LPEER_BODY.pack(ina_bytes(peer_account.ina), endpoint(public),
                                                                    lan, pair.token, relay),
