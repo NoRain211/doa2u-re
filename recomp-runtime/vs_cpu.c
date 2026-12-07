@@ -23,9 +23,8 @@
    ladder. With 1 the game leaves the CPU level (0x87d0d4) alone, so it is set
    here from the Options difficulty. After a fight CHARACTER enters the
    character select again (0x138e10) with Sparring's modes, AGAIN repeats the
-   fight (see rematch_picks and one_human_setup), and the main menu ends it.
-   Tag needs two controllers still: Sparring's tag select picks for three
-   fighters. */
+   fight (see rematch_picks), and the main menu ends it. Tag needs two
+   controllers still: Sparring's tag select picks for three fighters. */
 enum {
     MENU_SLOTS = 0x00134570u,     /* fills the main menu's mode slots each frame */
     NORMAL_TAG = 0x001389f0u,     /* the Normal/Tag screen's confirm; returns the next scene */
@@ -33,13 +32,11 @@ enum {
     HANDOFF = 0x000d87c0u,        /* the frontend's game mode update */
     BANNER = 0x000a3ee0u,         /* draws the mode's name at the top left */
     REMATCH_PICKS = 0x00121580u,  /* re-rolls random picks (and CPU teams) on AGAIN */
-    ONE_HUMAN_SETUP = 0x000c6690u, /* the fight setup's call while the player flag is 0 */
 
     VERSUS_SLOT = 0x00df5d84u,    /* u32, 2 when the mode can be chosen */
     SELECTED_MODE = 0x00df57b4u,  /* u32 frontend mode */
     TAG_CHOICE = 0x00df57bfu,     /* the Normal/Tag screen's cursor, 1 for Tag */
     GAME_MODE = 0x00878392u,
-    BATTLE_MODE = 0x0087cfa0u,
     HANDOFF_PENDING = 0x00877ea8u, /* 1 on the frame the match starts */
     PLAYERS = 0x008783a8u,
     HUMAN_SIDES = 0x0087cfb0u,    /* bit 0/1: side 0/1 has a human pad */
@@ -65,7 +62,6 @@ extern void sub_000D87C0(void);
 extern void sub_00127CE0(void);   /* controllers connected */
 extern void sub_000A3EE0(void);
 extern void sub_00121580(void);
-extern void sub_000C6690(void);
 
 static bool active;
 
@@ -132,34 +128,24 @@ static void handoff(void)
     *byte_at(CPU_LEVEL) = *byte_at(STORY_LEVELS + difficulty * STORY_BOUTS + LEVEL_BOUT);
 }
 
-/* AGAIN after a fight: 0x121580 wipes any non-human side's picks to 0xff
-   (for Team Battle's CPU team) before calling 0x137530 to re-roll slots
-   flagged as Random (0xe0c664). Treating both sides as human during the call
-   matches two-player Versus: fixed picks stay and Random picks cycle to a
-   different character and unlocked costume. */
+/* AGAIN after a fight: game_mode_match_update resets PLAYERS (0x8783a8) to 0
+   for one human, then calls 0x121580, which wipes any non-human side's picks
+   (for Team Battle's CPU team) before calling 0x137530 to re-roll Random-
+   flagged slots (0xe0c664). Restoring PLAYERS to 1 and treating both sides as
+   human (0x87cfb0 = 3) during 0x121580 matches two-player Versus: fixed picks
+   stay, Random picks cycle to a different character and unlocked costume, and
+   battle_start_fight stays on Versus's path without calling 0xc6690. */
 static void rematch_picks(void)
 {
-    const bool keep = active && *byte_at(GAME_MODE) == GAME_VERSUS;
+    const bool rematch = active && *byte_at(GAME_MODE) == GAME_VERSUS;
     uint8_t *sides = byte_at(HUMAN_SIDES);
     const uint8_t saved = *sides;
-    if (keep) *sides = 3u;
-    sub_00121580();
-    if (keep) *sides = saved;
-}
-
-/* AGAIN after a fight: the menu leaves the player flag at 0, so the fight's
-   setup would call 0xc6690 and pick the stage from Story's ladder. Restoring
-   Versus's 1 keeps the rematch (and any Random re-rolls from 0x121580) on
-   Versus's fight path. */
-static void one_human_setup(void)
-{
-    if (active && *byte_at(BATTLE_MODE) == GAME_VERSUS) {
+    if (rematch) {
         *byte_at(PLAYERS) = 1u;
-        /* 0xc6690 is cdecl with a plain RET: pop the return address it would have. */
-        kernel_return_caller_cleanup(recomp_runtime.registers.eax);
-        return;
+        *sides = 3u;
     }
-    sub_000C6690();
+    sub_00121580();
+    if (rematch) *sides = saved;
 }
 
 RecompFunction recomp_vs_cpu_lookup_manual(uint32_t guest_address)
@@ -171,7 +157,6 @@ RecompFunction recomp_vs_cpu_lookup_manual(uint32_t guest_address)
     case HANDOFF: return handoff;
     case BANNER: return banner;
     case REMATCH_PICKS: return rematch_picks;
-    case ONE_HUMAN_SETUP: return one_human_setup;
     default: return NULL;
     }
 }

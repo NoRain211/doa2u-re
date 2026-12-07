@@ -42,7 +42,7 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 static uint8_t *b(uint32_t address) { return recomp_memory(address, 1u); }
 static uint32_t *u(uint32_t address) { return recomp_memory_u32_checked(address); }
 
-static unsigned pads = 1u, slot_calls, setup_calls, rematch_calls;
+static unsigned pads = 1u, slot_calls, rematch_calls;
 static uint32_t seen_mode, seen_game;
 static uint8_t seen_human_sides, next_random_char = 10u, next_random_costume = 3u;
 
@@ -83,7 +83,6 @@ void sub_00121580(void)
         }
     }
 }
-void sub_000C6690(void) { ++setup_calls; }
 
 static int failures;
 static void expect(const char *name, int ok)
@@ -150,35 +149,26 @@ int main(void)
     expect("bad difficulty", *b(PLAYERS) == 1u && *b(CPU_LEVEL) == 3u);
     *b(HANDOFF_PENDING) = 0u;
 
-    /* AGAIN with fixed picks: 0x121580 sees both sides human, keeps both picks,
-       and restores the human side mask; 0xc6690 restores PLAYERS = 1. */
+    /* AGAIN with fixed picks: 0x121580 restores PLAYERS = 1, sees both sides
+       human so neither pick is wiped, and restores the human side mask. */
     *b(HUMAN_SIDES) = 1u;
     *b(RANDOM_FLAGS) = 0u;
     *b(RANDOM_FLAGS + 7u) = 0u;
     *b(PLAYERS) = 0u;
     call(0x00121580u);
-    expect("again fixed rematch", seen_human_sides == 3u && *b(HUMAN_SIDES) == 1u &&
+    expect("again fixed", seen_human_sides == 3u && *b(HUMAN_SIDES) == 1u && *b(PLAYERS) == 1u &&
         *b(HUMAN + 1u) == 3u && *b(HUMAN + 2u) == 1u &&
         *b(HUMAN + 0x94u + 1u) == 7u && *b(HUMAN + 0x94u + 2u) == 2u);
-    call(0x000c6690u);
-    expect("again fixed setup", setup_calls == 0u && *b(PLAYERS) == 1u &&
-        *b(HUMAN + 1u) == 3u && *b(HUMAN + 0x94u + 1u) == 7u && *b(HUMAN + 0x94u + 2u) == 2u);
-    expect("again returns as the setup would", recomp_runtime.registers.esp == STACK + 4u);
-    recomp_runtime.registers.esp = STACK;
 
-    /* AGAIN with CPU Random (issue #454): CPU cycles to a new character and costume
-       on each rematch while P1 stays fixed, and 0xc6690 keeps the rolled pick. */
+    /* AGAIN with CPU Random (issue #454): CPU cycles to a new character and
+       costume on each rematch while P1 stays fixed. */
     *b(RANDOM_FLAGS + 7u) = 1u;
     *b(PLAYERS) = 0u;
     call(0x00121580u);
-    call(0x000c6690u);
-    recomp_runtime.registers.esp = STACK;
     expect("again random cpu 1", *b(PLAYERS) == 1u && *b(HUMAN + 1u) == 3u && *b(HUMAN + 2u) == 1u &&
         *b(HUMAN + 0x94u + 1u) == 10u && *b(HUMAN + 0x94u + 2u) == 3u);
     *b(PLAYERS) = 0u;
     call(0x00121580u);
-    call(0x000c6690u);
-    recomp_runtime.registers.esp = STACK;
     expect("again random cpu 2", *b(PLAYERS) == 1u && *b(HUMAN + 1u) == 3u && *b(HUMAN + 2u) == 1u &&
         *b(HUMAN + 0x94u + 1u) == 11u && *b(HUMAN + 0x94u + 2u) == 4u);
 
@@ -188,8 +178,6 @@ int main(void)
     *b(RANDOM_FLAGS + 7u) = 0u;
     *b(PLAYERS) = 0u;
     call(0x00121580u);
-    call(0x000c6690u);
-    recomp_runtime.registers.esp = STACK;
     expect("again random p1", *b(PLAYERS) == 1u && *b(HUMAN + 1u) == 12u && *b(HUMAN + 2u) == 5u &&
         *b(HUMAN + 0x94u + 1u) == 7u && *b(HUMAN + 0x94u + 2u) == 2u);
 
@@ -202,11 +190,11 @@ int main(void)
     call(0x001389f0u);
     expect("two pads", seen_mode == 5u && *u(SELECTED_MODE) == 5u);
     *b(GAME_MODE) = 8u;
+    *b(PLAYERS) = 0u;
     *b(HUMAN_SIDES) = 1u;
     call(0x00121580u);
-    expect("rematch untouched outside vs cpu", rematch_calls == 5u && seen_human_sides == 1u && *b(HUMAN_SIDES) == 1u);
-    call(0x000c6690u);
-    expect("setup untouched", setup_calls == 1u);
+    expect("rematch untouched outside vs cpu", rematch_calls == 5u && seen_human_sides == 1u &&
+        *b(HUMAN_SIDES) == 1u && *b(PLAYERS) == 0u);
 
     /* Real Sparring is left alone. */
     *u(SELECTED_MODE) = 6u;
