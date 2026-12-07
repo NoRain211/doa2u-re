@@ -1610,6 +1610,18 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
         backend->poll(backend->self, watch_err, &err_hr) == RECOMP_LIVE_FAILED && err_hr == 0x80070057u);
     backend->release(backend->self, watch_err);
 
+    /* Truncated 12-byte failing TV_STATUS (between 8 and 21 bytes) must be rejected. */
+    uint8_t trunc_err[12];
+    memset(trunc_err, 0, sizeof trunc_err);
+    put32be(trunc_err, read32be(captured[0] + MATCH_ASKED));
+    put32be(trunc_err + 4u, 0x80070057u);
+    const RecompLiveRequest watch_trunc = backend->tv_watch(backend->self, kid, RECOMP_LIVE_TV_ACTION_WATCH);
+    put32be(trunc_err, read32be(captured[captured_count - 1u] + MATCH_ASKED));
+    feed_body(LIVE_TV_STATUS, trunc_err, sizeof trunc_err);
+    check("truncated 12-byte TV_STATUS is ignored",
+        backend->poll(backend->self, watch_trunc, &err_hr) == RECOMP_LIVE_PENDING);
+    backend->release(backend->self, watch_trunc);
+
     /* A TV_STATUS carrying another request's ID (wrong kind) must not complete it. */
     captured_count = 0u;
     const RecompLiveRequest list_req2 = backend->tv_list(backend->self);

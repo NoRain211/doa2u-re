@@ -825,11 +825,7 @@ static void local_tick(void *self, uint64_t now_ms)
     }
 }
 
-static RecompLiveRequest local_tv_list(void *self)
-{
-    (void)self;
-    return local_request_finish(LOCAL_REQUEST_TV_LIST);
-}
+static RecompLiveRequest local_tv_list(void *self) { (void)self; return local_request_finish(LOCAL_REQUEST_TV_LIST); }
 
 static uint32_t local_tv_rows(void *self, RecompLiveRequest id, RecompLiveTvRow *out, uint32_t capacity)
 {
@@ -924,16 +920,19 @@ static bool local_tv_status(void *self, RecompLiveRequest id, RecompLiveTvStatus
 static void local_tv_lobby_state(void *self, const RecompLiveTvState *state)
 {
     (void)self;
-    if (state != NULL && local_session_at(state->kid) >= 0 && local.tv_callbacks.on_state != NULL)
-        local.tv_callbacks.on_state(state, local.tv_callbacks.user);
+    /* Unconditional single-process loopback lets host-publish tests verify fan-out without watching themselves. */
+    if (state == NULL || state->settings_size > RECOMP_LIVE_TV_MAX_SETTINGS ||
+        state->player_count > RECOMP_LIVE_TV_MAX_PLAYERS || local_session_at(state->kid) < 0 ||
+        local.tv_callbacks.on_state == NULL) return;
+    local.tv_callbacks.on_state(state, local.tv_callbacks.user);
 }
 
 static void local_tv_publish(void *self, const uint8_t kid[8], uint8_t stream_kind,
     const uint8_t *payload, uint16_t size)
 {
     (void)self;
-    if (kid == NULL || local_session_at(kid) < 0 ||
-        local.tv_callbacks.on_frame == NULL || size > RECOMP_LIVE_TV_MAX_PAYLOAD) return;
+    if (kid == NULL || local_session_at(kid) < 0 || local.tv_callbacks.on_frame == NULL ||
+        size > RECOMP_LIVE_TV_MAX_PAYLOAD) return;
     RecompLiveTvFrame frame = {0};
     memcpy(frame.kid, kid, 8u);
     frame.stream_kind = stream_kind;

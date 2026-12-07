@@ -118,7 +118,7 @@ bool recomp_live_tv_decode_status(const uint8_t *body, size_t size, uint32_t *re
     const uint32_t req = get32be(body);
     const uint32_t hr = get32be(body + 4u);
     if (size < TV_WIRE_STATUS_BYTES) {
-        if (hr == 0u) return false;
+        if (size != 8u || hr == 0u) return false;
         if (request_id != NULL) *request_id = req;
         if (hresult != NULL) *hresult = hr;
         memset(out, 0, sizeof *out);
