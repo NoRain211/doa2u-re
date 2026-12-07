@@ -3,6 +3,7 @@
 #define DOA2U_RECOMP_FRAME_METER_H
 
 #include "game_hud_text.h"
+#include "overlay_hud.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -42,9 +43,6 @@ enum {
 RecompMeterPhase recomp_frame_meter_move_phase(unsigned frame, unsigned startup, unsigned active,
     unsigned recovery);
 
-/* Call at each boot, after the runner's asset area is reset: makes the bars'
-   sprite. Without it the meter records but draws nothing. */
-void recomp_frame_meter_install(void);
 /* Forgets the exchange (leaving Sparring, panel off). */
 void recomp_frame_meter_reset(void);
 /* Adds one frame: each side's phase on it. Once per game frame. */
@@ -83,9 +81,8 @@ RecompMeterPhase recomp_frame_meter_phase(unsigned side, unsigned frame);
 /* True once frozen; for tests. */
 bool recomp_frame_meter_frozen(void);
 
-/* Draws the bars and the summary from left, top (640x480 overlay pixels),
-   centred in width. Call from a HUD text draw callback. */
-void recomp_frame_meter_draw(int left, int top, int width);
+/* Copies the current exchange bars and summary into the presenter HUD snapshot. */
+void recomp_frame_meter_snapshot(RecompOverlayFrameMeter *out);
 
 #ifdef __cplusplus
 }

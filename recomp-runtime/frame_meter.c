@@ -1,47 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "frame_meter.h"
-#include "runner_assets.h"
-#include "texture_upscale.h"
 
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
-/* The bars are one runner sprite, a 512x16 texture of palette indices, one
-   block per frame: the text module draws only text, and a sprite is the one
-   solid-colour primitive the game's 2D layer takes, so the whole meter is one
-   draw and the texels are rewritten only when a frame was pushed. Texels are
-   pixels of the engine's 720x480 layer. Each block is 5 texels and a 1 texel
-   gap; each row is 6 texels tall with a 2 texel gap between rows. */
-enum {
-    TEXTURE_LOG_WIDTH = 9, TEXTURE_LOG_HEIGHT = 4,
-    TEXTURE_WIDTH = 1 << TEXTURE_LOG_WIDTH, TEXTURE_HEIGHT = 1 << TEXTURE_LOG_HEIGHT,
-    BLOCK_STEP = 6, BLOCK_WIDTH = 5, ROW_HEIGHT = 6, ROW_STEP = 8,
-    BAR_WIDTH = RECOMP_FRAME_METER_FRAMES * BLOCK_STEP,
-    BAR_HEIGHT = ROW_STEP + ROW_HEIGHT,
-    SUMMARY_GAP = 3,
-    PALETTE_EMPTY = RECOMP_METER_PHASES + 1,  /* a block with no frame yet */
-};
-_Static_assert(BAR_WIDTH <= TEXTURE_WIDTH, "the bars fit the texture");
-
-/* Palette index 0 is clear (the gaps); phase p is index p + 1. */
-static const uint32_t COLOURS[PALETTE_EMPTY + 1] = {
-    0x00000000u,
-    0x70505860u, /* idle: the free frames sit dim */
-    0xff38c860u, /* startup */
-    0xffe83838u, /* active */
-    0xff3890e8u, /* recovery */
-    0xfff0c828u, /* hit stun */
-    0xff28c8d8u, /* guard stun */
-    0xffa050e0u, /* knockdown */
-    0x30404850u, /* not reached yet */
-};
+_Static_assert(RECOMP_FRAME_METER_FRAMES == RECOMP_OVERLAY_METER_FRAMES,
+    "frame meter and overlay snapshot frame counts must match");
 
 static RecompMeterPhase rows[2][RECOMP_FRAME_METER_FRAMES];
 static unsigned length, free_run;
-static bool frozen, dirty, installed, uploaded;
-static uint32_t excluded_texels; /* the sprite's texels kept out of the upscaler */
-static uint8_t image[TEXTURE_HEIGHT][TEXTURE_WIDTH];
+static bool frozen;
 
 /* Summary state kept across the whole exchange, including past the 80-frame
    bar cap. */
@@ -155,7 +124,6 @@ void recomp_frame_meter_reset(void)
 {
     length = free_run = 0u;
     frozen = false;
-    dirty = true;
     memset(&summary_track, 0, sizeof summary_track);
 }
 
@@ -169,7 +137,6 @@ void recomp_frame_meter_push(RecompMeterPhase p1, RecompMeterPhase p2)
         rows[0][length] = p1;
         rows[1][length] = p2;
         ++length;
-        dirty = true;
     }
     track_frame(p1, p2);
     if (free_run >= RECOMP_FRAME_METER_HOLD) frozen = true;
@@ -217,61 +184,24 @@ bool recomp_frame_meter_text(char *text, size_t size, RecompHudTextTone *tone)
     return true;
 }
 
-void recomp_frame_meter_install(void)
+void recomp_frame_meter_snapshot(RecompOverlayFrameMeter *out)
 {
-    uint32_t colours;
-    const uint32_t palette = recomp_runner_palette(&colours);
-    recomp_frame_meter_reset();
-    installed = uploaded = false;
-    /* The asset area was reset, so the last boot's texels may now be another sprite's. */
-    recomp_texture_upscale_include(excluded_texels);
-    excluded_texels = 0u;
-    if (palette == 0u) return;
-    for (unsigned i = 0u; i < sizeof COLOURS / sizeof COLOURS[0]; ++i) *recomp_memory_u32(colours + 4u * i) = COLOURS[i];
-    recomp_runner_sprite(RECOMP_RUNNER_SPRITE_FRAME_METER, TEXTURE_LOG_WIDTH, TEXTURE_LOG_HEIGHT, palette);
-    recomp_runner_sprite_size(RECOMP_RUNNER_SPRITE_FRAME_METER, BAR_WIDTH, BAR_HEIGHT);
-    /* Its pixels change every frame of an exchange, and smoothing blurs the blocks. */
-    excluded_texels = recomp_runner_sprite_texels(RECOMP_RUNNER_SPRITE_FRAME_METER);
-    if (excluded_texels != 0u && !recomp_texture_upscale_exclude(excluded_texels)) {
-        fprintf(stderr, "recomp frame meter: upscale exclusion set full; 0x%08x stays upscaled\n", excluded_texels);
-        excluded_texels = 0u;
-    }
-    installed = true;
-}
-
-static void upload(void)
-{
-    static uint8_t next[TEXTURE_HEIGHT][TEXTURE_WIDTH];
-    memset(next, 0, sizeof next);
+    if (out == NULL) return;
+    memset(out, 0, sizeof *out);
+    if (length == 0u) return;
+    out->visible = true;
+    out->length = length > RECOMP_OVERLAY_METER_FRAMES ? RECOMP_OVERLAY_METER_FRAMES : length;
     for (unsigned side = 0u; side < 2u; ++side)
-        for (unsigned i = 0u; i < RECOMP_FRAME_METER_FRAMES; ++i) {
-            const uint8_t index = i < length ? (uint8_t)(rows[side][i] + 1u) : (uint8_t)PALETTE_EMPTY;
-            for (unsigned y = 0u; y < ROW_HEIGHT; ++y)
-                memset(&next[side * ROW_STEP + y][i * BLOCK_STEP], index, BLOCK_WIDTH);
-        }
-    dirty = false;
-    /* An upload re-swizzles 8 KiB and re-creates the GPU texture, so skip one that changes nothing. */
-    if (uploaded && memcmp(next, image, sizeof image) == 0) return;
-    memcpy(image, next, sizeof image);
-    uploaded = true;
-    recomp_runner_sprite_pixels(RECOMP_RUNNER_SPRITE_FRAME_METER, &image[0][0]);
-}
-
-void recomp_frame_meter_draw(int left, int top, int width)
-{
-    if (!installed || length == 0u) return;
-    if (dirty) upload();
-    /* The sprite is in 720-layer texels, the position in 640 pixels. */
-    const int bars_w = BAR_WIDTH * 8 / 9;
-    (void)recomp_hud_sprite_draw(recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_FRAME_METER),
-        left + (width - bars_w) / 2, top);
-
-    char text[RECOMP_HUD_TEXT_CHARS];
-    RecompHudTextTone tone;
-    if (!recomp_frame_meter_text(text, sizeof text, &tone)) return;
-    RecompHudTextStyle style;
-    recomp_hud_text_style(&style);
-    style.scale = 0.75f;
-    style.align = RECOMP_HUD_TEXT_CENTRE;
-    (void)recomp_hud_text_draw(text, left + width / 2, top + BAR_HEIGHT + SUMMARY_GAP, tone, &style);
+        for (unsigned i = 0u; i < out->length; ++i)
+            out->phases[side][i] = (uint8_t)rows[side][i];
+    RecompFrameMeterSummary s;
+    if (recomp_frame_meter_summary(&s)) {
+        out->summary_valid = true;
+        out->attacker = s.attacker;
+        out->startup = s.startup;
+        out->has_total = s.has_total;
+        out->total = s.total;
+        out->has_advantage = s.has_advantage;
+        out->advantage = s.advantage;
+    }
 }

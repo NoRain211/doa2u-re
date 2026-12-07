@@ -12,7 +12,7 @@
    overlay is empty. */
 void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_GPUTextureFormat format,
     SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *target,
-    Uint32 width, Uint32 height, const RecompOverlayText *text);
+    Uint32 width, Uint32 height, float display_aspect, const RecompOverlayText *text);
 void recomp_overlay_sdl_gpu_shutdown(void);
 
 #endif

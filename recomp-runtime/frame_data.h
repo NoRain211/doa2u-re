@@ -4,6 +4,7 @@
 
 #include "runtime.h"
 #include "game_hud_text.h"
+#include "overlay_hud.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -34,18 +35,28 @@ typedef enum RecompFrameDataCounter {
     RECOMP_FRAME_DATA_COUNTER_HCH = 2,
 } RecompFrameDataCounter;
 
+typedef enum RecompFrameDataOutcome {
+    RECOMP_FRAME_DATA_NONE = 0,
+    RECOMP_FRAME_DATA_HIT = 1,
+    RECOMP_FRAME_DATA_GUARD = 2,
+    RECOMP_FRAME_DATA_KNOCKDOWN = 3,
+    RECOMP_FRAME_DATA_CRITICAL = 4,
+} RecompFrameDataOutcome;
+
 typedef struct RecompFrameDataMove {
     bool valid;
     uint16_t move;          /* the game's own move id (0x87ae62) */
     uint16_t startup;
     uint16_t active;
     uint16_t recovery;
-    enum {
-        RECOMP_FRAME_DATA_NONE = 0, RECOMP_FRAME_DATA_HIT = 1, RECOMP_FRAME_DATA_GUARD = 2,
-        RECOMP_FRAME_DATA_KNOCKDOWN = 3, RECOMP_FRAME_DATA_CRITICAL = 4
-    } outcome;
+    RecompFrameDataOutcome outcome;
     int advantage;
     RecompFrameDataCounter counter;
+    uint16_t damage;        /* last/base move damage */
+    uint16_t damage_pct;    /* damage scaling / revision % (0 if unset) */
+    uint8_t move_category;  /* 0..5 hiP..lowK, 0xff none */
+    uint8_t move_kind;      /* RecompOverlayMoveKind */
+    uint8_t tracking;       /* RecompOverlayMoveTracking */
 } RecompFrameDataMove;
 
 /* One side's panel row: the move's frames, then the one result that applies.
@@ -74,6 +85,21 @@ typedef struct RecompFrameDataSample {
     uint16_t started_move[2];   /* move id set by fighter_move_start */
     uint16_t started_record[2][3]; /* section 0x14 record for started_move */
     uint16_t record[2][3];      /* section 0x14 per move: startup, active, recovery */
+    uint8_t crouching[2];       /* 0x87ae68 + 0x94 side: 1 while crouching */
+    uint8_t airborne[2];        /* 0x87ae6a + 0x94 side: 1 while airborne */
+    uint8_t facing_away[2];     /* 0xdf38b0 + side: 1 while back-turned */
+    uint16_t move_damage[2];    /* 0x8a61cc + 0x14 side: move/hit damage */
+    uint16_t damage_pct[2];     /* 0x8a61d0 + 0x14 side: revision percentage */
+    uint16_t combo_damage[2];   /* 0xdf4a04 + 4*(1-side): active combo damage */
+    uint16_t crit_damage[2];    /* 0xdf38d8 + 2*(1-side) while critical stun active */
+    uint16_t crit_limit[2];     /* 0xdf3c70 + 2*(1-side) while critical stun active */
+    uint8_t move_category[2];   /* section 2 +0x18: 0..5 hiP..lowK, 0xff none */
+    uint8_t move_kind[2];       /* RecompOverlayMoveKind */
+    uint8_t tracking[2];        /* RecompOverlayMoveTracking */
+    uint16_t started_damage[2];
+    uint8_t started_category[2];
+    uint8_t started_kind[2];
+    uint8_t started_tracking[2];
 } RecompFrameDataSample;
 
 /* Call at each boot (recomp_combo_hud_install calls this). */
@@ -91,6 +117,10 @@ void recomp_frame_data_state_restore(const void *saved);
 const RecompFrameDataMove *recomp_frame_data_move(unsigned side);
 /* One side's panel text, drawn in the game's lettering (game_hud_text.h). */
 void recomp_frame_data_text(unsigned side, RecompFrameDataText *text);
+/* Updates the host-side view controls (F4 page switch, F5 FIX/RELEASE lock). */
+void recomp_frame_data_handle_keys(bool page_down, bool lock_down);
+/* Builds the current DOA6-style presenter HUD snapshot (for rendering or tests). */
+void recomp_frame_data_snapshot(RecompOverlayFrameData *out);
 /* Adds one frame: what the move-start hook and a hit pass, before and after
    the game's own processing, saw. The hit-pass hook calls this. */
 void recomp_frame_data_sample(const RecompFrameDataSample *sample);

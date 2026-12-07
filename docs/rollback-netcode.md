@@ -272,38 +272,42 @@ port 0, the local port 1 empty).
 
 ## Netplay stats
 
-PC SETTINGS' **Netplay Stats** row, off by default, draws a corner readout
-over every presented frame of a session (`recomp-runtime/netplay_stats.c`):
+PC SETTINGS' **Netplay Stats** row, off by default, renders a native-resolution
+translucent telemetry card over every presented frame of a session through the
+presenter's Dear ImGui overlay (`recomp-runtime/netplay_stats.c`,
+`recomp-runtime/overlay_imgui_panel.cpp`), anchored in the bottom-right corner
+and lifted above the Frame Data bar when both are visible:
 
+- Header status strip: connection LED, route pill (`P2P`, `RELAY`, or `TEST`),
+  `STALL` alert badge (held for 1 second after a frame waited 17 ms or more for
+  the other player's pads in a rollback window; lockstep frames never count),
+  and a 4-bar connection quality indicator driven by ping, jitter and stalls.
 - `PING`: the transport's pad round trip (`rtt_ms`, `--` until a sample exists
-  and in a Loopback run, which has no peer), plus `+-jitter` when the smoothed
-  mean deviation (`rtt_jitter_ms`) is non-zero: the time from stamping a pad to
-  the other side's ack of it. The ack rides the other side's next packet, so
-  the figure is the network plus up to one of its frames, and it keeps its last
-  value while a wait goes on, since no new pad is stamped, unless an ack for a
-  pad already sent arrives meanwhile. It reads higher than
-  an ICMP ping and does not measure a stall.
-- `DELAY d F WIN n F`: the active local input delay and the frames this side
-  may run ahead of the other's pads (`session.window`, at most
-  `RECOMP_ROLLBACK_WINDOW`), or `LOCKSTEP` while the window is closed (a Live
-  round's first 10 frames). A Loopback run shows its full window; its generated
-  peer's lateness is `RECOMP_ROLLBACK_LAG`.
-- `ROLLBACK last/most`: the frames the newest rewind ran again, and the most
-  any rewind ran again in the last second.
-- `NET OK P2P`, `NET OK RELAY`, `NET STALL P2P`, `NET STALL RELAY`, or
-  `NET TEST` (Loopback). `NET STALL` shows for a second after a frame waited
-  17 ms or more for the other player's pads in a rollback window: the other
-  side is more than the window behind, and the player saw a hitch. Lockstep
-  frames wait for the other side by design and never count. A wait of a second
-  or more shows the session's own waiting panel, not this one, and an opponent
-  who left ends the session and hides it.
+  and in a Loopback run, which has no peer), plus `+/-jitter` when the smoothed
+  mean deviation (`rtt_jitter_ms`) is non-zero (or `STEADY`): the time from
+  stamping a pad to the other side's ack of it. The ack rides the other side's
+  next packet, so the figure is the network plus up to one of its frames, and it
+  keeps its last value while a wait goes on, since no new pad is stamped, unless
+  an ack for a pad already sent arrives meanwhile. It reads higher than an ICMP
+  ping and does not measure a stall.
+- `DELAY`: the active local input delay and the frames this side may run ahead
+  of the other's pads (`WIN nF`, at most `RECOMP_ROLLBACK_WINDOW`), or
+  `LOCKSTEP` while the window is closed (a Live round's first 10 frames). A
+  Loopback run shows its full window; its generated peer's lateness is
+  `RECOMP_ROLLBACK_LAG`.
+- `ROLLBACK`: the frames the newest rewind ran again, and the deepest rewind in
+  a sliding 1-second window (`1S MAX`).
+- `6S` telemetry graph: a 48-bucket (6-second) rolling graph plotting pad ping
+  as a line, rollback depth as bottom ticks, and stalls as full-height red
+  bands (replaced by a `LOOPBACK TEST (LOCAL)` banner in loopback runs).
 
 The runner samples it at every presented frame of the session (not the frames
 a rewind runs again unseen), whether the row is on or not, so turning
 it on mid-fight shows the session's numbers and a session that ends clears it.
-It draws the runtime's overlay text and reads the session's own counters; it
-writes no guest memory, input record or desync hash, so it is safe in a Live
-fight and applies at once online. A synctest with it on still matches.
+It publishes a host-only snapshot to the presenter and reads the session's own
+counters; it writes no guest memory, input record or desync hash, so it is safe
+in a Live fight and applies at once online (the reworked ImGui card has been
+verified in unit and presenter tests, not yet in a live SyncTest run).
 
 ## Transport and pacing
 

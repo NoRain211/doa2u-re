@@ -24,6 +24,7 @@
 #include "d3d_texture_model.h"
 #include "d3d_vblank.h"
 #include "input_keyboard_win32.h"
+#include "overlay_hud.h"
 #include "overlay_sdl_gpu.h"
 #include "screenshot.h"
 #include "playstation_buttons.h"
@@ -2339,6 +2340,7 @@ uint32_t virtualKey(SDL_Scancode code)
     // The free camera's own keys (input_host_win32.c).
     case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT: return 0x10u;
     case SDL_SCANCODE_LCTRL: case SDL_SCANCODE_RCTRL: return 0x11u;
+    case SDL_SCANCODE_LALT: case SDL_SCANCODE_RALT: return 0x12u;
     case SDL_SCANCODE_PERIOD: return 0xbeu;
     case SDL_SCANCODE_GRAVE: return 0xc0u;
     case SDL_SCANCODE_BACKSLASH: return 0xdcu;
@@ -2614,13 +2616,13 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
                 SDL_EndGPURenderPass(pass);
             }
             recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
-                swapchain, swap_width, swap_height, &overlay);
+                swapchain, swap_width, swap_height, source_aspect, &overlay);
             return;
         }
         if (apply_output_pass) shown = applyGamma(presenter, commands, shown);
         const SDL_GPUBlitRegion source = presentSource(presenter, commands, shown,
             static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-        if (hdrActive(presenter) && recomp_overlay_empty(&overlay)) {
+        if (hdrActive(presenter) && recomp_overlay_empty(&overlay) && !recomp_overlay_hud_any_visible()) {
             releaseHdrImage(presenter);
             // Fast path: decode sRGB and scale to scRGB directly from the game picture.
             hdrPresent(presenter, commands, source.texture, presenter->filter_sampler, source.mip_level,
@@ -2641,7 +2643,7 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
         blit.filter = SDL_GPU_FILTER_LINEAR;
         SDL_BlitGPUTexture(commands, &blit);
         recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
-            window_image, swap_width, swap_height, &overlay);
+            window_image, swap_width, swap_height, source_aspect, &overlay);
         if (window_image != swapchain) {
             hdrPresent(presenter, commands, window_image, presenter->point_sampler, 0u, swapchain,
                 0, 0, static_cast<int>(swap_width), static_cast<int>(swap_height), swap_width, swap_height);

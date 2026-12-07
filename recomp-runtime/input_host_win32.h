@@ -144,8 +144,11 @@ typedef enum RecompInputHostKey {
     RECOMP_INPUT_HOST_KEY_BACKSPACE,
     RECOMP_INPUT_HOST_KEY_SHIFT,
     RECOMP_INPUT_HOST_KEY_CONTROL,
+    RECOMP_INPUT_HOST_KEY_ALT,
     RECOMP_INPUT_HOST_KEY_ESCAPE,
     RECOMP_INPUT_HOST_KEY_F3,
+    RECOMP_INPUT_HOST_KEY_F4,
+    RECOMP_INPUT_HOST_KEY_F5,
     RECOMP_INPUT_HOST_KEY_LEFT_BRACKET,
     RECOMP_INPUT_HOST_KEY_RIGHT_BRACKET,
     RECOMP_INPUT_HOST_KEY_COUNT
@@ -154,6 +157,8 @@ typedef enum RecompInputHostKey {
 /* As of port 0's last sample; false while the game window does not have the
    keyboard. */
 bool recomp_input_host_key(RecompInputHostKey key);
+/* True when the virtual-key code for `key` is bound to a player game button. */
+bool recomp_input_host_key_bound(RecompInputHostKey key);
 /* True while a right-button drag that started over the game is held (it goes
    on outside the window), with the pointer's motion in pixels since the last
    call; zero on the call that starts a drag. */

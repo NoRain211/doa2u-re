@@ -92,38 +92,41 @@ has the short version.
   breaks, as Sparring's bar does. **Fight HUD** picks **Both**, **Damage**,
   **Stun Meter** or **Original** (the base game's HUD), online too; neither
   addition changes the fight's state or timing.
-- **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) adds a
-  panel in Sparring and Training, lettered like its info bar but a little
-  smaller, with each side's last move: its startup, active and recovery frames
-  (**Str**, **Act**, **Rcv**), taken from the game's own per-move frame record,
-  and the frame advantage on hit or on guard (blue for plus, red for minus),
-  followed from the live fighter state (including the engine's stun-end
-  actionable flag so visual recovery tails do not inflate advantage) rather
-  than a table. A hit that throws, holds, launches or knocks the defender down
-  shows **KND**, and one that starts a critical stun shows **CR**, with no
-  number, as Free Step Dodge's frame data does. A counter hit adds **CH**, and
-  a high counter hit **HCH**, after the result (**+3 CH**, **CR HCH**), from
-  the counter level the game itself keeps for the hit. Under the panel in
-  Sparring and Training, a frame meter shows the latest exchange as one bar of
-  frames per side, coloured by startup, active, recovery, stun or free, with a
-  startup, total and advantage line below; the frame meter is off online. The
-  updated class-based classification (including guarded strings),
-  actionable-flag advantage, hold/throw/launch KND, counter tags, menu hiding
-  and frame meter have so far been verified only against disassembly and
-  synthetic tests, not yet in a live Sparring run. The panel hides on menus and
-  pauses and resets on match or Sparring reset. In a DOA ONLINE Live rollback
-  fight the panel shows near the bottom of the screen, under the hold feedback
-  (without the frame meter); that placement has not yet been checked in a real
-  Live fight.
+- **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) shows a
+  DOA6-inspired translucent Skill Info bar along the bottom of the active game
+  picture in Sparring, Training, and DOA ONLINE Live rollback fights (rendered
+  through Dear ImGui at native resolution on Direct3D 11 and SDL_GPU, writing
+  no guest memory). Each side shows its last move's startup, active and
+  recovery frames (`S (A) R`), move damage and scaling percentage, critical
+  stun damage taken against threshold, live fighter status (standing,
+  crouching, airborne, downed, guarding or stunned), move type (height/limb,
+  strike/throw/hold and tracking), frame advantage on hit or on guard (blue for
+  plus, red for minus, plus `KND`/`CR` and `CH`/`HCH` counter tags), combo and
+  round max damage, total frames, facing (`FORWARD` / `BACK TURNED`) and a
+  compact opponent move summary. **F4** cycles between Left Side (`1 / 3`),
+  Right Side (`2 / 3`) and Both Sides (`3 / 3`), and **F5** fixes or releases
+  the displayed snapshot (both are ignored while Alt is held or if bound to a
+  game button). Offline in Sparring and Training, a top-docked 80-frame
+  native-resolution frame meter sits under Sparring's top info bar with
+  per-phase cells, 10-frame tick marks, a startup/total/advantage summary and a
+  phase legend; the Skill Info bar leaves room for Sparring's bottom input
+  display, Hold Feedback shifts upward to stay clear of it, and the frame meter
+  stays off online. The panel hides on menus, pauses, photo mode and
+  free-camera hide, and resets on match or Sparring reset. The DOA6 layout,
+  extended fields, view controls and frame meter have so far been verified
+  against disassembly and synthetic/presenter tests, not yet in a live Sparring
+  or Live fight.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
   `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
 - **Netplay stats and input delay.** PC SETTINGS' **Netplay Stats** row (off by
-  default) puts a small corner readout over a rollback fight: the pad ping and
-  jitter, the active input delay and rollback window (or lockstep), the frames
-  the newest rollback ran again and the most any ran again in the last second,
-  and whether the fight is P2P or relayed and just waited a frame or more on the
-  other player ([details](rollback-netcode.md#netplay-stats)). PC SETTINGS'
+  default) shows a native-resolution translucent telemetry card in the
+  bottom-right corner over a rollback fight (lifting above the Frame Data bar
+  when both are on): a status indicator, route pill (`P2P`, `RELAY`, or `TEST`),
+  `STALL` alert badge, 4-bar connection quality meter, color-coded ping and
+  jitter, active input delay and rollback window (or lockstep), last and 1-second
+  peak rollback depth, and a 6-second rolling telemetry sparkline
+  ([details](rollback-netcode.md#netplay-stats)). PC SETTINGS'
   **Input Delay** row (`Auto` or `0 F` to `8 F`, saved as `"netplayDelay"` in
   `private\launcher.json`) overrides the adaptive delay for each match unless
   `RECOMP_ROLLBACK_DELAY` is set. Both read or steer host session state only,

@@ -10,7 +10,8 @@
    window's back buffer, after the game's frame. Created on first use;
    nothing is drawn while the overlay is empty. */
 void recomp_overlay_d3d11_draw(ID3D11Device *device, ID3D11DeviceContext *context,
-    ID3D11RenderTargetView *target, UINT width, UINT height, const RecompOverlayText *text);
+    ID3D11RenderTargetView *target, UINT width, UINT height, float display_aspect,
+    const RecompOverlayText *text);
 void recomp_overlay_d3d11_shutdown(void);
 
 #endif

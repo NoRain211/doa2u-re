@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "hold_feedback.h"
 #include "game_hud_text.h"
+#include "overlay_hud.h"
 #include "runtime.h"
 
 #include <stdio.h>
@@ -243,6 +244,16 @@ int main(void)
         drawn[0].align == RECOMP_HUD_TEXT_CENTRE && drawn[0].x == 320 && drawn[0].y == 344);
     expect("the hint is a label below it", drawn[1].tone == RECOMP_HUD_TEXT_LABEL && drawn[1].x == 320 &&
         drawn[1].y > drawn[0].y && drawn[1].y < 380);
+    /* While the DOA6 Frame Data bar is visible, hold feedback lifts above it. */
+    {
+        RecompOverlayFrameData fd;
+        memset(&fd, 0, sizeof fd);
+        fd.visible = true;
+        recomp_overlay_hud_publish_frame_data(&fd);
+        expect("lifts above bottom Frame Data bar", shows("HOLD FAILED", "USE HIGH") && drawn[0].y == 286);
+        recomp_overlay_hud_publish_frame_data(NULL);
+        expect("returns to 344 when Frame Data hides", shows("HOLD FAILED", "USE HIGH") && drawn[0].y == 344);
+    }
     font_loaded = 0;
     expect("nothing is drawn before the font loads", shows_nothing());
     font_loaded = 1;

@@ -68,8 +68,9 @@ static unsigned long long tick_ms(void)
 /* Virtual-key codes the keyboard model is indexed by; the SDL_GPU presenter
    forwards SDL key events under these codes. */
 enum {
-    VK_BACK = 0x08, VK_RETURN = 0x0d, VK_SHIFT = 0x10, VK_CONTROL = 0x11,
-    VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28, VK_F1 = 0x70, VK_F3 = 0x72, VK_F12 = 0x7b,
+    VK_BACK = 0x08, VK_RETURN = 0x0d, VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
+    VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28, VK_F1 = 0x70, VK_F3 = 0x72,
+    VK_F4 = 0x73, VK_F5 = 0x74, VK_F12 = 0x7b,
     VK_OEM_PERIOD = 0xbe, VK_OEM_3 = 0xc0, VK_OEM_4 = 0xdb, VK_OEM_5 = 0xdc, VK_OEM_6 = 0xdd, VK_ESCAPE = 0x1b,
 };
 
@@ -864,42 +865,68 @@ int recomp_input_host_take_press_on(uint32_t port)
     return found;
 }
 
+static int host_key_vk(RecompInputHostKey key)
+{
+    switch (key) {
+    case RECOMP_INPUT_HOST_KEY_F1: return VK_F1;
+    case RECOMP_INPUT_HOST_KEY_GRAVE: return VK_OEM_3;
+    case RECOMP_INPUT_HOST_KEY_F12: return VK_F12;
+    case RECOMP_INPUT_HOST_KEY_W: return 'W';
+    case RECOMP_INPUT_HOST_KEY_A: return 'A';
+    case RECOMP_INPUT_HOST_KEY_S: return 'S';
+    case RECOMP_INPUT_HOST_KEY_D: return 'D';
+    case RECOMP_INPUT_HOST_KEY_Q: return 'Q';
+    case RECOMP_INPUT_HOST_KEY_E: return 'E';
+    case RECOMP_INPUT_HOST_KEY_R: return 'R';
+    case RECOMP_INPUT_HOST_KEY_Z: return 'Z';
+    case RECOMP_INPUT_HOST_KEY_X: return 'X';
+    case RECOMP_INPUT_HOST_KEY_C: return 'C';
+    case RECOMP_INPUT_HOST_KEY_P: return 'P';
+    case RECOMP_INPUT_HOST_KEY_H: return 'H';
+    case RECOMP_INPUT_HOST_KEY_PERIOD: return VK_OEM_PERIOD;
+    case RECOMP_INPUT_HOST_KEY_BACKSLASH: return VK_OEM_5;
+    case RECOMP_INPUT_HOST_KEY_UP: return VK_UP;
+    case RECOMP_INPUT_HOST_KEY_DOWN: return VK_DOWN;
+    case RECOMP_INPUT_HOST_KEY_LEFT: return VK_LEFT;
+    case RECOMP_INPUT_HOST_KEY_RIGHT: return VK_RIGHT;
+    case RECOMP_INPUT_HOST_KEY_RETURN: return VK_RETURN;
+    case RECOMP_INPUT_HOST_KEY_BACKSPACE: return VK_BACK;
+    case RECOMP_INPUT_HOST_KEY_SHIFT: return VK_SHIFT;
+    case RECOMP_INPUT_HOST_KEY_CONTROL: return VK_CONTROL;
+    case RECOMP_INPUT_HOST_KEY_ALT: return VK_MENU;
+    case RECOMP_INPUT_HOST_KEY_ESCAPE: return VK_ESCAPE;
+    case RECOMP_INPUT_HOST_KEY_F3: return VK_F3;
+    case RECOMP_INPUT_HOST_KEY_F4: return VK_F4;
+    case RECOMP_INPUT_HOST_KEY_F5: return VK_F5;
+    case RECOMP_INPUT_HOST_KEY_LEFT_BRACKET: return VK_OEM_4;
+    case RECOMP_INPUT_HOST_KEY_RIGHT_BRACKET: return VK_OEM_6;
+    case RECOMP_INPUT_HOST_KEY_COUNT: break;
+    }
+    return -1;
+}
+
 bool recomp_input_host_key(RecompInputHostKey key)
 {
     if (!focused()) return false;
-    switch (key) {
-    case RECOMP_INPUT_HOST_KEY_F1: return pressed(VK_F1);
-    case RECOMP_INPUT_HOST_KEY_GRAVE: return pressed(VK_OEM_3);
-    case RECOMP_INPUT_HOST_KEY_F12: return pressed(VK_F12);
-    case RECOMP_INPUT_HOST_KEY_W: return pressed('W');
-    case RECOMP_INPUT_HOST_KEY_A: return pressed('A');
-    case RECOMP_INPUT_HOST_KEY_S: return pressed('S');
-    case RECOMP_INPUT_HOST_KEY_D: return pressed('D');
-    case RECOMP_INPUT_HOST_KEY_Q: return pressed('Q');
-    case RECOMP_INPUT_HOST_KEY_E: return pressed('E');
-    case RECOMP_INPUT_HOST_KEY_R: return pressed('R');
-    case RECOMP_INPUT_HOST_KEY_Z: return pressed('Z');
-    case RECOMP_INPUT_HOST_KEY_X: return pressed('X');
-    case RECOMP_INPUT_HOST_KEY_C: return pressed('C');
-    case RECOMP_INPUT_HOST_KEY_P: return pressed('P');
-    case RECOMP_INPUT_HOST_KEY_H: return pressed('H');
-    case RECOMP_INPUT_HOST_KEY_PERIOD: return pressed(VK_OEM_PERIOD);
-    case RECOMP_INPUT_HOST_KEY_BACKSLASH: return pressed(VK_OEM_5);
-    case RECOMP_INPUT_HOST_KEY_UP: return pressed(VK_UP);
-    case RECOMP_INPUT_HOST_KEY_DOWN: return pressed(VK_DOWN);
-    case RECOMP_INPUT_HOST_KEY_LEFT: return pressed(VK_LEFT);
-    case RECOMP_INPUT_HOST_KEY_RIGHT: return pressed(VK_RIGHT);
-    case RECOMP_INPUT_HOST_KEY_RETURN: return pressed(VK_RETURN);
-    case RECOMP_INPUT_HOST_KEY_BACKSPACE: return pressed(VK_BACK);
-    case RECOMP_INPUT_HOST_KEY_SHIFT: return pressed(VK_SHIFT);
-    case RECOMP_INPUT_HOST_KEY_CONTROL: return pressed(VK_CONTROL);
-    case RECOMP_INPUT_HOST_KEY_ESCAPE: return pressed(VK_ESCAPE);
-    case RECOMP_INPUT_HOST_KEY_F3: return pressed(VK_F3);
-    case RECOMP_INPUT_HOST_KEY_LEFT_BRACKET: return pressed(VK_OEM_4);
-    case RECOMP_INPUT_HOST_KEY_RIGHT_BRACKET: return pressed(VK_OEM_6);
-    case RECOMP_INPUT_HOST_KEY_COUNT: break;
+    const int vk = host_key_vk(key);
+    return vk >= 0 ? pressed(vk) : false;
+}
+
+bool recomp_input_host_key_bound(RecompInputHostKey key)
+{
+    const int vk = host_key_vk(key);
+    if (vk < 0) return false;
+    load_bindings();
+    bool bound = false;
+    lock_bindings();
+    for (unsigned b = 0u; b < RECOMP_INPUT_BIND_COUNT; ++b) {
+        if (bindings[b].source[0] == vk) {
+            bound = true;
+            break;
+        }
     }
-    return false;
+    unlock_bindings();
+    return bound;
 }
 
 bool recomp_input_host_mouse_drag(float *dx, float *dy)

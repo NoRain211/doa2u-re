@@ -4,6 +4,7 @@
 
 #include "d3d8_adapter.h"
 #include "d3d8_draw_adapter.h"
+#include "overlay_hud.h"
 #include "runtime.h"
 
 #include <stdio.h>
@@ -89,6 +90,7 @@ void recomp_scene_freeze_set_overlay_hidden(bool hidden)
 {
     if (overlay_hidden == hidden) return;
     overlay_hidden = hidden;
+    recomp_overlay_hud_set_hidden(hidden);
     fprintf(stderr, "recomp scene freeze: overlay %s\n", hidden ? "hidden" : "shown");
 }
 

@@ -1,27 +1,57 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netplay_stats.h"
-#include "overlay.h"
+#include "host_time.h"
+#include "overlay_hud.h"
 
 #include <stdio.h>
+#include <string.h>
 
-#include <SDL3/SDL.h>
-
-/* The readout sits in the bottom-right corner, where a fight draws nothing:
-   the life bars, portraits, timer and round marks are along the top, the
-   combo and damage text below them, and the stun meter inside the life bar.
-   It stays clear of them at 4:3, 16:9 and the wider shapes, where the HUD is
-   kept 16:9. A rollback frame that waited a frame or more for the other player
-   is called a stall for a second, so one late pad stays readable. */
+/* The readout sits in the bottom-right corner of the active game picture,
+   where a fight draws nothing: life bars, portraits, timer and round marks
+   are along the top, combo/damage below them, and the stun meter inside the
+   life bar. When the DOA6 Frame Data bar is also visible, the presenter lifts
+   the card cleanly above it (or places it beside it on ultrawide). A rollback
+   frame that waited a frame or more for the other player is called a stall for
+   a second, so one late pad stays readable. */
 enum {
-    STATS_SCALE_X100 = 200,  /* 2 px per dot, as the F3 meter */
-    STATS_MARGIN = 12,       /* inside the game's own margins at every shape */
-    STATS_ROW = 18,
     STALL_MS = 1000,
+    HISTORY_BUCKET_MS = 125,   /* 8 buckets/sec -> 6 seconds of rolling history */
+    SLIDING_1S_COMMITTED = 7,  /* 7 committed buckets (875 ms) + open bucket (0..125 ms) = 1 s */
 };
 
 static bool enabled;
 
-void recomp_netplay_stats_set_enabled(bool on) { enabled = on; }
+void recomp_netplay_stats_set_enabled(bool on)
+{
+    enabled = on;
+    if (!on) recomp_overlay_hud_publish_netplay(NULL);
+}
+
+static void push_history(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample,
+    uint8_t rollback, uint8_t stalled)
+{
+    const uint32_t ping = (sample->ping_known && !sample->loopback) ? sample->ping_ms : 0u;
+    RecompOverlayNetplayPoint pt;
+    pt.ping_ms = ping > 999u ? 999u : (uint16_t)ping;
+    pt.rollback = rollback;
+    pt.stalled = stalled;
+    meter->history[meter->history_head] = pt;
+    meter->history_head = (uint8_t)((meter->history_head + 1u) % RECOMP_OVERLAY_NETPLAY_HISTORY);
+    if (meter->history_count < RECOMP_OVERLAY_NETPLAY_HISTORY) ++meter->history_count;
+}
+
+static uint32_t sliding_1s_max(const RecompNetplayStatsMeter *meter)
+{
+    uint32_t best = meter->bucket_rollback;
+    const unsigned n = meter->history_count < SLIDING_1S_COMMITTED
+        ? meter->history_count : SLIDING_1S_COMMITTED;
+    for (unsigned i = 0u; i < n; ++i) {
+        const unsigned idx = (meter->history_head + RECOMP_OVERLAY_NETPLAY_HISTORY - 1u - i) %
+            RECOMP_OVERLAY_NETPLAY_HISTORY;
+        if (meter->history[idx].rollback > best) best = meter->history[idx].rollback;
+    }
+    return best;
+}
 
 /* Follows the session in the meter's numbers; false when none runs, which clears it. */
 static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
@@ -34,21 +64,40 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
         *meter = (RecompNetplayStatsMeter){0};
         meter->session = sample->session;
     }
-    if (meter->window_ms == 0.0) meter->window_ms = now_ms;
-    /* Roll the second over first, so a rewind on its first frame counts in the new one. */
-    if (now_ms - meter->window_ms >= 1000.0) {
-        meter->most = 0u;
-        meter->window_ms = now_ms;
+    const bool frame_stalled = sample->window != 0u && sample->blocked_ms >= RECOMP_NETPLAY_STATS_STALL_MS;
+    if (meter->history_ms == 0.0) {
+        meter->history_ms = now_ms;
+        push_history(meter, sample, 0u, frame_stalled ? 1u : 0u);
+    } else if (now_ms > meter->history_ms) {
+        const double elapsed = now_ms - meter->history_ms;
+        if (elapsed >= (double)HISTORY_BUCKET_MS) {
+            unsigned steps = (unsigned)(elapsed / (double)HISTORY_BUCKET_MS);
+            if (steps >= RECOMP_OVERLAY_NETPLAY_HISTORY) {
+                steps = RECOMP_OVERLAY_NETPLAY_HISTORY;
+                meter->history_ms = now_ms;
+            } else {
+                meter->history_ms += (double)steps * (double)HISTORY_BUCKET_MS;
+            }
+            const uint8_t carry_stall = (meter->bucket_stalled != 0u || frame_stalled) ? 1u : 0u;
+            push_history(meter, sample, meter->bucket_rollback, carry_stall);
+            for (unsigned i = 1u; i < steps; ++i)
+                push_history(meter, sample, 0u, carry_stall);
+            meter->bucket_rollback = 0u;
+            meter->bucket_stalled = 0u;
+        }
     }
     if (sample->rewinds != meter->seen) {
         meter->seen = sample->rewinds;
         meter->last = sample->rewound;
-        if (sample->rewound > meter->most) meter->most = sample->rewound;
+        const uint8_t clamped = sample->rewound > 255u ? 255u : (uint8_t)sample->rewound;
+        if (clamped > meter->bucket_rollback) meter->bucket_rollback = clamped;
     }
-    if (sample->window != 0u && sample->blocked_ms >= RECOMP_NETPLAY_STATS_STALL_MS) {
+    if (frame_stalled) {
         meter->stall_ms = now_ms;
         meter->stall_seen = true;
+        meter->bucket_stalled = 1u;
     }
+    meter->most = sliding_1s_max(meter);
     return true;
 }
 
@@ -83,38 +132,46 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
     return meter->count;
 }
 
-static uint32_t status_colour(const char *line)
+void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
+    const RecompNetplayStatsSample *sample, double now_ms, RecompOverlayNetplayStats *out)
 {
-    if (line[4] == 'S') return 0xffffd24au; /* STALL */
-    if (line[4] == 'T') return 0xffa8b8d8u; /* TEST */
-    return 0xff88e088u;                     /* OK */
+    if (out == NULL) return;
+    memset(out, 0, sizeof *out);
+    if (meter == NULL || sample == NULL || !sample->active) return;
+    out->visible = true;
+    out->loopback = sample->loopback;
+    out->ping_known = sample->ping_known && !sample->loopback;
+    out->relay = sample->relay;
+    out->stalled = !sample->loopback && meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
+    out->ping_ms = out->ping_known ? sample->ping_ms : 0u;
+    out->jitter_ms = out->ping_known ? sample->jitter_ms : 0u;
+    out->delay = sample->delay;
+    out->window = sample->window;
+    out->rollback_last = meter->last;
+    out->rollback_max_1s = meter->most;
+    const unsigned count = meter->history_count > RECOMP_OVERLAY_NETPLAY_HISTORY
+        ? RECOMP_OVERLAY_NETPLAY_HISTORY : meter->history_count;
+    out->history_count = (uint8_t)count;
+    const unsigned start = (meter->history_head + RECOMP_OVERLAY_NETPLAY_HISTORY - count) %
+        RECOMP_OVERLAY_NETPLAY_HISTORY;
+    for (unsigned i = 0u; i < count; ++i)
+        out->history[i] = meter->history[(start + i) % RECOMP_OVERLAY_NETPLAY_HISTORY];
 }
 
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
 {
     static RecompNetplayStatsMeter meter;
+    (void)target;
     /* Sample with the readout off too: a session that ends clears the meter, and
        turning the row on mid-fight shows this session's numbers, not the last one's. */
     RecompNetplayStatsSample sample;
     (void)recomp_netplay_session_stats(&sample);
-    const double now_ms = (double)SDL_GetTicksNS() / 1e6;
-    /* The four lines are only worth formatting when they are drawn. */
-    if (!track(&meter, &sample, now_ms) || !enabled) return;
-    format_lines(&meter, &sample, now_ms);
-    const unsigned count = meter.count;
-    const float scale = (float)STATS_SCALE_X100 / 100.0f;
-    float width = 0.0f;
-    for (unsigned i = 0u; i < count; ++i) {
-        const float line = recomp_overlay_text_width(meter.line[i], scale);
-        if (line > width) width = line;
+    const double now_ms = recomp_host_monotonic_ms();
+    if (!track(&meter, &sample, now_ms) || !enabled) {
+        recomp_overlay_hud_publish_netplay(NULL);
+        return;
     }
-    const float x = 640.0f - (float)STATS_MARGIN - width - 6.0f;
-    const float height = (float)(count * STATS_ROW) + 6.0f;
-    const float y = 480.0f - (float)STATS_MARGIN - height;
-    recomp_overlay_rect(x, y, width + 12.0f, height, 0xb0000000u);
-    for (unsigned i = 0u; i < count; ++i) {
-        const uint32_t colour = i + 1u == count ? status_colour(meter.line[i]) : 0xffffffffu;
-        recomp_overlay_text(x + 6.0f, y + 3.0f + (float)(i * STATS_ROW), scale, colour, meter.line[i]);
-    }
-    recomp_overlay_submit(target, recomp_overlay_display_aspect());
+    RecompOverlayNetplayStats snapshot;
+    recomp_netplay_stats_snapshot(&meter, &sample, now_ms, &snapshot);
+    recomp_overlay_hud_publish_netplay(&snapshot);
 }

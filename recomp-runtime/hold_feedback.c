@@ -3,6 +3,7 @@
 #include "game_hud_text.h"
 #include "kernel_abi.h"
 #include "live_session.h"
+#include "overlay_hud.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,9 +70,10 @@ enum {
     LOCAL_XUID = 0x00f191f4u,         /* g_local_xuid */
     NO_SIDE = 0xffu,
 };
-/* The message sits in 640x480 overlay pixels, centred, from y 344 down: under Sparring's own HUD,
-   clear of the life bars, the combo counter and the frame data panel below it. */
-enum { CENTRE_X = 320, LINE_Y = 344 };
+/* The message sits in 640x480 overlay pixels, centred, from y 344 down when
+   Frame Data is off, and lifted to y 286 when the DOA6 bottom Skill Info bar
+   is visible so the two never overlap. */
+enum { CENTRE_X = 320, LINE_Y = 344, LINE_Y_ABOVE_FRAME_DATA = 286 };
 static const float TEXT_SCALE = 1.1f;
 
 extern void sub_0010FE30(void);
@@ -383,9 +385,10 @@ static void draw_message(void)
     style.align = RECOMP_HUD_TEXT_CENTRE;
     const int step = recomp_hud_text_height(style.scale);
     if (step < 0) return; /* the game's font is not loaded yet */
-    (void)recomp_hud_text_draw(lines[0], CENTRE_X, LINE_Y,
+    const int y = recomp_overlay_hud_frame_data_visible() ? LINE_Y_ABOVE_FRAME_DATA : LINE_Y;
+    (void)recomp_hud_text_draw(lines[0], CENTRE_X, y,
         state.message.caught ? RECOMP_HUD_TEXT_POSITIVE : RECOMP_HUD_TEXT_NEGATIVE, &style);
-    if (lines[1] != NULL) (void)recomp_hud_text_draw(lines[1], CENTRE_X, LINE_Y + step, RECOMP_HUD_TEXT_LABEL, &style);
+    if (lines[1] != NULL) (void)recomp_hud_text_draw(lines[1], CENTRE_X, y + step, RECOMP_HUD_TEXT_LABEL, &style);
 }
 
 void recomp_hold_feedback_install(void)
