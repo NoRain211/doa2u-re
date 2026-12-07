@@ -435,8 +435,8 @@ static void check_game_datagrams(void)
     memset(d, 0, sizeof d);
     check("an empty type 3 passes", (d[2] = 3u, recomp_live_game_datagram_ok(d, 3u)));
     check("a type 3 with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
-    check("a type 17 leave passes", (d[2] = 17u, recomp_live_game_datagram_ok(d, 3u)));
-    check("a type 17 leave with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
+    check("a type 17 join refusal passes", (d[2] = 17u, recomp_live_game_datagram_ok(d, 3u)));
+    check("a type 17 join refusal with a body is dropped", !recomp_live_game_datagram_ok(d, 4u));
     check("a header alone is dropped", !recomp_live_game_datagram_ok(d, 2u));
     check("type 4 has no handler", (d[2] = 4u, !recomp_live_game_datagram_ok(d, 3u)));
     check("type 22 has no handler", (d[2] = 22u, !recomp_live_game_datagram_ok(d, 3u)));
@@ -1266,16 +1266,9 @@ int main(void)
     check("no session without an opponent", !recomp_live_transport_bind_rollback(ina_b, NULL));
     check("no session without a net", !recomp_live_transport_bind_rollback(0u, &net));
 
-    /* A session that ended under the game queues the game's own leave datagram
-       (type 17, no body) from the opponent, so its type-3/17 handler ends the
-       session and the fight's pages leave instead of waiting on a lockstep
-       that will never come. */
-    recomp_live_transport_session_leave(ina_b);
-    check("the leave is the game's type 17 from the opponent",
-        guest_read(data, sizeof data, &from_ina, &from_port) == 3 && data[0] == 1u && data[1] == 0u &&
-        data[2] == 17u && from_ina == ina_b && from_port == port_1000);
-    recomp_live_transport_session_leave(0u);
-    check("no leave names no player", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* A session that ended under the game queues the game's own type-6 player-left
+       datagram from the opponent, so the fight's pages leave instead of waiting on a
+       lockstep that will never come. */
     const uint64_t peer_xuid = 0x0009123456789abcull;
     recomp_live_transport_session_player_left(ina_b, peer_xuid);
     check("client leave is the game's type 6 with opponent XUID",
@@ -1285,6 +1278,18 @@ int main(void)
     recomp_live_transport_session_player_left(ina_b, 0u);
     recomp_live_transport_session_player_left(0u, peer_xuid);
     check("invalid type-6 leave queues nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* Forwarding a client's drop to a live third-party host sends the same
+       type-6 datagram over the network instead of queueing it locally. */
+    recomp_live_transport_notify_host_player_left(ina_b, peer_xuid);
+    size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
+    check("notify host sends type 6 with dropped XUID over the wire",
+        size == 11 + 11 && memcmp(packet, "D2GD", 4u) == 0 && packet[4] == 1u &&
+        recomp_live_game_datagram_ok(packet + 11u, 11u) && packet[11] == 9u && packet[12] == 0u &&
+        packet[13] == 6u && memcmp(packet + 14u, &peer_xuid, sizeof peer_xuid) == 0);
+    recomp_live_transport_notify_host_player_left(ina_b, 0u);
+    recomp_live_transport_notify_host_player_left(0u, peer_xuid);
+    check("invalid notify host sends nothing",
+        read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
     /* A fight's packets have the link to themselves: a QoS lookup started
        while the rollback session is bound settles at the shipped figure
        without sending a probe. */

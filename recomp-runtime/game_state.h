@@ -73,13 +73,27 @@ bool recomp_game_live_overlay_saves(void);
 /* The controller port the local player entered the menus with
    (g_frontend_active_pad, 0xdf57bc; 0..3, defaulting to 0 if out of range). */
 uint32_t recomp_game_active_pad(void);
-/* True while this console owns the Live session's host task handle
-   (0xf1c93c, FUN_002a0bf0). */
-bool recomp_game_live_is_host(void);
-/* Looks up a session member by virtual address (network order) in
-   g_session_player_record_ptrs. Writes its non-zero XUID and whether it holds
-   host slot 0 when not NULL; returns false if not found or its XUID is 0. */
-bool recomp_game_live_player_info(uint32_t virtual_ina, uint64_t *xuid, bool *is_host_slot);
+/* How to deliver retail's type-6 player-left datagram when opponent_ina drops
+   during a Live fight:
+   - NONE: opponent is absent (or XUID 0), or no live host/successor exists.
+   - LOCAL: queue type 6 locally (this console owns ONLINE_HOST_TASK 0xf1c93c,
+     or is the slot-0 successor in g_session_players when the host dropped).
+   - FORWARD: send type 6 over the wire to target_ina (the live host in a 3+
+     player lobby, or the slot-0 successor when the host dropped) so a non-host
+     client never hijacks hostship via FUN_002a29c0. */
+typedef enum RecompGameLiveLeaveKind {
+    RECOMP_GAME_LIVE_LEAVE_NONE,
+    RECOMP_GAME_LIVE_LEAVE_LOCAL,
+    RECOMP_GAME_LIVE_LEAVE_FORWARD,
+} RecompGameLiveLeaveKind;
+
+typedef struct RecompGameLiveLeave {
+    RecompGameLiveLeaveKind kind;
+    uint64_t opponent_xuid;
+    uint32_t target_ina; /* virtual address (network order) when kind == FORWARD */
+} RecompGameLiveLeave;
+
+RecompGameLiveLeave recomp_game_live_leave_action(uint32_t opponent_ina);
 
 #ifdef __cplusplus
 }

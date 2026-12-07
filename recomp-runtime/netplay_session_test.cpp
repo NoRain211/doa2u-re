@@ -180,18 +180,12 @@ static bool saveOverlay;
 bool recomp_game_live_overlay_saves(void) { return saveOverlay; }
 static std::uint32_t activePad;
 std::uint32_t recomp_game_active_pad(void) { return activePad; }
-static bool liveIsHost;
-bool recomp_game_live_is_host(void) { return liveIsHost; }
-static bool peerInfoKnown;
-static std::uint64_t peerInfoXuid;
-static bool peerInfoIsHost;
-bool recomp_game_live_player_info(std::uint32_t virtual_ina, std::uint64_t *xuid, bool *is_host_slot)
+static RecompGameLiveLeave leaveAction = {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u};
+static std::uint32_t leaveActionIna;
+RecompGameLiveLeave recomp_game_live_leave_action(std::uint32_t opponent_ina)
 {
-    (void)virtual_ina;
-    if (!peerInfoKnown) return false;
-    if (xuid != nullptr) *xuid = peerInfoXuid;
-    if (is_host_slot != nullptr) *is_host_slot = peerInfoIsHost;
-    return true;
+    leaveActionIna = opponent_ina;
+    return leaveAction;
 }
 
 static bool pairOk = true;
@@ -232,8 +226,8 @@ struct PlayerLeave {
     std::uint32_t virtualIna;
     std::uint64_t xuid;
 };
-static std::vector<std::uint32_t> leaves;
 static std::vector<PlayerLeave> playerLeaves;
+static std::vector<PlayerLeave> hostNotifies;
 
 /* The socket is readable when a packet waits in the inbox. A wait runs `arrival` once
    first when set, so a test can have the other player's packet arrive mid-wait. */
@@ -288,10 +282,13 @@ void recomp_live_transport_unbind_rollback(void)
 void recomp_live_transport_session_begin(void) { ++sessionBegins; }
 void recomp_live_transport_session_end(void) { ++sessionEnds; }
 void recomp_live_transport_frame_begin(void) {}
-void recomp_live_transport_session_leave(std::uint32_t virtual_ina) { leaves.push_back(virtual_ina); }
 void recomp_live_transport_session_player_left(std::uint32_t virtual_ina, std::uint64_t xuid)
 {
     playerLeaves.push_back({virtual_ina, xuid});
+}
+void recomp_live_transport_notify_host_player_left(std::uint32_t target_ina, std::uint64_t xuid)
+{
+    hostNotifies.push_back({target_ina, xuid});
 }
 
 /* --- the other player ---------------------------------------------------- */
@@ -469,10 +466,8 @@ static void resetWorld()
     roundLive = true;
     saveOverlay = false;
     activePad = 0u;
-    liveIsHost = false;
-    peerInfoKnown = false;
-    peerInfoXuid = 0u;
-    peerInfoIsHost = false;
+    leaveAction = {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u};
+    leaveActionIna = 0u;
     hostSampleCalls = 0u;
     hostSamplePort = UINT32_MAX;
     hostSampleButtons = 0u;
@@ -483,8 +478,8 @@ static void resetWorld()
     inbox.clear();
     outbox.clear();
     vibrations.clear();
-    leaves.clear();
     playerLeaves.clear();
+    hostNotifies.clear();
     frames.clear();
     remoteChanges.clear();
     peer.reset();
@@ -730,7 +725,7 @@ static void testSaveOnMispredictedFrameHandsBack()
     CHECK(!ended.ran && stops == 0u);
     CHECK(!recomp_live_rollback_active() && !stats().active);
     CHECK(sessionEnds == endsBefore + 1u);
-    CHECK(leaves.empty()); // the other player is still connected
+    CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
     ends();
 }
@@ -1077,7 +1072,7 @@ static void testStopBitHandshake()
     CHECK(!last.ran);
     CHECK(!recomp_live_rollback_active() && !stats().active);
     CHECK(sessionEnds == before + 1u);
-    CHECK(leaves.empty() && goodbyesSent() == 0u && stops == 0u);
+    CHECK(playerLeaves.empty() && goodbyesSent() == 0u && stops == 0u);
     CHECK(lockstepStops == 1u);
     CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
     CHECK(voiceFrame == UINT32_MAX && !voiceReplaying);
@@ -1109,7 +1104,7 @@ static void testDesyncHandsBack()
     CHECK(stops == 0u);
     CHECK(!recomp_live_rollback_active());
     CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
-    CHECK(leaves.empty()); // the other player is still connected
+    CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
     ends();
@@ -1131,39 +1126,31 @@ static void testPeerLeft()
     CHECK(!ended.ran && stops == 0u);
     CHECK(!recomp_live_rollback_active());
     CHECK(overlays == overlaysBefore + 1u);
-    // The other player left, so the game is told as a departing console would, and nothing is said back.
-    CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
-    CHECK(playerLeaves.empty());
+    // The other player left, but is missing from the session table: the game's own timer ends it.
+    CHECK(leaveActionIna == opponentIna);
+    CHECK(playerLeaves.empty() && hostNotifies.empty());
     CHECK(goodbyesSent() == 0u);
     CHECK(boundNet != nullptr && boundNet->peer_left);
     ends();
 }
 
-/* Host vs client synthetic leave datagrams: a host (or a client whose opponent is not the
-   host) queues DOA2U's type-6 player-left datagram with the opponent's XUID so the session
-   table drops them and ends the fight; a client whose host left queues type 17. */
+/* The other player left: when this console is the host (or the slot-0 successor
+   after the host dropped), it queues DOA2U's type-6 player-left datagram locally;
+   when a 3rd player is the live host (or slot-0 successor), it forwards type 6
+   over the network to that target so this client never hijacks hostship. An
+   opponent already missing from the table (or with no live target) gets nothing. */
 static void testPeerLeftHostAndClientDatagrams()
 {
     constexpr std::uint64_t opponentXuid = 0x0009000000123456ull;
-    struct Case {
-        bool isHost;
-        bool infoKnown;
-        bool opponentIsHost;
-        int expectKind; // 6 = player_left, 17 = leave, 0 = none
+    constexpr std::uint32_t thirdHostIna = 0x0300000au;
+    const RecompGameLiveLeave cases[] = {
+        {RECOMP_GAME_LIVE_LEAVE_LOCAL, opponentXuid, 0u},            // host or slot-0 successor -> local type 6
+        {RECOMP_GAME_LIVE_LEAVE_FORWARD, opponentXuid, thirdHostIna}, // 3+ player client -> forward type 6 to live host
+        {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u},                       // opponent missing or migration in flight -> nothing
     };
-    const Case cases[] = {
-        {true, true, false, 6},   // host sees client leave -> type 6
-        {false, true, false, 6},  // client sees non-host opponent leave -> type 6
-        {false, true, true, 17},  // client sees host leave -> type 17
-        {false, false, false, 17},// client with opponent missing -> type 17 fallback
-        {true, false, false, 0},  // host with opponent already gone -> no type 17
-    };
-    for (const Case &c : cases) {
+    for (const RecompGameLiveLeave &c : cases) {
         resetWorld();
-        liveIsHost = c.isHost;
-        peerInfoKnown = c.infoKnown;
-        peerInfoXuid = opponentXuid;
-        peerInfoIsHost = c.opponentIsHost;
+        leaveAction = c;
         peer.know(30u);
         peer.send();
         CHECK(startSession());
@@ -1171,15 +1158,17 @@ static void testPeerLeftHostAndClientDatagrams()
         peer.goodbye();
         const Frame ended = runFrame();
         CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
-        if (c.expectKind == 6) {
-            CHECK(leaves.empty());
+        CHECK(leaveActionIna == opponentIna);
+        if (c.kind == RECOMP_GAME_LIVE_LEAVE_LOCAL) {
             CHECK(playerLeaves.size() == 1u && playerLeaves[0].virtualIna == opponentIna &&
                 playerLeaves[0].xuid == opponentXuid);
-        } else if (c.expectKind == 17) {
+            CHECK(hostNotifies.empty());
+        } else if (c.kind == RECOMP_GAME_LIVE_LEAVE_FORWARD) {
             CHECK(playerLeaves.empty());
-            CHECK(leaves.size() == 1u && leaves[0] == opponentIna);
+            CHECK(hostNotifies.size() == 1u && hostNotifies[0].virtualIna == c.target_ina &&
+                hostNotifies[0].xuid == opponentXuid);
         } else {
-            CHECK(playerLeaves.empty() && leaves.empty());
+            CHECK(playerLeaves.empty() && hostNotifies.empty());
         }
         ends();
     }
@@ -1207,7 +1196,7 @@ static void testRematchResetsSession()
     CHECK(boundNet->check_count == 1u);
     peer.goodbye();
     runFrame();
-    CHECK(!recomp_live_rollback_active() && leaves.size() == 1u);
+    CHECK(!recomp_live_rollback_active());
 
     // The rematch's round start supersedes the last fight's tail.
     resetWorld();

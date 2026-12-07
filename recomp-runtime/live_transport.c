@@ -1580,31 +1580,35 @@ void recomp_live_transport_session_end(void)
     clear_rollback();
 }
 
-/* The game's own leave datagram: size - 2 at the start, type 17 at byte 2 and
-   no body (the type-3/17 handler at 0x2a4ff7 sets g_online_state 0xf and
-   unregisters the session key, so the fight's pages leave a session whose
-   lockstep is gone). A departing console sends the same 3 bytes, so the game's
-   front end reads this as the other player's leave. */
-void recomp_live_transport_session_leave(uint32_t virtual_ina)
-{
-    static const uint8_t leave[3] = {1u, 0u, 17u};
-    if (virtual_ina == 0u) return;
-    queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
-}
-
 /* Type 6 (online_receive_datagrams 0x2a50a1 -> FUN_0029ce40): removes the
-   departing client's XUID from g_session_players, which drops the session count
-   and sets g_online_lockstep_flags bit 0 so online_emergency_rival_lost ends
-   the fight cleanly on the host. */
-void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xuid)
+   departing player's XUID from g_session_players, which drops the session count,
+   broadcasts the roster, sets g_online_lockstep_flags bit 0 so
+   online_emergency_rival_lost ends the fight cleanly, and migrates the host on a
+   client whose host left. Type 17 is not a leave: the game sends it only to
+   refuse a join (0x2a4e9a), and its handler (0x2a4ff7) strands a session that
+   is already playing. */
+static void pack_player_left(uint8_t leave[11], uint64_t xuid)
 {
-    if (virtual_ina == 0u || xuid == 0u) return;
-    uint8_t leave[11];
     leave[0] = 9u;
     leave[1] = 0u;
     leave[2] = 6u;
     memcpy(leave + 3u, &xuid, sizeof xuid);
+}
+
+void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xuid)
+{
+    if (virtual_ina == 0u || xuid == 0u) return;
+    uint8_t leave[11];
+    pack_player_left(leave, xuid);
     queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
+}
+
+void recomp_live_transport_notify_host_player_left(uint32_t target_ina, uint64_t xuid)
+{
+    if (target_ina == 0u || xuid == 0u) return;
+    uint8_t leave[11];
+    pack_player_left(leave, xuid);
+    (void)recomp_live_transport_guest_send(target_ina, live.guest_port, leave, sizeof leave);
 }
 
 /* --- the guest's winsock and XNet transport thunks --- */

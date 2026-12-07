@@ -497,24 +497,29 @@ static void finishLiveSession()
     recomp_live_transport_session_end();
     /* Live: the other player is gone, but nothing in the game has told it: its
        own lockstep and Live pages would wait on a player that is not coming.
-       A departing non-host client (or any peer leaving a host) sends type 6
-       with its XUID, which removes that player from the session table and lets
-       the fight end cleanly; a departing host sends type 17, which closes the
-       session on clients. If the opponent is already absent from a host's
-       session table, the game's own rival-lost check already sees them gone, so
-       a host never queues the client-only type-17 host-closed datagram. A
+       Type 6 with the opponent's XUID (online_receive_datagrams 0x2a50a1)
+       removes that player, broadcasts the updated type-10 roster to the room,
+       and either updates the matchmaker session (on the host, DAT_00f1c93c != 0)
+       or starts host migration (FUN_002a29c0 on a client). So only the host —
+       or the slot-0 successor when the host dropped — queues type 6 locally; a
+       client whose non-host opponent dropped in a 3+ player lobby forwards type 6
+       over the network to the live host so it never hijacks hostship. Type 17 is
+       the game's join refusal and is never sent. An opponent already missing
+       from the table gets nothing: the game's own silence timer ends it. A
        desync, failed rewind or mispredicted save leaves both players connected,
-       so those do not send either. */
+       so those send nothing either. */
     if (peerGone) {
-        std::uint64_t opponentXuid = 0u;
-        bool opponentIsHost = false;
-        const bool isHost = recomp_game_live_is_host();
-        const bool havePeer =
-            recomp_game_live_player_info(rollback.net.peer_address, &opponentXuid, &opponentIsHost);
-        if (havePeer && (isHost || !opponentIsHost))
-            recomp_live_transport_session_player_left(rollback.net.peer_address, opponentXuid);
-        else if (!isHost)
-            recomp_live_transport_session_leave(rollback.net.peer_address);
+        const RecompGameLiveLeave leave = recomp_game_live_leave_action(rollback.net.peer_address);
+        switch (leave.kind) {
+        case RECOMP_GAME_LIVE_LEAVE_LOCAL:
+            recomp_live_transport_session_player_left(rollback.net.peer_address, leave.opponent_xuid);
+            break;
+        case RECOMP_GAME_LIVE_LEAVE_FORWARD:
+            recomp_live_transport_notify_host_player_left(leave.target_ina, leave.opponent_xuid);
+            break;
+        case RECOMP_GAME_LIVE_LEAVE_NONE:
+            break;
+        }
     }
     /* RECOMP_ROLLBACK_FLIP belongs to the session it was set for; a rematch must
        not desync at the same test frame. */
