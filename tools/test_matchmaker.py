@@ -804,12 +804,14 @@ class LiveTest(unittest.TestCase):
         self.assertEqual({dst for dst, _ in msgs}, {A_AT, B_AT})
         for _, mbody in msgs:
             mkid, xuid, tag, mlen = mm.CHAT_MSG_BODY.unpack_from(mbody)
-            self.assertEqual((mkid, xuid, mbody[mm.CHAT_MSG_BODY.size:mm.CHAT_MSG_BODY.size + mlen]), (kid, B, b"gg wp!"))
+            self.assertEqual((mkid, xuid, tag.rstrip(b"\0"), mlen, mbody[mm.CHAT_MSG_BODY.size:]),
+                             (kid, B, self.server.accounts[B].gamertag, 6, b"gg wp!"))
 
         # Resending the exact same request id returns cached DONE without rebroadcasting.
         _, retry_replies = send_chat(B_AT, b"gg wp!", 0.5, req=req_id)
         self.assertEqual(len(retry_replies), 1)
         self.assertEqual(retry_replies[0][0][5], mm.DONE)
+        self.assertEqual(mm.DONE_BODY.unpack(retry_replies[0][0][14:]), (req_id, mm.HRESULT_OK))
 
         # Slurs are dropped server-side with no broadcast.
         _, slur_replies = send_chat(B_AT, b"n i g g e r", 0.6)
@@ -822,10 +824,18 @@ class LiveTest(unittest.TestCase):
         muted_dsts = {dst for pkt, dst in muted_replies[1:] if pkt[5] == mm.CHAT_MSG}
         self.assertEqual(muted_dsts, {B_AT})
 
-        # Rate limit blocks flooding past CHAT_PER_WINDOW.
-        for i in range(mm.CHAT_PER_WINDOW):
+        # A member who switched to another session cannot chat in the old lobby even before MEMBERS updates.
+        self.join(B_AT, B, b"OTHERKID", 0.8)
+        _, stale_replies = send_chat(B_AT, b"left already", 0.85)
+        self.assertEqual(len(stale_replies), 1)
+        self.assertEqual(mm.DONE_BODY.unpack(stale_replies[0][0][14:])[1], mm.E_INVALIDARG)
+
+        # Rate limit blocks flooding past CHAT_PER_WINDOW, including rejected attempts.
+        for i in range(mm.CHAT_PER_WINDOW - 1):
             _, r = send_chat(A_AT, f"line {i}".encode(), 1.0 + i * 0.1)
             self.assertEqual(mm.DONE_BODY.unpack(r[0][0][14:])[1], 0)
+        _, rejected = send_chat(A_AT, b"   ", 1.45)
+        self.assertEqual(mm.DONE_BODY.unpack(rejected[0][0][14:])[1], mm.E_INVALIDARG)
         _, flood = send_chat(A_AT, b"too fast", 1.6)
         self.assertEqual(mm.DONE_BODY.unpack(flood[0][0][14:])[1], mm.E_FAIL)
 

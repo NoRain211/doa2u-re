@@ -1007,6 +1007,8 @@ static void sign_out(void)
 {
     live.logged_on = false;
     live.virtual_ina = 0u;
+    live.presence = 0u;
+    memset(live.presence_kid, 0, sizeof live.presence_kid);
     fill_address(&live.user);
     recomp_live_transport_set_local(0u);
     /* No peer or route outlives the account that introduced it. */
@@ -1589,5 +1591,6 @@ void recomp_live_client_detach(void)
         (void)build_session_del(packet, sizeof packet, logoff);
     }
     recomp_live_transport_set_server_handler(NULL);
+    live_chat_handler = NULL;
     memset(&live, 0, sizeof live);
 }

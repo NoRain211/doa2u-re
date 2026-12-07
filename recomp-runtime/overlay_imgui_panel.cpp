@@ -90,33 +90,45 @@ void buildChatPanel(float width, float height)
         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
 
     ImGui::SetNextWindowPos(ImVec2(width * 0.02f, height * 0.93f), 0, ImVec2(0.0f, 1.0f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f), ImVec2(panel_w, height * 0.42f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(panel_w, 0.0f), ImVec2(panel_w, height * 0.48f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.03f, 0.04f, 0.07f, snap.typing ? 0.82f : 0.58f));
     ImGui::Begin("recomp-live-chat", nullptr, flags);
-    ImGui::PushTextWrapPos(panel_w - ImGui::GetStyle().WindowPadding.x * 2.0f);
+    const float wrap_w = panel_w - ImGui::GetStyle().WindowPadding.x * 2.0f;
 
     const uint32_t max_visible = snap.typing ? 10u : 7u;
     const uint32_t first = snap.count > max_visible ? snap.count - max_visible : 0u;
-    for (uint32_t i = first; i < snap.count; ++i) {
-        const RecompLiveChatMessage &msg = snap.messages[i];
-        float alpha = 1.0f;
-        if (!snap.typing && now_ms > msg.time_ms + RECOMP_LIVE_CHAT_HOLD_MS) {
-            const uint64_t fade = now_ms - (msg.time_ms + RECOMP_LIVE_CHAT_HOLD_MS);
-            const uint64_t span = RECOMP_LIVE_CHAT_FADE_MS - RECOMP_LIVE_CHAT_HOLD_MS;
-            alpha = fade >= span ? 0.0f : 1.0f - static_cast<float>(fade) / static_cast<float>(span);
+    if (snap.count > 0u) {
+        const ImGuiChildFlags child_flags = ImGuiChildFlags_AutoResizeY;
+        const ImGuiWindowFlags child_win = ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoInputs |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoNav;
+        ImGui::SetNextWindowSizeConstraints(ImVec2(wrap_w, 0.0f), ImVec2(wrap_w, height * 0.34f));
+        ImGui::BeginChild("recomp-live-chat-log", ImVec2(wrap_w, 0.0f), child_flags, child_win);
+        ImGui::PushTextWrapPos(wrap_w);
+        for (uint32_t i = first; i < snap.count; ++i) {
+            const RecompLiveChatMessage &msg = snap.messages[i];
+            float alpha = 1.0f;
+            if (!snap.typing && now_ms > msg.time_ms + RECOMP_LIVE_CHAT_HOLD_MS) {
+                const uint64_t fade = now_ms - (msg.time_ms + RECOMP_LIVE_CHAT_HOLD_MS);
+                const uint64_t span = RECOMP_LIVE_CHAT_FADE_MS - RECOMP_LIVE_CHAT_HOLD_MS;
+                alpha = fade >= span ? 0.0f : 1.0f - static_cast<float>(fade) / static_cast<float>(span);
+            }
+            if (alpha <= 0.01f) continue;
+            if (msg.xuid == 0u) {
+                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.40f, alpha), "%s", msg.text);
+            } else {
+                const ImVec4 base = kPalette[static_cast<size_t>((msg.xuid ^ (msg.xuid >> 17)) %
+                    (sizeof kPalette / sizeof kPalette[0]))];
+                ImGui::TextColored(ImVec4(base.x, base.y, base.z, alpha), "%s:", msg.gamertag);
+                ImGui::SameLine(0.0f, 5.0f);
+                ImGui::TextColored(ImVec4(0.95f, 0.96f, 0.98f, alpha), "%s", msg.text);
+            }
         }
-        if (alpha <= 0.01f) continue;
-        if (msg.xuid == 0u) {
-            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.40f, alpha), "%s", msg.text);
-        } else {
-            const ImVec4 base = kPalette[static_cast<size_t>((msg.xuid ^ (msg.xuid >> 17)) %
-                (sizeof kPalette / sizeof kPalette[0]))];
-            ImGui::TextColored(ImVec4(base.x, base.y, base.z, alpha), "%s:", msg.gamertag);
-            ImGui::SameLine(0.0f, 5.0f);
-            ImGui::TextColored(ImVec4(0.95f, 0.96f, 0.98f, alpha), "%s", msg.text);
-        }
+        ImGui::SetScrollHereY(1.0f);
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
     }
 
+    ImGui::PushTextWrapPos(wrap_w);
     if (snap.typing) {
         if (snap.count > 0u) ImGui::Separator();
         const bool blink = ((now_ms / 500u) & 1u) == 0u;

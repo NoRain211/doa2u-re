@@ -350,29 +350,30 @@ def chat_banned(message):
                 if any(runs_at(word, at, term) is not None for term in NAMES_ANYWHERE):
                     return True
                 at += run_length(word, at)
-            joined, end_pos, all_short = "", [], True
+            joined, end_pos = "", []
             for j in range(i, min(len(words), i + 16)):
                 if len(joined) + len(words[j]) > 32:
                     break
                 joined += words[j]
                 end_pos.append(len(joined))
-                if len(words[j]) > 2:
-                    all_short = False
-                if all_short and j > i and word_banned(joined):
+                if j > i and j - i < 4 and word_banned(joined):
                     return True
             if len(end_pos) < 2:
                 continue
             for term in NAMES_ANYWHERE:
-                end = runs_at(joined, 0, term)
-                if end is None:
-                    continue
-                for pos in end_pos:
-                    if end == pos:
-                        return True
-                    if end < pos and joined[end] == "s" and end + run_length(joined, end) == pos:
-                        return True
-                    if len(term) >= 10 and end < pos and pos - end <= 2:
-                        return True
+                max_at = len(word) if len(term) >= 5 else 1
+                at = 0
+                while at < max_at:
+                    end = runs_at(joined, at, term)
+                    if end is not None:
+                        for pos in end_pos:
+                            if end == pos:
+                                return True
+                            if end < pos and joined[end] == "s" and end + run_length(joined, end) == pos:
+                                return True
+                            if len(term) >= 10 and end < pos and pos - end <= 2:
+                                return True
+                    at += run_length(joined, at)
     return False
 
 
@@ -755,11 +756,11 @@ class Matchmaker:
         return self.live_leaders(body, nonce, sender, now)
 
     def session_member(self, session, account):
-        """True when account hosts session, is listed in its MEMBERS, or joined it with a live pair."""
-        if session.host is account or account.xuid in session.members:
+        """True when account hosts session or is present in it as a listed member or paired joiner."""
+        if session.host is account:
             return True
         return (account.kid == session.kid and (account.state & PRESENCE_SESSION) != 0 and
-                pair_key(account.xuid, session.host.xuid) in self.live_pairs)
+                (account.xuid in session.members or pair_key(account.xuid, session.host.xuid) in self.live_pairs))
 
     def live_chat(self, body, nonce, sender, now):
         """Sanitizes, slur-checks and broadcasts one text chat message to a session's members and spectators."""
@@ -775,11 +776,12 @@ class Matchmaker:
         if len(times) >= CHAT_PER_WINDOW:
             self.chat_times[me.xuid] = times
             return self.done(req, E_FAIL, sender, nonce)
+        # Count every attempt before filtering so rejected spam still hits the flood cap.
+        times.append(now)
+        self.chat_times[me.xuid] = times
         clean = bytes(c for c in raw if 0x20 <= c <= 0x7e).strip()
         if not clean or chat_banned(clean):
             return self.done(req, E_INVALIDARG, sender, nonce)
-        times.append(now)
-        self.chat_times[me.xuid] = times
         payload = CHAT_MSG_BODY.pack(kid, me.xuid, padded(me.gamertag, 16), len(clean)) + clean
         answers = self.done(req, HRESULT_OK, sender, nonce)
         for account in self.by_endpoint.values():

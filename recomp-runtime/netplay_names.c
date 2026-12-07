@@ -180,25 +180,29 @@ bool recomp_netplay_chat_banned(const char *message)
                 return true;
             char joined[32];
             size_t end_pos[16], jlen = 0u, count = 0u;
-            bool all_short = true;
             for (size_t j = i; j < nw && count < 16u && jlen + wlen[j] <= sizeof joined; ++j) {
                 memcpy(joined + jlen, text + wstart[j], wlen[j]);
                 jlen += wlen[j];
                 end_pos[count++] = jlen;
-                if (wlen[j] > 2u) all_short = false;
-                if (all_short && j > i && word_banned(joined, jlen)) return true;
+                if (j > i && j - i < 4u && word_banned(joined, jlen)) return true;
             }
             if (count < 2u) continue;
             for (size_t k = 0u; k < sizeof anywhere / sizeof *anywhere; ++k) {
-                size_t end;
-                if (!runs_at(joined, jlen, 0u, anywhere[k], &end)) continue;
                 const size_t tlen = strlen(anywhere[k]);
-                for (size_t m = 0u; m < count; ++m) {
-                    if (end == end_pos[m]) return true;
-                    if (end < end_pos[m] && joined[end] == 's' && end + run_length(joined, jlen, end) == end_pos[m])
-                        return true;
-                    /* Prefix stems like "bloodandhono" allow 1-2 trailing chars ("r"/"ur"). */
-                    if (tlen >= 10u && end < end_pos[m] && end_pos[m] - end <= 2u) return true;
+                /* Scan offset 0 for all terms, and inner starts inside the first
+                   token for 5+ char slurs ("xni gg er") without flagging "ok k k". */
+                const size_t max_at = tlen >= 5u ? wlen[i] : 1u;
+                for (size_t at = 0u; at < max_at; at += run_length(joined, jlen, at)) {
+                    size_t end;
+                    if (!runs_at(joined, jlen, at, anywhere[k], &end)) continue;
+                    for (size_t m = 0u; m < count; ++m) {
+                        if (end == end_pos[m]) return true;
+                        if (end < end_pos[m] && joined[end] == 's' &&
+                            end + run_length(joined, jlen, end) == end_pos[m])
+                            return true;
+                        /* Prefix stems like "bloodandhono" allow 1-2 trailing chars ("r"/"ur"). */
+                        if (tlen >= 10u && end < end_pos[m] && end_pos[m] - end <= 2u) return true;
+                    }
                 }
             }
         }

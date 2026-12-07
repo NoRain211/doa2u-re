@@ -190,10 +190,22 @@ void recomp_live_chat_tick(uint64_t now_ms, bool key_t_down, bool key_f8_down)
         return;
     }
 
+    if (f8_pressed) {
+        chat.hidden = chat.typing ? true : !chat.hidden;
+        if (chat.typing) {
+            chat.typing = false;
+            chat.draft_len = 0u;
+            chat.draft[0] = '\0';
+            set_want = true;
+            want_value = false;
+        }
+        unlock();
+        if (set_want) recomp_input_keyboard_want_text(want_value);
+        return;
+    }
+
     if (!chat.typing) {
-        if (f8_pressed) {
-            chat.hidden = !chat.hidden;
-        } else if (t_pressed && !recomp_input_keyboard_text_wanted()) {
+        if (t_pressed && !recomp_input_keyboard_text_wanted()) {
             chat.typing = true;
             chat.hidden = false;
             chat.draft_len = 0u;

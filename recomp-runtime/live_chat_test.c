@@ -72,11 +72,14 @@ int main(void)
     /* Auto-fade after RECOMP_LIVE_CHAT_FADE_MS when not typing. */
     check("faded after window", !recomp_live_chat_should_draw(1250u + RECOMP_LIVE_CHAT_FADE_MS));
 
-    /* F8 hides and unhides chat. */
+    /* F8 hides and unhides chat, including cancelling an open input box. */
     recomp_live_chat_receive(kid_a, 43u, "Kasumi", "rematch?", 20000u);
     check("visible before hide", recomp_live_chat_should_draw(20050u));
+    recomp_live_chat_tick(20055u, true, false);
+    check("typing opened before F8", recomp_live_chat_typing() && recomp_input_keyboard_text_wanted());
     recomp_live_chat_tick(20060u, false, true);
-    check("hidden after F8", !recomp_live_chat_should_draw(20060u));
+    check("F8 while typing cancels input and hides chat",
+        !recomp_live_chat_typing() && !recomp_input_keyboard_text_wanted() && !recomp_live_chat_should_draw(20060u));
     recomp_live_chat_tick(20070u, false, false);
     recomp_live_chat_tick(20080u, false, true);
     check("shown after second F8", recomp_live_chat_should_draw(20080u));
