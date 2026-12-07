@@ -552,6 +552,21 @@ int main(void)
     longName[sizeof longName - 1u] = 0;
     check("too long to check", recomp_netplay_name_banned(longName));
 
+    static const char *const chat_allowed[] = {
+        "gg wp!", "great hit, leroy!", "nice counter bro", "ok k k", "round 14, 880 damage",
+        "14 hits and 88 left", "i like raccoons and spiced tea", "hello from nigeria and pakistan",
+        "Kasumi1988 vs Hayabusa", "that was a classic match", ""};
+    for (size_t i = 0u; i < sizeof chat_allowed / sizeof *chat_allowed; ++i)
+        check(chat_allowed[i], !recomp_netplay_chat_banned(chat_allowed[i]));
+    static const char *const chat_banned[] = {
+        "you are a nigger", "n i g g e r", "ni gg er", "f a g", "f a g s", "k k k", "sieg heil",
+        "white power!", "gas the jews", "blood and honor", "14 88", "1 4 8 8", "14 words", "1 4 words",
+        "h h 8 8", "6 m w e", "go away f4gg0t", "tr4nny", "shut up n4zi", "xX n i g g a Xx",
+        "porch monkey", "f a g g o t s"};
+    for (size_t i = 0u; i < sizeof chat_banned / sizeof *chat_banned; ++i)
+        check(chat_banned[i], recomp_netplay_chat_banned(chat_banned[i]));
+    check("chat too long to check", recomp_netplay_chat_banned(longName));
+
     if (failures != 0) return 1;
     puts("PASS netplay carries pads, acks, advantage and goodbyes over UDP and screens names");
     return 0;

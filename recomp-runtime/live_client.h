@@ -23,6 +23,7 @@ extern "C" {
 
 enum {
     RECOMP_LIVE_PACKET_BYTES = 1200, /* the matchmaker's limit, both ways */
+    RECOMP_LIVE_CHAT_MAX_BYTES = 180, /* max bytes of one text chat message */
 };
 
 /* The backend over a transport that is already open. gamertag is the name
@@ -41,6 +42,14 @@ bool recomp_live_client_attached(void);
 /* Once per frame: resends, timeouts and the heartbeat. */
 void recomp_live_client_tick(uint64_t now_ms);
 
+/* Session text chat (LIVE_CHAT / LIVE_CHAT_MSG). */
+typedef void (*RecompLiveChatHandler)(const uint8_t kid[8], uint64_t xuid, const char *gamertag, const char *text);
+void recomp_live_client_set_chat_handler(RecompLiveChatHandler handler);
+/* Current session id when logged on and in a session, false otherwise. */
+bool recomp_live_client_session_kid(uint8_t kid[8]);
+/* Sends a chat line to the matchmaker for the named session; false if offline or invalid. */
+bool recomp_live_client_send_chat(const uint8_t kid[8], const char *text);
+
 /* The runner's version (live_bridge.cpp): the identity in
    <storage>/live-identity.bin and its server list beside it, the gamertag from the player's profile, and
    the built-in matchmaker. RECOMP_LIVE_SERVER=host:port overrides it; a bare
@@ -48,6 +57,8 @@ void recomp_live_client_tick(uint64_t now_ms);
    returns the backend to give recomp_live_backend_set, or NULL. */
 const RecompLiveBackend *recomp_live_client_start(const char *storage, const char *digest);
 void recomp_live_client_stop(void);
+/* Once per presented frame in the runner: updates session chat state and hotkeys. */
+void recomp_live_chat_frame(void);
 
 #ifdef __cplusplus
 }

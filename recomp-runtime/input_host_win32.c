@@ -754,6 +754,7 @@ static bool sample_keyboard(void)
     keyboard_last_focused = true;
     keyboard_snapshot_generation = recomp_input_keyboard_generation();
     recomp_input_keyboard_sample(keyboard);
+    if (recomp_input_keyboard_text_wanted()) return true;
     int sources[RECOMP_INPUT_BIND_COUNT];
     snapshot_sources(false, sources);
     for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {

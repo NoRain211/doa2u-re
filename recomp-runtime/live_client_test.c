@@ -1451,6 +1451,74 @@ static char *readFile(const char *path, size_t *size)
     return text;
 }
 
+static uint8_t chat_got_kid[8];
+static uint64_t chat_got_xuid;
+static char chat_got_tag[RECOMP_LIVE_GAMERTAG_BYTES];
+static char chat_got_text[RECOMP_LIVE_CHAT_MAX_BYTES + 1];
+static unsigned chat_got_count;
+
+static void on_test_chat(const uint8_t kid[8], uint64_t xuid, const char *gamertag, const char *text)
+{
+    memcpy(chat_got_kid, kid, 8u);
+    chat_got_xuid = xuid;
+    strncpy(chat_got_tag, gamertag, sizeof chat_got_tag - 1u);
+    chat_got_tag[sizeof chat_got_tag - 1u] = '\0';
+    strncpy(chat_got_text, text, sizeof chat_got_text - 1u);
+    chat_got_text[sizeof chat_got_text - 1u] = '\0';
+    ++chat_got_count;
+}
+
+static void checkChat(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    uint8_t kid[8];
+    memcpy(kid, "CHATKID1", 8u);
+    copy = *identity;
+    chat_got_count = 0u;
+    recomp_live_client_set_chat_handler(on_test_chat);
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for chat test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    const RecompLiveRequest logon = backend->logon(backend->self);
+    answer_logon(false, 0u, 0x0a010011u);
+    check("chat test logs on", done(logon));
+    backend->release(backend->self, logon);
+
+    uint8_t got_kid[8] = {0};
+    check("not in session yet", !recomp_live_client_session_kid(got_kid));
+    backend->presence(backend->self, 0x13u, kid);
+    check("session kid reported", recomp_live_client_session_kid(got_kid) && memcmp(got_kid, kid, 8u) == 0);
+
+    captured_count = 0u;
+    check("send chat queues LIVE_CHAT", recomp_live_client_send_chat(kid, "gg wp!") &&
+        captured_count == 1u && captured[0][5] == LIVE_CHAT &&
+        memcmp(captured[0] + MATCH_ASKED + 4u, kid, 8u) == 0 &&
+        captured[0][MATCH_ASKED + 12u] == 6u &&
+        memcmp(captured[0] + MATCH_ASKED + 13u, "gg wp!", 6u) == 0);
+    uint8_t done_body[8];
+    put32be(done_body, read32be(captured[0] + MATCH_ASKED));
+    put32be(done_body + 4u, 0u);
+    feed_body(LIVE_DONE, done_body, sizeof done_body);
+
+    uint8_t msg[33u + 10u];
+    memset(msg, 0, sizeof msg);
+    memcpy(msg, kid, 8u);
+    msg[15] = 0x2au;
+    memcpy(msg + 16u, "Hayabusa", 8u);
+    msg[32] = 10u;
+    memcpy(msg + 33u, "nice match", 10u);
+    feed_body(LIVE_CHAT_MSG, msg, sizeof msg);
+    check("LIVE_CHAT_MSG delivered to handler",
+        chat_got_count == 1u && chat_got_xuid == 0x2au &&
+        memcmp(chat_got_kid, kid, 8u) == 0 &&
+        strcmp(chat_got_tag, "Hayabusa") == 0 &&
+        strcmp(chat_got_text, "nice match") == 0);
+
+    recomp_live_client_set_chat_handler(NULL);
+    recomp_live_client_detach();
+}
+
 int main(int argc, char **argv)
 {
     const char *path = argc > 1 ? argv[1] : getenv("RECOMP_LIVE_VECTORS");
@@ -1522,6 +1590,7 @@ int main(int argc, char **argv)
     checkOverlappingFriends(&mine);
     checkLoggedTagLength(&mine);
     checkRowsAfterReuse(&mine);
+    checkChat(&mine);
     checkDowngradeGuard(&mine);
     checkIdentityFile();
     checkLocalBackend();

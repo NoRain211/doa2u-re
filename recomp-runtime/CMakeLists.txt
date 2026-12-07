@@ -685,6 +685,12 @@ set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_
     d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp)
 # Both presenters draw the runtime's overlay text and save screenshots.
+add_library(recomp_live_chat STATIC live_chat.c netplay_names.c)
+target_include_directories(recomp_live_chat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(recomp_live_chat PUBLIC recomp_keyboard)
+add_executable(recomp_live_chat_test live_chat_test.c)
+target_link_libraries(recomp_live_chat_test PRIVATE recomp_live_chat)
+add_test(NAME recomp-runtime-live-chat COMMAND recomp_live_chat_test)
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp overlay_text.c screenshot.c)
 if(WIN32)
     # Compile the presenter files shared by Direct3D 11 and SDL_GPU once.
@@ -700,7 +706,7 @@ if(WIN32)
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     # screenshot.c asks the shell for the Pictures folder.
     target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid
-        recomp_keyboard recomp_imgui)
+        recomp_keyboard recomp_live_chat recomp_imgui)
     set(_sdl_gpu_presenter recomp_d3d_presenter_vulkan)
     # Vulkan runs on the Direct3D 11 presenter's worker thread; macOS keeps its window on the main thread.
     set(_sdl_gpu_shared d3d_presenter_thread.cpp $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
@@ -712,7 +718,7 @@ add_library(${_sdl_gpu_presenter} STATIC
     d3d_presenter_sdl_gpu.cpp d3d_shader_compiler.cpp overlay_sdl_gpu.cpp
     ${_sdl_gpu_shared})
 target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard)
+target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard recomp_live_chat)
 # Tests tell the SDL_GPU presenter from the Direct3D 11 one, and only SDL_GPU
 # takes replayed draws (d3d_backend_replay_draw).
 target_compile_definitions(${_sdl_gpu_presenter} PUBLIC RECOMP_PRESENTER_SDL_GPU)
@@ -1064,7 +1070,7 @@ if(RECOMP_PROGRAM_DIR)
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
-        synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c
+        synctest.c synctest_modules.c rollback.c netplay.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c
         unlock_profile.c pc_settings.c button_config.c controller_names.c select_memory.cpp

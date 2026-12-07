@@ -54,14 +54,14 @@ void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_GPUTextureFormat for
     Uint32 width, Uint32 height, const RecompOverlayText *text)
 {
     if (device == nullptr || command_buffer == nullptr || target == nullptr ||
-        width == 0u || height == 0u || recomp_overlay_empty(text)) {
+        width == 0u || height == 0u || !recomp_overlay_imgui_has_content(text)) {
         return;
     }
     // ImGui's pipeline is built for one target format: start over when the window's changes.
     if (overlay.ready && format != started_format) recomp_overlay_sdl_gpu_shutdown();
     SdlGpuInit init{device, format};
     if (!recomp_overlay_imgui_start(overlay, height, initBackend, &init)) return;
-    ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, *text,
+    ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, text,
         invalidateFonts, newFrame, nullptr);
     if (draw_data == nullptr) return;
 

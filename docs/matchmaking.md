@@ -159,6 +159,8 @@ the cap 0`.
 | 34 LIVE_RELAY | either player of a Live pair | the other player's virtual address, then one guest datagram | 9 RELAY to that player: the datagram, with the sender's virtual address filled in |
 | 35 CHALLENGE | player, before each LOGON, so every 5 s | request, XUID | 36 NONCE: request, 1 when the XUID has an account and 0 when it has none, 16-byte nonce |
 | 37 MEMBERS | player in a session, when its game's player table changes and with every heartbeat | request, session id, count (at most 8), then the XUIDs in that table | none; the server keeps the list only from the session's host |
+| 38 CHAT | player or spectator in a session | request, session id, text length (1..180) and UTF-8/ASCII text | 25 DONE to sender; 39 CHAT_MSG broadcast to unmuted session members |
+| 39 CHAT_MSG | server | session id, sender XUID, gamertag length and bytes, text length and bytes | — |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the

@@ -778,6 +778,57 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(len(add(C_AT, A, 0.1)), 2)
         self.assertEqual(add(B_AT, C, 0.2), [])
 
+    def test_chat_broadcasts_to_session_filters_slurs_mutes_and_deduplicates(self):
+        self.online()
+        kid = self.put(now=0.0)[2]  # A hosts
+        add = self.connector((A, B, C))
+        self.join(B_AT, B, kid, 0.1)
+        self.assertEqual(len(add(B_AT, A, 0.1)), 2)
+        self.members(kid, [A, B], 0.2)  # B is in session; C is an outsider
+
+        def send_chat(sender, text, now, req=None):
+            req_id = self.next_request() if req is None else req
+            body = mm.CHAT_BODY.pack(req_id, kid, len(text)) + text
+            return req_id, self.send(live(mm.CHAT, body), sender, now)
+
+        # Outsider C cannot chat in A's lobby.
+        _, replies = send_chat(C_AT, b"hello", 0.3)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(mm.DONE_BODY.unpack(replies[0][0][14:])[1], mm.E_INVALIDARG)
+
+        # B sends a clean message: A and B receive CHAT_MSG, C does not.
+        req_id, replies = send_chat(B_AT, b"gg wp!", 0.4)
+        self.assertEqual(replies[0][0][5], mm.DONE)
+        self.assertEqual(mm.DONE_BODY.unpack(replies[0][0][14:])[1], 0)
+        msgs = [(dst, pkt[14:]) for pkt, dst in replies[1:] if pkt[5] == mm.CHAT_MSG]
+        self.assertEqual({dst for dst, _ in msgs}, {A_AT, B_AT})
+        for _, mbody in msgs:
+            mkid, xuid, tag, mlen = mm.CHAT_MSG_BODY.unpack_from(mbody)
+            self.assertEqual((mkid, xuid, mbody[mm.CHAT_MSG_BODY.size:mm.CHAT_MSG_BODY.size + mlen]), (kid, B, b"gg wp!"))
+
+        # Resending the exact same request id returns cached DONE without rebroadcasting.
+        _, retry_replies = send_chat(B_AT, b"gg wp!", 0.5, req=req_id)
+        self.assertEqual(len(retry_replies), 1)
+        self.assertEqual(retry_replies[0][0][5], mm.DONE)
+
+        # Slurs are dropped server-side with no broadcast.
+        _, slur_replies = send_chat(B_AT, b"n i g g e r", 0.6)
+        self.assertEqual(len(slur_replies), 1)
+        self.assertEqual(mm.DONE_BODY.unpack(slur_replies[0][0][14:])[1], mm.E_INVALIDARG)
+
+        # Muted sender is skipped for the muting recipient.
+        self.server.mutes.setdefault(A, set()).add(B)
+        _, muted_replies = send_chat(B_AT, b"can you hear me?", 0.7)
+        muted_dsts = {dst for pkt, dst in muted_replies[1:] if pkt[5] == mm.CHAT_MSG}
+        self.assertEqual(muted_dsts, {B_AT})
+
+        # Rate limit blocks flooding past CHAT_PER_WINDOW.
+        for i in range(mm.CHAT_PER_WINDOW):
+            _, r = send_chat(A_AT, f"line {i}".encode(), 1.0 + i * 0.1)
+            self.assertEqual(mm.DONE_BODY.unpack(r[0][0][14:])[1], 0)
+        _, flood = send_chat(A_AT, b"too fast", 1.6)
+        self.assertEqual(mm.DONE_BODY.unpack(flood[0][0][14:])[1], mm.E_FAIL)
+
     def test_members_behind_one_router_pair_past_the_address_cap(self):
         router = "198.51.100.20"
         fourth = proof_for(bytes((3,)) * 32)
@@ -2264,6 +2315,13 @@ class NameCheckTest(unittest.TestCase):
         for name in c_strings(self.test, "banned"):
             self.assertTrue(mm.name_banned(name), name)
         self.assertTrue(mm.name_banned(b"a" * 299))  # too long to check
+
+    def test_the_chat_messages_netplay_test_allows_and_bans(self):
+        for message in c_strings(self.test, "chat_allowed"):
+            self.assertFalse(mm.chat_banned(message), message)
+        for message in c_strings(self.test, "chat_banned"):
+            self.assertTrue(mm.chat_banned(message), message)
+        self.assertTrue(mm.chat_banned(b"a" * 299))  # too long to check
 
 
 class LiveVectorTest(unittest.TestCase):

@@ -7,8 +7,8 @@ Match, met in the game's lobby and played three Team Battle matches without
 a desync. The matchmaker pairs lobby members with each other, which the
 game's own spectating needs: a spectator subscribes to one fighter's state
 stream, and a match whose two fighters both joined a host who is not
-fighting needs the same path. Friends, invites, rankings and two machines
-across the internet have only run in unit tests. Voice chat is not
+fighting needs the same path. Friends, invites, rankings, text chat and two
+machines across the internet have only run in unit tests. Voice chat is not
 supported.
 
 ## Turning it on
@@ -44,6 +44,12 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   request. A logon sends the player's IP address and port, XUID, build
   digest and profile name (the gamertag). Any player who joins a host, or
   CONNECTs to it, gets the host's IP address and port, as on the Xbox.
+- **Session text chat.** Press **T** in a Live session (lobby, fight or
+  spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
+  cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
+  `overlay_imgui_panel.cpp`). Chat lives in host memory only so it cannot
+  desync rollback, and both the matchmaker and client apply a word-aware slur
+  filter (`recomp_netplay_chat_banned` / `chat_banned`).
 
 ## Online and offline
 
@@ -179,6 +185,8 @@ game's own lockstep works.
 ## Limits
 
 - No voice: the voice engine's stream creation fails and the game carries on.
+- Session text chat has only run in unit tests so far; live two-machine
+  matchmaker chat sessions have not been tested yet.
 - Lobby spectating ran on one machine only: three and then four runners
   against a local matchmaker, with the session-membership rule. With three,
   the third watched the other two's match with the live stage, both fighters

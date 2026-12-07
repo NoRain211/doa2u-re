@@ -6,6 +6,7 @@
 #include "d3d_presenter_backend.h"
 #include "dsound_api_adapter.h"
 #include "dsound_buffer_adapter.h"
+#include "live_client.h"
 #include "guest_snapshot.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
@@ -609,6 +610,7 @@ static void onSwap(std::uint32_t frame)
     recomp_unlock_profile_frame(unlockAll);
     if (storyFinale) applyStoryFinale();
     recomp_netplay_session_on_swap();
+    recomp_live_chat_frame();
     if (!cardPending) return;
     cardPending = false;
     showCard();
