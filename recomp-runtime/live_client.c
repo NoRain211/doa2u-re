@@ -139,8 +139,8 @@ typedef struct LiveRequestState {
     uint64_t xuid; /* FRIEND_OP's target, also an accepted invite's sender */
     uint8_t kid[8];
     uint8_t answer;
-    bool owned; /* the client started it (a push), so the client frees it too */
-    bool ed_fallback; /* this ED_CHALLENGE fell back to CHALLENGE, and can still take a late ED_NONCE */
+    bool owned;   /* the client started it (a push), so the client frees it too */
+    bool relogon; /* fresh logon started after a refused HEARTBEAT: timing out signs out */
     uint8_t server_key[RECOMP_LIVE_ED_KEY_BYTES]; /* the key an ED_NONCE for this logon was signed with */
     union {
         RecompLiveSession sessions[RECOMP_LIVE_MAX_RESULTS];
@@ -922,9 +922,7 @@ static void handle_ed_nonce(LiveRequestState *slot, const uint8_t *body, size_t 
     enum { LABEL = sizeof label - 1u };
     uint8_t packet[LIVE_ED_UPGRADE_BYTES], message[LABEL + LIVE_NONCE_BYTES + 4u + 8u + 1u];
     if (size < LIVE_ED_NONCED_BYTES || get32be(body) != slot->id) return;
-    const bool waiting_ed = slot->packet[5] == LIVE_ED_CHALLENGE ||
-        (slot->packet[5] == LIVE_CHALLENGE && slot->ed_fallback);
-    if (slot->kind != LIVE_LOGON || slot->status != RECOMP_LIVE_PENDING || !waiting_ed) {
+    if (slot->kind != LIVE_LOGON || slot->status != RECOMP_LIVE_PENDING || slot->packet[5] != LIVE_ED_CHALLENGE) {
         return;
     }
     if (slot->owned && !live.logged_on) { /* a fresh logon the player's logoff overtook */
@@ -946,18 +944,18 @@ static void handle_ed_nonce(LiveRequestState *slot, const uint8_t *body, size_t 
     put64be(message + LABEL + LIVE_NONCE_BYTES + 4u, xuid);
     message[sizeof message - 1u] = status;
     if (!recomp_ed25519_verify(key, message, sizeof message, signature)) return;
-    if (live.pin > 0 && memcmp(key, live.server_key, sizeof live.server_key) != 0) {
-        if (!live.key_refused)
-            fprintf(stderr, "recomp live: %s answered under a key other than the one it first signed with, "
-                "which %s pins, so the answer was refused. If that server's operator replaced its key, remove "
-                "its line from that file\n", live.server, live.identity.servers);
+    if (live.pin < 0 || (live.pin > 0 && memcmp(key, live.server_key, sizeof live.server_key) != 0)) {
+        if (!live.key_refused) {
+            if (live.pin < 0)
+                fprintf(stderr, "recomp live: %s cannot be read, so %s's key cannot be checked and its answer was "
+                    "refused\n", live.identity.servers, live.server);
+            else
+                fprintf(stderr, "recomp live: %s answered under a key other than the one it first signed with, "
+                    "which %s pins, so the answer was refused. If that server's operator replaced its key, remove "
+                    "its line from that file\n", live.server, live.identity.servers);
+        }
         live.key_refused = true;
         return;
-    }
-    if (slot->ed_fallback) {
-        /* A late ED_NONCE arrived before any legacy NONCE: return to the Ed25519 path. */
-        slot->ed_fallback = false;
-        live.legacy = false;
     }
     slot->xuid = xuid;
     memcpy(slot->server_key, key, sizeof slot->server_key);
@@ -1295,7 +1293,10 @@ static void handle_heartbeat(const LiveRequestState *slot, const uint8_t *body)
            restarted, or a NAT moved the socket. A fresh signed logon takes the
            heartbeat's place, and only its refusal signs the account out. */
         fprintf(stderr, "recomp live: the matchmaker asked this account to log on again\n");
-        (void)start_logon(true);
+        const uint32_t id = start_logon(true);
+        LiveRequestState *relog = id != 0u ? find_request(id) : NULL;
+        if (relog != NULL) relog->relogon = true;
+        else sign_out();
         return;
     }
     if (hresult != 0u) {
@@ -1697,7 +1698,6 @@ static void fall_back(LiveRequestState *slot)
         live.user.xuid = live.identity.xuid;
         fill_address(&live.user);
     }
-    slot->ed_fallback = true;
     slot->packet[5] = LIVE_CHALLENGE;
     slot->size = LIVE_CHALLENGE_BYTES;
     put64be(slot->packet + MATCH_ASKED + 4u, live.identity.xuid);
@@ -1726,6 +1726,10 @@ void recomp_live_client_tick(uint64_t now_ms)
                 finish_request(slot, LIVE_HRESULT_TIMEOUT);
             }
             if (slot->head != 0u) settle_group(slot->head - 1u);
+            if (slot->relogon && live.logged_on) {
+                fprintf(stderr, "recomp live: fresh logon timed out after heartbeat refusal, signing out\n");
+                sign_out();
+            }
             drop_owned(slot);
             continue;
         }

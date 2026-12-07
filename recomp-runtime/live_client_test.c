@@ -1579,6 +1579,39 @@ static void checkEdLogon(const RecompLiveIdentity *identity)
     check("a refused fresh logon signs the account out", forget_calls == before + 1u && local_ina == 0u);
     recomp_live_client_detach();
 
+    /* A heartbeat-triggered fresh logon that times out (e.g. pinned key mismatch
+       dropping every ED_NONCE) also signs the account out instead of looping. */
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    answer_logon(true, 0u, 0x0a01000au);
+    backend->release(backend->self, request);
+    const unsigned before_to = forget_calls;
+    captured_count = 0u;
+    recomp_live_client_tick(6000u); /* HEARTBEAT */
+    feed_logged(read32be(captured[0] + MATCH_ASKED), 0x80070005u, 0u);
+    ed_nonce_body(body, true, other_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body); /* dropped: wrong key */
+    recomp_live_client_tick(11100u); /* past LIVE_TIMEOUT_MS */
+    check("a timed-out relogon after heartbeat refusal signs out", forget_calls == before_to + 1u && local_ina == 0u);
+    recomp_live_client_detach();
+
+    /* An unreadable server list refuses Ed25519 answers rather than trusting any key. */
+    copy = *identity;
+    snprintf(copy.servers, sizeof copy.servers, "%s", ".");
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    ed_nonce_body(body, false, server_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("an unreadable server list refuses ED_NONCE", captured_kind(LIVE_ED_LOGON) == 0u);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+    copy = *identity;
+    snprintf(copy.servers, sizeof copy.servers, "%s", list);
+
     /* The next run reads the pin: a silent server keeps getting ED_CHALLENGE,
        and an answer under another key is refused there too. */
     backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
@@ -1627,8 +1660,8 @@ static void checkEdLogon(const RecompLiveIdentity *identity)
     check("whose heartbeat is a logon", captured_count == 2u && captured[0][5] == LIVE_CHALLENGE);
     recomp_live_client_detach();
 
-    /* A late ED_NONCE arriving after the fallback window still recovers the
-       Ed25519 logon, so transient packet loss never splits the account. */
+    /* Once fallback CHALLENGE is sent, a late ED_NONCE is ignored so the server's
+       replaced challenge does not strand the working HMAC fallback logon. */
     copy = *identity;
     backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
     recomp_live_client_tick(1000u);
@@ -1638,11 +1671,10 @@ static void checkEdLogon(const RecompLiveIdentity *identity)
     recomp_live_client_tick(3500u); /* triggers fallback to LIVE_CHALLENGE */
     check("fallback sent CHALLENGE", captured_count == 2u && captured[1][5] == LIVE_CHALLENGE);
     feed_body(LIVE_ED_NONCE, body, sizeof body);
-    check("a late ED_NONCE switches back to ED_LOGON", captured_count == 3u && captured[2][5] == LIVE_ED_LOGON &&
-        read64be(captured[2] + MATCH_ASKED + 4u) == copy.ed_xuid);
-    feed_logged(read32be(captured[2] + MATCH_ASKED), 0u, 0x0a01000bu);
-    check("and completes as the Ed25519 account", done(request) &&
-        backend->local_user(backend->self, &user) && user.xuid == copy.ed_xuid);
+    check("a late ED_NONCE after fallback is ignored", captured_count == 2u && captured_kind(LIVE_ED_LOGON) == 0u);
+    answer_logon(false, 0u, 0x0a01000bu);
+    check("so the fallback HMAC logon completes", done(request) &&
+        backend->local_user(backend->self, &user) && user.xuid == copy.xuid);
     backend->release(backend->self, request);
     recomp_live_client_detach();
 

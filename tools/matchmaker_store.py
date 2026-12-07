@@ -150,6 +150,8 @@ def load_document(matchmaker, path):
             if not isinstance(server_key, str) or len(server_key) != 64:
                 raise ValueError("not a 32-byte hex key")
             seed = bytes.fromhex(server_key)
+            if len(seed) != 32:
+                raise ValueError("not a 32-byte hex key")
         except ValueError as error:
             print(f"matchmaker: invalid server_key in {path}: {error}", file=sys.stderr, flush=True)
             return "unreadable"
@@ -163,8 +165,8 @@ def load_document(matchmaker, path):
             raw_key = bytes.fromhex(entry["pubkey" if auth == "ed25519" else "proof"])
             if len(raw_key) != 32:
                 raise ValueError("not a 32-byte key")
-            if auth == "ed25519" and domain.ed25519.is_small_order(raw_key):
-                raise ValueError("small-order public key")
+            if auth == "ed25519" and not domain.ed25519.valid_public_key(raw_key):
+                raise ValueError("invalid Ed25519 public key")
             account = domain.Account(xuids(entry["xuid"])[0],
                                      raw_key,
                                      domain.printable(entry["gamertag"].encode("utf-8")) or b"PLAYER",

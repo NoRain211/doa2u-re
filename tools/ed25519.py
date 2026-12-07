@@ -128,6 +128,11 @@ def is_small_order(public):
     return len(public) == KEY_BYTES and public in SMALL_ORDER
 
 
+def valid_public_key(public):
+    """True when public is a canonical, on-curve, non-small-order 32-byte Ed25519 point."""
+    return len(public) == KEY_BYTES and public not in SMALL_ORDER and _decode(public) is not None
+
+
 def _public_key_pure(seed):
     return _encode(_multiply(_expand(seed)[0], BASE))
 

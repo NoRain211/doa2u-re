@@ -2838,6 +2838,7 @@ class LiveTest(unittest.TestCase):
             ("corrupt", "{not json"),
             ("future version", json.dumps({"version": mm.STORE_VERSION + 1})),
             ("malformed server_key", json.dumps({"version": mm.STORE_VERSION, "server_key": "deadbeef"})),
+            ("whitespace server_key", json.dumps({"version": mm.STORE_VERSION, "server_key": "aa " * 21 + "a"})),
         )
         for label, contents in cases:
             with self.subTest(label), tempfile.TemporaryDirectory() as folder:
@@ -2858,6 +2859,7 @@ class LiveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "live.json")
             identity = (1).to_bytes(32, "little")
+            off_curve = (2).to_bytes(32, "little")
             doc = {
                 "version": mm.STORE_VERSION,
                 "server_key": SERVER_SEED.hex(),
@@ -2866,6 +2868,8 @@ class LiveTest(unittest.TestCase):
                      "gamertag": "LONG", "title": TITLE},
                     {"xuid": mm.xuid_of_ed(identity), "auth": "ed25519", "pubkey": identity.hex(),
                      "gamertag": "TORSION", "title": TITLE},
+                    {"xuid": mm.xuid_of_ed(off_curve), "auth": "ed25519", "pubkey": off_curve.hex(),
+                     "gamertag": "OFFCURVE", "title": TITLE},
                     {"xuid": A, "proof": (b"\x11" * 33).hex(), "gamertag": "HMACLONG", "title": TITLE},
                     {"xuid": B, "proof": hashlib.sha256(OTHER_PROOF).hexdigest(), "gamertag": "GOOD", "title": TITLE},
                 ],

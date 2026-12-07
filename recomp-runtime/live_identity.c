@@ -269,8 +269,8 @@ bool recomp_live_identity_knows_server(const RecompLiveIdentity *identity, const
 /* Adds a line to the list, replacing the file whole as the secret is written. */
 static bool append_line(const RecompLiveIdentity *identity, const char *line)
 {
-    /* shortcut: a list over 4 KB (some 150 servers) takes no more, raise it when a player has that many */
-    char text[4096];
+    /* shortcut: a list over 16 KB (some 150 pinned servers) takes no more, raise it when a player has that many */
+    char text[16384];
     size_t size = 0u;
     FILE *file = fopen(identity->servers, "rb");
     if (file != NULL) {

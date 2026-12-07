@@ -5,8 +5,8 @@
 /* Ed25519 (RFC 8032, section 5.1) and the SHA-512 it is built on, with no
    other dependency. The Live client signs its ED_LOGON with it and checks the
    matchmaker's signed ED_NONCE (live_client.c, tools/ed25519.py). Verification
-   is strict: S must be below the group order and the public key a canonical
-   point encoding, so a signature has one valid form. */
+   is strict: S must be below the group order and the public key a canonical,
+   non-small-order point encoding, so a signature has one valid form. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

@@ -299,8 +299,10 @@ What a reader of the wire, or of the store, can do:
   change the key of an account.
 
 An Ed25519 account closes the registration, the forged NONCE and the store
-([Ed25519 accounts](#ed25519-accounts)); a current client uses one, and falls
-back to the HMAC account above only for a server that predates it.
+([Ed25519 accounts](#ed25519-accounts)); a current client starts with one, and
+falls back to the HMAC account above after 2.5 s without an ED_NONCE on an
+unpinned server (so pre-Ed25519 servers stay reachable during rollout; once a
+server's key is pinned, fallback is disabled).
 
 #### Ed25519 accounts
 
