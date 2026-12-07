@@ -603,6 +603,7 @@ class Matchmaker:
         # (endpoint, socket nonce, request) -> (XUID, nonce, expires, its LOGON's hash and answer once it has one)
         self.challenges = {}  # oldest first
         self.challenge_keys = {}  # address -> its challenges' keys, oldest first, so a flood drops only its own
+        self.challenge_resent = set()  # challenge keys repeated before their LOGON, excluded from RTT samples
         self.live_cache = {}  # (endpoint, nonce, request, kind) -> (answers, expires)
         self.cache_keys = {}  # address -> its cached keys, oldest first, so one address cannot fill the cache
         self.cache_sizes, self.cache_bytes = {}, 0  # each cached answer's bytes, and their total
@@ -942,11 +943,14 @@ class Matchmaker:
                 self.take_challenge(next(iter(self.challenges)))
             pending = self.challenges[key] = (xuid, self.random_bytes(CHALLENGE_BYTES), now + CHALLENGE_SECONDS, None)
             self.challenge_keys.setdefault(sender[0], {})[key] = None
+        else:
+            self.challenge_resent.add(key)  # a resent CHALLENGE makes the NONCE->LOGON RTT ambiguous
         # A repeat says the same nonce while it lasts, so a resend never outdates an answer on its way.
         return [(NONCE_HEAD + nonce + NONCE_BODY.pack(req, xuid in self.accounts, pending[1]), sender)]
 
     def take_challenge(self, key):
         """Removes one challenge, with its address's note of it, and returns it or None."""
+        self.challenge_resent.discard(key)
         keys = self.challenge_keys.get(key[0][0])
         if keys is not None:
             keys.pop(key, None)
@@ -1035,7 +1039,7 @@ class Matchmaker:
             pair = self.live_pairs.get(pair_key(account.xuid, session.host.xuid))
             if pair is not None:
                 pair.used = now  # a member's heartbeat keeps its pair with the host, which membership needs
-        if now > issued_at:  # NONCE out to this LOGON in: one round trip, timed by the server alone
+        if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
         self.by_endpoint[sender] = account
         return logged(HRESULT_OK, account.ina, account.gamertag)

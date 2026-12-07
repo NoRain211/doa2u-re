@@ -513,6 +513,11 @@ class LiveTest(unittest.TestCase):
         # 125, 875, 250, 1000 (capped), 500, 1000: the sixth pushes the first out.
         self.assertEqual(medians, [125, 875, 250, 875, 500, 875])
         self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
+        # A resent CHALLENGE skips the sample so a lost NONCE does not inflate RTT with resend delay.
+        req, _, nonce = self.challenge(now=70.0)
+        self.challenge(now=70.5, req=req)
+        self.one(live(mm.LOGON, logon_body(req, A, nonce=nonce)), A_AT, 70.55, mm.LOGGED)
+        self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
 
     def test_the_gamertag_and_session_indexes_follow_accounts_and_sessions(self):
         self.logon(A_AT, A, tag=b"KASUMI")
