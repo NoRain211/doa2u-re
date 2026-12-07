@@ -1626,19 +1626,20 @@ int main(void)
             recomp_live_transport_reachable(slow_ina) && !recomp_live_transport_relay(slow_ina));
         /* A logoff forget(0) discards both already-queued guest datagrams and
            pending datagrams still sitting on the UDP socket without dispatching them. */
-        size = (int)guest_wire(packet, slow_ina, port_1000, "stale1", 6u);
+        size = (int)guest_wire(packet, slow_ina, port_1000, (const uint8_t *)"stale1", 6u);
         send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
         recomp_live_transport_pump(netplay_now_ms());
-        size = (int)guest_wire(packet, slow_ina, port_1000, "stale2", 6u);
-        send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+        /* Send stale2 as a relayed datagram right before logoff: relayed packets skip
+           the direct-punch connected check, so without discard_socket() reintroducing
+           slow_ina would deliver stale2 immediately on the next pump. */
+        size = (int)guest_wire(packet, slow_ina, port_1000, (const uint8_t *)"stale2", 6u);
+        size = (int)match_relay(packet + 512, nonce, packet, (size_t)size);
+        send_socket(server_socket, &client_endpoint, packet + 512, (size_t)size);
         spin_ms(10u);
         recomp_live_transport_unbind_rollback();
         recomp_live_transport_forget(0u);
-        /* Reintroducing the peer at the same endpoint must not receive the pre-logoff packet. */
+        /* Reintroducing the peer must not receive either pre-logoff datagram. */
         recomp_live_transport_peer(&intro);
-        size = (int)punch_wire(packet, slow_ina, port_1000, slow_token);
-        packet[size++] = 1u;
-        send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
         recomp_live_transport_pump(netplay_now_ms());
         check("logoff forget discards queued and socket-buffered datagrams",
             guest_read(data, sizeof data, &from_ina, &from_port) < 0);
