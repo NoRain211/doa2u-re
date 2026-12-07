@@ -77,8 +77,9 @@ These steps set up one like it.
 
    Oracle's Ubuntu images end the INPUT chain with a REJECT, so the port
    is opened there as well as in the security list. To update the server,
-   install `matchmaker.py` and `matchmaker_store.py` again with the first
-   command and run `sudo systemctl restart doa2u-matchmaker`.
+   reinstall `matchmaker.py`, `matchmaker_store.py` and `matchmaker.service`
+   with the first two commands, then run `sudo systemctl daemon-reload` and
+   `sudo systemctl restart doa2u-matchmaker`.
    The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
    (systemd makes the folder, readable by the service alone), so accounts,
    friends and stats outlive a restart.
