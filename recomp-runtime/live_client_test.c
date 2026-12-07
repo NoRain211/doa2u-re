@@ -715,12 +715,13 @@ static void checkLanEndpoint(const RecompLiveIdentity *identity)
     captured_count = 0u;
     recomp_live_client_tick(11300u);
     static const uint8_t zero_lan[6] = {0u};
-    check("losing the LAN endpoint sends zero once to clear it", captured_count == 3u &&
+    check("losing the LAN endpoint sends zero to clear it", captured_count == 3u &&
         captured[2][5] == LIVE_LAN_ENDPOINT && memcmp(captured[2] + MATCH_ASKED + 4u, zero_lan, 6u) == 0);
     answer_logon(true, 0u, 0x0a01000bu);
     captured_count = 0u;
     recomp_live_client_tick(16400u);
-    check("a still-unknown LAN endpoint is not sent again", captured_count == 2u && captured[1][5] == LIVE_MEMBERS);
+    check("a still-unknown LAN endpoint repeats the zero clear", captured_count == 3u &&
+        captured[2][5] == LIVE_LAN_ENDPOINT && memcmp(captured[2] + MATCH_ASKED + 4u, zero_lan, 6u) == 0);
     backend->logoff(backend->self);
     recomp_live_client_detach();
 }
