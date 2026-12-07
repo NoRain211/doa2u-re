@@ -262,9 +262,21 @@ bool recomp_netplay_resolve_addr(const char *host, RecompNetAddr *address)
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
+#ifdef AI_ADDRCONFIG
+    /* Filter out address families the host has no configured route for, so an
+       IPv6-only/NAT64 host does not pick an unreachable A record over AAAA. */
+    hints.ai_flags = AI_ADDRCONFIG;
+#endif
     bool ok = false;
-    if (getaddrinfo(host, NULL, &hints, &found) == 0) {
-        /* IPv4 first: both sockets reach it, and an IPv6 route may not exist. */
+    int resolved = getaddrinfo(host, NULL, &hints, &found);
+#ifdef AI_ADDRCONFIG
+    if (resolved != 0) {
+        hints.ai_flags = 0; /* loopback-only hosts can reject AI_ADDRCONFIG */
+        resolved = getaddrinfo(host, NULL, &hints, &found);
+    }
+#endif
+    if (resolved == 0) {
+        /* IPv4 first when available: both sockets reach it, and an IPv6 route may not exist. */
         for (int pass = 0; pass < 2 && !ok; ++pass)
             for (const struct addrinfo *at = found; at != NULL && !ok; at = at->ai_next)
                 if ((at->ai_family == AF_INET) == (pass == 0))

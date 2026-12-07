@@ -997,13 +997,18 @@ static void handle_push(const uint8_t *body, size_t size)
     if (slot != NULL) slot->owned = true;
 }
 
-/* An LPEER's IPv4 endpoint: address and port, network order. */
+/* An LPEER's IPv4 endpoint: address and port, network order; port 0 is none. */
 static RecompNetAddr lpeer_endpoint(const uint8_t *at)
 {
     uint32_t address;
     uint16_t port;
     memcpy(&address, at, 4u);
     memcpy(&port, at + 4u, 2u);
+    if (port == 0u) {
+        RecompNetAddr none;
+        memset(&none, 0, sizeof none);
+        return none;
+    }
     return recomp_net_addr_from_ipv4(address, port);
 }
 

@@ -54,9 +54,15 @@ bool splitServer(const std::string &text, std::string &host, std::uint16_t &port
         return close + 1u == text.size() || (text[close + 1u] == ':' && parsePort(text.c_str() + close + 2u, port));
     }
     const std::size_t colon = text.find(':');
-    if (colon == std::string::npos || text.find(':', colon + 1u) != std::string::npos) {
+    if (colon == std::string::npos) {
         host = text;
         return !host.empty();
+    }
+    if (text.find(':', colon + 1u) != std::string::npos) {
+        for (const unsigned char c : text)
+            if (!std::isxdigit(c) && c != ':' && c != '.') return false;
+        host = text;
+        return true;
     }
     if (colon == 0u) return false;
     host = text.substr(0u, colon);

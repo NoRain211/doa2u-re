@@ -1116,9 +1116,10 @@ class LiveTest(unittest.TestCase):
         self.logon(B6_AT, B, now=0.0)
         self.put(sender=A6_AT, now=0.0)
         ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
-        for found in self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)),
-                                           B6_AT, 0.0)).values():
-            self.assertEqual((found[0], found[2:5], found[-1]), (mm.LPEER6, (0, bytes(16), 0), 1))
+        found = self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B6_AT, 0.0))
+        self.assertEqual(set(found), {A6_AT, B6_AT})
+        for intro in found.values():
+            self.assertEqual((intro[0], intro[2:5], intro[-1]), (mm.LPEER6, (0, bytes(16), 0), 1))
 
     def test_an_ipv4_and_an_ipv6_player_meet_on_the_relay(self):
         self.logon(A_AT, A, now=0.0)
@@ -2794,9 +2795,10 @@ class ServeTest(unittest.TestCase):
         if not socket.has_ipv6:
             self.skipTest("no IPv6")
         try:
+            mm.bind_udp("::", 0, dual_stack=True).close()
             mm.bind_udp("::1", 0).close()
         except OSError:
-            self.skipTest("no IPv6 loopback")
+            self.skipTest("no dual-stack IPv6 loopback")
         kinds = self.serving(None, lambda port: (ask_cookie(socket.AF_INET, ("127.0.0.1", port)),
                                                  ask_cookie(socket.AF_INET6, ("::1", port))))
         self.assertEqual(kinds, (mm.COOKIE, mm.COOKIE))

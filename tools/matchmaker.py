@@ -1844,6 +1844,9 @@ class Server(asyncio.DatagramProtocol):
         self.transport = transport
 
     def datagram_received(self, data, sender):
+        # Scoped link-local IPv6 addresses cannot be introduced over LPEER6 or replied to without scope.
+        if (len(sender) >= 4 and sender[3] != 0) or "%" in sender[0]:
+            return
         for packet, target in self.matchmaker.handle(data, normalize_sender(sender), self.loop.time()):
             if self.dual_stack:
                 # Windows' proactor drops a 2-tuple to an IPv6 socket's peer.

@@ -87,10 +87,12 @@ These steps set up one like it.
    friends and stats outlive a restart.
    `journalctl -u doa2u-matchmaker -f` shows a status line every minute.
 6. From home, run the game with `RECOMP_LIVE_SERVER=<VM address>:47700`
+   (or `[<VM IPv6 address>]:47700` for a literal IPv6 address)
    and log on. The next status line
    counts the account, and `online 1` while it stays logged on, which proves
    both firewalls let the port through.
-7. In Cloudflare DNS, add an A record such as `mm` with the VM's public
+7. In Cloudflare DNS, add an A record (and an AAAA record if the VM has a
+   public IPv6 address) such as `mm` with the VM's public
    address and proxy status DNS only. Cloudflare's proxy carries HTTP, so a
    proxied name would not reach a UDP server.
 8. Start the game with `RECOMP_LIVE_SERVER=<name from step 7>:47700` on two
