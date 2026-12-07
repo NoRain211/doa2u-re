@@ -1865,7 +1865,7 @@ static bool testStageEffect()
         passed &= expect("effect clear", d3d_backend_submit(presenter, &clear));
         const uint16_t indices[] = {0, 1, 2, 3};
         const uint32_t green = 0xff00ff00u;
-        // Pass 2 is FUN_0027be10's kill-only mask over UV0 (FVF 0x144).
+        // Pass 2 is distortion_effect_draw_objects (0x27be10)'s kill-only mask over UV0 (FVF 0x144).
         const uint32_t masks[3][2] = {{0xff000000u, 0x80000000u}, {0xff000000u, 0x00000000u},
             {0x80000000u, 0x00000000u}};
         struct Screen { float x, y, z, rhw; uint32_t diffuse; float u0, v0, u1, v1; };

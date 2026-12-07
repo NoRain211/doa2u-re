@@ -279,7 +279,7 @@ static void resource_register(void)
     put(resource + 4u, data);
     const uint32_t format = word(resource + 12u);
     if ((value & TYPE_MASK) == 0x40000u && (format & 0xf4u) == 0x30u) {
-        /* XPR volume textures (FUN_00289f80) only need their span released;
+        /* XPR volume textures (xpr_bank_register_resources 0x289f80) only need their span released;
            sampling one still stops in describe. */
         RecompD3dTextureDesc desc;
         const uint32_t descriptor = *recomp_memory(FORMAT_TABLE + ((format >> 8u) & 255u), 1u);

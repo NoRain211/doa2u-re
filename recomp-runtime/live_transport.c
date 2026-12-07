@@ -1592,7 +1592,7 @@ void recomp_live_transport_session_leave(uint32_t virtual_ina)
     queue_guest(virtual_ina, live.guest_port, leave, sizeof leave);
 }
 
-/* Type 6 (online_receive_datagrams 0x2a50a1 -> FUN_0029ce40): removes the
+/* Type 6 (online_receive_datagrams 0x2a50a1 -> session_remove_player_by_xuid 0x29ce40): removes the
    departing client's XUID from g_session_players, which drops the session count
    and sets g_online_lockstep_flags bit 0 so online_emergency_rival_lost ends
    the fight cleanly on the host. */

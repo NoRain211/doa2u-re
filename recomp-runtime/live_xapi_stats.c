@@ -52,7 +52,7 @@ enum {
     LIVE_STAT_PSEUDO_RANK = 0xffff,     /* -1: the row's rank */
 };
 
-/* XONLINE_STAT types; DAT_01068608 sizes them 0/4/8/8/65. */
+/* XONLINE_STAT types; g_xonline_stat_type_sizes (0x1068608) sizes them 0/4/8/8/65. */
 enum {
     LIVE_STAT_TYPE_INT32 = RECOMP_LIVE_STAT_INT32,
     LIVE_STAT_TYPE_INT64 = RECOMP_LIVE_STAT_INT64,
@@ -64,7 +64,7 @@ static RecompLiveLeaderRow live_rows[RECOMP_LIVE_MAX_LEADER_ROWS];
 /* A stat write is one request per record, while the console library packed
    every record of a call into one service request (xonline_stat_write_request
    0x3a4d86, service 0x388) and the game reads only that single task result
-   (online_stat_task_update 0x29f610, which on failure moves DAT_00f24ac8 to its
+   (online_stat_task_update 0x29f610, which on failure moves g_online_write_state 0xf24ac8 to its
    error state and does not retry). Stopping at the first refused record would
    also cancel the resends of records the server has not acknowledged yet, which
    one console request never did, so poll every record and report the first
@@ -445,7 +445,7 @@ void live_xapi_stat_read_results(void)
    0x3a50ba, RET 32 = 8 args):
    (pivot XUID pointer or NULL, rank pivot, row capacity, board, stat count,
    stat ids, allocator selector, task). online_start_stat_leaderboard_enumerate
-   0x2a3620 pushes the last two first (0 and &DAT_00f21cec) and fills the first
+   0x2a3620 pushes the last two first (0 and &g_online_stat_task 0xf21cec) and fills the first
    six around the ranking_group_stat_ids 0x294500 lookup, so the task really is
    argument 8 and the selector is a constant 0. The return is the HRESULT; the
    game only starts on zero. */

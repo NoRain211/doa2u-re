@@ -13,7 +13,8 @@
 #include <string.h>
 
 /* The CRI MWSFD player calls DOA2U makes, from movie_open (0xf9e10) and its
-   per-frame helpers (0xf98f0, 0xf99b0, 0xf9810), all cdecl. The guest player
+   per-frame helpers (movie_upload_frame 0xf98f0, movie_service_frame 0xf99b0,
+   movie_update_subtitle 0xf9810), all cdecl. The guest player
    ran its MPEG decoder on CRI's file server thread, where one burst held every
    other guest thread for up to 250 ms (issue #69); decoding now runs on a host
    thread. The handle is the start of the work buffer the game passes in; its

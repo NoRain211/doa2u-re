@@ -151,7 +151,7 @@ enum {
     LIVE_PAGE_VOLUME_SETTINGS = 17,
     MATCH_ROLE = 0x00f09a44u,
     FRONTEND_ACTIVE_PAD = 0x00df57bcu, /* g_frontend_active_pad (get_frontend_active_pad 0x137910) */
-    ONLINE_HOST_TASK = 0x00f1c93cu,    /* non-zero while this console hosts the session (FUN_002a0bf0) */
+    ONLINE_HOST_TASK = 0x00f1c93cu,    /* g_online_host_task: non-zero while hosting (online_is_session_host 0x2a0bf0) */
 };
 
 static const char *const LIVE_PAGE_NAMES[] = {

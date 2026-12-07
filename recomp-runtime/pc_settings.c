@@ -16,9 +16,10 @@
    Page 0 is the top list: Game Settings, Audio, Language, Controller, Video,
    Warning and Exit, each a sprite of group 3 (spOption) drawn by 0x95a70 at
    x 0xf0, the selected one also as a glow sprite at x 0xf6. 0x11ac90 gives
-   each page's row count. The other pages are drawn from three tables indexed
-   by page (0x67af50 resets a page's layout, 0x67aff0 draws it, 0x67afa0 draws
-   it leaving) through 0x91440 (labels), 0x93270 (values) and 0x90f00
+   each page's row count. The other pages are drawn from per-page tables
+   indexed by page (0x67af00/0x67af50 reset a page's layout on enter/leave,
+   0x67afa0 draws it entering, 0x67aff0 draws it leaving, 0x67b040 draws it
+   shown) through 0x91440 (labels), 0x93270 (values) and 0x90f00
    (cursor), which read the page's layout records (0x90ad0), labels and value
    text (0x910a0 and 0x91370) and row count.
 

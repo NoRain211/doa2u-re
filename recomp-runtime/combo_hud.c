@@ -67,9 +67,9 @@ enum {
     UI_RESET = 0x0006baa0u,
     ORIGIN_X = 0x008a0980u,
     ORIGIN_Y = 0x008a0982u,
-    SPRITE_SCALE = 0x008a098cu,
+    SPRITE_ALPHA = 0x008a098cu,      /* g_ui_sprite_alpha */
     SPRITE_MODE = 0x008a0999u,
-    COUNTER_SCALE = 0x00415994u,     /* 0.88 */
+    COUNTER_ALPHA = 0x00415994u,     /* 0.88 */
 
     DIGIT_SPRITE = 0x100a7u,
     LIFE_SPRITE = 0x1001cu,
@@ -298,7 +298,7 @@ static void draw_damage(uint32_t scratch, unsigned side)
     const unsigned first = side == 0u ? 48u : 491u + 48u - (tens ? DIGIT_STEP : 0u);
     const unsigned y = *recomp_memory_u32(HUD_Y) + 0x58u + (counter_shown(side) ? LINE : 0u);
     call(UI_RESET, NULL, 0u);
-    put32(SPRITE_SCALE, *recomp_memory_u32(COUNTER_SCALE));
+    put32(SPRITE_ALPHA, *recomp_memory_u32(COUNTER_ALPHA));
     put16(ORIGIN_X, 0u);
     put16(ORIGIN_Y, 0x220u);
     *recomp_memory(SPRITE_MODE, 1u) = *recomp_memory(PAUSE_MENU_OPEN, 1u) == 1u ? 4u : 2u;
@@ -313,7 +313,7 @@ static void draw_damage(uint32_t scratch, unsigned side)
     if (label_made)
         draw_sprite(scratch, recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_DAMAGE_LABEL),
                     first + DIGIT_STEP * digits + 4u, y + 5u);
-    put32(SPRITE_SCALE, 0x3f800000u);
+    put32(SPRITE_ALPHA, 0x3f800000u);
     call(UI_RESET, NULL, 0u);
 }
 

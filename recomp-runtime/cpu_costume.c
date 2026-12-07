@@ -14,7 +14,8 @@
    wears costume 1. Story's own picks (a costume about to unlock, Kasumi's
    clone) stay. Story's scenes read its per-opponent costume array (0x8a393c)
    instead, through battle_find_opponent_costume (0xc3ee0, cdecl character),
-   which the scene scripts' costume opcodes (0x66ac0) call, often before the
+   which the scene scripts' costume opcodes (scene_resolve_costume_code 0x66ac0)
+   call, often before the
    fight asks; both hooks make the same pick and write it back there, so a
    scene shows the costume the fight uses. */
 enum {

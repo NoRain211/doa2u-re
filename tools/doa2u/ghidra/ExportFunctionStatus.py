@@ -105,9 +105,11 @@ def write(path, entries):
             if entry.get(key):
                 value[key] = entry[key]
         ordered.append(value)
+    lines = [json.dumps(value, separators=(",", ":")) for value in ordered]
+    payload = "[\n" + ",\n".join(lines) + "\n]\n" if lines else "[]\n"
     stream = open(path, "wb")
     try:
-        stream.write((json.dumps(ordered, indent=2) + "\n").encode("utf-8"))
+        stream.write(payload.encode("utf-8"))
     finally:
         stream.close()
     return ordered

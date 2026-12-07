@@ -338,7 +338,7 @@ procedure 1 with seven 16-byte records, which `online_match_search_start`
 Match: each is an `XONLINE_ATTRIBUTE`, an id, a changed flag and an 8-byte
 integer, in the guest's little-endian byte order. Id 0 makes the value an equality and 0xf00000 is the wildcard the
 page writes for "any". The records are positional, and each slot names one
-attribute of the session blob a host packs from `DAT_00f24918`:
+attribute of the session blob a host packs from `g_session_attributes` (`0xf24918`):
 
 | Slot | Attribute | Meaning | The game's "any" |
 | --- | --- | --- | --- |

@@ -164,7 +164,8 @@ match. No game matrices or guest code are patched for 16:9.
 A `W:H` value keeps the widescreen bit and renders that shape (16:10, 32:9,
 or an ultrawide such as 64:27). Every widescreen view builds its projection with
 0x34280 (cdecl matrix, fov, aspect, near, far, offset, scale), passing aspect
-1 / (9/16) from the pooled constant 0x3c2cec; FUN_00039710 and FUN_00192010
+1 / (9/16) from the pooled constant 0x3c2cec; `camera_build_look_at_matrix`
+(0x39710) and `stage_fighter_proximity_trigger` (0x192010)
 read the same constant as unrelated thresholds, so it stays. The manual
 lookup wraps 0x34280 and replaces exactly that aspect with the shape, which
 keeps the vertical field of view and widens or narrows the view.
@@ -476,7 +477,7 @@ only cached texture uploads: the attract demo re-registers a render-target
 texture between rendering and sampling it. Queued draws own
 all submitted vertex, index, palette and texture bytes, including non-linear
 formats. Cube/volume views and displaced swizzled locks remain unsupported.
-The XPR loader (FUN_00289f80) registers volume textures (a 64x64x8 A8R8G8B8
+The XPR loader (`xpr_bank_register_resources`, 0x289f80) registers volume textures (a 64x64x8 A8R8G8B8
 map appears after a Story fight), so Register invalidates a swizzled,
 uncompressed volume's full span: width x height x depth per level, each
 axis halving to 1. Stage-0 fixed-function FVF 0x142 draws can sample a
@@ -517,19 +518,21 @@ bloom composite binds stage-0 MODULATE2X or MODULATE4X of texture and texture
 factor over white vertices. The native color result clamps after scaling;
 alpha retains its independent stage operation. Adapter and GPU pixel checks
 cover both scales, clamping and alpha preservation. The screen tint
-(definition 0xa74f0, drawn over the back buffer by 0xa75d0) matches its
+(built by `create_screen_tint_shader` 0xa74f0, drawn over the back buffer by
+`screen_tint_draw` 0xa75d0) matches its
 pushed combiner words and computes saturate(c1 * dot(t0.rgb, c0.rgb)) for RGB
 and alpha, with stage-0 C0 holding the luminance weights and stage-1 C0 the
 tint; fog must be off so 0x34f5f0's default final combiner outputs r0.
 Quad strips draw as triangle strips. Quad lists (type 8,
-including FUN_0023d2a0's four-vertex draws) expand each group of four indices
+including `stage56_draw_ribbon_quads` 0x23d2a0's four-vertex draws) expand each group of four indices
 to two triangles, preserving vertex order and ignoring an incomplete final
 quad. UP, stream and indexed draws share the conversion. The split uses
 diagonal 0-2; hardware interpolation parity is unverified. The fight's trail strips
 (setup 0x23a42d, FVF 0x102, draw 0x23ca7e) use 1x MODULATE(TEXTURE, TFACTOR)
 with a grey factor, stage-0 alpha DISABLE and stages 1-3 off, so they draw
 texture times factor with the white diffuse alpha.
-The stage distortion pass (FUN_0027b070, definition 0x7af5d8) draws FVF
+The stage distortion pass (`distortion_effect_render_pass` 0x27b070, definition
+`g_distortion_pixel_shader_def` 0x7af5d8) draws FVF
 0x140404 quads, 56 bytes each, with t0 PROJECT2D, t1 DOTPRODUCT and t2 DOT_ST
 using the MINUS1_TO_1_D3D dot mapping. One combiner sets r0 = t2, and the final
 combiner words are zero, so with FogEnable (0x3553d0) off, 0x34f5f0 outputs
@@ -543,17 +546,17 @@ and the stage-0 normal map the second. The presenter decodes n =
 (b - 128) / 127 from the normal texel and samples the scene at
 (dot(tc1.str, n), dot(tc2.str, n)). Fog, other layouts or different words
 keep the vertex-layout stop.
-The same effect's overlays bind with fixed-function stages. FUN_0027be10 draws
+The same effect's overlays bind with fixed-function stages. `distortion_effect_draw_objects` (0x27be10) draws
 scene objects (FVF 0x142, unlit). Stage 0 has color SELECTARG1(TEXTURE) and alpha
 MODULATE(TEXTURE, CURRENT), where stage-0 CURRENT is diffuse. Its texcoords come
 from TCI_CAMERASPACEPOSITION with COUNT3|PROJECTED. For that case the TEXTURE0
 upload (0x34f7d0, case 0x331) emits S, T and Q as matrix columns 0, 1 and 2.
 The presenter interpolates (s, t) and q and divides per pixel. Stage 1 keeps
 the color and applies alpha MODULATE(TFACTOR, CURRENT) with ALPHAKILL. Per
-object, FUN_0027be10 binds a stage-1 texture (0x27c370, table 0xeaad20) before
-its fan (DrawVerticesUP, 0x27c388) or model (FUN_002878b0 without the material
+object, `distortion_effect_draw_objects` binds a stage-1 texture (0x27c370, table `g_stage_textures` 0xeaad20) before
+its fan (DrawVerticesUP, 0x27c388) or model (`model_draw_ex` 0x2878b0 without the material
 binder). Stage 1's ops never read it, so it only discards pixels whose texel
-alpha at UV0 (TCI 0) is zero; alpha is not multiplied. FUN_0027c400 then draws
+alpha at UV0 (TCI 0) is zero; alpha is not multiplied. `distortion_effect_draw_quad` (0x27c400) then draws
 a pretransformed quad (FVF 0x244). Its stage-0 alpha takes TFACTOR times diffuse.
 Stage 1 applies alpha MODULATE(TEXTURE, CURRENT) from a mask sampled at UV1,
 with ALPHAKILL, which discards zero mask alpha. An unbound mask passes
@@ -612,10 +615,10 @@ independently for stages 0 and 1. Native pixels check each discard and an
 opaque surviving fragment. Each stage also keeps its own
 mip filter, LOD bias and WRAP or CLAMP addressing. The fight's chrome (Zack,
 Stage 01) clamps its environment map while the base texture wraps, and
-FUN_002807f0 and FUN_00280f80 write a stage-0 LOD bias without touching stage
+`stage_effect_bump_draw` (0x2807f0) and `stage_effect_reset_render_state` (0x280f80) write a stage-0 LOD bias without touching stage
 1's. MAXMIPLEVEL, BORDER and MIRROR addressing stay guarded.
-The material binder (FUN_00286d30) takes each stage's ops from table
-0x7b0078, indexed through 0x7affc8. Stage 2 MODULATEs by diffuse in mode 5 and
+The material binder (`bind_material_stages`, 0x286d30) takes each stage's ops from table
+`g_material_stage_ops` (0x7b0078), indexed through `g_material_mode_stage_ops` (0x7affc8). Stage 2 MODULATEs by diffuse in mode 5 and
 by its own texture in modes 9 and 11. With no stage-2 texture bound, 0x352e46
 compiles the texture variant to a CURRENT pass-through, so the blend skips the
 final diffuse. A bound stage-2 texture would need a third sampler and still
@@ -655,9 +658,9 @@ so the presenter runs stage-0 texgen alongside the mesh-UV blend. Texgen on
 both stages (material modes 3, 4 and 5 with coordinate mode 1 on stages 0 and
 1, byte +0xf through 0x7b018c) generates one camera-space reflection vector and
 transforms it by each stage's own matrix: TEXTURE0 for stage 0, which
-FUN_00289680 sets to the 0.5/-0.5 sphere-map scale and offset, and TEXTURE1
+`render_reset_d3d_state` (0x289680) sets to the 0.5/-0.5 sphere-map scale and offset, and TEXTURE1
 for stage 1, which the game leaves at Reset's identity (FUN_0034bc80) apart
-from the FUN_00268de0/FUN_00269010 and FUN_0027b700/FUN_0027b900 save and
+from the `stage_preview_begin_render`/`stage_preview_end_render` (0x268de0/0x269010) and `distortion_effect_save_state`/`distortion_effect_restore_state` (0x27b700/0x27b900) save and
 restore pairs. Stage 2's MODULATE(DIFFUSE,
 CURRENT) is the blend's final diffuse multiply. Generated
 coordinates on a draw without a normal stream (fight FVF 0x142) take the zero
@@ -697,7 +700,7 @@ through. Stage-0 ALPHAKILL uses the same sampled-zero-alpha rejection as fixed
 draws, before vertex or texture-factor alpha multiplication. Stage-1 ALPHAKILL
 remains guarded. Other declarations, combiners and pixel shaders stop explicitly.
 The stage floor mirror's projection uses program 0x7af4d0 (created by
-FUN_00279b30) with a position/normal declaration and no texcoord stream, drawn
+`create_vertex_program_14`, 0x279b30) with a position/normal declaration and no texcoord stream, drawn
 as FVF 0x012. `floor_mirror_begin_render` (0x27a430) renders the mirrored stage
 into a linear A8R8G8B8 target that `floor_mirror_create_targets` (0x279b60)
 sizes per stage, 512x256 for the default and stage 03. `floor_mirror_project_to_floor`
@@ -706,15 +709,15 @@ shadow. The program writes
 oT0 = (s, t, r, max(q, 0)) through MAC MAX and SLT, and the presenter
 divides s and t by q per pixel in texel units. Stage 0 has color
 SELECTARG1(TEXTURE) and alpha MODULATE(TEXTURE, TFACTOR), with the factor's
-alpha. FUN_0027aa70 binds the same program but then resets the device
-through FUN_00289680, which binds FVF 0x112, so it never draws with it.
-Program 0x7ae238 (created by FUN_0026f850 and drawn by FUN_002718e0) declares
+alpha. `floor_mirror_reset_render_state` (0x27aa70) binds the same program but then resets the device
+through `render_reset_d3d_state` (0x289680), which binds FVF 0x112, so it never draws with it.
+Program 0x7ae238 (created by `create_vertex_program_8` 0x26f850 and drawn by `stage_draw_program8_effect` 0x2718e0) declares
 position, D3DCOLOR v3 and UV, drawn as FVF 0x142. It writes oPos from
 c96-c99, oD0 = c112 and oT0 = v9. Program draws now select stage 0 per
 channel, as fixed function does. This draw uses MODULATE(TEXTURE, oD0) for color,
 MODULATE(TEXTURE, TFACTOR) for alpha, and its mipped texture's own mip filter
-and LOD bias. The other program on that declaration (0x7add80, FUN_0026bd20)
-and the stage effect's 0x7afb48 (FUN_0027ffc0) use LIT, SGE, oD1, oFog and
+and LOD bias. The other program on that declaration (0x7add80, `create_water_shaders` 0x26bd20)
+and the stage effect's 0x7afb48 (`create_stage_effect_shaders` 0x27ffc0) use LIT, SGE, oD1, oFog and
 oT2/oT3. The translator follows D3D8 vs.1.1 LIT: y = max(x, 0), and z =
 pow(y, w) with w clamped to +-127.9961 only when x and y are positive. oD1 is
 passed to the pixel shader for the water combiner; oFog and oT2/oT3 also
@@ -723,7 +726,7 @@ path still ignore fog and specular.
 The stage effect's declaration 0x7afd0c (position, D3DCOLOR at 12, v9-v12 as
 float2 at 16-40) binds as FVF 0x442, a 48-byte stride.
 
-FUN_002807f0 draws the stage effect with the pixel shader that FUN_0027ffc0
+`stage_effect_bump_draw` (0x2807f0) draws the stage effect with the pixel shader that `create_stage_effect_shaders` (0x27ffc0)
 builds: t0 PROJECT2D, t1-t3 BUMPENVMAP of t0 (texture modes 0x318c1, input
 texture 0). Combiners 0-1 square T3.a twice, combiner 2 sets r0 = t2 *
 (1 - T3.a), and combiner 3 multiplies by v0. The shader's own final combiner,
@@ -737,21 +740,21 @@ follows 0x34f5f0's parameters: LINEAR stores bias end/(end - start) + 1 and
 scale -1/(end - start), and mode 0 stores 1 and 1, so f = bias - 1 + scale *
 oFog. With FogEnable off, FOG.a is taken as 1. Exponential fog, other maps or
 signs, and other shader words stop. One session reached this draw on a stage
-transition with stage state that matches FUN_002807f0, but its bound program
-declared 0x112. Its 30-instruction pipeline fits 0x7af0f0 (FUN_002786e0), but
+transition with stage state that matches `stage_effect_bump_draw` (0x2807f0), but its bound program
+declared 0x112. Its 30-instruction pipeline fits 0x7af0f0 (`create_vertex_program_30`, 0x2786e0), but
 why that handle was bound there is unverified. The host draws the bound
 program with this shader, and oT2/oT3 read as zero when it does not write them.
 
-Water draws in an unanalyzed function at 0x26c980 with program 0x7add80
+Water draws in `water_draw` (0x26c980) with program 0x7add80
 (FVF 0x142; it writes oPos, oD0, oD1, oFog, oT0, oT1 and oT3.xy) and the
-pixel shader that FUN_0026bd20 builds: t0 PROJECT2D, t1 and t3 BUMPENVMAP of
+pixel shader that `create_water_shaders` (0x26bd20) builds: t0 PROJECT2D, t1 and t3 BUMPENVMAP of
 t0, no t2 (texture modes 0x300c1). Its seven combiners compute s =
 max(0, dot(expand v0, expand t3))^8, r0 = v1 * t1.a, r0 = (s - 0.5) +
 (r0 - 0.5), r0 = max(0, r0) + t3.a * t1 (combiner 5 reads r0 unsigned, so a
 negative sum clamps to 0 rather than darkening the reflection) and r0.a =
 t3.a * v0.a, with the stage effect's final combiner. The draw binds one of the 17 V8U8 maps on stage 0, the water
-reflection target (FUN_0026d610) on stage 1 and a filtered environment map
-(0xe5b0a8) on stage 3, with matrices on stages 1 and 3, fog off and
+reflection target (`water_create_reflection_targets`, 0x26d610) on stage 1 and a filtered environment map
+(`g_water_slot_state`+0x1b8, 0xe5b0a8) on stage 3, with matrices on stages 1 and 3, fog off and
 SPECULARENABLE on. The adapter matches those words and reuses the bump path
 with stage 1 in place of stage 2; the presenter computes the water combiner.
 Register clamps are applied after each step. Water with SPECULARENABLE off
@@ -862,7 +865,7 @@ screen edge is clipped instead.
 there is no separate guest CPU cache or direct GPU consumer of guest bytes.
 
 Fixed-function draws apply D3D8 table fog as `0x34f5f0` programs it from the
-per-stage settings `FUN_00286000` writes: FogEnable `0x3553d0`, table mode
+per-stage settings `stage_fog_apply` (0x286000) writes: FogEnable `0x3553d0`, table mode
 `0x3553d4`, start, end and density at `0x3553d8`-`0x3553e0` and color
 `0x355488`. Linear mode pushes bias `1 + end/(end - start)` and scale
 `-1/(end - start)`. The port assumes NV2A then subtracts 1, as xemu models it

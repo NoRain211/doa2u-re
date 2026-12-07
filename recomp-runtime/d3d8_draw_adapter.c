@@ -439,7 +439,8 @@ static bool bright_pass(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     return true;
 }
 
-/* Screen tint (definition 0xa74f0, drawn by 0xa75d0 over the back buffer):
+/* Screen tint (built by create_screen_tint_shader 0xa74f0, drawn by
+   screen_tint_draw 0xa75d0 over the back buffer):
    stage 0 writes r1 = dot(t0, c0) to RGB and, by AB_BLUE_TO_ALPHA, alpha;
    stage 1 writes r0 = C0 * r1 (alpha from r1.b). The final words are zero, so
    with fog off 0x34f5f0 outputs r0 + (SpecularEnable ? v1 : 0) and r0.a. */
@@ -475,7 +476,8 @@ static bool luminance_tint(uint32_t device, RecompD3dPresenterDrawCommand *draw)
     return true;
 }
 
-/* Stage distortion pass (FUN_0027b070, definition 0x7af5d8): t0 PROJECT2D,
+/* Stage distortion pass (distortion_effect_render_pass 0x27b070, definition
+   g_distortion_pixel_shader_def 0x7af5d8): t0 PROJECT2D,
    t1 DOTPRODUCT and t2 DOT_ST with MINUS1_TO_1_D3D dot mapping, one combiner
    r0 = t2 and zero final-combiner words. With fog off, 0x34f5f0 outputs
    r0 + (SpecularEnable ? v1 : 0) and r0.a. For the caller's FVF 0x140404,
@@ -537,13 +539,14 @@ static void distortion(uint32_t device, uint32_t stride, RecompD3dPresenterDrawC
     draw->distortion = true;
 }
 
-/* The stage effect's bump shader (definition built by FUN_0027ffc0, bound by
-   FUN_002807f0): t0 PROJECT2D, t1-t3 BUMPENVMAP of t0 (PSInputTexture 0).
+/* The stage effect's bump shader (definition built by
+   create_stage_effect_shaders 0x27ffc0, bound by
+   stage_effect_bump_draw 0x2807f0): t0 PROJECT2D, t1-t3 BUMPENVMAP of t0 (PSInputTexture 0).
    Combiners 0-1 square T3.a twice, 2 sets r0 = t2 * (1 - t3.a), 3 sets
    r0 *= v0; the final combiner is lerp(fog.rgb, r0, fog.a) with v0.a. T1 is
    never read. 0x34f5f0 keeps these final words because they are nonzero.
-   The water shader (built by FUN_0026bd20, bound by the unanalyzed draw at
-   0x26c980) has t0 PROJECT2D, t1 and t3 BUMPENVMAP of t0 and no t2 (0x300c1).
+   The water shader (built by create_water_shaders 0x26bd20, bound by
+   water_draw 0x26c980) has t0 PROJECT2D, t1 and t3 BUMPENVMAP of t0 and no t2 (0x300c1).
    Its seven combiners give s = max(0, dot(expand v0, expand t3))^8, then
    r0 = v1 t1.a, r0 = (s - 0.5) + (r0 - 0.5), r0 = max(0, r0) + t3.a t1
    (unsigned r0 input) and r0.a = t3.a v0.a, with the same final combiner.
@@ -578,7 +581,7 @@ static uint32_t bump_shader(uint32_t device)
     return is_effect ? 1u : is_water ? 2u : 0u;
 }
 
-/* FUN_002807f0 binds a 16-bit V8U8 (format 0x28) map on stage 0 with R/G/B
+/* stage_effect_bump_draw (0x2807f0) binds a 16-bit V8U8 (format 0x28) map on stage 0 with R/G/B
    COLORSIGN (0x355088 = 0xe0000000), the scene on stage 2 and a mask on
    stage 3, each with linear min/mag, and BUMPENVMAT00-11 on stages 1-3.
    The water draw (0x26c980) binds the same kind of map, its reflection on
@@ -954,7 +957,7 @@ static bool attach_reflection(uint32_t device, const RecompD3dVertexLayout *layo
         recomp_stop(2, "d3d8:reflection-layout:fvf=%x:gen=%x,%x:tex=%u,%u,%x,%u", draw->fvf,
             stages[0][RECOMP_D3D_TSS_TEXCOORDINDEX], stages[1][RECOMP_D3D_TSS_TEXCOORDINDEX], draw->has_texture,
             draw->texture.linear, draw->texture.format_byte, draw->palette_bytes != NULL);
-    /* Each stage samples with its own mip filter and LOD bias (FUN_002807f0
+    /* Each stage samples with its own mip filter and LOD bias (stage_effect_bump_draw 0x2807f0
        writes a stage-0 bias alone). shortcut: MAXMIPLEVEL needs a sampler MinLOD. */
     if (stages[0][RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u || stages[1][RECOMP_D3D_TSS_MAXMIPLEVEL] != 0u)
         recomp_stop(2, "d3d8:reflection-sampler:maxmip=%u,%u",
@@ -1015,7 +1018,7 @@ static bool attach_reflection(uint32_t device, const RecompD3dVertexLayout *layo
 /* Stage-1 alpha mask over UV1. An op that reads an empty texture slot
    compiles to a CURRENT pass-through (0x352e46), so an unbound mask is a no-op.
    kill_only: the stage's ops ignore its texture, which applies only its
-   ALPHAKILL at UV0 (FUN_0027be10 binds it at 0x27c370). */
+   ALPHAKILL at UV0 (distortion_effect_draw_objects 0x27be10 binds it at 0x27c370). */
 static void stage1_mask(uint32_t device, const RecompD3dVertexLayout *layout, uint32_t stage[][32],
     bool kill_only, RecompD3dPresenterDrawCommand *draw)
 {
@@ -1259,7 +1262,7 @@ static bool fixed_stage0_texcoords(uint32_t device, const uint32_t *s0,
             draw->has_reflection, layout->pretransformed, layout->blend_weight_count,
             *recomp_memory_u32(recomp_runtime.registers.esp));
     if (texgen || camera_position) {
-        /* Both stages generating: stage 1 keeps TEXTURE1 (FUN_00289680 sets only TEXTURE0). */
+        /* Both stages generating: stage 1 keeps TEXTURE1 (render_reset_d3d_state 0x289680 sets only TEXTURE0). */
         if (draw->has_reflection && !draw->reflection_mesh_uv)
             memcpy(draw->reflection_stage1_transform, draw->reflection_transform,
                 sizeof draw->reflection_stage1_transform);
@@ -1297,8 +1300,8 @@ static void fixed_late_stages(uint32_t device, const RecompD3dVertexLayout *layo
     draw->modulate_texture_factor =
         recomp_d3d_texture_factor_modulate_selected(final, stage[2][RECOMP_D3D_TSS_COLOROP]);
     /* Stage 1 keeps CURRENT color, through SELECTARG1 or SELECTARG2, and
-       modulates its alpha by TFACTOR or by its own texture (FUN_0027be10,
-       FUN_0027c400, FUN_001aa820). */
+       modulates its alpha by TFACTOR or by its own texture (distortion_effect_draw_objects 0x27be10,
+       distortion_effect_draw_quad 0x27c400, stage25_draw_uv_scroll_layers 0x1aa820). */
     const bool stage1_alpha = !draw->has_reflection &&
         ((s1[RECOMP_D3D_TSS_COLOROP] == 2u && s1[RECOMP_D3D_TSS_COLORARG1] == 1u) ||
          (s1[RECOMP_D3D_TSS_COLOROP] == 3u && s1[RECOMP_D3D_TSS_COLORARG2] == 1u)) &&
@@ -1449,7 +1452,7 @@ static void program_stages(uint32_t device, RecompD3dPresenterDrawCommand *draw)
         for (uint32_t k = 0u; k < 6u; ++k) args[i][k] = stage[i][fields[k]];
     const bool mask_combiner = memcmp(args[1], alpha_mask, sizeof args[1]) == 0;
     /* Stage 0 selects texture and oD0 per channel; alpha may MODULATE by
-       TFACTOR (the projected shadow FUN_0027a760, the effect FUN_002718e0). */
+       TFACTOR (the projected shadow floor_mirror_project_to_floor 0x27a760, the effect stage_draw_program8_effect 0x2718e0). */
     bool alpha_tfactor = false;
     const bool select_texture = stage[0][RECOMP_D3D_TSS_COLOROP] != 1u &&
         stage0_select(stage[0], draw->directional.stage, &alpha_tfactor);
@@ -1700,7 +1703,7 @@ static void point_sprites(uint32_t device, const RecompD3dVertexLayout *layout,
 
 /* D3D8 table fog as 0x34f5f0 programs it: FogEnable 0x3553d0, table mode 0x3553d4
    (1 EXP, 2 EXP2, 3 LINEAR), start, end and density at 0x3553d8-0x3553e0 and the
-   color at 0x355488 (FUN_00286000 sets them per stage). Linear pushes bias
+   color at 0x355488 (stage_fog_apply 0x286000 sets them per stage). Linear pushes bias
    1 + end/(end - start) and scale -1/(end - start); NV2A is assumed to subtract 1
    as xemu models it (unmeasured), leaving (end - d)/(end - start) on planar eye depth d.
    shortcut: range fog (0x3553e4), vertex fog (mode 0), projections that mix eye
