@@ -28,8 +28,9 @@ uint32_t recomp_kernel_video_flags(void)
         ? 0x004f0000u : 0x004e0000u;
 }
 
-/* A netplay session or replay keeps 16:9: the shape changes the game's
-   projection matrices, which are in the guest RAM both sides hash. */
+/* When a caller forces recomp_kernel_widescreen >= 0, keep 16:9; otherwise each
+   player keeps their own shape (the projection matrices stay out of the Live
+   desync hash in live_fight_rules.c). */
 float recomp_kernel_widescreen_aspect(void)
 {
     unsigned w = 16u, h = 9u;
