@@ -17,12 +17,8 @@ extern "C" {
    boot after recomp_menu_quit_install(). */
 void recomp_live_tv_ui_install(uint32_t picture_palette);
 
-/* Plays a native DOA2U UI sound effect (0x23 move, 0x24 confirm, 0x29 cancel)
-   when guest RAM is live. */
-void recomp_live_tv_ui_sfx(uint32_t sfx_id);
-
 /* Manual hooks for DOA ONLINE's main menu carousel (0x128370, 0x12acc0,
-   0x2ae270). Called from recomp_live_tv_lookup(). */
+   0x2ae270) and footer (0x2a7f80). Called from recomp_lookup_manual(). */
 RecompFunction recomp_live_tv_ui_lookup(uint32_t guest_address);
 
 #ifdef __cplusplus

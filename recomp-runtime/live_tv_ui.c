@@ -519,7 +519,7 @@ static void tv_ui_draw(void)
 
 /* ---- Native DOA ONLINE carousel hooks (0x128370, 0x12acc0, 0x2ae270) --- */
 
-void recomp_live_tv_ui_sfx(uint32_t sfx_id)
+static void play_sfx(uint32_t sfx_id)
 {
     if (!recomp_live_tv_guest_ready()) return;
     const uint32_t args[2] = {sfx_id, 0u};
@@ -599,8 +599,9 @@ static void tv_live_carousel_draw(void)
     const bool scrolling = *recomp_memory(LIVE_CAROUSEL + 0x41u, 1u) != 0u;
     const int draw_count = visible + (scrolling ? 1 : 0);
     const int scroll_px = (int)*recomp_memory_u32(LIVE_CAROUSEL + 0x18u);
-    const int first_item = (scroll_px / stride) % stride;
-    const int start_x = (stride * first_item - scroll_px) + 0x38;
+    const int base_idx = scroll_px / stride;
+    const int first_item = ((base_idx % total_items) + total_items) % total_items;
+    const int start_x = (stride * base_idx - scroll_px) + 0x38;
     const int center_x = (visible / 2) * stride + 0x38;
 
     const bool has_recent = *recomp_memory(LIVE_HAS_RECENT, 1u) != 0u;
@@ -739,7 +740,7 @@ static void tv_live_main_menu_update(void)
     if (recomp_runtime.registers.eax == 0xdu) kernel_call_guest(ONLINE_STATE_COMMIT, NULL, 0u);
 
     kernel_call_guest(LIVE_CAROUSEL_POLL, NULL, 0u);
-    if (recomp_runtime.registers.eax != 0u) recomp_live_tv_ui_sfx(SFX_MOVE);
+    if (recomp_runtime.registers.eax != 0u) play_sfx(SFX_MOVE);
 
     /* Keep logical cursor (0..8, skipping 4 when !has_recent) locked to the carousel's visual index. */
     const bool has_recent = *recomp_memory(ctx + 0xd5u, 1u) != 0u;
@@ -755,7 +756,7 @@ static void tv_live_main_menu_update(void)
 
     if ((pressed & 0x110u) != 0u) {
         *recomp_memory(ctx + 0x97u, 1u) = 0u;
-        recomp_live_tv_ui_sfx(SFX_CONFIRM);
+        play_sfx(SFX_CONFIRM);
         if (logical == TV_LOGICAL_SLOT) {
             recomp_live_tv_open_browser();
             kernel_return_caller_cleanup(1u);
@@ -782,7 +783,7 @@ static void tv_live_main_menu_update(void)
     }
 
     if ((pressed & 0x220u) != 0u) {
-        recomp_live_tv_ui_sfx(SFX_CANCEL);
+        play_sfx(SFX_CANCEL);
         *recomp_memory_u32(ctx + 0xd0u) = 1u;
     }
     kernel_return_caller_cleanup(1u);
