@@ -28,7 +28,7 @@ enum {
     DSSTREAM_SETMIXBINS_ADDR = 0x00365253u,    /* RET 0x8 */
 
     DSSTREAM_OBJECT_BYTES = 0x28u,
-    DSSTREAM_MAX_STREAMS = RECOMP_AUDIO_OUTPUT_VOICE_SLOTS,
+    DSSTREAM_MAX_STREAMS = 12u, /* slots 260..271; 272..275 hold XVoice headphone ports 0..3 */
     DSSTREAM_MAX_MIXBINS = 8u,
 
     DSSTREAM_STATUS_READY = 0x00000001u,
@@ -75,7 +75,8 @@ static int32_t effective_volume_db(const StreamSlot *s)
         if (s->mixbins[i].volume_db > best) best = s->mixbins[i].volume_db;
     }
     if (best <= DSSTREAM_VOL_MIN) return DSSTREAM_VOL_MIN;
-    const int32_t atten = (int32_t)(s->headroom > 7u ? 7u : s->headroom) * 600;
+    /* CDirectSoundVoice::SetHeadroom takes hundredths of a dB, matching dsound_buffer_adapter.c. */
+    const int32_t atten = s->headroom > 10000u ? 10000 : (int32_t)s->headroom;
     best -= atten;
     if (best < DSSTREAM_VOL_MIN) best = DSSTREAM_VOL_MIN;
     if (best > 0) best = 0;
@@ -125,6 +126,7 @@ static void reset_voice_slot(uint32_t slot)
 
 static void flush_stream(StreamSlot *s)
 {
+    if (recomp_live_rollback_hidden()) return;
     reset_voice_slot(audio_slot(s));
     recomp_xmo_flush(&s->queue, true);
 }

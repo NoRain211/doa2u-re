@@ -52,7 +52,7 @@ void recomp_xmo_init(RecompXmoQueue *q, uint32_t max_packets, uint32_t rate, uin
 uint32_t recomp_xmo_enqueue(RecompXmoQueue *q, uint32_t pkt_addr, RecompXmoPacket *out_pkt)
 {
     if (pkt_addr == 0u) return RECOMP_XMO_E_INVALIDARG;
-    if (q->count >= RECOMP_XMO_MAX_PACKETS) return RECOMP_XMO_E_FAIL;
+    if (q->count >= q->max_packets) return RECOMP_XMO_E_FAIL;
     RecompXmoPacket pkt;
     pkt.buffer_addr = *recomp_memory_u32(pkt_addr + 0x00u);
     pkt.max_size = *recomp_memory_u32(pkt_addr + 0x04u);
@@ -61,14 +61,18 @@ uint32_t recomp_xmo_enqueue(RecompXmoQueue *q, uint32_t pkt_addr, RecompXmoPacke
     pkt.packet_context = *recomp_memory_u32(pkt_addr + 0x10u);
     if (pkt.buffer_addr == 0u || pkt.max_size == 0u) return RECOMP_XMO_E_INVALIDARG;
     if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = RECOMP_XMO_PKT_PENDING;
+    if (out_pkt != NULL) *out_pkt = pkt;
+    /* Hidden rollback reruns replay frames whose live Process() already queued
+       this packet; keep the host queue unchanged so packets never duplicate. */
+    if (recomp_live_rollback_hidden()) return RECOMP_XMO_S_OK;
     const uint32_t tail = (q->head + q->count++) % RECOMP_XMO_MAX_PACKETS;
     q->packets[tail] = pkt;
-    if (out_pkt != NULL) *out_pkt = pkt;
     return RECOMP_XMO_S_OK;
 }
 
 void recomp_xmo_flush(RecompXmoQueue *q, bool fire_callbacks)
 {
+    if (recomp_live_rollback_hidden()) return;
     /* Snapshot and clear before invoking guest callbacks so re-entrant Process()
        or Release() calls cannot loop forever or read freed slot state. */
     RecompXmoPacket pending[RECOMP_XMO_MAX_PACKETS];

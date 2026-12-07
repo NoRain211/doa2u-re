@@ -19,9 +19,12 @@ bool recomp_voice_capture_enabled(void);
    device is available; read() then outputs silence cleanly. */
 bool recomp_voice_capture_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample);
 void recomp_voice_capture_close(void);
-/* Non-blocking read of up to bytes PCM frames; zero-fills any shortfall or
-   when muted / unavailable. Returns the number of live captured bytes copied. */
+/* Non-blocking read of up to `bytes` bytes of PCM; zero-fills any shortfall or
+   when muted / unavailable. Returns the number of captured bytes copied (or
+   the custom test source's count when hooked). */
 uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes);
+/* Discards buffered capture audio while no mic packets are pending. */
+void recomp_voice_capture_trim(void);
 void recomp_voice_capture_set_muted(bool muted);
 bool recomp_voice_capture_muted(void);
 /* Test hook: replaces the SDL3 capture stream with a synthetic PCM source. */

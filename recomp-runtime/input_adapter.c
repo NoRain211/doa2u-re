@@ -35,14 +35,25 @@ enum {
 static RecompInputModel input_model;
 static RecompInputFeedbackSink feedback_sink;
 static RecompInputSampleSource input_source;
+static bool voice_env_checked;
+static uint32_t voice_env_mask;
 static bool voice_mask_overridden;
 static uint32_t voice_mask;
 static uint32_t voice_last_mask[2]; /* 0: mic, 1: headphone */
 
+typedef struct InputAdapterState {
+    RecompInputModel model;
+    uint32_t voice_last_mask[2];
+} InputAdapterState;
+
 static uint32_t default_voice_mask(void)
 {
-    const char *env = getenv("RECOMP_VOICE");
-    return env != NULL && strcmp(env, "0") == 0 ? 0u : 1u;
+    if (!voice_env_checked) {
+        const char *env = getenv("RECOMP_VOICE");
+        voice_env_mask = env != NULL && strcmp(env, "0") == 0 ? 0u : 1u;
+        voice_env_checked = true;
+    }
+    return voice_env_mask;
 }
 
 static bool voice_type_index(uint32_t address, unsigned *index)
@@ -127,17 +138,25 @@ const RecompInputModel *recomp_input_adapter_model(void)
 
 size_t recomp_input_adapter_state_size(void)
 {
-    return sizeof input_model;
+    return sizeof(InputAdapterState);
 }
 
 void recomp_input_adapter_state_save(void *state)
 {
-    memcpy(state, &input_model, sizeof input_model);
+    InputAdapterState saved;
+    saved.model = input_model;
+    saved.voice_last_mask[0] = voice_last_mask[0];
+    saved.voice_last_mask[1] = voice_last_mask[1];
+    memcpy(state, &saved, sizeof saved);
 }
 
 void recomp_input_adapter_state_restore(const void *state)
 {
-    memcpy(&input_model, state, sizeof input_model);
+    InputAdapterState saved;
+    memcpy(&saved, state, sizeof saved);
+    input_model = saved.model;
+    voice_last_mask[0] = saved.voice_last_mask[0];
+    voice_last_mask[1] = saved.voice_last_mask[1];
 }
 
 static void xinit_devices_adapter(void)
@@ -160,7 +179,7 @@ static void xpeek_devices_adapter(void)
 
     if (gamepad_type(type)) {
         refresh_connections();
-        mask = recomp_input_get_devices(&input_model);
+        mask = input_model.connected_mask;
     } else if (voice_type_index(type, NULL)) {
         mask = recomp_input_adapter_voice_mask();
     }

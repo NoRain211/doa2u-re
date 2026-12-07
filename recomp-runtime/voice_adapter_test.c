@@ -134,6 +134,7 @@ uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes)
     memset(out, capture_fill, bytes);
     return bytes;
 }
+void recomp_voice_capture_trim(void) {}
 void recomp_voice_capture_set_muted(bool muted) { capture_muted = muted; }
 bool recomp_voice_capture_muted(void) { return capture_muted; }
 void recomp_voice_capture_set_source(RecompVoiceCaptureSource source) { (void)source; }
@@ -189,6 +190,12 @@ int main(void)
     *recomp_memory_u16(wfx16 + 14u) = 16u;
     const uint32_t mic_out = 0x31020u;
     const uint32_t xvoice_args[7] = {0x003b8594u, 0u, 2u, wfx16, 0x002c2a22u, 0xdeadbeefu, mic_out};
+    /* RECOMP_VOICE=0 opt-out refuses XVoice creation without opening capture. */
+    capture_enabled = false;
+    check("XVoiceCreateMediaObjectEx fails when capture disabled",
+        call_fn(recomp_xvoice_lookup_manual(0x003c123eu), xvoice_args, 7u) == 0x8007048fu && !capture_opened);
+    capture_enabled = true;
+
     check("XVoiceCreateMediaObjectEx mic succeeds",
         call_fn(recomp_xvoice_lookup_manual(0x003c123eu), xvoice_args, 7u) == 0u);
     const uint32_t mic_obj = *recomp_memory_u32(mic_out);
@@ -205,6 +212,29 @@ int main(void)
     check("mic Process queues packet",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
         *recomp_memory_u32(stat_addr) == 1u);
+
+    /* Enqueue respects dwMaxAttachedPackets (2), and hidden rollback does not duplicate. */
+    rollback_hidden = true;
+    check("hidden rollback Process does not occupy a second host slot",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u);
+    rollback_hidden = false;
+    check("second live packet fills max_packets=2",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u);
+    check("third live packet rejected at max_packets=2",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0x80004005u);
+    /* Drain the extra queued packet with flush so the cadence test starts clean. */
+    {
+        const uint32_t flush_mic[1] = {mic_obj};
+        rollback_hidden = true;
+        check("hidden rollback flush skips callbacks",
+            call_fn(recomp_xvoice_lookup_manual(0x003c06f1u), flush_mic, 1u) == 0u && cb_count == 0u);
+        rollback_hidden = false;
+        check("live flush drains both queued packets",
+            call_fn(recomp_xvoice_lookup_manual(0x003c06f1u), flush_mic, 1u) == 0u && cb_count == 2u);
+        cb_count = 0u;
+    }
+    check("requeue single mic packet for cadence test",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u);
 
     /* Pump arms timer at t=1000; hidden rollback frame must not pump; t=1020 completes! */
     recomp_xvoice_pump(1000u);
@@ -242,6 +272,24 @@ int main(void)
     const uint32_t rel_mic[1] = {mic_obj};
     check("mic Release closes capture",
         call_fn(recomp_xvoice_lookup_manual(0x003c13d7u), rel_mic, 1u) == 0u && !capture_opened);
+
+    /* 2b. Headphone XMO submits PCM to dedicated voice output slot 272. */
+    const uint32_t hp_out = 0x31024u;
+    const uint32_t hp_args[7] = {0x003b85a0u, 0u, 2u, wfx16, 0x002c2a39u, 0x1234u, hp_out};
+    check("XVoiceCreateMediaObjectEx headphone succeeds",
+        call_fn(recomp_xvoice_lookup_manual(0x003c123eu), hp_args, 7u) == 0u);
+    const uint32_t hp_obj = *recomp_memory_u32(hp_out);
+    memset(ram + pcm_buf, 0x77, 0x280u);
+    const uint32_t hp_proc[3] = {hp_obj, xmp, 0u};
+    check("headphone Process plays PCM on slot 272",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), hp_proc, 3u) == 0u &&
+        submit_count == 1u && last_slot == RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + 12u &&
+        last_bytes == 0x280u && last_rate == 16000u && last_pcm[0] == 0x77u);
+    const uint32_t rel_hp[1] = {hp_obj};
+    check("headphone Release resets slot",
+        call_fn(recomp_xvoice_lookup_manual(0x003c13d7u), rel_hp, 1u) == 0u);
+    submit_count = 0u;
+    reset_count = 0u;
 
     /* 3. DirectSoundCreateStream + MixBins + Process -> audio_output + FlushEx. */
     const uint32_t wfx8 = 0x33000u;
@@ -291,20 +339,31 @@ int main(void)
         call_fn(recomp_dsound_stream_lookup_manual(0x00364104u), gst_args, 2u) == 0u &&
         *recomp_memory_u32(st_out) == (0x1u | 0x10000u));
 
+    /* SetHeadroom takes hundredths of a dB (600 = -6 dB), matching dsound_buffer_adapter.c. */
+    const uint32_t hr_args[2] = {stream, 600u};
+    check("SetHeadroom(600) drops volume by 600 hundredth-dB",
+        call_fn(recomp_dsound_stream_lookup_manual(0x0036490au), hr_args, 2u) == 0u &&
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u &&
+        submit_count == 2u && last_vol_db == -900);
+    /* Flush those 2 queued packets before testing mute (max_packets=2). */
+    cb_count = 0u;
+    const uint32_t fl_args[4] = {stream, 0u, 0u, 1u};
+    check("FlushEx drains headroom test packets",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u && cb_count == 2u);
+
     /* Muting all mixbins silences subsequent packets. */
     *recomp_memory_u32(pairs + 12u) = (uint32_t)-10000;
     const uint32_t mv_args[2] = {stream, mixbins};
     check("SetMixBinVolumes updates mute",
         call_fn(recomp_dsound_stream_lookup_manual(0x0036490fu), mv_args, 2u) == 0u);
     check("muted packet does not submit audio",
-        call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u && submit_count == 1u);
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u && submit_count == 2u);
 
     /* FlushEx immediately drains queued packets and clears PLAYING bit. */
     cb_count = 0u;
-    const uint32_t fl_args[4] = {stream, 0u, 0u, 1u};
-    check("FlushEx succeeds and flushes both packets",
+    check("FlushEx succeeds and flushes queued packet",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u &&
-        cb_count == 2u && cb_log[0].arg2 == 3u && reset_count >= 1u);
+        cb_count == 1u && cb_log[0].arg2 == 3u && reset_count >= 1u);
     check("GetStatus clears PLAYING after FlushEx",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364104u), gst_args, 2u) == 0u &&
         (*recomp_memory_u32(st_out) & 0x10000u) == 0u);

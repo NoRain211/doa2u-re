@@ -34,8 +34,11 @@ void closeLocked()
 
 bool recomp_voice_capture_enabled(void)
 {
-    const char *env = std::getenv("RECOMP_VOICE");
-    return env == nullptr || std::strcmp(env, "0") != 0;
+    static const bool enabled = []() {
+        const char *env = std::getenv("RECOMP_VOICE");
+        return env == nullptr || std::strcmp(env, "0") != 0;
+    }();
+    return enabled;
 }
 
 bool recomp_voice_capture_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample)
@@ -67,7 +70,7 @@ bool recomp_voice_capture_open(uint32_t sample_rate, uint32_t channels, uint32_t
         closeLocked();
         return false;
     }
-    if (!SDL_ResumeAudioStreamDevice(capture_stream)) {
+    if (!capture_muted.load(std::memory_order_relaxed) && !SDL_ResumeAudioStreamDevice(capture_stream)) {
         std::fprintf(stderr, "recomp voice: failed to start microphone (%s)\n", SDL_GetError());
         closeLocked();
         return false;
@@ -118,12 +121,24 @@ uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes)
     return got > 0 ? static_cast<uint32_t>(got) : 0u;
 }
 
+void recomp_voice_capture_trim(void)
+{
+    std::lock_guard<std::mutex> lock(capture_mutex);
+    if (capture_stream != nullptr && SDL_GetAudioStreamAvailable(capture_stream) > 0)
+        SDL_ClearAudioStream(capture_stream);
+}
+
 void recomp_voice_capture_set_muted(bool muted)
 {
     capture_muted.store(muted, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(capture_mutex);
+    if (capture_stream == nullptr) return;
     if (muted) {
-        std::lock_guard<std::mutex> lock(capture_mutex);
-        if (capture_stream != nullptr) SDL_ClearAudioStream(capture_stream);
+        SDL_PauseAudioStreamDevice(capture_stream);
+        SDL_ClearAudioStream(capture_stream);
+    } else {
+        SDL_ClearAudioStream(capture_stream);
+        SDL_ResumeAudioStreamDevice(capture_stream);
     }
 }
 

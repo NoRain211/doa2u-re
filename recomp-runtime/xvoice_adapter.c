@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "xvoice_adapter.h"
 
+#include "audio_output.h"
+#include "dsound_buffer_adapter.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 #include "voice_capture.h"
 #include "xmo_queue.h"
 
@@ -29,6 +32,7 @@ enum {
 
     XVOICE_OBJECT_BYTES = 0x1cu,
     XVOICE_MAX_OBJECTS = 8u,
+    XVOICE_HEADPHONE_SLOT_BASE = RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + 12u, /* slots 272..275 */
     XVOICE_DEFAULT_PACKET_BYTES = 0x280u, /* 20 ms at 16 kHz mono 16-bit */
 
     XMO_STATUS_ACCEPT_INPUT = 1u,
@@ -58,10 +62,16 @@ static XvoiceObject *find_object(uint32_t guest_addr)
     return NULL;
 }
 
+static uint32_t headphone_slot(const XvoiceObject *obj)
+{
+    return (uint32_t)XVOICE_HEADPHONE_SLOT_BASE + (obj->port & 3u);
+}
+
 static void release_object(XvoiceObject *obj)
 {
     const uint32_t guest = obj->guest_addr;
     const bool was_mic = obj->is_mic;
+    const uint32_t slot = headphone_slot(obj);
     /* Clear slot before freeing so callbacks cannot re-enter a dying XMO. */
     memset(obj, 0, sizeof *obj);
     if (guest != 0u) {
@@ -71,6 +81,10 @@ static void release_object(XvoiceObject *obj)
     if (was_mic && active_mics > 0u) {
         --active_mics;
         if (active_mics == 0u) recomp_voice_capture_close();
+    } else if (!was_mic) {
+        recomp_dsound_output_lock();
+        recomp_audio_output_reset_voice(slot);
+        recomp_dsound_output_unlock();
     }
 }
 
@@ -193,7 +207,16 @@ static void xvoice_process(void)
         kernel_return(3u, RECOMP_XMO_E_INVALIDARG);
         return;
     }
-    kernel_return(3u, recomp_xmo_enqueue(&obj->queue, pkt_addr, NULL));
+    RecompXmoPacket pkt;
+    const uint32_t hr = recomp_xmo_enqueue(&obj->queue, pkt_addr, &pkt);
+    if (hr == RECOMP_XMO_S_OK && !obj->is_mic && !recomp_live_rollback_hidden()) {
+        const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
+        recomp_dsound_output_lock();
+        recomp_audio_output_submit(headphone_slot(obj), pcm, pkt.max_size,
+            obj->queue.sample_rate, obj->queue.channels, obj->queue.bits_per_sample, 0);
+        recomp_dsound_output_unlock();
+    }
+    kernel_return(3u, hr);
 }
 
 static void xvoice_discontinuity(void)
@@ -207,6 +230,11 @@ static void xvoice_flush(void)
     if (obj == NULL) {
         kernel_return(1u, RECOMP_XMO_E_INVALIDARG);
         return;
+    }
+    if (!obj->is_mic && !recomp_live_rollback_hidden()) {
+        recomp_dsound_output_lock();
+        recomp_audio_output_reset_voice(headphone_slot(obj));
+        recomp_dsound_output_unlock();
     }
     recomp_xmo_flush(&obj->queue, true);
     kernel_return(1u, RECOMP_XMO_S_OK);
@@ -222,10 +250,14 @@ static void fill_mic_packet(const RecompXmoPacket *pkt, void *user)
 
 void recomp_xvoice_pump(uint64_t now_ms)
 {
+    bool mic_pending = false;
     for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
         XvoiceObject *obj = &objects[i];
-        if (obj->active) recomp_xmo_pump(&obj->queue, now_ms, &obj->active, fill_mic_packet, obj);
+        if (!obj->active) continue;
+        if (obj->is_mic && obj->queue.count > 0u) mic_pending = true;
+        recomp_xmo_pump(&obj->queue, now_ms, &obj->active, fill_mic_packet, obj);
     }
+    if (active_mics > 0u && !mic_pending) recomp_voice_capture_trim();
 }
 
 void recomp_xvoice_poll_mute_key(bool key_down, bool text_wanted)
