@@ -79,8 +79,9 @@ These steps set up one like it.
 
    Oracle's Ubuntu images end the INPUT chain with a REJECT, so the port
    is opened there as well as in the security list. To update the server,
-   install `matchmaker.py` and `matchmaker_store.py` again with the first
-   command and run `sudo systemctl restart doa2u-matchmaker`.
+   reinstall `matchmaker.py`, `matchmaker_store.py` and `matchmaker.service`
+   with the first two commands, then run `sudo systemctl daemon-reload` and
+   `sudo systemctl restart doa2u-matchmaker`.
    The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
    (systemd makes the folder, readable by the service alone), so accounts,
    friends and stats outlive a restart.
@@ -137,7 +138,8 @@ amplifier.
 
 The game's own Live menus talk to the same server, on the same socket and
 port, in kinds 12 and up. Every packet is at most 1,200 bytes, except a
-LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY carries a
+LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY and
+SEARCH_QOS carries a
 request id which its answer echoes, so a lost answer is asked for again
 rather than applied twice.
 

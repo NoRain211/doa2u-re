@@ -516,6 +516,11 @@ class LiveTest(unittest.TestCase):
         # 125, 875, 250, 1000 (capped), 500, 1000: the sixth pushes the first out.
         self.assertEqual(medians, [125, 875, 250, 875, 500, 875])
         self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
+        # A resent CHALLENGE skips the sample so a lost NONCE does not inflate RTT with resend delay.
+        req, _, nonce = self.challenge(now=70.0)
+        self.challenge(now=70.5, req=req)
+        self.one(live(mm.LOGON, logon_body(req, A, nonce=nonce)), A_AT, 70.55, mm.LOGGED)
+        self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
 
     def test_the_gamertag_and_session_indexes_follow_accounts_and_sessions(self):
         self.logon(A_AT, A, tag=b"KASUMI")
@@ -855,7 +860,7 @@ class LiveTest(unittest.TestCase):
         pair.used = later - 1.0
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, later)), 2)
         self.assertEqual(pair.met, 0.0)
-        self.assertEqual(self.server.met[frozenset((A, B))], 0.0)
+        self.assertNotIn(frozenset((A, B)), self.server.met)
         self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A,
                                                                            ((1, 1, 1),))), B_AT, later, mm.DONE))[1],
                          mm.E_ACCESSDENIED)
@@ -1030,7 +1035,7 @@ class LiveTest(unittest.TestCase):
         searcher_ina = self.logon(B_AT, B, now=0.0)[2]
         third_ina = self.logon(C_AT, C, now=0.0)[2]
         self.assertEqual(self.put(A_AT, now=0.0)[1], 0)
-        with mock.patch.object(mm, "QOS_PER_SECOND", 2), mock.patch.object(mm, "QOS_PENDING_PER_SEARCHER", 2):
+        with mock.patch.object(mm, "QOS_PER_SECOND", 10), mock.patch.object(mm, "QOS_PENDING_PER_SEARCHER", 2):
             for seq in (1, 2):
                 body = struct.pack(">HBBB", 1, 0, seq, 0)
                 self.assertEqual(len(self.search_qos(B_AT, host_ina, body, 0.0)), 1)
@@ -1735,7 +1740,7 @@ class LiveTest(unittest.TestCase):
         # A sweep drops the expired answers and their keys. A bad cookie
         # changes nothing, so this request is not cached itself.
         self.send(live(mm.MUTES, mutes_body(1)), B_AT, mm.CACHE_SECONDS + 1.0, cookie=bytes(mm.TOKEN))
-        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
+        self.assertEqual(self.server.live_cache, {})
         self.assertEqual(self.server.cache_keys, {})
 
     def test_a_connect_is_never_cached(self):
@@ -1779,7 +1784,7 @@ class LiveTest(unittest.TestCase):
         self.server.answer_bytes[B_AT[0]] = mm.LIVE_BYTES_PER_SECOND - 1
         read = live(mm.STAT_READ, read_body(self.next_request(), 1, (A,)))
         self.assertEqual(self.send(read, B_AT, 0.5), [])
-        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
+        self.assertEqual(self.server.live_cache, {})
         self.assertTrue(self.send(read, B_AT, 1.5))
         self.assertEqual(len(self.server.live_cache), 1)
 
