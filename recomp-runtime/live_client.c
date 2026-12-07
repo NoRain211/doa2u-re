@@ -707,7 +707,7 @@ static void send_lan_endpoint(void)
     memcpy(at, &address, 4u); /* both already in network order; zeros clear a stale endpoint */
     memcpy(at + 4u, &port, 2u);
     send_packet(packet, sizeof packet);
-    live.lan_sent = known;
+    if (known) live.lan_sent = true; /* keep repeating zero on heartbeats so a lost clear still lands */
 }
 
 /* An Ed25519 account's heartbeat is one HEARTBEAT, which the matchmaker takes
