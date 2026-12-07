@@ -76,7 +76,9 @@ typedef struct LocalState {
     uint8_t tv_watching_kid[8];
     bool tv_watching;
     bool tv_waitlisted;
-    uint8_t tv_offer_seconds;
+    bool tv_offer_accepted;
+    uint64_t tv_now_ms;
+    uint64_t tv_offer_until_ms;
 } LocalState;
 
 static LocalState local;
@@ -786,10 +788,41 @@ static void local_release(void *self, RecompLiveRequest id)
     if (request != NULL) memset(request, 0, sizeof *request);
 }
 
+static void local_tv_clear_waitlist(void)
+{
+    local.tv_waitlisted = false;
+    local.tv_offer_accepted = false;
+    local.tv_offer_until_ms = 0u;
+}
+
+static uint8_t local_tv_offer_seconds(void)
+{
+    if (local.tv_offer_until_ms == 0u || local.tv_now_ms >= local.tv_offer_until_ms) return 0u;
+    const uint64_t rem = (local.tv_offer_until_ms - local.tv_now_ms + 999u) / 1000u;
+    return rem > 255u ? 255u : (uint8_t)rem;
+}
+
+static void local_tv_emit_notify(const uint8_t kid[8], uint8_t event, uint8_t value, uint8_t extra)
+{
+    if (local.tv_callbacks.on_notify == NULL) return;
+    RecompLiveTvNotify n = {0};
+    memcpy(n.kid, kid, 8u);
+    n.event = event;
+    n.value = value;
+    n.extra = extra;
+    local.tv_callbacks.on_notify(&n, local.tv_callbacks.user);
+}
+
 static void local_tick(void *self, uint64_t now_ms)
 {
     (void)self;
-    (void)now_ms;
+    local.tv_now_ms = now_ms;
+    if (local.tv_offer_until_ms != 0u && now_ms >= local.tv_offer_until_ms) {
+        const bool was_accepted = local.tv_offer_accepted;
+        local_tv_clear_waitlist();
+        if (!was_accepted && local.tv_watching)
+            local_tv_emit_notify(local.tv_watching_kid, RECOMP_LIVE_TV_EVENT_OFFER_EXPIRED, 0u, 0u);
+    }
 }
 
 static RecompLiveRequest local_tv_list(void *self)
@@ -822,10 +855,12 @@ static RecompLiveRequest local_tv_watch(void *self, const uint8_t kid[8], uint8_
     (void)self;
     LocalRequest *request = local_request_new(LOCAL_REQUEST_TV_WATCH);
     if (request == NULL) return 0u;
+    request->tv_status.spectator_max = 16u;
+    if (kid != NULL) memcpy(request->tv_status.kid, kid, 8u);
     if (action == RECOMP_LIVE_TV_ACTION_LEAVE) {
+        if (kid == NULL && local.tv_watching) memcpy(request->tv_status.kid, local.tv_watching_kid, 8u);
         local.tv_watching = false;
-        local.tv_waitlisted = false;
-        local.tv_offer_seconds = 0u;
+        local_tv_clear_waitlist();
         memset(local.tv_watching_kid, 0, sizeof local.tv_watching_kid);
         return request->id;
     }
@@ -836,16 +871,16 @@ static RecompLiveRequest local_tv_watch(void *self, const uint8_t kid[8], uint8_
         return request->id;
     }
     const RecompLiveSession *s = &local.sessions[idx];
+    const bool watching_this = local.tv_watching && memcmp(local.tv_watching_kid, kid, 8u) == 0;
     if (action == RECOMP_LIVE_TV_ACTION_WATCH) {
         local.tv_watching = true;
-        local.tv_waitlisted = false;
-        local.tv_offer_seconds = 0u;
+        local_tv_clear_waitlist();
         memcpy(local.tv_watching_kid, kid, 8u);
         if (local.tv_callbacks.on_state != NULL) {
-            RecompLiveTvState st;
-            memset(&st, 0, sizeof st);
+            RecompLiveTvState st = {0};
             memcpy(st.kid, s->id.kid, 8u);
             st.spectator_count = 1u;
+            st.public_open = s->slots[1] > 255u ? 255u : (uint8_t)s->slots[1];
             st.player_count = 1u;
             st.players[0].xuid = s->host.xuid;
             st.players[0].virtual_ina = s->host.address.virtual_ina;
@@ -853,20 +888,27 @@ static RecompLiveRequest local_tv_watch(void *self, const uint8_t kid[8], uint8_
             st.players[0].flags = 0x80u;
             local.tv_callbacks.on_state(&st, local.tv_callbacks.user);
         }
+    } else if (!watching_this) {
+        request->hresult = 0x80070057u;
     } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN) {
         local.tv_waitlisted = true;
-        if (s->slots[1] > 0u) local.tv_offer_seconds = 10u;
+        if (s->slots[1] > 0u && local.tv_offer_until_ms == 0u) {
+            local.tv_offer_accepted = false;
+            local.tv_offer_until_ms = local.tv_now_ms + 10000u;
+            local_tv_emit_notify(kid, RECOMP_LIVE_TV_EVENT_SLOT_OFFER, 10u, 1u);
+        }
     } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE) {
-        local.tv_waitlisted = false;
-        local.tv_offer_seconds = 0u;
-    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_ACCEPT) {
-        if (local.tv_offer_seconds == 0u) request->hresult = 0x80070057u;
+        local_tv_clear_waitlist();
+    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_ACCEPT && local_tv_offer_seconds() != 0u) {
+        local.tv_offer_accepted = true;
+        local.tv_offer_until_ms = local.tv_now_ms + 10000u;
+    } else {
+        request->hresult = 0x80070057u;
     }
-    memcpy(request->tv_status.kid, kid, 8u);
-    request->tv_status.spectator_count = local.tv_watching ? 1u : 0u;
-    request->tv_status.spectator_max = 16u;
-    request->tv_status.waitlist_pos = local.tv_waitlisted ? 1u : 0u;
-    request->tv_status.offer_seconds = local.tv_offer_seconds;
+    const bool active = local.tv_watching && memcmp(local.tv_watching_kid, kid, 8u) == 0;
+    request->tv_status.spectator_count = active ? 1u : 0u;
+    request->tv_status.waitlist_pos = (active && local.tv_waitlisted) ? 1u : 0u;
+    request->tv_status.offer_seconds = active ? local_tv_offer_seconds() : 0u;
     return request->id;
 }
 
@@ -882,8 +924,7 @@ static bool local_tv_status(void *self, RecompLiveRequest id, RecompLiveTvStatus
 static void local_tv_lobby_state(void *self, const RecompLiveTvState *state)
 {
     (void)self;
-    if (state != NULL && local.tv_watching && memcmp(local.tv_watching_kid, state->kid, 8u) == 0 &&
-        local.tv_callbacks.on_state != NULL)
+    if (state != NULL && local_session_at(state->kid) >= 0 && local.tv_callbacks.on_state != NULL)
         local.tv_callbacks.on_state(state, local.tv_callbacks.user);
 }
 
@@ -891,10 +932,9 @@ static void local_tv_publish(void *self, const uint8_t kid[8], uint8_t stream_ki
     const uint8_t *payload, uint16_t size)
 {
     (void)self;
-    if (kid == NULL || !local.tv_watching || memcmp(local.tv_watching_kid, kid, 8u) != 0 ||
+    if (kid == NULL || local_session_at(kid) < 0 ||
         local.tv_callbacks.on_frame == NULL || size > RECOMP_LIVE_TV_MAX_PAYLOAD) return;
-    RecompLiveTvFrame frame;
-    memset(&frame, 0, sizeof frame);
+    RecompLiveTvFrame frame = {0};
     memcpy(frame.kid, kid, 8u);
     frame.stream_kind = stream_kind;
     frame.size = size;

@@ -14,10 +14,11 @@
    nonce, then the server's cookie, then a body whose numbers are big endian.
    The kinds sit in their number order: 1..8 and 11 were the retired Versus
    rooms', 9..10 are the relay and cookie's, 12..33 are the Live
-   client's (live_client.c, whose LIVE_ names they keep), 34 relays for Live
-   and 35..36 are the challenge every LOGON answers. The version is the room
-   matchmaker's too, so a new Live kind does not change it: an older server
-   gives an unknown kind no answer. */
+   client's (live_client.c, whose LIVE_ names they keep), 34 relays for Live,
+   35..36 are the challenge every LOGON answers, 37 carries session membership
+   lists, and 38..46 are the DOA TV spectating kinds (tools/matchmaker_tv.py).
+   The version is the room matchmaker's too, so a new Live kind does not change
+   it: an older server gives an unknown kind no answer. */
 static const uint8_t MATCH_MAGIC[4] = {'D', '2', 'M', 'M'};
 enum {
     MATCH_VERSION = 2u,
@@ -49,14 +50,48 @@ static inline uint8_t *match_header(uint8_t *out, uint8_t kind, const uint8_t *n
 }
 
 /* A body's numbers are big endian. */
+static inline void put16be(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)(value >> 8);
+    out[1] = (uint8_t)value;
+}
+
 static inline void put32be(uint8_t *out, uint32_t value)
 {
     for (unsigned i = 0u; i < 4u; ++i) out[i] = (uint8_t)(value >> (24u - 8u * i));
 }
 
+static inline void put64be(uint8_t *out, uint64_t value)
+{
+    for (unsigned i = 0u; i < 8u; ++i) out[i] = (uint8_t)(value >> (56u - 8u * i));
+}
+
+static inline uint16_t get16be(const uint8_t *in)
+{
+    return (uint16_t)((uint16_t)in[0] << 8 | in[1]);
+}
+
 static inline uint32_t get32be(const uint8_t *in)
 {
     return (uint32_t)in[0] << 24 | (uint32_t)in[1] << 16 | (uint32_t)in[2] << 8 | in[3];
+}
+
+static inline uint64_t get64be(const uint8_t *in)
+{
+    uint64_t value = 0u;
+    for (unsigned i = 0u; i < 8u; ++i) value = value << 8 | in[i];
+    return value;
+}
+
+/* Copies up to max (capped at out_size - 1) non-zero ASCII bytes and NUL-terminates. */
+static inline void match_copy_tag_n(char *out, size_t out_size, const uint8_t *field, size_t max)
+{
+    size_t length = 0u;
+    memset(out, 0, out_size);
+    while (length < max && length + 1u < out_size && field[length] != 0u) {
+        out[length] = (char)field[length];
+        ++length;
+    }
 }
 
 #endif

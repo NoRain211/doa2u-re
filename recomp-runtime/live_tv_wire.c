@@ -18,37 +18,9 @@ enum {
     TV_WIRE_NOTIFY_BYTES = 8u + 1u + 1u + 1u + 8u,
 };
 
-static void put16be(uint8_t *out, uint16_t v)
-{
-    out[0] = (uint8_t)(v >> 8);
-    out[1] = (uint8_t)v;
-}
-
-static void put64be(uint8_t *out, uint64_t v)
-{
-    for (unsigned i = 0u; i < 8u; ++i) out[i] = (uint8_t)(v >> (56u - 8u * i));
-}
-
-static uint16_t get16be(const uint8_t *in)
-{
-    return (uint16_t)((uint16_t)in[0] << 8 | in[1]);
-}
-
-static uint64_t get64be(const uint8_t *in)
-{
-    uint64_t v = 0u;
-    for (unsigned i = 0u; i < 8u; ++i) v = (v << 8) | in[i];
-    return v;
-}
-
 static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
 {
-    size_t len = 0u;
-    memset(out, 0, RECOMP_LIVE_GAMERTAG_BYTES);
-    while (len + 1u < RECOMP_LIVE_GAMERTAG_BYTES && field[len] != 0u) {
-        out[len] = (char)field[len];
-        ++len;
-    }
+    match_copy_tag_n(out, RECOMP_LIVE_GAMERTAG_BYTES, field, RECOMP_LIVE_GAMERTAG_BYTES - 1u);
 }
 
 size_t recomp_live_tv_encode_lobby_state(uint8_t *packet, size_t capacity, uint32_t request_id,
@@ -56,10 +28,10 @@ size_t recomp_live_tv_encode_lobby_state(uint8_t *packet, size_t capacity, uint3
 {
     static const uint8_t zero[RECOMP_NETPLAY_TOKEN_BYTES] = {0u};
     if (packet == NULL || state == NULL) return 0u;
-    const uint16_t set_len = state->settings_size <= RECOMP_LIVE_TV_MAX_SETTINGS
-        ? state->settings_size : RECOMP_LIVE_TV_MAX_SETTINGS;
-    const uint8_t count = state->player_count <= RECOMP_LIVE_TV_MAX_PLAYERS
-        ? state->player_count : RECOMP_LIVE_TV_MAX_PLAYERS;
+    if (state->settings_size > RECOMP_LIVE_TV_MAX_SETTINGS ||
+        state->player_count > RECOMP_LIVE_TV_MAX_PLAYERS) return 0u;
+    const uint16_t set_len = state->settings_size;
+    const uint8_t count = state->player_count;
     const size_t size = TV_WIRE_LOBBY_STATE_HEAD + (size_t)set_len + (size_t)count * TV_WIRE_PLAYER_BYTES;
     if (size > capacity) return 0u;
     uint8_t *at = match_header(packet, LIVE_TV_LOBBY_STATE, zero, zero);
@@ -142,9 +114,18 @@ bool recomp_live_tv_decode_row(const uint8_t *body, size_t size, uint32_t *reque
 bool recomp_live_tv_decode_status(const uint8_t *body, size_t size, uint32_t *request_id,
     uint32_t *hresult, RecompLiveTvStatus *out)
 {
-    if (body == NULL || out == NULL || size < TV_WIRE_STATUS_BYTES) return false;
-    if (request_id != NULL) *request_id = get32be(body);
-    if (hresult != NULL) *hresult = get32be(body + 4u);
+    if (body == NULL || out == NULL || size < 8u) return false;
+    const uint32_t req = get32be(body);
+    const uint32_t hr = get32be(body + 4u);
+    if (size < TV_WIRE_STATUS_BYTES) {
+        if (hr == 0u) return false;
+        if (request_id != NULL) *request_id = req;
+        if (hresult != NULL) *hresult = hr;
+        memset(out, 0, sizeof *out);
+        return true;
+    }
+    if (request_id != NULL) *request_id = req;
+    if (hresult != NULL) *hresult = hr;
     memset(out, 0, sizeof *out);
     memcpy(out->kid, body + 8u, 8u);
     out->spectator_count = body[16];

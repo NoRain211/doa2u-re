@@ -193,38 +193,10 @@ typedef struct LiveClient {
 /* One player per process: Live runs with the game, not beside it. */
 static LiveClient live;
 
-static void put16be(uint8_t *out, uint16_t value)
-{
-    out[0] = (uint8_t)(value >> 8);
-    out[1] = (uint8_t)value;
-}
-
-static void put64be(uint8_t *out, uint64_t value)
-{
-    for (unsigned i = 0u; i < 8u; ++i) out[i] = (uint8_t)(value >> (56u - 8u * i));
-}
-
-static uint16_t get16be(const uint8_t *in)
-{
-    return (uint16_t)((uint16_t)in[0] << 8 | in[1]);
-}
-
-static uint64_t get64be(const uint8_t *in)
-{
-    uint64_t value = 0u;
-    for (unsigned i = 0u; i < 8u; ++i) value = value << 8 | in[i];
-    return value;
-}
-
 /* A gamertag field: the ASCII before its first zero, at most max and 15 bytes. */
 static void copy_tag_n(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field, size_t max)
 {
-    size_t length = 0u;
-    memset(out, 0, RECOMP_LIVE_GAMERTAG_BYTES);
-    while (length < max && length + 1u < RECOMP_LIVE_GAMERTAG_BYTES && field[length] != 0u) {
-        out[length] = (char)field[length];
-        ++length;
-    }
+    match_copy_tag_n(out, RECOMP_LIVE_GAMERTAG_BYTES, field, max);
 }
 
 static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
@@ -1043,6 +1015,7 @@ static void handle_heartbeat(const uint8_t *body)
 
 static void handle_tv_row(LiveRequestState *slot, const uint8_t *body, size_t size)
 {
+    if (slot->kind != LIVE_TV_LIST) return;
     uint32_t req = 0u, hresult = 0u;
     uint8_t index = 0u, total = 0u;
     RecompLiveTvRow row;
@@ -1060,6 +1033,7 @@ static void handle_tv_row(LiveRequestState *slot, const uint8_t *body, size_t si
 
 static void handle_tv_status(LiveRequestState *slot, const uint8_t *body, size_t size)
 {
+    if (slot->kind != LIVE_TV_WATCH) return;
     uint32_t req = 0u, hresult = 0u;
     if (!recomp_live_tv_decode_status(body, size, &req, &hresult, &slot->answer_at.tv_status) || req != slot->id) return;
     finish_request(slot, hresult);

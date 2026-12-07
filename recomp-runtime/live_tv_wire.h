@@ -15,11 +15,17 @@
 extern "C" {
 #endif
 
+/* Encoders return the encoded byte length, or 0 on invalid/oversized input or
+   insufficient capacity (never silently truncating). */
 size_t recomp_live_tv_encode_lobby_state(uint8_t *packet, size_t capacity, uint32_t request_id,
     const RecompLiveTvState *state);
 size_t recomp_live_tv_encode_publish(uint8_t *packet, size_t capacity, const uint8_t kid[8],
     uint8_t stream_kind, const uint8_t *payload, uint16_t payload_size);
 
+/* Decoders return false on malformed/truncated packets.
+   - decode_row: returns true without writing *out when *hresult != 0 or *total == 0.
+   - decode_status: accepts 8-byte failing-HRESULT replies (zeroing *out) as well
+     as full 21-byte status replies. */
 bool recomp_live_tv_decode_row(const uint8_t *body, size_t size, uint32_t *request_id,
     uint32_t *hresult, uint8_t *index, uint8_t *total, RecompLiveTvRow *out);
 bool recomp_live_tv_decode_status(const uint8_t *body, size_t size, uint32_t *request_id,

@@ -1597,6 +1597,70 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
     check("TV_NOTIFY callback fires", tv_notify_calls == 1u &&
         tv_got_notify.event == RECOMP_LIVE_TV_EVENT_SLOT_OFFER && tv_got_notify.value == 10u);
 
+    /* Short 8-byte failing TV_STATUS completes immediately with the server HRESULT. */
+    captured_count = 0u;
+    const RecompLiveRequest watch_err = backend->tv_watch(backend->self, kid, RECOMP_LIVE_TV_ACTION_WATCH);
+    check("TV_WATCH error request sent", watch_err != 0u && captured_count == 1u);
+    uint8_t short_err[8];
+    put32be(short_err, read32be(captured[0] + MATCH_ASKED));
+    put32be(short_err + 4u, 0x80070057u);
+    feed_body(LIVE_TV_STATUS, short_err, sizeof short_err);
+    uint32_t err_hr = 0u;
+    check("short TV_STATUS error finishes immediately",
+        backend->poll(backend->self, watch_err, &err_hr) == RECOMP_LIVE_FAILED && err_hr == 0x80070057u);
+    backend->release(backend->self, watch_err);
+
+    /* A TV_STATUS carrying another request's ID (wrong kind) must not complete it. */
+    captured_count = 0u;
+    const RecompLiveRequest list_req2 = backend->tv_list(backend->self);
+    check("TV_LIST for kind-guard test sent", list_req2 != 0u && captured_count == 1u);
+    put32be(short_err, read32be(captured[0] + MATCH_ASKED));
+    put32be(short_err + 4u, 0x80070057u);
+    feed_body(LIVE_TV_STATUS, short_err, sizeof short_err);
+    check("TV_STATUS ignored for LIVE_TV_LIST slot",
+        backend->poll(backend->self, list_req2, &err_hr) == RECOMP_LIVE_PENDING);
+    backend->release(backend->self, list_req2);
+
+    /* Oversized TV_LOBBY_STATE must be rejected (never silently truncated). */
+    RecompLiveTvState bad_st;
+    memset(&bad_st, 0, sizeof bad_st);
+    bad_st.player_count = RECOMP_LIVE_TV_MAX_PLAYERS + 1u;
+    captured_count = 0u;
+    backend->tv_lobby_state(backend->self, &bad_st);
+    check("oversized TV_LOBBY_STATE is not sent", captured_count == 0u);
+
+    /* Local backend: waitlist offer notify, expiry on tick, invalid action, leave status. */
+    recomp_live_backend_local_reset();
+    const RecompLiveBackend *lb = recomp_live_backend_local();
+    tv_notify_calls = 0u;
+    lb->tv_set_callbacks(lb->self, &cbs);
+    uint32_t open_slots[RECOMP_LIVE_SESSION_SLOTS] = {1u, 1u, 0u, 0u};
+    const RecompLiveRequest sc = lb->session_create(lb->self, open_slots, NULL, 0u);
+    RecompLiveSessionId lsid;
+    check("local session created for TV", lb->session_id(lb->self, sc, &lsid));
+    lb->release(lb->self, sc);
+    lb->tick(lb->self, 1000u);
+    const RecompLiveRequest lw = lb->tv_watch(lb->self, lsid.kid, RECOMP_LIVE_TV_ACTION_WATCH);
+    lb->release(lb->self, lw);
+    const RecompLiveRequest lwl = lb->tv_watch(lb->self, lsid.kid, RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN);
+    RecompLiveTvStatus lst;
+    check("local waitlist join grants offer and emits SLOT_OFFER",
+        lb->tv_status(lb->self, lwl, &lst) && lst.offer_seconds == 10u &&
+        tv_notify_calls == 1u && tv_got_notify.event == RECOMP_LIVE_TV_EVENT_SLOT_OFFER);
+    lb->release(lb->self, lwl);
+    lb->tick(lb->self, 12000u);
+    check("local waitlist offer expires on tick",
+        tv_notify_calls == 2u && tv_got_notify.event == RECOMP_LIVE_TV_EVENT_OFFER_EXPIRED);
+    const RecompLiveRequest lbad = lb->tv_watch(lb->self, lsid.kid, 99u);
+    uint32_t bad_hr = 0u;
+    check("local invalid TV action returns E_INVALIDARG",
+        lb->poll(lb->self, lbad, &bad_hr) == RECOMP_LIVE_FAILED && bad_hr == 0x80070057u);
+    lb->release(lb->self, lbad);
+    const RecompLiveRequest llv = lb->tv_watch(lb->self, lsid.kid, RECOMP_LIVE_TV_ACTION_LEAVE);
+    check("local leave populates kid and max",
+        lb->tv_status(lb->self, llv, &lst) && memcmp(lst.kid, lsid.kid, 8u) == 0 && lst.spectator_max == 16u);
+    lb->release(lb->self, llv);
+
     recomp_live_client_detach();
 }
 

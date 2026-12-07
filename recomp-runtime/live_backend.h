@@ -191,6 +191,8 @@ typedef struct RecompLiveTvNotify {
     uint64_t xuid;
 } RecompLiveTvNotify;
 
+/* Callback payloads are borrowed stack structs valid only until the callback
+   returns; receivers must copy any data they retain. */
 typedef struct RecompLiveTvCallbacks {
     void (*on_state)(const RecompLiveTvState *state, void *user);
     void (*on_frame)(const RecompLiveTvFrame *frame, void *user);
@@ -263,8 +265,8 @@ struct RecompLiveBackend {
     void (*tick)(void *self, uint64_t now_ms);
     /* The XUIDs in the session kid names, as the game's own player table holds
        them, whenever they change; count 0 outside a session. The matchmaker
-       takes a host's list as who may reach that session's members. Optional, and last so
-       positional initialisers stay valid. */
+       takes a host's list as who may reach that session's members. Optional;
+       last pre-TV field so older positional initialisers stay valid. */
     void (*members)(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count);
     /* DOA TV operations (optional, appended at the end to keep existing initialisers valid). */
     RecompLiveRequest (*tv_list)(void *self);
