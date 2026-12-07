@@ -489,12 +489,11 @@ class Matchmaker:
         self.tags_lower = {}  # lowercase gamertag -> the XUIDs that hold it, so a logon need not scan every account
         self.sessions = {}  # oldest first: sessions are added in born order
         self.sessions_by_host = {}  # host XUID -> its sessions' ids
-        self.tv = MatchmakerTv(self, {
-            "header": header, "online": online, "padded": padded, "ina_bytes": ina_bytes,
-            "HRESULT_OK": HRESULT_OK, "E_FAIL": E_FAIL, "E_INVALIDARG": E_INVALIDARG,
-            "E_ACCESSDENIED": E_ACCESSDENIED, "MAX_RESULTS": MAX_RESULTS,
-            "MAX_ATTRIBUTES": MAX_ATTRIBUTES, "ASKED": ASKED,
-        })
+        self.tv = MatchmakerTv(
+            self, header=header, online=online, padded=padded, ina_bytes=ina_bytes,
+            hresult_ok=HRESULT_OK, e_fail=E_FAIL, e_invalidarg=E_INVALIDARG,
+            e_accessdenied=E_ACCESSDENIED, max_results=MAX_RESULTS,
+            max_attributes=MAX_ATTRIBUTES, asked=ASKED)
         self.friends, self.mutes = {}, {}
         self.requests, self.invites = Links(), Links()  # by (source, target) XUIDs
         self.stats, self.feedback = {}, {}
@@ -800,7 +799,7 @@ class Matchmaker:
             del self.sessions_by_host[session.host.xuid]
         return session, self.tv.on_session_deleted(session, now)
 
-    def evict_account(self, now):
+    def evict_account(self, now, pushes=None):
         """Makes room in a full table: the account offline longest, and everything that names it.
 
         One with no stats or friends goes first, so throwaway accounts make room for each other."""
@@ -810,8 +809,11 @@ class Matchmaker:
         account = min(offline, key=lambda account: (account.xuid in self.boards_of or
                                                     bool(self.friends.get(account.xuid)), account.seen))
         xuid = account.xuid
-        self.tv.unwatch(xuid, now)
-        self.end_sessions(account, now)
+        evict_pushes = self.tv.unwatch(xuid, now)
+        _, ended_pushes = self.end_sessions(account, now)
+        if pushes is not None:
+            pushes.extend(evict_pushes)
+            pushes.extend(ended_pushes)
         self.untag(account)
         del self.accounts[xuid]
         self.by_ina.pop(account.ina, None)
@@ -910,6 +912,7 @@ class Matchmaker:
         if not wanted or name_banned(wanted):
             wanted = b"PLAYER"
         account = self.accounts.get(xuid)
+        pushes = []
         if account is None:
             # A new XUID answers with its proof, once: the XUID must be the proof's,
             # and the proof's hash becomes the key of every later answer.
@@ -920,7 +923,7 @@ class Matchmaker:
             if (over(self.account_counts, sender[0], ACCOUNTS_PER_ADDRESS) or
                     self.account_days.get(sender[0], 0) >= ACCOUNTS_PER_DAY):
                 return logged(E_FAIL)
-            if len(self.accounts) >= MAX_ACCOUNTS and not self.evict_account(now):
+            if len(self.accounts) >= MAX_ACCOUNTS and not self.evict_account(now, pushes=pushes):
                 return logged(E_FAIL)
             given = self.taken_tag(wanted, xuid)  # a taken gamertag gets a digit
             if given is None:
@@ -939,7 +942,6 @@ class Matchmaker:
             if given is not None and given != account.gamertag:
                 self.set_gamertag(account, given)
                 self.dirty = True
-        pushes = []
         if account.endpoint is not None and account.nonce != nonce:
             # Another socket nonce is another process at this account: the sessions
             # the old one hosted cannot be reached any more, and without this they
@@ -953,8 +955,9 @@ class Matchmaker:
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
         if state & PRESENCE_SESSION:
-            # Entering a real session leaves any slotless DOA TV watch cleanly.
-            pushes.extend(self.tv.unwatch(account.xuid, now))
+            # Entering a real session leaves any slotless DOA TV watch cleanly without
+            # advancing the waitlist until the host's SESSION_PUT updates open slots.
+            pushes.extend(self.tv.unwatch(account.xuid, now, advance=False))
         session = self.sessions.get(kid) if state & PRESENCE_SESSION else None
         if session is not None and account.xuid in session.members:
             pair = self.live_pairs.get(pair_key(account.xuid, session.host.xuid))
@@ -989,7 +992,10 @@ class Matchmaker:
         if session is None or session.host is not me:
             return ok(E_INVALIDARG)
         session.slots, session.attributes, session.updated = [s0, s1, s2, s3], bytes(attributes), now
-        pushes = self.tv.advance_waitlist(session, now)
+        if not session.public_session:
+            pushes = self.tv.on_session_deleted(session, now)
+        else:
+            pushes = self.tv.advance_waitlist(session, now)
         return ok(HRESULT_OK, session.kid, session.key) + pushes
 
     def live_session_del(self, body, nonce, sender, now):
@@ -1511,7 +1517,6 @@ class Matchmaker:
 
     def live_status(self, now):
         """One log line of Live counts, without a name, XUID or address; the relay counts restart after it."""
-        self.sweep(now)
         line = (f"live: accounts {len(self.accounts)}, online {sum(1 for account in self.accounts.values() if online(account, now))}, "
                 f"sessions {len(self.sessions)}, spectators {self.tv.spectator_count}, connects {self.connects}, pushes {self.pushes}, "
                 f"friends {sum(len(others) for others in self.friends.values()) // 2}, "

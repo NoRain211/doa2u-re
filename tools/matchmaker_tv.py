@@ -99,6 +99,11 @@ class TvSession:
         self.publish_second = int(now)
         self.publish_count = 0
 
+    def clear_reservation(self):
+        self.reserved_xuid = None
+        self.reserved_until = 0.0
+        self.reserved_accepted = False
+
     def has_reservation(self, now):
         return self.reserved_xuid is not None and self.reserved_until > now
 
@@ -126,19 +131,20 @@ class TvSession:
 class MatchmakerTv:
     """Owns all DOA TV viewer indexes, waitlist holds, and msg10 fan-out for a Matchmaker."""
 
-    def __init__(self, mm, helpers):
+    def __init__(self, mm, *, header, online, padded, ina_bytes, hresult_ok, e_fail, e_invalidarg,
+                 e_accessdenied, max_results, max_attributes, asked):
         self.mm = mm
-        self.header = helpers["header"]
-        self.online = helpers["online"]
-        self.padded = helpers["padded"]
-        self.ina_bytes = helpers["ina_bytes"]
-        self.HRESULT_OK = helpers["HRESULT_OK"]
-        self.E_FAIL = helpers["E_FAIL"]
-        self.E_INVALIDARG = helpers["E_INVALIDARG"]
-        self.E_ACCESSDENIED = helpers["E_ACCESSDENIED"]
-        self.MAX_RESULTS = helpers["MAX_RESULTS"]
-        self.MAX_ATTRIBUTES = helpers["MAX_ATTRIBUTES"]
-        self.ASKED = helpers["ASKED"]
+        self.header = header
+        self.online = online
+        self.padded = padded
+        self.ina_bytes = ina_bytes
+        self.HRESULT_OK = hresult_ok
+        self.E_FAIL = e_fail
+        self.E_INVALIDARG = e_invalidarg
+        self.E_ACCESSDENIED = e_accessdenied
+        self.MAX_RESULTS = max_results
+        self.MAX_ATTRIBUTES = max_attributes
+        self.ASKED = asked
         self.watching = {}  # viewer XUID -> (kid, ip_str) for O(1) cleanup
         self.by_address = {}  # ip_str -> set of watching XUIDs
 
@@ -169,14 +175,14 @@ class MatchmakerTv:
         return [(self.header(TV_NOTIFY) + target.nonce +
                  TV_NOTIFY_BODY.pack(kid, event, value & 0xff, extra & 0xff, ref_xuid), target.endpoint)]
 
-    def pick_publisher(self, session, now):
+    def pick_publisher(self, session, now, exclude=None):
         tv = session.tv
         if not tv.spectators:
             tv.publisher_xuid = None
             return 0
         cur = tv.publisher_xuid
         cur_acc = self.mm.accounts.get(cur) if cur is not None else None
-        if (cur_acc is not None and self.online(cur_acc, now) and
+        if (cur is not None and cur != exclude and cur_acc is not None and self.online(cur_acc, now) and
                 (not session.members or cur in session.members or cur == session.host.xuid) and
                 (tv.publisher_seen == 0.0 or now - tv.publisher_seen <= TV_PUBLISHER_SILENT)):
             return cur
@@ -187,7 +193,9 @@ class MatchmakerTv:
         for xuid in sorted(session.members):
             if xuid not in candidates:
                 candidates.append(xuid)
-        for xuid in candidates:
+        # Try non-excluded candidates first so a silent publisher fails over to the other fighter.
+        ordered = [x for x in candidates if x != exclude] + ([exclude] if exclude in candidates else [])
+        for xuid in ordered:
             account = self.mm.accounts.get(xuid)
             if (account is not None and self.online(account, now) and
                     (not session.members or xuid in session.members or xuid == session.host.xuid)):
@@ -197,14 +205,16 @@ class MatchmakerTv:
         tv.publisher_xuid = None
         return 0
 
-    def notify_lobby_viewers(self, session, now):
+    def notify_lobby_viewers(self, session, now, exclude_publisher=None):
         tv = session.tv
-        publisher = self.pick_publisher(session, now)
+        publisher = self.pick_publisher(session, now, exclude=exclude_publisher)
         count = len(tv.spectators)
         recipients = {session.host.xuid}
         for xuid in (tv.fighter0_xuid, tv.fighter1_xuid, publisher):
             if xuid:
                 recipients.add(xuid)
+        if exclude_publisher:
+            recipients.add(exclude_publisher)
         out = []
         for xuid in sorted(recipients):
             out.extend(self.notify_one(xuid, session.kid, TV_EVENT_VIEWERS, count, 0, publisher, now))
@@ -228,7 +238,7 @@ class MatchmakerTv:
         ) + settings + b"".join(TV_PLAYER_ENTRY.pack(*p) for p in players)
         return (self.header(TV_STATE) + viewer.nonce + body, viewer.endpoint)
 
-    def unwatch(self, xuid, now):
+    def unwatch(self, xuid, now, advance=True):
         kid = self._drop_index(xuid)
         if kid is None:
             return []
@@ -241,10 +251,9 @@ class MatchmakerTv:
             tv.waitlist.remove(xuid)
         pushes = []
         if tv.reserved_xuid == xuid:
-            tv.reserved_xuid = None
-            tv.reserved_until = 0.0
-            tv.reserved_accepted = False
-            pushes.extend(self.advance_waitlist(session, now))
+            tv.clear_reservation()
+            if advance:
+                pushes.extend(self.advance_waitlist(session, now))
         pushes.extend(self.notify_lobby_viewers(session, now))
         return pushes
 
@@ -257,22 +266,20 @@ class MatchmakerTv:
                 pushes.extend(self.notify_one(xuid, session.kid, TV_EVENT_CLOSED, 0, 0, 0, now))
         tv.spectators.clear()
         tv.waitlist.clear()
-        tv.reserved_xuid = None
-        tv.reserved_until = 0.0
-        tv.reserved_accepted = False
+        tv.clear_reservation()
         return pushes
 
     def on_members_changed(self, session, now):
         tv = session.tv
         pushes = []
-        if tv.reserved_xuid is not None and tv.reserved_xuid in session.members:
-            tv.reserved_xuid = None
-            tv.reserved_until = 0.0
-            tv.reserved_accepted = False
+        consumed_reservation = tv.reserved_xuid is not None and tv.reserved_xuid in session.members
+        if consumed_reservation:
+            tv.clear_reservation()
         if tv.publisher_xuid is not None and tv.publisher_xuid not in session.members:
             tv.publisher_xuid = None
             pushes.extend(self.notify_lobby_viewers(session, now))
-        pushes.extend(self.advance_waitlist(session, now))
+        if not consumed_reservation:
+            pushes.extend(self.advance_waitlist(session, now))
         return pushes
 
     def advance_waitlist(self, session, now):
@@ -300,12 +307,14 @@ class MatchmakerTv:
             tv = session.tv
             if tv.reserved_xuid is not None and tv.reserved_until <= now:
                 expired_xuid, was_accepted = tv.reserved_xuid, tv.reserved_accepted
-                tv.reserved_xuid = None
-                tv.reserved_until = 0.0
-                tv.reserved_accepted = False
+                tv.clear_reservation()
                 if not was_accepted:
                     pushes.extend(self.notify_one(expired_xuid, session.kid, TV_EVENT_OFFER_EXPIRED, 0, 0, 0, now))
                 pushes.extend(self.advance_waitlist(session, now))
+            if (tv.spectators and (tv.flags & TV_FLAG_IN_FIGHT) and tv.publisher_xuid is not None and
+                    tv.publisher_seen > 0.0 and now - tv.publisher_seen > TV_PUBLISHER_SILENT):
+                silent = tv.publisher_xuid
+                pushes.extend(self.notify_lobby_viewers(session, now, exclude_publisher=silent))
         return pushes
 
     def _fighter_tag(self, session, xuid):
@@ -416,9 +425,7 @@ class MatchmakerTv:
                 tv.waitlist.remove(me.xuid)
             pushes = []
             if tv.reserved_xuid == me.xuid:
-                tv.reserved_xuid = None
-                tv.reserved_until = 0.0
-                tv.reserved_accepted = False
+                tv.clear_reservation()
                 pushes.extend(self.advance_waitlist(session, now))
             return status(self.HRESULT_OK, session) + pushes
         if action == TV_ACTION_WAITLIST_ACCEPT:
@@ -433,7 +440,7 @@ class MatchmakerTv:
         _req, kid, flags, f0, f1, settings_len, count = TV_LOBBY_STATE_HEAD.unpack_from(body)
         me = self.mm.online_at(sender, now)
         session = self.mm.sessions.get(kid)
-        if me is None or session is None or session.host is not me:
+        if me is None or session is None or session.host is not me or not session.public_session:
             return []
         offset = TV_LOBBY_STATE_HEAD.size
         settings = bytes(body[offset:offset + settings_len])

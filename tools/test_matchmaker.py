@@ -2162,6 +2162,50 @@ class LiveTest(unittest.TestCase):
             hr = mm.TV_STATUS_BODY.unpack(res[0][0][mm.ASKED - mm.TOKEN:])[1]
             self.assertEqual(hr, mm.HRESULT_OK if i < mm.TV_SPECTATORS_PER_ADDRESS else mm.E_FAIL)
 
+    def test_tv_status_sweep_private_toggle_reservation_join_and_failover(self):
+        self.online()
+        d_proof = proof_for(b"\x07" * 32)
+        d_xuid = xuid_for(d_proof)
+        d_at = ("198.51.100.77", 47007)
+        self.logon(d_at, d_xuid, d_proof, b"HITOMI", now=1.0)
+        kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.1)[2]
+        self.send(live(mm.MEMBERS, mm.MEMBERS_BODY.pack(11, kid, 2) + struct.pack(">QQ", A, B)), A_AT, 1.2)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=12, now=1.3)
+        self._tv_watch(d_at, kid, mm.TV_ACTION_WATCH, req=13, now=1.4)
+        self._tv_watch(C_AT, kid, mm.TV_ACTION_WAITLIST_JOIN, req=14, now=1.5)
+        self._tv_watch(d_at, kid, mm.TV_ACTION_WAITLIST_JOIN, req=15, now=1.6)
+        # Opening 1 slot offers it to C.
+        self.send(live(mm.SESSION_PUT, put_body(16, kid, (1, 1, 0, 0))), A_AT, 2.0)
+        # live_status() must not sweep and drop pending offer expiry pushes.
+        self.server.live_status(15.0)
+        self.assertEqual(self.server.sessions[kid].tv.reserved_xuid, C)
+        # Re-open at t=2.0 flow: C accepts and switches presence to PRESENCE_SESSION;
+        # D must NOT receive a slot offer before the host's SESSION_PUT confirms a free slot.
+        self.server.sessions[kid].tv.reserved_until = 20.0
+        req_c, known_c, nonce_c = self.challenge(C_AT, C, now=3.0)
+        logon_c = self.send(live(mm.LOGON, logon_body(req_c, C, THIRD_PROOF, BUILD, TITLE, mm.PRESENCE_SESSION,
+                                                      kid, b"HAYATE", nonce_c if known_c else None)), C_AT, 3.0)
+        self.assertFalse(any(to == d_at and p[5] == mm.TV_NOTIFY and
+                             mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_SLOT_OFFER
+                             for p, to in logon_c))
+        # Active fight: A is publisher; if A goes silent past TV_PUBLISHER_SILENT, sweep fails over to B.
+        self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=17, now=4.0)
+        self.assertEqual(self.server.sessions[kid].tv.publisher_xuid, A)
+        self.server.sessions[kid].tv.publisher_seen = 4.0
+        failover = self.server.sweep(4.0 + mm.TV_PUBLISHER_SILENT + 0.5)
+        self.assertEqual(self.server.sessions[kid].tv.publisher_xuid, B)
+        self.assertTrue(any(to == B_AT and p[5] == mm.TV_NOTIFY and
+                            mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[4] == B
+                            for p, to in failover))
+        # Converting a watched public lobby to private evicts spectators with TV_EVENT_CLOSED.
+        priv_out = self.send(live(mm.SESSION_PUT, mm.SESSION_PUT_BODY.pack(18, kid, 0, 0, 2, 2, 0)), A_AT, 6.5)
+        self.assertTrue(any(to == d_at and p[5] == mm.TV_NOTIFY and
+                            mm.TV_NOTIFY_BODY.unpack(p[mm.ASKED - mm.TOKEN:])[1] == mm.TV_EVENT_CLOSED
+                            for p, to in priv_out))
+        self.assertEqual(self.server.tv.spectator_count, 0)
+        self.assertEqual(self._tv_lobby_state(A_AT, kid, mm.TV_FLAG_IN_FIGHT, A, B, req=19, now=6.6), [])
+
+
 
 # The shared byte vectors: one session that sends every Live kind, so the C
 # client in recomp-runtime/live_client.c and this server cannot drift apart.
