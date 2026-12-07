@@ -100,9 +100,8 @@ uint32_t recomp_xmo_enqueue(RecompXmoQueue *q, uint32_t pkt_addr, RecompXmoPacke
             if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = done->status;
             return RECOMP_XMO_S_OK;
         }
-        if (q->count >= q->max_packets) return RECOMP_XMO_E_FAIL;
-        if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = RECOMP_XMO_PKT_PENDING;
-        return RECOMP_XMO_S_OK;
+        /* Unseen buffer (never queued live): fall through to normal enqueue so
+           a diverged rerun neither duplicates live packets nor stalls at PENDING. */
     }
     if (q->count >= q->max_packets) return RECOMP_XMO_E_FAIL;
     if (pkt.status_addr != 0u) *recomp_memory_u32(pkt.status_addr) = RECOMP_XMO_PKT_PENDING;

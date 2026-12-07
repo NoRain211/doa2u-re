@@ -227,6 +227,10 @@ int main(void)
     check("hidden rollback Process still succeeds and sets PENDING when buffer is queued",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
         *recomp_memory_u32(stat_addr) == 1u);
+    *recomp_memory_u32(xmp + 0x00u) = pcm_buf + 0x400u; /* unseen buffer while queue is full */
+    check("hidden rollback Process rejects unseen buffer when host queue is full",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0x80004005u);
+    *recomp_memory_u32(xmp + 0x00u) = pcm_buf;
     rollback_hidden = false;
     /* Drain the extra queued packet with flush so the cadence test starts clean. */
     {
@@ -240,20 +244,25 @@ int main(void)
         cb_count = 0u;
     }
     /* Hidden replay of an already-flushed buffer reapplies its recorded FLUSHED status;
-       an unseen buffer on a full queue is still rejected instead of forging SUCCESS. */
+       an unseen buffer on an open queue is enqueued and completes once live. */
     *recomp_memory_u32(comp_addr) = 99u;
     *recomp_memory_u32(stat_addr) = 1u;
     rollback_hidden = true;
     check("hidden rollback replay of flushed buffer reapplies FLUSHED",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
         *recomp_memory_u32(stat_addr) == 3u && *recomp_memory_u32(comp_addr) == 0u);
-    *recomp_memory_u32(xmp + 0x00u) = pcm_buf + 0x400u; /* unseen buffer */
+    *recomp_memory_u32(xmp + 0x00u) = pcm_buf + 0x400u; /* unseen buffer on empty queue */
     *recomp_memory_u32(stat_addr) = 0u;
-    check("hidden rollback replay of unseen buffer does not forge SUCCESS",
+    check("hidden rollback unseen buffer enqueues as PENDING",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
         *recomp_memory_u32(stat_addr) == 1u);
-    *recomp_memory_u32(xmp + 0x00u) = pcm_buf;
     rollback_hidden = false;
+    recomp_xvoice_pump(800u);
+    recomp_xvoice_pump(820u);
+    check("unseen hidden-queued buffer completes once live",
+        cb_count == 1u && *recomp_memory_u32(stat_addr) == 0u);
+    cb_count = 0u;
+    *recomp_memory_u32(xmp + 0x00u) = pcm_buf;
     check("requeue single mic packet for cadence test",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u);
 
