@@ -1306,21 +1306,10 @@ bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port)
     SocketLength bound_size = sizeof bound;
     if (getsockname((SOCKET)live.net.socket, (struct sockaddr *)&bound, &bound_size) != 0)
         return false;
-    uint32_t local = 0u;
-    uint16_t bound_port = 0u;
-    if (bound.ss_family == AF_INET) {
-        const struct sockaddr_in *in4 = (const struct sockaddr_in *)(const void *)&bound;
-        bound_port = in4->sin_port;
-        local = in4->sin_addr.s_addr;
-    } else if (bound.ss_family == AF_INET6) {
-        const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)(const void *)&bound;
-        bound_port = in6->sin6_port;
-        if (IN6_IS_ADDR_V4MAPPED(&in6->sin6_addr))
-            memcpy(&local, in6->sin6_addr.s6_addr + 12, 4u);
-    } else {
+    RecompNetAddr bound_addr;
+    if (!netplay_addr_from_sockaddr((const struct sockaddr *)&bound, &bound_addr) || bound_addr.port == 0u)
         return false;
-    }
-    if (bound_port == 0u) return false;
+    uint32_t local = bound_addr.family == 4u ? recomp_net_addr_ipv4(&bound_addr) : 0u;
     if (local == htonl(INADDR_ANY)) {
         /* A connected UDP socket takes the source address of its route to the
            server; connect sends nothing. */
@@ -1340,7 +1329,7 @@ bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port)
     /* A loopback address reaches no other machine. */
     if (local == htonl(INADDR_ANY) || (ntohl(local) >> 24) == 127u) return false;
     *address = local;
-    *port = bound_port;
+    *port = bound_addr.port;
     return true;
 }
 
