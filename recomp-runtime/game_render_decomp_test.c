@@ -21,6 +21,11 @@ static bool stub_skip_hidden_draw;
 
 /* Stub the non-render groups not linked into this test executable. */
 RecompFunction recomp_fighter_mesh_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_cloth_collide_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_cloth_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_cloth_grid_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_rope_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_accessory_lookup_manual(uint32_t address) { (void)address; return NULL; }
 RecompFunction recomp_fighter_pose_lookup_manual(uint32_t address) { (void)address; return NULL; }
 RecompFunction recomp_pose_shapes_lookup_manual(uint32_t address) { (void)address; return NULL; }
 RecompFunction recomp_stage_height_lookup_manual(uint32_t address) { (void)address; return NULL; }

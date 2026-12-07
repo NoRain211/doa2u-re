@@ -151,10 +151,28 @@
     "status": "decompiled"
   },
   {
+    "start": "0x0004BA70",
+    "name": "vec3_clamp_distance",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "vec3_clamp_distance"
+  },
+  {
+    "start": "0x0004BB60",
+    "name": "cloth_point_distance_pull",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_rope.c",
+    "symbol": "cloth_point_distance_pull"
+  },
+  {
     "start": "0x0004BDE0",
     "name": "fighter_segment_keep_off_ground",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_rope.c",
+    "symbol": "fighter_segment_keep_above_floor"
   },
   {
     "start": "0x0004BFD0",
@@ -235,6 +253,78 @@
     "symbol": "pose_ellipsoid_push_out"
   },
   {
+    "start": "0x0004CE80",
+    "name": "cloth_segment_collide",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_cloth_collide.c",
+    "symbol": "cloth_segment_collide"
+  },
+  {
+    "start": "0x0004D290",
+    "name": "cloth_segment_collide_capsule",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_cloth_collide.c",
+    "symbol": "cloth_segment_collide_capsule"
+  },
+  {
+    "start": "0x0004D4E0",
+    "name": "cloth_segment_collide_sphere",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_cloth_collide.c",
+    "symbol": "cloth_segment_collide_sphere"
+  },
+  {
+    "start": "0x0004D6D0",
+    "name": "cloth_segment_collide_ellipsoid",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_cloth_collide.c",
+    "symbol": "cloth_segment_collide_ellipsoid"
+  },
+  {
+    "start": "0x0004D920",
+    "name": "cloth_segment_collide_tapered_capsule",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_cloth_collide.c",
+    "symbol": "cloth_segment_collide_tapered_capsule"
+  },
+  {
+    "start": "0x0004DF20",
+    "name": "cloth_twist_limit",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_rope.c",
+    "symbol": "cloth_twist_limit"
+  },
+  {
+    "start": "0x0004ED80",
+    "name": "cloth_grid_distance_pass",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_rope.c",
+    "symbol": "cloth_grid_distance_pass"
+  },
+  {
+    "start": "0x0004F9A0",
+    "name": "fighter_cloth_grid_collide",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_cloth_collide.c",
+    "symbol": "fighter_cloth_grid_collide"
+  },
+  {
+    "start": "0x0004FB80",
+    "name": "fighter_cloth_point_collide",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_cloth_collide.c",
+    "symbol": "fighter_cloth_point_collide"
+  },
+  {
     "start": "0x0004FD00",
     "name": "fighter_vertex_chain_constrain",
     "tag": "GAME",
@@ -260,13 +350,49 @@
     "start": "0x00051F20",
     "name": "fighter_cloth_strand_update",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_cloth.c",
+    "symbol": "fighter_cloth_strand_update"
+  },
+  {
+    "start": "0x00053680",
+    "name": "fighter_accessory_item_update",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_accessory.c",
+    "symbol": "fighter_accessory_item_update"
+  },
+  {
+    "start": "0x00057550",
+    "name": "fighter_cloth_grid_update",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_cloth_grid.c",
+    "symbol": "fighter_cloth_grid_update"
   },
   {
     "start": "0x000591A0",
     "name": "fighter_strand_update",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "fighter_strand_update"
+  },
+  {
+    "start": "0x00059970",
+    "name": "fighter_cloth_ribbon_update",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "fighter_cloth_ribbon_update"
+  },
+  {
+    "start": "0x00059C90",
+    "name": "fighter_rope_update",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_rope.c",
+    "symbol": "fighter_rope_update"
   },
   {
     "start": "0x0005A740",
@@ -278,6 +404,30 @@
     "start": "0x0005D5E0",
     "name": "_rand",
     "tag": "GAME"
+  },
+  {
+    "start": "0x0005DE00",
+    "name": "morph_copy_vec3",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "morph_copy_vec3"
+  },
+  {
+    "start": "0x0005DF90",
+    "name": "morph_blend2_vec3",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "morph_blend2_vec3"
+  },
+  {
+    "start": "0x0005E210",
+    "name": "morph_blend3_vec3",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "morph_blend3_vec3"
   },
   {
     "start": "0x00063510",
@@ -1405,10 +1555,20 @@
     "tag": "GAME"
   },
   {
+    "start": "0x0026B640",
+    "name": "wind_scale_by_distance",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "wind_scale_by_distance"
+  },
+  {
     "start": "0x0026BB80",
     "name": "fighter_strand_offset_query",
     "tag": "GAME",
-    "status": "decompiled"
+    "status": "bound",
+    "source": "recomp-runtime/game_fighter_mesh.c",
+    "symbol": "wind_add_delayed_sample"
   },
   {
     "start": "0x00281E00",
@@ -3626,6 +3786,14 @@
     "name": "_rand",
     "tag": "SDK_XAPI_CRT",
     "status": "decompiled"
+  },
+  {
+    "start": "0x003354E0",
+    "name": "crt_ftol2",
+    "tag": "SDK_XAPI_CRT",
+    "status": "bound",
+    "source": "recomp-runtime/game_library_hot.c",
+    "symbol": "crt_ftol2"
   },
   {
     "start": "0x0033562C",
