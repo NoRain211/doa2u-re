@@ -9,6 +9,7 @@
    and counts what the hook draws. */
 static unsigned rects, texts, submits;
 static char drawn[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
+static uint32_t drawn_colour[RECOMP_NETPLAY_STATS_LINES];
 static float panel_x, panel_y, panel_w, panel_h, first_text_x, first_text_y;
 static bool sample_valid;
 static RecompNetplayStatsSample sample;
@@ -23,8 +24,11 @@ void recomp_overlay_rect(float x, float y, float width, float height, uint32_t a
 }
 float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
 {
-    (void)scale; (void)argb;
-    if (texts < RECOMP_NETPLAY_STATS_LINES) snprintf(drawn[texts], sizeof drawn[texts], "%s", text);
+    (void)scale;
+    if (texts < RECOMP_NETPLAY_STATS_LINES) {
+        snprintf(drawn[texts], sizeof drawn[texts], "%s", text);
+        drawn_colour[texts] = argb;
+    }
     if (texts == 0u) {
         first_text_x = x;
         first_text_y = y;
@@ -42,7 +46,7 @@ float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
 bool recomp_netplay_session_stats(RecompNetplayStatsSample *out)
 {
     *out = sample;
-    return sample_valid && sample.active;
+    return sample_valid && (sample.active || sample.fallback != RECOMP_NETPLAY_STATS_NONE);
 }
 
 static int failures;
@@ -252,8 +256,47 @@ int main(void)
     expect("on shows a stall seen while off", strcmp(drawn[3], "NET STALL P2P") == 0 &&
         strcmp(drawn[0], "PING  61 MS") == 0);
 
+    /* Lockstep fallback after desync or other mid-fight handback keeps the readout visible. */
+    s.active = false;
+    s.fallback = RECOMP_NETPLAY_STATS_DESYNC;
+    s.ping_known = true;
+    s.ping_ms = 42u;
+    s.jitter_ms = 3u;
+    s.window = 0u;
+    s.relay = false;
+    expect("desync fallback draws four lines", recomp_netplay_stats_frame(&meter, &s, 2960.0) == 4u);
+    const char *const desync_p2p[4] = {"PING  42+-3 MS", "LOCKSTEP", "ROLLBACK OFF", "NET DESYNC P2P"};
+    lines_are(&meter, desync_p2p);
+    s.relay = true;
+    recomp_netplay_stats_frame(&meter, &s, 2970.0);
+    expect("desync fallback on relay names the route", strcmp(meter.line[3], "NET DESYNC RELAY") == 0);
+    s.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
+    recomp_netplay_stats_frame(&meter, &s, 2980.0);
+    const char *const fallback_relay[4] = {"PING  42+-3 MS", "LOCKSTEP", "ROLLBACK OFF", "NET FALLBACK RELAY"};
+    lines_are(&meter, fallback_relay);
+    s.relay = false;
+    recomp_netplay_stats_frame(&meter, &s, 2990.0);
+    expect("non-desync fallback on P2P", strcmp(meter.line[3], "NET FALLBACK P2P") == 0);
+
+    /* Overlay draws red for DESYNC and amber for FALLBACK while active is false. */
+    sample = s;
+    sample.fallback = RECOMP_NETPLAY_STATS_DESYNC;
+    sample_valid = true;
+    recomp_netplay_stats_set_enabled(true);
+    reset_draws();
+    recomp_netplay_stats_overlay(NULL);
+    expect("desync fallback draws in red", rects == 1u && texts == RECOMP_NETPLAY_STATS_LINES &&
+        strcmp(drawn[2], "ROLLBACK OFF") == 0 && strcmp(drawn[3], "NET DESYNC P2P") == 0 &&
+        drawn_colour[3] == 0xffff6868u);
+    sample.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
+    reset_draws();
+    recomp_netplay_stats_overlay(NULL);
+    expect("non-desync fallback draws in amber", rects == 1u && texts == RECOMP_NETPLAY_STATS_LINES &&
+        strcmp(drawn[3], "NET FALLBACK P2P") == 0 && drawn_colour[3] == 0xffffd24au);
+
     /* The end of a session clears the readout for the next one. */
     s.active = false;
+    s.fallback = RECOMP_NETPLAY_STATS_NONE;
     expect("hidden after the session", recomp_netplay_stats_frame(&meter, &s, 3000.0) == 0u);
     expect("meter cleared", meter.last == 0u && meter.most == 0u && meter.count == 0u);
     return failures == 0 ? 0 : 1;

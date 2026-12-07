@@ -135,6 +135,9 @@ struct RollbackSession {
     double rerunTotalMs = 0.0, saveMs = 0.0, loadMs = 0.0; // the session's totals for the summary
     // The last frontier wait: how late this side first saw its frame due, and how long it then lacked pads.
     double lateMs = 0.0, blockedMs = 0.0;
+    // Live: rollback handed the fight back to the game's own lockstep while both players
+    // stay in the match (desync, failed rewind, save, or peer ended). Cleared on fight exit.
+    RecompNetplayStatsFallback fallback = RECOMP_NETPLAY_STATS_NONE;
     // The lockstep stretch setWindow reports when a round opens: its waits and slowest frame.
     std::chrono::steady_clock::time_point lockstepLeft{};
     std::uint32_t lockstepFrom = 0u;
@@ -151,6 +154,11 @@ static RollbackRun rollback;
 static bool networked()
 {
     return rollback.mode == RollbackMode::Live;
+}
+
+static bool inMatchState()
+{
+    return *recomp_memory(0x008a56d0u, 1u) == 5u;
 }
 
 // The Live client started; the frame pump then serves the matchmaker and the game.
@@ -573,7 +581,16 @@ static void handBackToGame(void *, const char *stop_id)
 static bool failSession(RecompLiveEnd end)
 {
     static const RecompLiveEndOps ops = {nullptr, tellOpponent, stopRunner, handBackToGame};
-    if (rollback.mode == RollbackMode::Live && recomp_live_end_leaves(end)) requestEnd(true);
+    if (rollback.mode == RollbackMode::Live) {
+        if (recomp_live_end_leaves(end)) {
+            requestEnd(true);
+            rollback.cur.fallback = RECOMP_NETPLAY_STATS_NONE;
+        } else if (end == RECOMP_LIVE_END_DESYNC) {
+            rollback.cur.fallback = RECOMP_NETPLAY_STATS_DESYNC;
+        } else if (rollback.cur.fallback == RECOMP_NETPLAY_STATS_NONE) {
+            rollback.cur.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
+        }
+    }
     return recomp_live_end_session(rollback.mode == RollbackMode::Live, end, &ops);
 }
 
@@ -989,7 +1006,7 @@ static void onRollbackFrame(std::uint32_t swap)
                 rollback.cur.stop = s.frame;
             }
             rollback.cur.lockstepStopped = false;
-            if (*recomp_memory(0x008a56d0u, 1u) != 5u && rollback.cur.stop > s.frame) {
+            if (!inMatchState() && rollback.cur.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: fight left at session frame %u\n", s.frame);
                 rollback.cur.stop = s.frame;
             }
@@ -1185,26 +1202,37 @@ unsigned recomp_live_rollback_player(void)
     return rollback.player;
 }
 
+static void clearFallbackIfFightLeft()
+{
+    if (rollback.cur.fallback != RECOMP_NETPLAY_STATS_NONE && !inMatchState())
+        rollback.cur.fallback = RECOMP_NETPLAY_STATS_NONE;
+}
+
 /* netplay_stats.h: the numbers the corner readout shows. Everything here is a
    read of the session; the readout itself runs on the presenting thread at a
    Swap, the same thread that drives these values. */
 bool recomp_netplay_session_stats(RecompNetplayStatsSample *sample)
 {
     *sample = RecompNetplayStatsSample{};
+    clearFallbackIfFightLeft();
+    const RecompNetplayStatsFallback fallback = rollback.mode == RollbackMode::Live && !rollback.cur.active
+        ? rollback.cur.fallback : RECOMP_NETPLAY_STATS_NONE;
+    const bool inFallback = fallback != RECOMP_NETPLAY_STATS_NONE;
     sample->active = rollback.cur.active;
+    sample->fallback = fallback;
     sample->loopback = rollback.mode == RollbackMode::Loopback;
     sample->ping_known = rollback.net.rtt_known;
     sample->ping_ms = rollback.net.rtt_ms;
     sample->session = rollback.sessions;
-    sample->window = rollback.cur.session.window;
+    sample->window = inFallback ? 0u : rollback.cur.session.window;
     sample->rewinds = rollback.cur.rollbacks;
     sample->rewound = rollback.cur.lastRewind;
-    sample->blocked_ms = rollback.cur.blockedMs;
+    sample->blocked_ms = inFallback ? 0.0 : rollback.cur.blockedMs;
     sample->jitter_ms = rollback.net.rtt_jitter_ms;
     sample->delay = rollback.cur.delay;
     sample->relay = rollback.mode == RollbackMode::Live &&
         recomp_live_transport_relay(rollback.net.peer_address);
-    return sample->active;
+    return sample->active || inFallback;
 }
 
 /* live_fight.c: the round-start handshake returned, so the session starts at the
@@ -1367,6 +1395,7 @@ static void logLiveScreen()
 void recomp_netplay_session_on_swap()
 {
     pumpLiveTail();
+    clearFallbackIfFightLeft();
     if (!liveOn) return;
     const std::uint64_t now = netplay_now_ms(); /* the clock the transport stamps its peers with */
     recomp_live_transport_pump(now);

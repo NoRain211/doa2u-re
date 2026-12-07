@@ -728,7 +728,7 @@ static void testSaveOnMispredictedFrameHandsBack()
 
     const Frame ended = runFrame();
     CHECK(!ended.ran && stops == 0u);
-    CHECK(!recomp_live_rollback_active() && !stats().active);
+    CHECK(!recomp_live_rollback_active() && !stats().active && stats().fallback == RECOMP_NETPLAY_STATS_FALLBACK);
     CHECK(sessionEnds == endsBefore + 1u);
     CHECK(leaves.empty()); // the other player is still connected
     CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
@@ -1075,7 +1075,7 @@ static void testStopBitHandshake()
     const unsigned before = sessionEnds;
     const Frame last = runFrame();
     CHECK(!last.ran);
-    CHECK(!recomp_live_rollback_active() && !stats().active);
+    CHECK(!recomp_live_rollback_active() && !stats().active && stats().fallback == RECOMP_NETPLAY_STATS_NONE);
     CHECK(sessionEnds == before + 1u);
     CHECK(leaves.empty() && goodbyesSent() == 0u && stops == 0u);
     CHECK(lockstepStops == 1u);
@@ -1112,10 +1112,21 @@ static void testDesyncHandsBack()
     CHECK(leaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_DESYNC && stats().window == 0u);
+    {
+        RecompNetplayStatsSample s{};
+        CHECK(recomp_netplay_session_stats(&s) && s.fallback == RECOMP_NETPLAY_STATS_DESYNC);
+    }
     ends();
     // The tail then keeps the route for the other player's last packets.
     CHECK(unbinds == 0u);
     recomp_netplay_session_on_swap();
+    // Leaving the fight clears the fallback indicator permanently, even if another fight starts offline.
+    ram[modeAddress] = 0u;
+    recomp_netplay_session_on_swap();
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    ram[modeAddress] = 5u;
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
 }
 
 static void testPeerLeft()
@@ -1136,6 +1147,7 @@ static void testPeerLeft()
     CHECK(playerLeaves.empty());
     CHECK(goodbyesSent() == 0u);
     CHECK(boundNet != nullptr && boundNet->peer_left);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
     ends();
 }
 
