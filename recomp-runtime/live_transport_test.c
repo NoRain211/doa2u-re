@@ -1548,6 +1548,86 @@ int main(void)
     check("a rejected datagram is not activity", recomp_live_transport_reachable(net_ina(0x0a000031u)) &&
         !recomp_live_transport_reachable(net_ina(0x0a000030u)));
 
+    /* A peer introduced while local_ina == 0 (logged off) is ignored. */
+    {
+        const uint32_t logged_off_ina = net_ina(0x0a000062u);
+        recomp_live_transport_set_local(0u);
+        memset(&intro, 0, sizeof intro);
+        intro.virtual_ina = logged_off_ina;
+        intro.public_address = upgrade_address.sin_addr.s_addr;
+        intro.public_port = upgrade_address.sin_port;
+        memcpy(intro.token, UPGRADE_TOKEN, sizeof intro.token);
+        recomp_live_transport_peer(&intro);
+        recomp_live_transport_pump(netplay_now_ms() + 2000u);
+        check("an introduction while logged off is ignored",
+            !recomp_live_transport_reachable(logged_off_ina) && !recomp_live_transport_relay(logged_off_ina));
+        recomp_live_transport_set_local(ina_a);
+    }
+
+    /* Past the 30 s fast upgrade window: an idle relayed peer stops punching,
+       an active or rollback-bound relayed peer keeps probing slowly and can
+       upgrade back to direct P2P, and binding a new rollback session reopens
+       fast upgrade punching immediately. */
+    {
+        const uint32_t slow_ina = net_ina(0x0a000063u);
+        const uint8_t slow_token[8] = {51u, 52u, 53u, 54u, 55u, 56u, 57u, 58u};
+        while (read_socket(upgrade_socket, packet, sizeof packet, &source, 20u) > 0) {
+        }
+        while (read_socket(server_socket, packet, sizeof packet, &client_endpoint, 20u) > 0) {
+        }
+        memset(&intro, 0, sizeof intro);
+        intro.virtual_ina = slow_ina;
+        intro.public_address = upgrade_address.sin_addr.s_addr;
+        intro.public_port = upgrade_address.sin_port;
+        memcpy(intro.token, slow_token, sizeof intro.token);
+        recomp_live_transport_peer(&intro);
+        const uint64_t t0 = netplay_now_ms();
+        recomp_live_transport_pump(t0 + 2000u);
+        check("slow-upgrade peer falls back to relay", recomp_live_transport_relay(slow_ina));
+        while (read_socket(upgrade_socket, packet, sizeof packet, &source, 20u) > 0) {
+        }
+        while (read_socket(server_socket, packet, sizeof packet, &client_endpoint, 20u) > 0) {
+        }
+        /* Past 30 s with no activity: no stray direct punches. */
+        recomp_live_transport_pump(t0 + 40000u);
+        check("an idle relayed peer stops punching after 30 s",
+            read_socket(upgrade_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        /* Once active again (e.g. bound for a rollback match), fast upgrade punching reopens. */
+        static RecompNetplay slow_net;
+        memset(&slow_net, 0, sizeof slow_net);
+        check("bind rollback to relayed opponent", recomp_live_transport_bind_rollback(slow_ina, &slow_net));
+        recomp_live_transport_pump(netplay_now_ms() + 100u);
+        size = read_socket(upgrade_socket, packet, sizeof packet, &source, 1000u);
+        check("binding rollback reopens direct-upgrade punching", size > 0 &&
+            parse_guest(packet, (size_t)size, &from_ina, &from_port, &payload, &payload_size) &&
+            from_ina == ina_a && parsed_kind == 2u && payload_size == 8u &&
+            memcmp(payload, slow_token, 8u) == 0);
+        /* Even past 30 s, a bound opponent keeps sending slow periodic probes (every 15 s). */
+        const uint64_t t1 = netplay_now_ms();
+        recomp_live_transport_pump(t1 + 35000u);
+        size = read_socket(upgrade_socket, packet, sizeof packet, &source, 1000u);
+        check("a bound opponent still probes past 30 s", size > 0 &&
+            parse_guest(packet, (size_t)size, &from_ina, &from_port, &payload, &payload_size) &&
+            parsed_kind == 2u && payload_size == 8u && memcmp(payload, slow_token, 8u) == 0);
+        recomp_live_transport_pump(t1 + 40000u);
+        check("slow probes respect the 15 s interval",
+            read_socket(upgrade_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        recomp_live_transport_pump(t1 + 51000u);
+        size = read_socket(upgrade_socket, packet, sizeof packet, &source, 1000u);
+        check("a slow probe fires again after 15 s", size > 0 &&
+            parse_guest(packet, (size_t)size, &from_ina, &from_port, &payload, &payload_size) &&
+            parsed_kind == 2u && payload_size == 8u && memcmp(payload, slow_token, 8u) == 0);
+        /* A checked answer upgrades the bound opponent straight back to direct P2P. */
+        size = (int)punch_wire(packet, slow_ina, port_1000, slow_token);
+        packet[size++] = 1u;
+        send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("slow probe answer upgrades back to direct P2P",
+            recomp_live_transport_reachable(slow_ina) && !recomp_live_transport_relay(slow_ina));
+        recomp_live_transport_unbind_rollback();
+        recomp_live_transport_forget(slow_ina);
+    }
+
     recomp_live_transport_close();
     check("a closed transport receives nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     {

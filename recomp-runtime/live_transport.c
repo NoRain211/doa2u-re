@@ -68,9 +68,11 @@ enum {
     /* Punching: repeat to both endpoints this often, and relay after this long. */
     LIVE_PUNCH_MS = 100u,
     LIVE_PUNCH_GIVE_UP_MS = 1500u,
-    /* A relayed peer punches this often for this long after its introduction,
-       and moves back to the direct path when a checked answer comes. */
+    /* A relayed peer punches this often for LIVE_UPGRADE_WINDOW_MS after
+       falling back, then every LIVE_UPGRADE_SLOW_PUNCH_MS while traffic still
+       flows, and moves back to the direct path when a checked answer comes. */
     LIVE_UPGRADE_PUNCH_MS = 2000u,
+    LIVE_UPGRADE_SLOW_PUNCH_MS = 15000u,
     LIVE_UPGRADE_WINDOW_MS = 30000u,
     /* A connected peer ignores in-flight relayed packets for this long after
        its last verified direct packet, then falls back to the relay if direct
@@ -522,10 +524,19 @@ static void peer_flush(LivePeer *peer)
     }
 }
 
-static void peer_relay_on(LivePeer *peer, const char *why)
+static void peer_arm_upgrade(LivePeer *peer, uint64_t now, bool immediate)
+{
+    if (peer == NULL || peer->state != PEER_INTRODUCED || peer->relay_forced) return;
+    peer->punch_start = now;
+    peer->next_punch = immediate ? 0u : now + LIVE_UPGRADE_PUNCH_MS;
+}
+
+static void peer_relay_on(LivePeer *peer, const char *why, uint64_t now)
 {
     if (peer->relay) return;
     peer->relay = true;
+    /* A fallback mid-session gets a fresh fast direct-upgrade window. */
+    peer_arm_upgrade(peer, now, false);
     fprintf(stderr, "recomp live: %s; relaying through the matchmaker\n", why);
     /* A relayed punch tells the other side to relay too; otherwise it may keep
        sending on a direct path this side never proved. */
@@ -655,15 +666,13 @@ static void queue_rollback(uint32_t virtual_ina, uint16_t port, const uint8_t *d
     ++live.rollback_count;
 }
 
-/* Whether a direct packet came from one of the matchmaker's introduced
-   endpoints for this peer. Used to guard relay-to-direct upgrades so a third
-   party that knows the pair token cannot hijack a relayed peer off the relay. */
-static bool is_introduced_endpoint(const LivePeer *peer, const struct sockaddr_in *from)
+/* Whether (address, port) matches one of the matchmaker's introduced endpoints
+   for this peer. Guards relay-to-direct upgrades and avoids duplicate probes. */
+static bool peer_has_endpoint(const LivePeer *peer, uint32_t address, uint16_t port)
 {
-    if (from == NULL) return false;
+    if (port == 0u) return false;
     for (unsigned i = 0u; i < 2u; ++i)
-        if (peer->port[i] != 0u && peer->address[i] == from->sin_addr.s_addr && peer->port[i] == from->sin_port)
-            return true;
+        if (peer->port[i] == port && peer->address[i] == address) return true;
     return false;
 }
 
@@ -705,7 +714,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (payload_size != LIVE_QOS_BODY_BYTES) return;
         if (relayed) {
             peer_heard(peer);
-            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
+            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays", peer->last_ms);
         } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
             peer->port_now != from->sin_port) {
             return;
@@ -722,7 +731,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
                vouches for the sender, so its token need not match: it may be
                a re-pairing whose LPEER this side has not got yet. */
             peer_heard(peer);
-            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
+            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays", peer->last_ms);
             return;
         }
         if (peer->relay_forced) return;
@@ -735,7 +744,8 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
            its already-authenticated direct path (e.g. after a NAT rebind). */
         const bool known_direct = from != NULL && peer->connected &&
             peer->address_now == from->sin_addr.s_addr && peer->port_now == from->sin_port;
-        if (peer->relay && !is_introduced_endpoint(peer, from) && !known_direct) return;
+        const bool introduced = from != NULL && peer_has_endpoint(peer, from->sin_addr.s_addr, from->sin_port);
+        if (peer->relay && !introduced && !known_direct) return;
         /* It is this pairing's: only now is the peer seen to be alive. */
         peer_heard(peer);
         peer->last_direct_ms = peer->last_ms;
@@ -760,7 +770,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
     if (payload_size == 0u) return; /* an empty game datagram carries nothing */
     if (relayed) {
         peer_heard(peer);
-        if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
+        if (direct_stale(peer)) peer_relay_on(peer, "the other player relays", peer->last_ms);
     } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
         peer->port_now != from->sin_port) {
         return; /* not the path a checked punch made */
@@ -842,6 +852,23 @@ static void receive_all(void)
     }
 }
 
+static void peer_send_upgrade_punches(const LivePeer *peer)
+{
+    if (live.local_ina == 0u) return;
+    for (unsigned i = 0u; i < 2u; ++i)
+        if (peer->port[i] != 0u) send_punch(peer->address[i], peer->port[i], peer->token, false);
+    /* Also probe a previously authenticated NAT-rebound endpoint if distinct from LPEER. */
+    if (peer->connected && peer->port_now != 0u && !peer_has_endpoint(peer, peer->address_now, peer->port_now))
+        send_punch(peer->address_now, peer->port_now, peer->token, false);
+}
+
+static bool peer_relay_active(const LivePeer *peer, uint64_t now)
+{
+    return (live.rollback_bound && peer->virtual_ina == live.rollback_ina) ||
+        (peer->heard && now <= peer->heard_ms + LIVE_UPGRADE_WINDOW_MS) ||
+        (peer->sent_ms != 0u && now <= peer->sent_ms + LIVE_UPGRADE_WINDOW_MS);
+}
+
 /* Punching, the relay fallback after 1.5 s, the slow background punches a relayed
    peer sends to move back to a direct path, and the datagrams that waited for a
    path. */
@@ -863,21 +890,26 @@ static void peer_tick(LivePeer *peer, uint64_t now)
     }
     if (peer->relay) {
         peer_flush(peer);
-        /* A relay-only peer never probes direct; a relayed one keeps trying for a while. */
-        if (!peer->relay_forced && (peer->port[0] != 0u || peer->port[1] != 0u) &&
-            now <= peer->punch_start + LIVE_UPGRADE_WINDOW_MS && now >= peer->next_punch) {
-            peer->next_punch = now + LIVE_UPGRADE_PUNCH_MS;
-            for (unsigned i = 0u; i < 2u; ++i)
-                if (peer->port[i] != 0u) send_punch(peer->address[i], peer->port[i], peer->token, false);
+        /* A relay-only peer never probes direct; a relayed one probes fast for
+           LIVE_UPGRADE_WINDOW_MS and then slowly while traffic still flows or a
+           rollback session is bound. */
+        const bool has_endpoint = peer->port[0] != 0u || peer->port[1] != 0u ||
+            (peer->connected && peer->port_now != 0u);
+        if (!peer->relay_forced && has_endpoint && now >= peer->next_punch) {
+            const bool in_fast_window = now <= peer->punch_start + LIVE_UPGRADE_WINDOW_MS;
+            if (in_fast_window || peer_relay_active(peer, now)) {
+                peer->next_punch = now + (in_fast_window ? LIVE_UPGRADE_PUNCH_MS : LIVE_UPGRADE_SLOW_PUNCH_MS);
+                peer_send_upgrade_punches(peer);
+            }
         }
         return;
     }
     if (peer->port[0] == 0u && peer->port[1] == 0u) {
-        peer_relay_on(peer, "matched without endpoints");
+        peer_relay_on(peer, "matched without endpoints", now);
         return;
     }
     if (now > peer->punch_start + LIVE_PUNCH_GIVE_UP_MS) {
-        peer_relay_on(peer, "no direct path after 1.5 s");
+        peer_relay_on(peer, "no direct path after 1.5 s", now);
         return;
     }
     if (now < peer->next_punch) return;
@@ -1278,7 +1310,9 @@ static bool intro_same_route(const LivePeer *peer, const RecompLivePeerIntro *in
 
 void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
 {
-    if (!live.open || intro == NULL || intro->virtual_ina == 0u || intro->virtual_ina == live.local_ina) return;
+    if (!live.open || live.local_ina == 0u || intro == NULL || intro->virtual_ina == 0u ||
+        intro->virtual_ina == live.local_ina)
+        return;
     LivePeer *peer = peer_claim(intro->virtual_ina, true);
     if (peer == NULL) return;
     const bool known = peer->state == PEER_INTRODUCED;
@@ -1287,7 +1321,11 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
        punch that is already under way. */
     /* A relay the peer fell back to stays until a direct path replaces it; a
        switch into or out of --relay-only is a change. */
-    if (known && !moved && peer->relay_forced == intro->relay && (!intro->relay || peer->relay)) return;
+    if (known && !moved && peer->relay_forced == intro->relay && (!intro->relay || peer->relay)) {
+        const uint64_t now = netplay_now_ms();
+        if (peer->relay && now > peer->punch_start + LIVE_UPGRADE_WINDOW_MS) peer_arm_upgrade(peer, now, true);
+        return;
+    }
     const uint64_t now = netplay_now_ms();
     peer->state = PEER_INTRODUCED;
     peer->address[0] = intro->public_address;
@@ -1306,25 +1344,25 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         peer->port_now = 0u;
         peer->last_direct_ms = 0u;
     }
+    const bool was_forced = peer->relay_forced;
+    peer->relay_forced = intro->relay;
     if (moved || !known) {
         peer->punch_start = now;
         peer->next_punch = 0u; /* the next pump sends the first punch */
         char ina[16];
         ina_text(intro->virtual_ina, ina);
         fprintf(stderr, "recomp live: the matchmaker %s %s\n", moved ? "moved" : "introduced", ina);
-    } else if (peer->relay_forced && !intro->relay) {
+    } else if (was_forced && !intro->relay) {
         /* Leaving --relay-only reopens the direct-upgrade punch window. */
-        peer->punch_start = now;
-        peer->next_punch = 0u;
+        peer_arm_upgrade(peer, now, true);
     }
-    peer->relay_forced = intro->relay;
     if (intro->relay) {
         /* Entering --relay-only closes any old direct path too. */
         peer->connected = false;
         peer->address_now = 0u;
         peer->port_now = 0u;
         peer->last_direct_ms = 0u;
-        peer_relay_on(peer, "the matchmaker paired us on the relay");
+        peer_relay_on(peer, "the matchmaker paired us on the relay", now);
     }
     /* The datagrams that waited for a route go out once the peer answers the
        punch; an unchanged introduction keeps what the old path flushed. */
@@ -1512,6 +1550,10 @@ bool recomp_live_transport_bind_rollback(uint32_t opponent_ina, RecompNetplay *n
     live.rollback_net = net;
     live.rollback_head = 0u;
     live.rollback_count = 0u;
+    /* Starting a fight against a relayed (non-forced) opponent reopens fast
+       direct-upgrade punching so a previous session's fallback does not linger. */
+    LivePeer *peer = peer_find(opponent_ina);
+    if (peer != NULL && peer->relay) peer_arm_upgrade(peer, netplay_now_ms(), true);
     return true;
 }
 

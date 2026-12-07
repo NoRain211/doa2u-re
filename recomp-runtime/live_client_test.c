@@ -916,6 +916,24 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     captured_count = 0u;
     feed_body(LIVE_LPEER, body, 25u);
     check("and the same pairing again does not", captured_kind(LIVE_CONNECT) == 0u);
+
+    /* A late LPEER arriving after logoff is ignored: it must neither introduce
+       a peer with local_ina == 0 nor send a CONNECT back. */
+    backend->logoff(backend->self);
+    const unsigned intros_after_logoff = intro_count;
+    captured_count = 0u;
+    memset(body, 0, sizeof body);
+    put32be(body, 0x0a010005u);
+    feed_body(LIVE_LPEER, body, 25u);
+    check("a late LPEER while logged off is ignored",
+        intro_count == intros_after_logoff && captured_kind(LIVE_CONNECT) == 0u);
+
+    /* Log back on so the detach-while-logged-on check still runs. */
+    captured_count = 0u;
+    const RecompLiveRequest relogon = backend->logon(backend->self);
+    answer_logon(true, 0u, 0x0a010001u);
+    check("relogon after logoff succeeds", done(relogon));
+    backend->release(backend->self, relogon);
     memset(heard_inas, 0, sizeof heard_inas);
     captured_count = 0u;
     recomp_live_client_detach();
