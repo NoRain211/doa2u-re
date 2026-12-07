@@ -413,6 +413,184 @@ static void test_reserved_slots_online(const char *root)
     recomp_mod_loader_reserve(NULL, 0u);
 }
 
+/* Folder metadata from Finder, macOS zips and Explorer is no part of a mod:
+   it neither turns a mod on nor changes the digest netplay pairs by. */
+static void test_junk_files(const char *root)
+{
+    char disc[512], mods[512], path[512];
+    snprintf(disc, sizeof disc, "%s/junk-disc", root);
+    snprintf(mods, sizeof mods, "%s/junk-mods", root);
+    make_dir(disc);
+    snprintf(path, sizeof path, "%s/doa2", disc); make_dir(path);
+    snprintf(path, sizeof path, "%s/doa2/bgm.afs", disc); make_archive(path);
+    snprintf(path, sizeof path, "%s/doa2/movie.sfd", disc); write_file(path, "original", 8u);
+    make_dir(mods);
+    snprintf(path, sizeof path, "%s/x", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/x/doa2", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/x/doa2/movie.sfd", mods); write_file(path, "modded!", 7u);
+    CHECK(recomp_mod_loader_install(mods, disc));
+    const uint64_t clean = recomp_mod_loader_digest();
+    CHECK(recomp_mod_loader_count() == 1u && clean != 0u);
+    recomp_mod_loader_shutdown();
+
+    static const char *const junk[] = {
+        "x/.DS_Store", "x/Desktop.ini", "x/doa2/Thumbs.db", "x/doa2/._movie.sfd", "x/doa2/.ds_store",
+        "x/doa2/bgm.afs/._bbb.adx", "x/doa2/bgm.afs/.DS_Store", "x/doa2/bgm.afs/THUMBS.DB",
+        "x/__MACOSX/doa2/movie.sfd", "x/__MACOSX/doa2/._movie.sfd", "junk/.DS_Store", "junk/desktop.ini",
+        "junk/doa2/Thumbs.db", "__MACOSX/x/doa2/movie.sfd",
+    };
+    static const char *const folders[] = {
+        "x/doa2/bgm.afs", "x/__MACOSX", "x/__MACOSX/doa2", "junk", "junk/doa2", "__MACOSX", "__MACOSX/x",
+        "__MACOSX/x/doa2",
+    };
+    for (size_t i = 0u; i < sizeof folders / sizeof folders[0]; ++i) {
+        snprintf(path, sizeof path, "%s/%s", mods, folders[i]);
+        make_dir(path);
+    }
+    for (size_t i = 0u; i < sizeof junk / sizeof junk[0]; ++i) {
+        snprintf(path, sizeof path, "%s/%s", mods, junk[i]);
+        write_file(path, "junk", 4u);
+    }
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_mod_loader_count() == 1u && recomp_mod_loader_digest() == clean);
+    const char *replacement = recomp_mod_replacement("doa2/movie.sfd");
+    CHECK(replacement != NULL && strstr(replacement, "MACOSX") == NULL);
+    CHECK(recomp_mod_replacement("doa2/._movie.sfd") == NULL && recomp_mod_replacement("doa2/thumbs.db") == NULL);
+    CHECK(recomp_mod_overlay("doa2/bgm.afs", 4u * 2048u + 2048u) == NULL); /* only junk in its folder */
+    recomp_mod_loader_shutdown();
+}
+
+/* The same mods give the same digest whatever order the file system lists
+   them in or order.txt loads them in, so a Mac and a PC pair. Within a mod,
+   two files naming one entry resolve by name, not by listing order. */
+static void test_digest_order(const char *root)
+{
+    char disc[512], path[512];
+    uint64_t digests[2] = {0u, 0u};
+    snprintf(disc, sizeof disc, "%s/order-disc", root);
+    make_dir(disc);
+    snprintf(path, sizeof path, "%s/doa2", disc); make_dir(path);
+    snprintf(path, sizeof path, "%s/doa2/bgm.afs", disc); make_archive(path);
+    snprintf(path, sizeof path, "%s/doa2/se.afs", disc); make_archive(path);
+    /* Each mod's files, created first to last in set 0 and last to first in set 1. */
+    static const char *const files[] = {
+        "p/doa2/a.bin", "p/doa2/b.bin", "p/doa2/bgm.afs/bbb.adx", "p/doa2/bgm.afs/1.adx", "p/doa2/bgm.afs/ccc.bin",
+        "q/doa2/c.bin", "q/doa2/se.afs/0.adx", "q/doa2/se.afs/ccc.bin",
+    };
+    static const char *const folders[] = {"p", "p/doa2", "p/doa2/bgm.afs", "q", "q/doa2", "q/doa2/se.afs"};
+    for (unsigned set = 0u; set < 2u; ++set) {
+        char mods[512];
+        snprintf(mods, sizeof mods, "%s/order-mods-%u", root, set);
+        make_dir(mods);
+        for (size_t i = 0u; i < sizeof folders / sizeof folders[0]; ++i) {
+            snprintf(path, sizeof path, "%s/%s", mods, folders[i]);
+            make_dir(path);
+        }
+        const size_t count = sizeof files / sizeof files[0];
+        for (size_t k = 0u; k < count; ++k) {
+            const size_t i = set == 0u ? k : count - 1u - k;
+            snprintf(path, sizeof path, "%s/%s", mods, files[i]);
+            write_file(path, files[i], strlen(files[i])); /* each file's own bytes */
+        }
+        snprintf(path, sizeof path, "%s/order.txt", mods);
+        write_file(path, set == 0u ? "p\nq\n" : "q\np\n", 4u);
+        CHECK(recomp_mod_loader_install(mods, disc));
+        CHECK(recomp_mod_loader_count() == 2u);
+        digests[set] = recomp_mod_loader_digest();
+        /* 1.adx and bbb.adx both name entry 1: bbb.adx, last by name, wins. */
+        const RecompModOverlay *overlay = recomp_mod_overlay("doa2/bgm.afs", 4u * 2048u + 2048u);
+        uint64_t offset = 0u;
+        CHECK(overlay != NULL && recomp_mod_entry_offset("doa2/bgm.afs", 4u * 2048u + 2048u, 1u, &offset));
+        if (overlay != NULL) {
+            char probe[32] = {0};
+            uint32_t got = 0u;
+            snprintf(path, sizeof path, "%s/doa2/bgm.afs", disc);
+            base_file = fopen(path, "rb");
+            CHECK(recomp_mod_overlay_read(overlay, base_read, NULL, offset, probe, 22u, &got) &&
+                memcmp(probe, "p/doa2/bgm.afs/bbb.adx", 22u) == 0);
+            fclose(base_file);
+        }
+        recomp_mod_loader_shutdown();
+    }
+    CHECK(digests[0] != 0u && digests[0] == digests[1]);
+}
+
+/* A mod in the Jukebox's reserved archive gives one digest whatever room the
+   player's largest track reserves, or none; online, every such game reads the
+   mods' own layout. */
+static void test_digest_reserved(const char *root)
+{
+    static const uint64_t slots[3] = {0u, 5000u, 20000u};
+    char disc[512], mods[512], path[512], archive[512];
+    uint64_t digests[3] = {0u, 0u, 0u}, offsets[3] = {0u, 0u, 0u}, size = 0u;
+    snprintf(disc, sizeof disc, "%s/reserve-disc", root);
+    snprintf(mods, sizeof mods, "%s/reserve-mods", root);
+    make_dir(disc);
+    snprintf(path, sizeof path, "%s/doa2", disc); make_dir(path);
+    snprintf(archive, sizeof archive, "%s/doa2/bgm.afs", disc); make_archive(archive);
+    make_dir(mods);
+    snprintf(path, sizeof path, "%s/m", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2/bgm.afs", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2/bgm.afs/bbb.adx", mods); write_file(path, "MMMMMMMMMM", 10u);
+    base_file = fopen(archive, "rb");
+    for (unsigned s = 0u; s < 3u; ++s) {
+        if (slots[s] != 0u) recomp_mod_loader_reserve("doa2/bgm.afs", slots[s]);
+        CHECK(recomp_mod_loader_install(mods, disc));
+        CHECK(recomp_mod_loader_count() == 1u);
+        digests[s] = recomp_mod_loader_digest();
+        if (slots[s] != 0u) {
+            uint64_t offline = 0u;
+            CHECK(recomp_mod_slot_size("doa2/bgm.afs", 0u) >= slots[s]);
+            CHECK(recomp_mod_entry_offset("doa2/bgm.afs", 10240u, 2u, &offline) && offline != offsets[2]);
+            recomp_mod_loader_enable_slots(false);
+        }
+        const RecompModOverlay *overlay = recomp_mod_overlay("doa2/bgm.afs", 10240u);
+        CHECK(overlay != NULL);
+        for (unsigned e = 0u; e < 3u; ++e) {
+            uint64_t offset = 0u;
+            CHECK(recomp_mod_entry_offset("doa2/bgm.afs", 10240u, e, &offset));
+            if (s == 0u) offsets[e] = offset;
+            else CHECK(offset == offsets[e]);
+        }
+        if (s == 0u) size = recomp_mod_overlay_size(overlay);
+        else CHECK(recomp_mod_overlay_size(overlay) == size);
+        uint8_t probe[10] = {0};
+        uint32_t got = 0u;
+        CHECK(overlay != NULL && recomp_mod_overlay_read(overlay, base_read, NULL, offsets[1], probe, 10u, &got) &&
+            memcmp(probe, "MMMMMMMMMM", 10u) == 0);
+        recomp_mod_loader_enable_slots(true);
+        recomp_mod_loader_shutdown();
+        recomp_mod_loader_reserve(NULL, 0u);
+    }
+    fclose(base_file);
+    CHECK(digests[0] != 0u && digests[0] == digests[1] && digests[1] == digests[2]);
+
+    /* A mod file that names no entry in a Jukebox-reserved archive must not flip
+       mods_on or emit a non-zero digest: Jukebox slots stay active, online pairs unmodded. */
+    snprintf(mods, sizeof mods, "%s/reserve-unmatched-mods", root);
+    make_dir(mods);
+    snprintf(path, sizeof path, "%s/m", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2/bgm.afs", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m/doa2/bgm.afs/does_not_exist.adx", mods); write_file(path, "XXXX", 4u);
+    recomp_mod_loader_reserve("doa2/bgm.afs", 5000u);
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_mod_loader_count() == 0u && recomp_mod_loader_digest() == 0u);
+    CHECK(recomp_mod_slot_size("doa2/bgm.afs", 0u) >= 5000u);
+    recomp_mod_loader_shutdown();
+
+    /* Adding a real mod alongside the unmatched one reports count == 1 and the exact same digest. */
+    snprintf(path, sizeof path, "%s/real", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/real/doa2", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/real/doa2/bgm.afs", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/real/doa2/bgm.afs/bbb.adx", mods); write_file(path, "MMMMMMMMMM", 10u);
+    CHECK(recomp_mod_loader_install(mods, disc));
+    CHECK(recomp_mod_loader_count() == 1u && recomp_mod_loader_digest() == digests[0]);
+    recomp_mod_loader_shutdown();
+    recomp_mod_loader_reserve(NULL, 0u);
+}
+
 static void test_keys(void)
 {
     char key[256];
@@ -627,6 +805,9 @@ int main(void)
     test_digest_interior(root);
     test_reserved_slots(root);
     test_reserved_slots_online(root);
+    test_junk_files(root);
+    test_digest_order(root);
+    test_digest_reserved(root);
     test_adx_round_trip();
     test_wav();
     test_atomic_file(root);

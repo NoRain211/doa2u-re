@@ -130,33 +130,80 @@ static void make_directory(const char *path)
 #endif
 }
 
-/* Calls back for each entry of a directory: its name and whether it is one. */
-typedef void (*ListEntry)(void *context, const char *name, bool directory);
-static void list_directory(const char *path, ListEntry each, void *context)
+static char *copy_string(const char *s)
 {
+    char *out = malloc(strlen(s) + 1u);
+    if (out != NULL) strcpy(out, s);
+    return out;
+}
+
+/* Case-folded comparison; with tie_break, falls back to byte order so names
+   differing only in case still have one deterministic order on every host. */
+static int compare_name_ci(const char *x, const char *y, bool tie_break)
+{
+    for (size_t i = 0u;; ++i) {
+        const int cx = tolower((unsigned char)x[i]), cy = tolower((unsigned char)y[i]);
+        if (cx != cy) return cx - cy;
+        if (cx == 0) return tie_break ? strcmp(x, y) : 0;
+    }
+}
+
+typedef struct Listed { char *name; bool directory; } Listed;
+typedef struct Listing { Listed *entries; size_t count; bool failed; } Listing;
+
+static void listed(Listing *list, const char *name, bool directory)
+{
+    char *copy = copy_string(name);
+    Listed *grown = copy != NULL ? realloc(list->entries, (list->count + 1u) * sizeof *grown) : NULL;
+    if (grown == NULL) { free(copy); list->failed = true; return; }
+    list->entries = grown;
+    list->entries[list->count++] = (Listed){copy, directory};
+}
+
+static int by_listed_name(const void *a, const void *b)
+{
+    return compare_name_ci(((const Listed *)a)->name, ((const Listed *)b)->name, true);
+}
+
+/* Calls back for each entry of a directory: its name and whether it is one.
+   By name, not the file system's order (NTFS, APFS and ext4 differ), so the
+   mods' last-wins choices and their digest are the same on every host.
+   Returns false if memory ran out while buffering entries. */
+typedef void (*ListEntry)(void *context, const char *name, bool directory);
+static bool list_directory(const char *path, ListEntry each, void *context)
+{
+    Listing list = {0};
 #ifdef _WIN32
     char pattern[PATH_SIZE];
     WIN32_FIND_DATAA data;
     snprintf(pattern, sizeof pattern, "%s\\*", path);
     HANDLE find = FindFirstFileA(pattern, &data);
-    if (find == INVALID_HANDLE_VALUE) return;
+    if (find == INVALID_HANDLE_VALUE) return true;
     do {
         if (strcmp(data.cFileName, ".") == 0 || strcmp(data.cFileName, "..") == 0) continue;
-        each(context, data.cFileName, (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
+        listed(&list, data.cFileName, (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
     } while (FindNextFileA(find, &data));
     FindClose(find);
 #else
     DIR *dir = opendir(path);
-    if (dir == NULL) return;
+    if (dir == NULL) return true;
     for (struct dirent *entry; (entry = readdir(dir)) != NULL;) {
         if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
         char full[PATH_SIZE];
         struct stat info;
         snprintf(full, sizeof full, "%s/%s", path, entry->d_name);
-        each(context, entry->d_name, stat(full, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR);
+        listed(&list, entry->d_name, stat(full, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR);
     }
     closedir(dir);
 #endif
+    if (list.failed) fprintf(stderr, "recomp mods: out of memory listing %s\n", path);
+    if (!list.failed && list.count > 1u) qsort(list.entries, list.count, sizeof *list.entries, by_listed_name);
+    for (size_t i = 0u; i < list.count; ++i) {
+        if (!list.failed) each(context, list.entries[i].name, list.entries[i].directory);
+        free(list.entries[i].name);
+    }
+    free(list.entries);
+    return !list.failed;
 }
 
 /* ---- Small helpers ---------------------------------------------------------- */
@@ -174,13 +221,6 @@ static bool ends_with(const char *s, const char *tail)
 {
     const size_t a = strlen(s), b = strlen(tail);
     return a >= b && strcmp(s + a - b, tail) == 0;
-}
-
-static char *copy_string(const char *s)
-{
-    char *out = malloc(strlen(s) + 1u);
-    if (out != NULL) strcpy(out, s);
-    return out;
 }
 
 static uint64_t fnv(uint64_t hash, const void *data, size_t size)
@@ -236,13 +276,14 @@ struct RecompModOverlay {
     Slot *slots;             /* per entry, for a reserved archive; else NULL */
     uint32_t entries;
     unsigned replaced;       /* entries a mod replaces */
+    RecompModOverlay *online; /* a reserved archive mods change, without its slots; else NULL */
 };
 
 typedef struct Change {     /* one file a mod gives */
     char key[PATH_SIZE];    /* the whole file's key, or the archive's */
     char entry[256];        /* the archive entry's name or index; "" for a whole file */
     char path[PATH_SIZE];   /* the mod's file */
-    char mod[256];
+    unsigned mod_index;     /* index into the ordered mod list */
 } Change;
 
 static Change *changes;
@@ -251,7 +292,7 @@ static HostFile **files;
 static unsigned file_count;
 static RecompModOverlay **overlays;
 static unsigned overlay_count;
-static struct { char key[PATH_SIZE]; char path[PATH_SIZE]; } *replacements;
+static struct { char key[PATH_SIZE]; char path[PATH_SIZE]; unsigned mod_index; } *replacements;
 static unsigned replacement_count;
 static unsigned mods_on;
 static uint64_t digest;
@@ -281,7 +322,7 @@ static RecompModSource *new_source(const HostFile *file, uint64_t offset, uint64
     return source;
 }
 
-static void add_change(const char *key, const char *entry, const char *path, const char *mod)
+static void add_change(const char *key, const char *entry, const char *path, unsigned mod_index)
 {
     if (change_count == change_capacity) {
         const unsigned capacity = change_capacity == 0u ? 64u : change_capacity * 2u;
@@ -294,7 +335,7 @@ static void add_change(const char *key, const char *entry, const char *path, con
     snprintf(c->key, sizeof c->key, "%s", key);
     snprintf(c->entry, sizeof c->entry, "%s", entry);
     snprintf(c->path, sizeof c->path, "%s", path);
-    snprintf(c->mod, sizeof c->mod, "%s", mod);
+    c->mod_index = mod_index;
 }
 
 static const HostFile *open_file(const char *path)
@@ -311,7 +352,9 @@ static const HostFile *open_file(const char *path)
 /* ---- Reading the mods --------------------------------------------------------- */
 
 typedef struct Walk {
-    const char *disc_root, *mod;
+    const char *disc_root;
+    unsigned mod_index;
+    bool *failed;
     char folder[PATH_SIZE];   /* host path of the folder being walked */
     char relative[PATH_SIZE]; /* its key */
 } Walk;
@@ -376,7 +419,7 @@ static void walk_entry(void *context, const char *name, bool directory);
 
 static void walk(Walk *w)
 {
-    list_directory(w->folder, walk_entry, w);
+    if (!list_directory(w->folder, walk_entry, w) && w->failed != NULL) *w->failed = true;
 }
 
 static void walk_entry(void *context, const char *name, bool directory)
@@ -385,6 +428,11 @@ static void walk_entry(void *context, const char *name, bool directory)
     char lower_name[256];
     snprintf(lower_name, sizeof lower_name, "%s", name);
     lower(lower_name);
+    /* Finder, macOS zips and Explorer leave these in folders; they are no part of a mod. */
+    if (strcmp(lower_name, ".ds_store") == 0 || strncmp(lower_name, "._", 2u) == 0 ||
+        strcmp(lower_name, "desktop.ini") == 0 || strcmp(lower_name, "thumbs.db") == 0 ||
+        strcmp(lower_name, "__macosx") == 0)
+        return;
     if (w->relative[0] == '\0' && (strcmp(lower_name, "mod.ini") == 0 || strncmp(lower_name, "readme", 6u) == 0))
         return;
     char key[PATH_SIZE], path[PATH_SIZE];
@@ -397,7 +445,7 @@ static void walk_entry(void *context, const char *name, bool directory)
             Walk inner = *w;
             snprintf(inner.folder, sizeof inner.folder, "%s", path);
             snprintf(inner.relative, sizeof inner.relative, "%s", key);
-            list_directory(path, walk_entry, &inner);
+            if (!list_directory(path, walk_entry, &inner) && w->failed != NULL) *w->failed = true;
             return;
         }
         Walk inner = *w;
@@ -407,38 +455,33 @@ static void walk_entry(void *context, const char *name, bool directory)
         return;
     }
     if (w->relative[0] != '\0' && ends_with(w->relative, ".afs") && disc_has_file(w->disc_root, w->relative)) {
-        add_change(w->relative, lower_name, path, w->mod);
+        add_change(w->relative, lower_name, path, w->mod_index);
         return;
     }
-    add_change(key, "", path, w->mod);
+    add_change(key, "", path, w->mod_index);
 }
 
-typedef struct ModList { char **names; unsigned count; } ModList;
+typedef struct ModList { char **names; unsigned count; bool failed; } ModList;
 
 static void add_mod(void *context, const char *name, bool directory)
 {
     ModList *list = context;
     if (!directory || name[0] == '.' || name[0] == '_') return;
-    char **grown = realloc(list->names, (list->count + 1u) * sizeof *grown);
-    if (grown == NULL) return;
+    char *copy = copy_string(name);
+    char **grown = copy != NULL ? realloc(list->names, (list->count + 1u) * sizeof *grown) : NULL;
+    if (grown == NULL) {
+        free(copy);
+        list->failed = true;
+        return;
+    }
     list->names = grown;
-    list->names[list->count++] = copy_string(name);
+    list->names[list->count++] = copy;
 }
 
-static int compare_names(const void *a, const void *b)
-{
-    char x[256], y[256];
-    snprintf(x, sizeof x, "%s", *(char *const *)a);
-    snprintf(y, sizeof y, "%s", *(char *const *)b);
-    lower(x);
-    lower(y);
-    return strcmp(x, y);
-}
-
-/* order.txt's folders first, in its order, then the rest by name. */
+/* order.txt's folders first, in its order, then the rest by name
+   (list_directory already delivered them in compare_name_ci order). */
 static void order_mods(const char *mods_root, ModList *list)
 {
-    qsort(list->names, list->count, sizeof *list->names, compare_names);
     char path[PATH_SIZE];
     join(path, sizeof path, mods_root, "order.txt");
     FILE *file = fopen(path, "r");
@@ -448,7 +491,7 @@ static void order_mods(const char *mods_root, ModList *list)
     while (fgets(line, sizeof line, file) != NULL) {
         line[strcspn(line, "\r\n")] = '\0';
         for (unsigned i = placed; i < list->count; ++i) {
-            if (compare_names(&list->names[i], &(char *){line}) != 0) continue;
+            if (compare_name_ci(list->names[i], line, false) != 0) continue;
             char *name = list->names[i];
             memmove(list->names + placed + 1u, list->names + placed, (i - placed) * sizeof *list->names);
             list->names[placed++] = name;
@@ -562,7 +605,101 @@ static int by_offset(const void *a, const void *b)
     return x->offset < y->offset ? -1 : x->offset > y->offset ? 1 : (int)x->index - (int)y->index;
 }
 
-static void build_archive(const char *disc_root, const char *key)
+static void free_overlay(RecompModOverlay *o)
+{
+    if (o == NULL) return;
+    free_overlay(o->online);
+    free(o->pieces);
+    free(o->header);
+    free(o->names);
+    free(o->slots);
+    free(o);
+}
+
+typedef struct Chosen { const HostFile *file; unsigned mod_index; } Chosen;
+
+typedef struct ArchiveSpec {
+    const char *key;
+    uint64_t base_size;
+    const uint8_t *head;
+    uint32_t count;
+    const Entry *entries;
+    const Chosen *chosen;
+    unsigned replaced;
+    const uint8_t *names;
+    uint32_t names_size;
+    uint32_t data_start;
+} ArchiveSpec;
+
+/* Builds one overlay layout from already-parsed entries and resolved mod files.
+   slot_size != 0 reserves uniform Jukebox slots; slot_size == 0 builds the compact
+   modded layout served online and hashed into the netplay digest. */
+static RecompModOverlay *layout_archive(const ArchiveSpec *s, uint64_t slot_size)
+{
+    RecompModOverlay *o = calloc(1u, sizeof *o);
+    if (o == NULL) return NULL;
+    snprintf(o->key, sizeof o->key, "%s", s->key);
+    o->base_size = s->base_size;
+    o->replaced = s->replaced;
+    if (s->names != NULL) {
+        o->names = malloc(s->names_size);
+        if (o->names == NULL) goto fail;
+        memcpy(o->names, s->names, s->names_size);
+    }
+    if (slot_size != 0u) {
+        o->slots = calloc(s->count, sizeof *o->slots);
+        if (o->slots == NULL) goto fail;
+        o->entries = s->count;
+    }
+    o->header = calloc(1u, s->data_start);
+    if (o->header == NULL) goto fail;
+    memcpy(o->header, s->head, 8u);
+    if (!add_piece(o, s->data_start, PIECE_BYTES, 0u, o->header, NULL)) goto fail;
+    for (uint32_t k = 0u; k < s->count; ++k) {
+        const Entry *e = &s->entries[k];
+        const HostFile *file = s->chosen[e->index].file;
+        uint64_t size = file != NULL ? file->size : e->size;
+        if (e->size == 0u && file == NULL) { /* an empty slot keeps its zero offset */
+            put_le32(o->header + 8u + 8u * e->index, e->offset);
+            continue;
+        }
+        bool ok;
+        if (o->slots != NULL) {
+            /* A reserved archive gives every entry the same room, so any track fits any entry. */
+            const RecompModSource *original = file != NULL ? new_source(file, 0u, file->size)
+                                                           : new_source(NULL, e->offset, e->size);
+            if (original == NULL) goto fail;
+            o->slots[e->index] = (Slot){original, original, original};
+            if (size < slot_size) size = slot_size;
+            size = align_up(size);
+            ok = add_piece(o, size, PIECE_SLOT, e->index, NULL, NULL);
+        } else {
+            ok = file != NULL ? add_piece(o, size, PIECE_FILE, 0u, NULL, file)
+                              : add_piece(o, size, PIECE_BASE, e->offset, NULL, NULL);
+        }
+        put_le32(o->header + 8u + 8u * e->index, (uint32_t)(o->size - size));
+        put_le32(o->header + 12u + 8u * e->index, (uint32_t)size);
+        if (o->names != NULL) put_le32(o->names + (size_t)e->index * NAME_RECORD + 44u, (uint32_t)size);
+        if (!ok || !add_piece(o, align_up(o->size) - o->size, PIECE_ZERO, 0u, NULL, NULL)) goto fail;
+    }
+    if (o->names != NULL) {
+        put_le32(o->header + 8u + 8u * s->count, (uint32_t)o->size);
+        put_le32(o->header + 12u + 8u * s->count, s->names_size);
+        if (!add_piece(o, s->names_size, PIECE_BYTES, 0u, o->names, NULL) ||
+            !add_piece(o, align_up(o->size) - o->size, PIECE_ZERO, 0u, NULL, NULL))
+            goto fail;
+    }
+    if (o->size > 0xffffffffull) {
+        fprintf(stderr, "recomp mods: %s would pass 4 GB; left as it is\n", s->key);
+        goto fail;
+    }
+    return o;
+fail:
+    free_overlay(o);
+    return NULL;
+}
+
+static void add_archive(const char *disc_root, const char *key, bool *mod_applied)
 {
     char path[PATH_SIZE];
     if (!disc_path(disc_root, key, path, sizeof path)) return;
@@ -570,49 +707,48 @@ static void build_archive(const char *disc_root, const char *key)
     if (!host_open(&base, path)) return;
     uint8_t head[8];
     uint32_t got;
-    RecompModOverlay *o = NULL;
     Entry *entries = NULL;
-    uint8_t *table = NULL;
-    if (!host_read(&base, 0u, head, 8u, &got) || got != 8u || memcmp(head, "AFS", 3u) != 0) goto fail;
+    uint8_t *table = NULL, *names = NULL;
+    Chosen *chosen = NULL;
+    RecompModOverlay *o = NULL;
+    if (!host_read(&base, 0u, head, 8u, &got) || got != 8u || memcmp(head, "AFS", 3u) != 0) goto done;
     const uint32_t count = le32(head + 4);
-    if (count == 0u || count > 0x100000u) goto fail;
+    if (count == 0u || count > 0x100000u) goto done;
     const uint32_t table_size = 8u * (count + 1u);
     table = malloc(table_size);
-    if (table == NULL || !host_read(&base, 8u, table, table_size, &got) || got != table_size) goto fail;
+    if (table == NULL || !host_read(&base, 8u, table, table_size, &got) || got != table_size) goto done;
     const uint32_t names_offset = le32(table + 8u * count), names_size = le32(table + 8u * count + 4u);
     const bool named = names_offset != 0u && names_size >= count * NAME_RECORD &&
         (uint64_t)names_offset + names_size <= base.size;
 
-    o = calloc(1u, sizeof *o);
     entries = calloc(count, sizeof *entries);
-    if (o == NULL || entries == NULL) goto fail;
-    snprintf(o->key, sizeof o->key, "%s", key);
-    o->base_size = base.size;
+    chosen = calloc(count, sizeof *chosen);
+    if (entries == NULL || chosen == NULL) goto done;
     if (named) {
-        o->names = malloc(names_size);
-        if (o->names == NULL || !host_read(&base, names_offset, o->names, names_size, &got) || got != names_size) goto fail;
+        names = malloc(names_size);
+        if (names == NULL || !host_read(&base, names_offset, names, names_size, &got) || got != names_size) goto done;
     }
 
-    /* Each entry's file: the last mod's that names it. */
-    const HostFile **chosen = calloc(count, sizeof *chosen);
-    unsigned replaced = 0u;
-    if (chosen == NULL) goto fail;
     uint32_t data_start = UINT32_MAX;
     for (uint32_t i = 0u; i < count; ++i) {
         entries[i] = (Entry){le32(table + 8u * i), le32(table + 8u * i + 4u), i};
         if (entries[i].size != 0u && entries[i].offset < data_start) data_start = entries[i].offset;
     }
+    if (data_start == UINT32_MAX || data_start < 8u + table_size) data_start = (uint32_t)align_up(8u + table_size);
+    if (data_start > base.size) goto done; /* a damaged table, not a 4 GiB header */
+
+    /* Resolve every mod file once, opening each host file once (last mod wins). */
+    unsigned replaced = 0u;
     for (unsigned c = 0u; c < change_count; ++c) {
         if (changes[c].entry[0] == '\0' || strcmp(changes[c].key, key) != 0) continue;
         bool found = false;
         for (uint32_t i = 0u; i < count; ++i) {
             char name[33] = {0};
-            if (named) memcpy(name, o->names + (size_t)i * NAME_RECORD, 32u);
+            if (named) memcpy(name, names + (size_t)i * NAME_RECORD, 32u);
             if (!names_entry(changes[c].entry, i, named ? name : NULL)) continue;
             found = true;
             const char *source = changes[c].path;
-            char adx[PATH_SIZE];
-            char lower_path[PATH_SIZE];
+            char adx[PATH_SIZE], lower_path[PATH_SIZE];
             snprintf(lower_path, sizeof lower_path, "%s", source);
             lower(lower_path);
             if (ends_with(lower_path, ".wav")) {
@@ -630,82 +766,52 @@ static void build_archive(const char *disc_root, const char *key)
                 fprintf(stderr, "recomp mods: cannot read %s; skipped\n", changes[c].path);
                 break;
             }
-            if (chosen[i] == NULL) ++replaced;
-            chosen[i] = file;
+            if (chosen[i].file == NULL) ++replaced;
+            chosen[i] = (Chosen){file, changes[c].mod_index};
         }
         if (!found) fprintf(stderr, "recomp mods: %s names no entry of %s; skipped\n", changes[c].path, key);
     }
     const uint64_t slot_size = reserved_slot(key);
-    if (replaced == 0u && slot_size == 0u) { free(chosen); goto fail; }
-    o->replaced = replaced;
-    if (slot_size != 0u) {
-        o->slots = calloc(count, sizeof *o->slots);
-        if (o->slots == NULL) { free(chosen); goto fail; }
-        o->entries = count;
-    }
-    if (data_start == UINT32_MAX || data_start < 8u + table_size) data_start = (uint32_t)align_up(8u + table_size);
+    if (replaced == 0u && slot_size == 0u) goto done;
 
-    if (data_start > base.size) { free(chosen); goto fail; } /* a damaged table, not a 4 GiB header */
-
-    /* The new table of contents first, then each entry in the original's order. */
-    o->header = calloc(1u, data_start);
-    if (o->header == NULL) { free(chosen); goto fail; }
-    memcpy(o->header, head, 8u);
-    if (!add_piece(o, data_start, PIECE_BYTES, 0u, o->header, NULL)) { free(chosen); goto fail; }
     qsort(entries, count, sizeof *entries, by_offset);
-    for (uint32_t k = 0u; k < count; ++k) {
-        const Entry *e = &entries[k];
-        const HostFile *file = chosen[e->index];
-        uint64_t size = file != NULL ? file->size : e->size;
-        if (e->size == 0u && file == NULL) { /* an empty slot keeps its zero offset */
-            put_le32(o->header + 8u + 8u * e->index, e->offset);
-            continue;
-        }
-        bool ok;
-        if (o->slots != NULL) {
-            /* A reserved archive gives every entry the same room, so any track fits any entry. */
-            const RecompModSource *original = file != NULL ? new_source(file, 0u, file->size)
-                                                           : new_source(NULL, e->offset, e->size);
-            if (original == NULL) { free(chosen); goto fail; }
-            o->slots[e->index] = (Slot){original, original, original};
-            if (size < slot_size) size = slot_size;
-            size = align_up(size);
-            ok = add_piece(o, size, PIECE_SLOT, e->index, NULL, NULL);
-        } else {
-            ok = file != NULL ? add_piece(o, size, PIECE_FILE, 0u, NULL, file)
-                              : add_piece(o, size, PIECE_BASE, e->offset, NULL, NULL);
-        }
-        put_le32(o->header + 8u + 8u * e->index, (uint32_t)(o->size - size));
-        put_le32(o->header + 12u + 8u * e->index, (uint32_t)size);
-        if (named) put_le32(o->names + (size_t)e->index * NAME_RECORD + 44u, (uint32_t)size);
-        if (!ok || !add_piece(o, align_up(o->size) - o->size, PIECE_ZERO, 0u, NULL, NULL)) { free(chosen); goto fail; }
-    }
-    if (named) {
-        put_le32(o->header + 8u + 8u * count, (uint32_t)o->size);
-        put_le32(o->header + 12u + 8u * count, names_size);
-        if (!add_piece(o, names_size, PIECE_BYTES, 0u, o->names, NULL) ||
-            !add_piece(o, align_up(o->size) - o->size, PIECE_ZERO, 0u, NULL, NULL)) { free(chosen); goto fail; }
-    }
-    free(chosen);
-    if (o->size > 0xffffffffull) {
-        fprintf(stderr, "recomp mods: %s would pass 4 GB; left as it is\n", key);
-        goto fail;
+    const ArchiveSpec spec = {key, base.size, head, count, entries, chosen, replaced, names, names_size, data_start};
+    o = layout_archive(&spec, slot_size);
+    if (o == NULL) goto done;
+    /* Online both games read the mods' own compact layout, whatever room their
+       Jukebox libraries reserve; the digest is taken from it. */
+    if (slot_size != 0u && replaced != 0u) {
+        o->online = layout_archive(&spec, 0u);
+        if (o->online == NULL) { free_overlay(o); o = NULL; goto done; }
     }
     RecompModOverlay **grown = realloc(overlays, (overlay_count + 1u) * sizeof *grown);
-    if (grown == NULL) goto fail;
+    if (grown == NULL) { free_overlay(o); o = NULL; goto done; }
     overlays = grown;
     overlays[overlay_count++] = o;
+    if (mod_applied != NULL)
+        for (uint32_t i = 0u; i < count; ++i)
+            if (chosen[i].file != NULL) mod_applied[chosen[i].mod_index] = true;
     fprintf(stderr, "recomp mods: %s: %u entries replaced (%llu -> %llu bytes)\n", key, replaced,
         (unsigned long long)o->base_size, (unsigned long long)o->size);
+done:
+    free(chosen);
+    free(names);
     free(entries);
     free(table);
     host_close(&base);
-    return;
-fail:
-    if (o != NULL) { free(o->pieces); free(o->header); free(o->names); free(o->slots); free(o); }
-    free(entries);
-    free(table);
-    host_close(&base);
+}
+
+static RecompModOverlay *overlay_of(const char *key)
+{
+    for (unsigned i = 0u; key != NULL && i < overlay_count; ++i)
+        if (strcmp(overlays[i]->key, key) == 0) return overlays[i];
+    return NULL;
+}
+
+static int by_key(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+static int by_overlay_key(const void *a, const void *b)
+{
+    return strcmp((*(RecompModOverlay *const *)a)->key, (*(RecompModOverlay *const *)b)->key);
 }
 
 /* What a file adds to the digest: its key, size and every byte of it, so mod
@@ -734,19 +840,33 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
     snprintf(cache_root, sizeof cache_root, "%s", mods_root);
     join(cache_root, sizeof cache_root, mods_root, ".cache");
     ModList list = {0};
-    list_directory(mods_root, add_mod, &list);
-    if (list.count == 0u && reserved_count == 0u) {
+    bool list_failed = !list_directory(mods_root, add_mod, &list) || list.failed;
+    if (list.failed) fprintf(stderr, "recomp mods: out of memory collecting mods in %s\n", mods_root);
+    if (!list_failed && list.count == 0u && reserved_count == 0u) {
         free(list.names);
         return false;
     }
-    if (list.count > 0u) order_mods(mods_root, &list);
-    for (unsigned i = 0u; i < list.count; ++i) {
-        Walk w = {disc_root, list.names[i], "", ""};
+    if (!list_failed && list.count > 0u) order_mods(mods_root, &list);
+    bool *mod_applied = !list_failed && list.count > 0u ? calloc(list.count, sizeof *mod_applied) : NULL;
+    if (list_failed || (list.count > 0u && mod_applied == NULL)) {
+        if (!list_failed) fprintf(stderr, "recomp mods: out of memory tracking %u mods\n", list.count);
+        for (unsigned i = 0u; i < list.count; ++i) free(list.names[i]);
+        free(list.names);
+        return false;
+    }
+    for (unsigned i = 0u; i < list.count && !list_failed; ++i) {
+        Walk w = {disc_root, i, &list_failed, "", ""};
         join(w.folder, sizeof w.folder, mods_root, list.names[i]);
         const unsigned before = change_count;
         walk(&w);
-        if (change_count != before) ++mods_on;
         fprintf(stderr, "recomp mods: %s: %u files\n", list.names[i], change_count - before);
+    }
+    if (list_failed) {
+        free(mod_applied);
+        for (unsigned i = 0u; i < list.count; ++i) free(list.names[i]);
+        free(list.names);
+        recomp_mod_loader_shutdown();
+        return false;
     }
 
     /* Whole files: the last mod's wins. */
@@ -763,12 +883,16 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         }
         snprintf(replacements[r].key, sizeof replacements[r].key, "%s", changes[c].key);
         snprintf(replacements[r].path, sizeof replacements[r].path, "%s", changes[c].path);
+        replacements[r].mod_index = changes[c].mod_index;
     }
+    /* By key, so the digest is what the mods change, not the order they load in. */
+    if (replacement_count > 1u) qsort(replacements, replacement_count, sizeof *replacements, by_key);
     for (unsigned r = 0u; r < replacement_count; ++r) {
         HostFile file;
         if (!host_open(&file, replacements[r].path)) continue;
         digest = digest_file(digest, replacements[r].key, "", &file);
         host_close(&file);
+        if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
         fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
     }
     /* Archives, each once. */
@@ -776,31 +900,28 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         if (changes[c].entry[0] == '\0') continue;
         bool done = false;
         for (unsigned d = 0u; d < c && !done; ++d) done = changes[d].entry[0] != '\0' && strcmp(changes[d].key, changes[c].key) == 0;
-        if (!done) build_archive(disc_root, changes[c].key);
+        if (!done) add_archive(disc_root, changes[c].key, mod_applied);
     }
-    for (unsigned r = 0u; r < reserved_count; ++r) {
-        bool done = false;
-        for (unsigned i = 0u; i < overlay_count && !done; ++i) done = strcmp(overlays[i]->key, reserved[r].key) == 0;
-        if (!done) build_archive(disc_root, reserved[r].key);
-    }
+    for (unsigned r = 0u; r < reserved_count; ++r)
+        if (overlay_of(reserved[r].key) == NULL) add_archive(disc_root, reserved[r].key, mod_applied);
+    if (overlay_count > 1u) qsort(overlays, overlay_count, sizeof *overlays, by_overlay_key);
     for (unsigned i = 0u; i < overlay_count; ++i) {
-        /* Mods in a reserved archive: its slots are part of what both games read. */
-        if (overlays[i]->slots != NULL && overlays[i]->replaced != 0u) {
-            const uint64_t slot = reserved_slot(overlays[i]->key);
-            digest = fnv(digest, &slot, sizeof slot);
-        }
+        /* What both games read online: the Jukebox's reserved room is local,
+           and an archive reserved only for it is served as the disc's own. */
+        const RecompModOverlay *o = overlays[i]->online != NULL ? overlays[i]->online : overlays[i];
+        if (o->replaced == 0u) continue;
         /* The rebuilt table of contents says which entry each mod file landed
            in and where the game reads it. */
-        if (overlays[i]->replaced != 0u && overlays[i]->count != 0u &&
-            overlays[i]->pieces[0].kind == PIECE_BYTES)
-            digest = fnv(digest, overlays[i]->header, (size_t)overlays[i]->pieces[0].length);
-        for (unsigned p = 0u; p < overlays[i]->count; ++p)
-            if (overlays[i]->pieces[p].kind == PIECE_FILE)
-                digest = digest_file(digest, overlays[i]->key, "entry", overlays[i]->pieces[p].file);
-            else if (overlays[i]->pieces[p].kind == PIECE_SLOT &&
-                     overlays[i]->slots[overlays[i]->pieces[p].source].original->file != NULL)
-                digest = digest_file(digest, overlays[i]->key, "entry",
-                    overlays[i]->slots[overlays[i]->pieces[p].source].original->file);
+        if (o->count != 0u && o->pieces[0].kind == PIECE_BYTES)
+            digest = fnv(digest, o->header, (size_t)o->pieces[0].length);
+        for (unsigned p = 0u; p < o->count; ++p)
+            if (o->pieces[p].kind == PIECE_FILE) digest = digest_file(digest, o->key, "entry", o->pieces[p].file);
+    }
+    mods_on = 0u;
+    if (mod_applied != NULL) {
+        for (unsigned i = 0u; i < list.count; ++i)
+            if (mod_applied[i]) ++mods_on;
+        free(mod_applied);
     }
     for (unsigned i = 0u; i < list.count; ++i) free(list.names[i]);
     free(list.names);
@@ -819,13 +940,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
 
 void recomp_mod_loader_shutdown(void)
 {
-    for (unsigned i = 0u; i < overlay_count; ++i) {
-        free(overlays[i]->pieces);
-        free(overlays[i]->header);
-        free(overlays[i]->names);
-        free(overlays[i]->slots);
-        free(overlays[i]);
-    }
+    for (unsigned i = 0u; i < overlay_count; ++i) free_overlay(overlays[i]);
     for (unsigned i = 0u; i < file_count; ++i) {
         host_close(files[i]);
         free(files[i]);
@@ -860,13 +975,12 @@ const char *recomp_mod_replacement(const char *key)
 
 const RecompModOverlay *recomp_mod_overlay(const char *key, uint64_t real_size)
 {
-    for (unsigned i = 0u; key != NULL && i < overlay_count; ++i)
-        if (strcmp(overlays[i]->key, key) == 0) {
-            /* An archive reserved only for the Jukebox is the disc's own while slots are off (online). */
-            if (!slots_enabled && overlays[i]->slots != NULL && overlays[i]->replaced == 0u) return NULL;
-            return overlays[i]->base_size == real_size ? overlays[i] : NULL;
-        }
-    return NULL;
+    const RecompModOverlay *base = overlay_of(key);
+    if (base == NULL) return NULL;
+    /* An archive reserved only for the Jukebox is the disc's own while slots are off (online). */
+    if (!slots_enabled && base->slots != NULL && base->replaced == 0u) return NULL;
+    const RecompModOverlay *o = !slots_enabled && base->online != NULL ? base->online : base;
+    return o->base_size == real_size ? o : NULL;
 }
 
 void recomp_mod_loader_enable_slots(bool enabled) { slots_enabled = enabled; }
@@ -991,13 +1105,6 @@ void recomp_mod_loader_reserve(const char *key, uint64_t slot_size)
     if (reserved_count == sizeof reserved / sizeof reserved[0]) return;
     snprintf(reserved[reserved_count].key, sizeof reserved[0].key, "%s", key);
     reserved[reserved_count++].slot = slot_size;
-}
-
-static RecompModOverlay *overlay_of(const char *key)
-{
-    for (unsigned i = 0u; key != NULL && i < overlay_count; ++i)
-        if (strcmp(overlays[i]->key, key) == 0) return overlays[i];
-    return NULL;
 }
 
 const RecompModSource *recomp_mod_source(const char *path, uint64_t offset, uint64_t size)
