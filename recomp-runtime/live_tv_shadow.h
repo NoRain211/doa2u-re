@@ -26,15 +26,15 @@ enum {
     TV_LOCKSTEP_P0 = 0x00f1a190u,
     TV_LOCKSTEP_P1 = 0x00f1a198u,
     TV_LOCAL_XUID = 0x00f191f4u,
-    TV_SETTINGS_RECORD = 0x00f19a2cu,     /* 0x31 bytes (type-14 body) */
+    TV_SETTINGS_RECORD = 0x00f19a2cu,     /* g_online_session_settings (0x31-byte type-14 body) */
     TV_SETTINGS_BYTES = 0x31u,
-    TV_TAG_MODE = 0x00f19a50u,
-    TV_MATCH_SEQ = 0x00f19a57u,           /* DAT_00f19a57: msg10 sequence id */
-    TV_HEADER_SINGLE_A = 0x00f09668u,     /* DAT_00f09668 (u32) */
-    TV_HEADER_SINGLE_B = 0x00f0966cu,     /* DAT_00f0966c (u8) */
-    TV_HEADER_TAG_A = 0x00f1abf8u,        /* DAT_00f1abf8 (u32) */
-    TV_HEADER_TAG_B = 0x00f1abfcu,        /* DAT_00f1abfc (u32) */
-    TV_HEADER_TAG_C = 0x00f1ac00u,        /* DAT_00f1ac00 (u8) */
+    TV_TAG_MODE = TV_SETTINGS_RECORD + 0x24u, /* g_online_tag_mode (u8 inside settings) */
+    TV_MATCH_SEQ = TV_SETTINGS_RECORD + 0x2bu,/* g_online_match_seq (u32 inside settings) */
+    TV_HEADER_SINGLE_A = 0x00f09668u,     /* g_online_msg10_single_hdr_a (u32) */
+    TV_HEADER_SINGLE_B = 0x00f0966cu,     /* g_online_msg10_single_hdr_b (u8) */
+    TV_HEADER_TAG_A = 0x00f1abf8u,        /* g_online_msg10_tag_hdr_a (u32) */
+    TV_HEADER_TAG_B = 0x00f1abfcu,        /* g_online_msg10_tag_hdr_b (u32) */
+    TV_HEADER_TAG_C = 0x00f1ac00u,        /* g_online_msg10_tag_hdr_c (u8) */
     TV_SEARCH_RECORDS = 0x00f1d2f0u,      /* 25 x 0x2f4 search records */
     TV_SEARCH_RECORD_BYTES = 0x2f4u,
     TV_SEARCH_COUNT = 0x00f24910u,
@@ -80,7 +80,6 @@ uint16_t recomp_live_tv_build_msg10_end(uint8_t out[0x19]);
 void recomp_live_tv_trigger_session_join(const RecompLiveSession *session, bool shadow);
 void recomp_live_tv_enter_lobby_page(void);
 void recomp_live_tv_leave_guest_session(void);
-void recomp_live_tv_send_real_leave(void);
 
 #ifdef __cplusplus
 }

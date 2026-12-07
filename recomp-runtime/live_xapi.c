@@ -30,7 +30,6 @@ static const void *live_logon_task; /* the task of the newest logon */
 
 static void live_online_changed(bool online)
 {
-    if (!online) recomp_live_tv_reset();
     if (recomp_live_online_hook != NULL) recomp_live_online_hook(online);
 }
 
@@ -539,6 +538,7 @@ static void live_wsa_startup(void) { kernel_return(2u, 0u); }
 static void live_xonline_startup(void) { kernel_return(1u, 0u); }
 static void live_logoff_backend(void)
 {
+    recomp_live_tv_reset();
     const RecompLiveBackend *backend = live_xapi_backend();
     if (backend != NULL && backend->logoff != NULL) backend->logoff(backend->self);
 }
@@ -760,6 +760,7 @@ enum {
 
 static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8])
 {
+    if (recomp_live_tv_spectating()) return;
     uint64_t xuids[SESSION_PLAYER_SLOTS];
     uint32_t count = 0u;
     if ((state & PRESENCE_IN_SESSION) != 0u) {

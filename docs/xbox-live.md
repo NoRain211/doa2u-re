@@ -241,11 +241,11 @@ lobbies (open or full, with no host opt-out; private/invite-only lobbies stay
 hidden and unspectatable) without occupying any of the 8 `g_session_players`
 slots until the viewer decides to join:
 
-- **Entry points:** `RB / White` on the DOA ONLINE main menu opens the DOA TV
+- **Entry points:** `RB / Black` on the DOA ONLINE main menu opens the DOA TV
   browser (sorted with active fights first, then waiting lobbies, showing
-  player counts and viewers); `RB / White` on OptiMatch / Quick Match search
+  player counts and viewers); `RB / Black` on OptiMatch / Quick Match search
   results spectates the highlighted lobby; Friends shows spectating friends
-  without claiming a lobby slot and `RB / White` tunes into the same lobby.
+  without claiming a lobby slot and `RB / Black` tunes into the same lobby.
 - **On-demand fan-out:** When a lobby has 0 spectators, fighters send 0 extra
   bytes. When 1 to 16 spectators tune in, one active fighter uploads DOA2U's
   native `msg10` stream (12 pkt/s, ~45 kbps) via `TV_PUBLISH` to the
@@ -261,7 +261,7 @@ slots until the viewer decides to join:
   provides `A` Join Lobby (or join/leave a first-come-first-served waitlist on
   full lobbies with a 10 s reserved slot hold and confirm prompt), `LB/RB`
   Prev/Next channel-surfing, and `B` Leave. Non-host players in a real lobby
-  can press `RB / White` to step back to spectating immediately between fights
+  can press `RB / Black` to step back to spectating immediately between fights
   or toggle "Spectate after this match" mid-fight; the lobby host stays in
   slot 0.
 

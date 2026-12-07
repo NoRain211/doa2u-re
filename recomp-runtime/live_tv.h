@@ -26,7 +26,7 @@ typedef enum RecompLiveTvMode {
     RECOMP_LIVE_TV_STEPPING,   /* leaving real non-host slot to enter slotless spectating */
 } RecompLiveTvMode;
 
-/* Read-only snapshot rendered by live_tv_ui.c's native 2D UI draw callback. */
+/* Read-only snapshot for the DOA TV overlay renderer. */
 typedef struct RecompLiveTvUiSnapshot {
     RecompLiveTvMode mode;
     const RecompLiveTvRow *rows;
@@ -70,7 +70,8 @@ void recomp_live_tv_tick(uint64_t now_ms);
 
 /* Host pad filter (called from runner.cpp after quit prompt / before guest):
    handles DOA TV browser navigation, channel-surfing, waitlist accept/decline,
-   overlay hide toggle, and native menu RB/White entry shortcuts.
+   overlay hide toggle, and native menu RB/Black entry shortcuts. Passing
+   gamepad == NULL resets the edge detector on pad disconnect.
    Returns true if the input was consumed by the DOA TV overlay. */
 bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint64_t now_ms);
 

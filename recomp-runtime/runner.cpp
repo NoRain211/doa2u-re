@@ -117,6 +117,7 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
 {
     quitPrompt(port, sampled ? gamepad : nullptr);
     if (!sampled) {
+        recomp_live_tv_filter_pad(port, nullptr, 0u);
         recomp_rebind_release(port); // an unplugged pad cannot let go of a button
         return;
     }

@@ -52,7 +52,7 @@ bool recomp_live_tv_is_shadow_ina(uint32_t virtual_ina)
 {
     uint8_t b[4];
     memcpy(b, &virtual_ina, 4u);
-    return b[0] == 10u && b[1] == 254u && b[2] == 254u && b[3] >= 1u && b[3] <= 16u;
+    return b[0] == 10u && b[1] == 254u && b[2] == 254u && b[3] >= 1u && b[3] <= 8u;
 }
 
 static void fill_xnaddr(uint8_t xnaddr[0x24], uint32_t virtual_ina, uint64_t xuid)
@@ -413,18 +413,4 @@ void recomp_live_tv_leave_guest_session(void)
            g_online_state == 6 on the next frame and exits cleanly to page 2. */
         *recomp_memory_u32(TV_LIVE_PAGES + 0x870u) = 4u;
     }
-}
-
-void recomp_live_tv_send_real_leave(void)
-{
-    if (!recomp_live_tv_guest_ready()) return;
-    const uint8_t *slot0 = recomp_memory(TV_SESSION_PLAYERS, TV_SESSION_PLAYER_BYTES);
-    uint32_t host_ina = 0u;
-    memcpy(&host_ina, slot0, 4u);
-    if (host_ina == 0u) return;
-    static const uint8_t leave_req[3] = {1u, 0u, 5u};
-    recomp_live_transport_guest_send(host_ina, (uint16_t)((1000u >> 8) | ((1000u & 0xffu) << 8)),
-        leave_req, sizeof leave_req);
-    recomp_live_transport_session_leave(host_ina);
-    recomp_live_tv_leave_guest_session();
 }

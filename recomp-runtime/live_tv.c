@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_tv.h"
+#include "live_tv_internal.h"
 
 #include "game_state.h"
 #include "kernel_abi.h"
@@ -15,19 +16,6 @@ enum {
     TV_LOBBY_STATE_MS = 2000u,
     TV_LIST_REFRESH_MS = 4000u,
     TV_NOTICE_MS = 4500u,
-    TV_BTN_DPAD_UP = 0x0001u,
-    TV_BTN_DPAD_DOWN = 0x0002u,
-    TV_BTN_DPAD_LEFT = 0x0004u,
-    TV_BTN_DPAD_RIGHT = 0x0008u,
-    TV_BTN_BACK = 0x0020u,
-    TV_ANALOG_A = 0u,
-    TV_ANALOG_B = 1u,
-    TV_ANALOG_X = 2u,
-    TV_ANALOG_BLACK = 4u,
-    TV_ANALOG_WHITE = 5u,
-    TV_SFX_MOVE = 0x23u,
-    TV_SFX_CONFIRM = 0x24u,
-    TV_SFX_CANCEL = 0x29u,
     TV_GAME_SFX_PLAY_EX = 0x000fe450u,
 };
 
@@ -47,6 +35,7 @@ static struct {
     uint8_t watch_kid[8];
     RecompLiveSession watch_session;
     bool has_watch_session;
+    RecompLiveRequest watch_find_req;
     RecompLiveTvState watch_state;
     bool has_watch_state;
     RecompLiveRequest watch_req;
@@ -85,21 +74,9 @@ static struct {
     bool header_published;
     uint32_t header_published_seq;
 
-    /* Menu context snapshots captured by page update hooks. */
-    int search_cursor;
-    int search_count;
-    int search_substate;
-    int friend_cursor;
-    int friend_count;
-
     /* Transient status toast shown in the overlay. */
     char notice[96];
     uint64_t notice_until_ms;
-
-    /* Input edge detection and held-button swallow latch so closing an overlay
-       never leaks the remaining held frames of A/B to DOA2U. */
-    uint32_t prev_buttons;
-    uint32_t swallow_buttons;
 } tv;
 
 static bool kid_zero(const uint8_t kid[8])
@@ -133,23 +110,11 @@ static void local_user_or_zero(RecompLiveUser *out)
         tv.backend->local_user(tv.backend->self, out);
 }
 
-static uint32_t shadow_host_ina(void)
-{
-    return recomp_live_tv_shadow_host_ina();
-}
-
 static uint64_t shadow_slot0_xuid(void)
 {
     RecompLiveUser me;
     local_user_or_zero(&me);
     return recomp_live_tv_shadow_slot0_xuid(tv.has_watch_state ? &tv.watch_state : NULL, &me);
-}
-
-static void play_ui_sfx(uint32_t sfx_id)
-{
-    if (!tv.native_ui || !recomp_live_tv_guest_ready()) return;
-    const uint32_t args[2] = {sfx_id, 0u};
-    kernel_call_guest(TV_GAME_SFX_PLAY_EX, args, 2u);
 }
 
 static bool guest_on_lobby_page(void)
@@ -163,7 +128,7 @@ static bool guest_on_lobby_page(void)
 static void close_shadow_session(void)
 {
     if (!tv.shadow_joined && !guest_on_lobby_page()) return;
-    const uint32_t old_ina = shadow_host_ina();
+    const uint32_t old_ina = recomp_live_tv_shadow_host_ina();
     if (tv.shadow_joined) {
         if ((tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u) ||
             (recomp_live_tv_guest_ready() && recomp_game_round_live())) {
@@ -198,14 +163,13 @@ static void clear_waitlist_offer(void)
     tv.offer_deadline_ms = 0u;
 }
 
-static bool highlighted_spectating_friend(RecompLiveFriend *out)
+bool recomp_live_tv_highlighted_friend(int cursor, RecompLiveFriend *out)
 {
-    if (tv.backend == NULL || tv.backend->friends == NULL) return false;
-    if (tv.friend_cursor < 0 || tv.friend_cursor >= tv.friend_count) return false;
+    if (tv.backend == NULL || tv.backend->friends == NULL || cursor < 0) return false;
     RecompLiveFriend friends[RECOMP_LIVE_MAX_FRIENDS];
     const uint32_t fcount = tv.backend->friends(tv.backend->self, friends, RECOMP_LIVE_MAX_FRIENDS);
-    if ((uint32_t)tv.friend_cursor >= fcount) return false;
-    const RecompLiveFriend *f = &friends[tv.friend_cursor];
+    if ((uint32_t)cursor >= fcount) return false;
+    const RecompLiveFriend *f = &friends[cursor];
     if ((f->flags & RECOMP_LIVE_FRIEND_SPECTATING) == 0u || kid_zero(f->session_kid)) return false;
     if (out != NULL) *out = *f;
     return true;
@@ -245,7 +209,7 @@ static void shadow_inject_type2(void)
     uint8_t buf[0x39u + RECOMP_LIVE_TV_MAX_PLAYERS * TV_SESSION_PLAYER_BYTES];
     const size_t n = recomp_live_tv_build_type2(buf, sizeof buf, tv.has_watch_state ? &tv.watch_state : NULL, &me);
     if (n != 0u) {
-        recomp_live_transport_inject_guest(shadow_host_ina(), buf, n);
+        recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), buf, n);
         tv.shadow_joined = true;
     }
 }
@@ -257,11 +221,11 @@ static void shadow_inject_type10_and_settings(void)
     local_user_or_zero(&me);
     uint8_t settings_pkt[3u + TV_SETTINGS_BYTES];
     const size_t ns = recomp_live_tv_build_type14(settings_pkt, sizeof settings_pkt, &tv.watch_state);
-    if (ns != 0u) recomp_live_transport_inject_guest(shadow_host_ina(), settings_pkt, ns);
+    if (ns != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), settings_pkt, ns);
 
     uint8_t roster_pkt[8u + RECOMP_LIVE_TV_MAX_PLAYERS * TV_SESSION_PLAYER_BYTES];
     const size_t nr = recomp_live_tv_build_type10(roster_pkt, sizeof roster_pkt, &tv.watch_state, &me);
-    if (nr != 0u) recomp_live_transport_inject_guest(shadow_host_ina(), roster_pkt, nr);
+    if (nr != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), roster_pkt, nr);
 }
 
 static void shadow_inject_role(uint32_t match_role, uint8_t subtype)
@@ -269,7 +233,7 @@ static void shadow_inject_role(uint32_t match_role, uint8_t subtype)
     uint8_t buf[20];
     const size_t n = recomp_live_tv_build_msg08_role(buf, sizeof buf, subtype,
         shadow_slot0_xuid(), match_role, ++tv.shadow_msg08_seq);
-    if (n != 0u) recomp_live_transport_inject_guest(shadow_host_ina(), buf, n);
+    if (n != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), buf, n);
 }
 
 static void shadow_inject_msg10(const uint8_t *record, uint16_t size, bool first)
@@ -277,7 +241,7 @@ static void shadow_inject_msg10(const uint8_t *record, uint16_t size, bool first
     if (record == NULL || size < 0x18u) return;
     uint8_t buf[3u + RECOMP_LIVE_TV_MAX_PAYLOAD];
     const size_t n = recomp_live_tv_wrap_msg10(buf, sizeof buf, record, size, shadow_slot0_xuid(), first);
-    if (n != 0u) recomp_live_transport_inject_guest(shadow_host_ina(), buf, n);
+    if (n != 0u) recomp_live_transport_inject_guest(recomp_live_tv_shadow_host_ina(), buf, n);
 }
 
 /* Intercepts outgoing guest datagrams while slotless spectating OR addressed
@@ -493,11 +457,17 @@ void recomp_live_tv_on_msg10_end(void)
 
 void recomp_live_tv_reset(void)
 {
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING || tv.shadow_joined) close_shadow_session();
+    release_req(&tv.list_req);
+    release_req(&tv.watch_req);
+    release_req(&tv.watch_find_req);
+    release_req(&tv.join_find_req);
     const RecompLiveBackend *backend = tv.backend;
     const bool native_ui = tv.native_ui;
     memset(&tv, 0, sizeof tv);
     tv.backend = backend;
     tv.native_ui = native_ui;
+    recomp_live_tv_input_reset();
     recomp_live_transport_set_guest_send_interceptor(backend != NULL ? tv_guest_send_interceptor : NULL);
     RecompOverlayText empty;
     recomp_overlay_clear(&empty);
@@ -587,7 +557,7 @@ void recomp_live_tv_open_browser(void)
     tv.reopen_browser_on_main_menu = false;
     tv.mode = RECOMP_LIVE_TV_BROWSER;
     tv.overlay_hidden = false;
-    tv.swallow_buttons |= tv.prev_buttons;
+    recomp_live_tv_input_swallow_held();
     start_list_request();
 }
 
@@ -600,7 +570,15 @@ bool recomp_live_tv_watch_kid(const uint8_t kid[8])
 {
     sync_backend();
     if (kid == NULL || kid_zero(kid) || tv.backend == NULL || tv.backend->tv_watch == NULL) return false;
+    const RecompLiveTvMode prev_mode = tv.mode;
     if (tv.mode == RECOMP_LIVE_TV_WATCHING && memcmp(tv.watch_kid, kid, 8u) != 0) close_shadow_session();
+    if (!send_tv_watch(kid, RECOMP_LIVE_TV_ACTION_WATCH)) {
+        tv.mode = prev_mode == RECOMP_LIVE_TV_WATCHING ? RECOMP_LIVE_TV_BROWSER : prev_mode;
+        tv.shadow_join_pending = false;
+        tv_set_notice("Could not spectate lobby");
+        return false;
+    }
+    release_req(&tv.watch_find_req);
     memcpy(tv.watch_kid, kid, 8u);
     const RecompLiveTvRow *row = find_row_by_kid(kid);
     if (row != NULL) {
@@ -613,6 +591,7 @@ bool recomp_live_tv_watch_kid(const uint8_t kid[8])
         memcpy(tv.watch_session.id.kid, kid, 8u);
         tv.has_watch_session = false;
         tv.watch_max = 16u;
+        if (tv.backend->find != NULL) tv.watch_find_req = tv.backend->find(tv.backend->self, kid);
     }
     memset(&tv.watch_state, 0, sizeof tv.watch_state);
     tv.has_watch_state = false;
@@ -624,7 +603,7 @@ bool recomp_live_tv_watch_kid(const uint8_t kid[8])
     tv.overlay_hidden = false;
     tv.mode = RECOMP_LIVE_TV_WATCHING;
     tv.shadow_join_pending = true;
-    return send_tv_watch(kid, RECOMP_LIVE_TV_ACTION_WATCH);
+    return true;
 }
 
 void recomp_live_tv_leave(void)
@@ -635,6 +614,7 @@ void recomp_live_tv_leave(void)
         return;
     }
     close_shadow_session();
+    release_req(&tv.watch_find_req);
     send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
     tv.mode = RECOMP_LIVE_TV_IDLE;
     tv.shadow_join_pending = false;
@@ -644,15 +624,25 @@ void recomp_live_tv_leave(void)
 
 static bool begin_real_join(uint8_t watch_action)
 {
+    if (tv.backend == NULL || tv.backend->find == NULL) {
+        tv_set_notice("Could not join lobby");
+        return false;
+    }
+    const RecompLiveRequest find_req = tv.backend->find(tv.backend->self, tv.watch_kid);
+    if (find_req == 0u) {
+        tv_set_notice("Could not join lobby");
+        return false;
+    }
     close_shadow_session();
+    release_req(&tv.watch_find_req);
+    release_req(&tv.join_find_req);
+    tv.join_find_req = find_req;
     send_tv_watch(tv.watch_kid, watch_action);
     tv.mode = RECOMP_LIVE_TV_JOINING;
     tv.join_after_match = false;
     tv.reopen_browser_on_main_menu = false;
     clear_waitlist_offer();
     tv.join_ready = false;
-    release_req(&tv.join_find_req);
-    if (tv.backend->find != NULL) tv.join_find_req = tv.backend->find(tv.backend->self, tv.watch_kid);
     tv_set_notice("Joining lobby...");
     return true;
 }
@@ -690,7 +680,7 @@ bool recomp_live_tv_request_step_back(void)
     memcpy(tv.step_back_kid, tv.real_kid, 8u);
     tv.step_back_after_match = false;
     tv.mode = RECOMP_LIVE_TV_STEPPING;
-    recomp_live_tv_send_real_leave();
+    recomp_live_tv_leave_guest_session();
     tv_set_notice("Stepping back to spectate...");
     return true;
 }
@@ -760,6 +750,21 @@ static void poll_requests(void)
         }
     }
 
+    if (tv.watch_find_req != 0u) {
+        const RecompLiveStatus st = tv.backend->poll(tv.backend->self, tv.watch_find_req, &hr);
+        if (st != RECOMP_LIVE_PENDING) {
+            if (st == RECOMP_LIVE_DONE && tv.backend->results != NULL) {
+                RecompLiveSession found;
+                if (tv.backend->results(tv.backend->self, tv.watch_find_req, &found, 1u) == 1u &&
+                    memcmp(found.id.kid, tv.watch_kid, 8u) == 0) {
+                    tv.watch_session = found;
+                    tv.has_watch_session = true;
+                }
+            }
+            release_req(&tv.watch_find_req);
+        }
+    }
+
     if (tv.join_find_req != 0u) {
         const RecompLiveStatus st = tv.backend->poll(tv.backend->self, tv.join_find_req, &hr);
         if (st != RECOMP_LIVE_PENDING) {
@@ -820,109 +825,6 @@ static void tick_real_lobby_host(uint64_t now_ms)
     }
 }
 
-void recomp_live_tv_format_overlay(RecompOverlayText *text)
-{
-    recomp_overlay_clear(text);
-    const bool show_notice = tv.notice[0] != '\0' && tv.now_ms < tv.notice_until_ms;
-
-    if (tv.mode == RECOMP_LIVE_TV_BROWSER) {
-        recomp_overlay_set_title(text, "DOA TV — Live Public Lobbies");
-        if (show_notice) recomp_overlay_add_line(text, "%s", tv.notice);
-        if (tv.row_count == 0u) {
-            recomp_overlay_add_line(text, tv.list_req != 0u ? "Searching for live lobbies..."
-                                                            : "No public lobbies online right now.");
-        } else {
-            const int max_lines = show_notice ? 6 : 7;
-            int start = tv.selected_row >= max_lines ? tv.selected_row - max_lines + 1 : 0;
-            for (int i = start; i < (int)tv.row_count && i < start + max_lines; ++i) {
-                const RecompLiveTvRow *r = &tv.rows[i];
-                const uint32_t cur = r->session.slots[0] + r->session.slots[2];
-                const uint32_t cap = cur + r->session.slots[1] + r->session.slots[3];
-                const char *sel = i == tv.selected_row ? ">" : " ";
-                const bool fight = (r->flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u;
-                const bool full = r->session.slots[1] == 0u;
-                if (fight && r->fighter0[0] != '\0' && r->fighter1[0] != '\0') {
-                    recomp_overlay_add_line(text, "%s [FIGHT] %s vs %s  (%u/%u%s)  %uv",
-                        sel, r->fighter0, r->fighter1, cur, cap, full ? " FULL" : "", r->spectator_count);
-                } else {
-                    recomp_overlay_add_line(text, "%s [%s] %s  (%u/%u%s)  %uv",
-                        sel, fight ? "FIGHT" : "LOBBY", r->session.host.gamertag,
-                        cur, cap, full ? " FULL" : "", r->spectator_count);
-                }
-            }
-        }
-        recomp_overlay_set_hint(text, "A Spectate   X Refresh   B Close");
-        return;
-    }
-
-    if (tv.mode == RECOMP_LIVE_TV_WATCHING) {
-        if (tv.overlay_hidden && tv.offer_seconds == 0u && !show_notice) return;
-        const bool fight = tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u;
-        const char *host_name = tv.has_watch_session ? tv.watch_session.host.gamertag : "Lobby";
-        char title[RECOMP_OVERLAY_LINE_SIZE];
-        snprintf(title, sizeof title, "DOA TV  [%s]  %s  (%u/%u viewers)",
-            fight ? "LIVE FIGHT" : "BETWEEN MATCHES", host_name,
-            (unsigned)tv.watch_viewers, (unsigned)(tv.watch_max != 0u ? tv.watch_max : 16u));
-        recomp_overlay_set_title(text, title);
-        if (tv.offer_seconds != 0u) {
-            recomp_overlay_add_line(text, "SLOT OPEN! Press A to Join now, or B to decline (%us)",
-                (unsigned)tv.offer_seconds);
-        } else if (tv.waitlist_pos != 0u) {
-            recomp_overlay_add_line(text, "Waitlist #%u — waiting for an open slot", (unsigned)tv.waitlist_pos);
-        }
-        if (show_notice) recomp_overlay_add_line(text, "%s", tv.notice);
-        if (tv.offer_seconds != 0u) {
-            recomp_overlay_set_hint(text, "A Join Now   B Decline Slot");
-        } else {
-            const bool open = watched_lobby_open_now();
-            recomp_overlay_set_hint(text,
-                !open ? (tv.waitlist_pos != 0u
-                         ? "A Leave Waitlist   LB/RB Switch   Back Hide UI   B Leave TV"
-                         : "A Join Waitlist   LB/RB Switch   Back Hide UI   B Leave TV")
-                      : "A Join Lobby   LB/RB Switch   Back Hide UI   B Leave TV");
-        }
-        return;
-    }
-
-    if (!recomp_live_tv_guest_ready() || tv.backend == NULL) {
-        if (show_notice) recomp_overlay_set_hint(text, tv.notice);
-        return;
-    }
-    RecompGameLiveScreen screen;
-    recomp_game_live_screen(&screen);
-    if (screen.live_page == TV_PAGE_MAIN_MENU) {
-        if (show_notice) recomp_overlay_set_hint(text, tv.notice);
-        else if (!tv.native_ui) recomp_overlay_set_hint(text, "RB / W: DOA TV (Spectate Live Lobbies)");
-    } else if (screen.live_page == TV_PAGE_SEARCH_RESULTS && tv.search_substate == 3 && tv.search_count > 0) {
-        recomp_overlay_set_hint(text, show_notice ? tv.notice : "RB / W: Spectate highlighted lobby (keeps slot empty)");
-    } else if (screen.live_page == TV_PAGE_FRIEND_LIST) {
-        RecompLiveFriend f;
-        if (highlighted_spectating_friend(&f)) {
-            char hint[RECOMP_OVERLAY_HINT_SIZE];
-            snprintf(hint, sizeof hint, "%s is Spectating — RB / W: Watch same lobby", f.gamertag);
-            recomp_overlay_set_hint(text, hint);
-        }
-    } else if (!kid_zero(tv.real_kid)) {
-        const bool is_host = recomp_game_live_is_host();
-        const bool in_fight = screen.match_role == TV_MATCH_ROLE_FIGHT || recomp_game_round_live();
-        char hint[RECOMP_OVERLAY_HINT_SIZE];
-        hint[0] = '\0';
-        if (show_notice) {
-            snprintf(hint, sizeof hint, "%s", tv.notice);
-        } else if (!is_host && in_fight && (tv.lobby_viewers > 0u || tv.step_back_after_match)) {
-            snprintf(hint, sizeof hint, "Viewers: %u   %s", (unsigned)tv.lobby_viewers,
-                tv.step_back_after_match ? "Spectate after match: ON (RB to cancel)"
-                                         : "RB / W: Spectate after this match");
-        } else if (!is_host && screen.live_page == TV_PAGE_SESSION_LOBBY) {
-            snprintf(hint, sizeof hint, "Viewers: %u   RB / W: Step back to Spectate",
-                (unsigned)tv.lobby_viewers);
-        } else if (tv.lobby_viewers > 0u) {
-            snprintf(hint, sizeof hint, "DOA TV Viewers: %u", (unsigned)tv.lobby_viewers);
-        }
-        if (hint[0] != '\0') recomp_overlay_set_hint(text, hint);
-    }
-}
-
 void recomp_live_tv_tick(uint64_t now_ms)
 {
     sync_backend();
@@ -953,7 +855,7 @@ void recomp_live_tv_tick(uint64_t now_ms)
     /* Wait until both the session roster is cleared AND session_lobby has exited
        case 4 so online_session_join never overwrites g_online_state == 6. */
     if (tv.mode == RECOMP_LIVE_TV_WATCHING && tv.shadow_join_pending && tv.watch_req == 0u &&
-        tv.has_watch_session && session_empty && !on_lobby_page) {
+        tv.watch_find_req == 0u && tv.has_watch_session && session_empty && !on_lobby_page) {
         tv.shadow_join_pending = false;
         recomp_live_tv_trigger_session_join(&tv.watch_session, true);
     }
@@ -997,7 +899,7 @@ void recomp_live_tv_tick(uint64_t now_ms)
 
     RecompOverlayText overlay;
     if (tv.native_ui && (tv.mode == RECOMP_LIVE_TV_BROWSER || tv.mode == RECOMP_LIVE_TV_WATCHING)) {
-        /* Rendered natively inside DOA2U's 2D layer by live_tv_ui.c. */
+        /* Rendered natively inside DOA2U's 2D layer when native UI is enabled. */
         recomp_overlay_clear(&overlay);
     } else {
         recomp_live_tv_format_overlay(&overlay);
@@ -1005,224 +907,45 @@ void recomp_live_tv_tick(uint64_t now_ms)
     recomp_overlay_publish(RECOMP_OVERLAY_SPECTATOR, &overlay);
 }
 
-/* ---- Pad filter for overlay & native menu shortcuts -------------------- */
+/* ---- Narrow bridge for live_tv_input.c --------------------------------- */
 
-static uint32_t pad_mask(const RecompInputGamepad *pad)
+void recomp_live_tv_sync_backend(void) { sync_backend(); }
+bool recomp_live_tv_has_backend(void) { return tv.backend != NULL; }
+void recomp_live_tv_set_now_ms(uint64_t now_ms) { tv.now_ms = now_ms; }
+bool recomp_live_tv_native_ui_enabled(void) { return tv.native_ui; }
+bool recomp_live_tv_real_kid_active(void) { return !kid_zero(tv.real_kid); }
+bool recomp_live_tv_step_back_queued(void) { return tv.step_back_after_match; }
+
+void recomp_live_tv_play_ui_sfx(uint32_t sfx_id)
 {
-    uint32_t mask = pad->buttons;
-    if (pad->analog_buttons[TV_ANALOG_A] > RECOMP_INPUT_ANALOG_DOWN) mask |= 0x00010000u;
-    if (pad->analog_buttons[TV_ANALOG_B] > RECOMP_INPUT_ANALOG_DOWN) mask |= 0x00020000u;
-    if (pad->analog_buttons[TV_ANALOG_X] > RECOMP_INPUT_ANALOG_DOWN) mask |= 0x00040000u;
-    if (pad->analog_buttons[TV_ANALOG_BLACK] > RECOMP_INPUT_ANALOG_DOWN) mask |= 0x00100000u;
-    if (pad->analog_buttons[TV_ANALOG_WHITE] > RECOMP_INPUT_ANALOG_DOWN) mask |= 0x00200000u;
-    if (pad->thumb_ly > 16000) mask |= TV_BTN_DPAD_UP;
-    if (pad->thumb_ly < -16000) mask |= TV_BTN_DPAD_DOWN;
-    if (pad->thumb_lx < -16000) mask |= TV_BTN_DPAD_LEFT;
-    if (pad->thumb_lx > 16000) mask |= TV_BTN_DPAD_RIGHT;
-    return mask;
+    if (!tv.native_ui || !recomp_live_tv_guest_ready()) return;
+    const uint32_t args[2] = {sfx_id, 0u};
+    kernel_call_guest(TV_GAME_SFX_PLAY_EX, args, 2u);
 }
 
-static void clear_gamepad(RecompInputGamepad *pad)
+void recomp_live_tv_set_selected_row(int row)
 {
-    pad->buttons = 0u;
-    memset(pad->analog_buttons, 0, sizeof pad->analog_buttons);
-    pad->thumb_lx = pad->thumb_ly = pad->thumb_rx = pad->thumb_ry = 0;
+    tv.selected_row = row;
 }
 
-static void strip_swallowed_buttons(RecompInputGamepad *pad, uint32_t mask)
+void recomp_live_tv_refresh_list(void)
 {
-    pad->buttons &= (uint16_t)~(mask & 0xffffu);
-    if ((mask & 0x00010000u) != 0u) pad->analog_buttons[TV_ANALOG_A] = 0u;
-    if ((mask & 0x00020000u) != 0u) pad->analog_buttons[TV_ANALOG_B] = 0u;
-    if ((mask & 0x00040000u) != 0u) pad->analog_buttons[TV_ANALOG_X] = 0u;
-    if ((mask & 0x00100000u) != 0u) pad->analog_buttons[TV_ANALOG_BLACK] = 0u;
-    if ((mask & 0x00200000u) != 0u) pad->analog_buttons[TV_ANALOG_WHITE] = 0u;
-    if ((mask & (TV_BTN_DPAD_UP | TV_BTN_DPAD_DOWN)) != 0u) pad->thumb_ly = 0;
-    if ((mask & (TV_BTN_DPAD_LEFT | TV_BTN_DPAD_RIGHT)) != 0u) pad->thumb_lx = 0;
+    start_list_request();
 }
 
-bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint64_t now_ms)
+void recomp_live_tv_decline_offer(void)
 {
-    sync_backend();
-    if (gamepad == NULL || tv.backend == NULL) return false;
-    const uint32_t active_port = recomp_live_tv_guest_ready() ? recomp_game_active_pad() : 0u;
-    if (port != active_port) return false;
-    tv.now_ms = now_ms;
-
-    const uint32_t cur = pad_mask(gamepad);
-    const uint32_t pressed = cur & ~tv.prev_buttons;
-    tv.prev_buttons = cur;
-    tv.swallow_buttons &= cur;
-
-    const bool btn_a = (pressed & 0x00010000u) != 0u;
-    const bool btn_b = (pressed & 0x00020000u) != 0u;
-    const bool btn_x = (pressed & 0x00040000u) != 0u;
-    const bool btn_lb = (pressed & 0x00200000u) != 0u; /* White / LB / Q */
-    const bool btn_rb = (pressed & 0x00100000u) != 0u; /* Black / RB / W */
-    const bool btn_back = (pressed & TV_BTN_BACK) != 0u;
-    const bool btn_up = (pressed & TV_BTN_DPAD_UP) != 0u;
-    const bool btn_down = (pressed & TV_BTN_DPAD_DOWN) != 0u;
-    const bool btn_left = (pressed & TV_BTN_DPAD_LEFT) != 0u;
-    const bool btn_right = (pressed & TV_BTN_DPAD_RIGHT) != 0u;
-
-    if (tv.mode == RECOMP_LIVE_TV_BROWSER) {
-        if (tv.row_count > 0u) {
-            const int n = (int)tv.row_count;
-            if (btn_left) {
-                tv.selected_row = tv.selected_row > 0 ? tv.selected_row - 1 : n - 1;
-                play_ui_sfx(TV_SFX_MOVE);
-            } else if (btn_right) {
-                tv.selected_row = (tv.selected_row + 1) % n;
-                play_ui_sfx(TV_SFX_MOVE);
-            } else if (btn_up) {
-                if (n > 2) tv.selected_row = tv.selected_row >= 2 ? tv.selected_row - 2 : (n - 1);
-                else tv.selected_row = tv.selected_row > 0 ? tv.selected_row - 1 : n - 1;
-                play_ui_sfx(TV_SFX_MOVE);
-            } else if (btn_down) {
-                if (n > 2) tv.selected_row = tv.selected_row + 2 < n ? tv.selected_row + 2 : (tv.selected_row & 1);
-                else tv.selected_row = (tv.selected_row + 1) % n;
-                play_ui_sfx(TV_SFX_MOVE);
-            }
-        }
-        if (btn_a && tv.row_count > 0u && tv.selected_row >= 0 && (uint32_t)tv.selected_row < tv.row_count) {
-            play_ui_sfx(TV_SFX_CONFIRM);
-            recomp_live_tv_watch_kid(tv.rows[tv.selected_row].session.id.kid);
-        } else if (btn_x) {
-            play_ui_sfx(TV_SFX_MOVE);
-            start_list_request();
-        } else if (btn_b) {
-            play_ui_sfx(TV_SFX_CANCEL);
-            recomp_live_tv_close_browser();
-        }
-        tv.swallow_buttons |= cur;
-        clear_gamepad(gamepad);
-        return true;
-    }
-
-    if (tv.mode == RECOMP_LIVE_TV_WATCHING) {
-        if (tv.offer_seconds != 0u) {
-            if (btn_a) {
-                play_ui_sfx(TV_SFX_CONFIRM);
-                recomp_live_tv_request_join();
-            } else if (btn_b) {
-                play_ui_sfx(TV_SFX_CANCEL);
-                send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE);
-                clear_waitlist_offer();
-                tv_set_notice("Declined slot offer");
-            }
-            tv.swallow_buttons |= cur;
-            clear_gamepad(gamepad);
-            return true;
-        }
-        bool handled = true;
-        if (btn_back) {
-            recomp_live_tv_toggle_overlay();
-        } else if (btn_lb) {
-            play_ui_sfx(TV_SFX_MOVE);
-            recomp_live_tv_channel_step(-1);
-        } else if (btn_rb) {
-            play_ui_sfx(TV_SFX_MOVE);
-            recomp_live_tv_channel_step(1);
-        } else if (btn_a) {
-            play_ui_sfx(TV_SFX_CONFIRM);
-            recomp_live_tv_request_join();
-        } else if (btn_b) {
-            const bool on_lobby = guest_on_lobby_page();
-            play_ui_sfx(TV_SFX_CANCEL);
-            recomp_live_tv_leave();
-            if (tv.native_ui) {
-                if (on_lobby) tv.reopen_browser_on_main_menu = true;
-                else recomp_live_tv_open_browser();
-            }
-        } else {
-            handled = false;
-        }
-        if (handled) {
-            tv.swallow_buttons |= cur;
-            clear_gamepad(gamepad);
-            return true;
-        }
-        if (tv.swallow_buttons != 0u) {
-            strip_swallowed_buttons(gamepad, tv.swallow_buttons);
-            return true;
-        }
-        return false;
-    }
-
-    if (tv.mode == RECOMP_LIVE_TV_JOINING || tv.mode == RECOMP_LIVE_TV_STEPPING) {
-        tv.swallow_buttons |= cur;
-        clear_gamepad(gamepad);
-        return true;
-    }
-
-    if (tv.swallow_buttons != 0u) {
-        strip_swallowed_buttons(gamepad, tv.swallow_buttons);
-        if (tv.mode == RECOMP_LIVE_TV_IDLE) return false;
-    }
-
-    if (tv.mode == RECOMP_LIVE_TV_IDLE && btn_rb && recomp_live_tv_guest_ready()) {
-        RecompGameLiveScreen screen;
-        recomp_game_live_screen(&screen);
-        bool handled = false;
-        if (screen.live_page == TV_PAGE_MAIN_MENU) {
-            recomp_live_tv_open_browser();
-            handled = true;
-        } else if (screen.live_page == TV_PAGE_SEARCH_RESULTS && tv.search_substate == 3 &&
-            tv.search_cursor >= 0 && tv.search_cursor < tv.search_count) {
-            const uint32_t rec_addr = TV_SEARCH_RECORDS + (uint32_t)tv.search_cursor * TV_SEARCH_RECORD_BYTES;
-            uint8_t kid[8];
-            memcpy(kid, recomp_memory(rec_addr + 0x04u, 8u), 8u);
-            if (!kid_zero(kid)) {
-                recomp_live_tv_watch_kid(kid);
-                handled = true;
-            }
-        } else if (screen.live_page == TV_PAGE_FRIEND_LIST) {
-            RecompLiveFriend f;
-            if (highlighted_spectating_friend(&f)) {
-                recomp_live_tv_watch_kid(f.session_kid);
-                handled = true;
-            }
-        } else if (!kid_zero(tv.real_kid) && !recomp_game_live_is_host()) {
-            handled = recomp_live_tv_request_step_back();
-        }
-        if (handled) clear_gamepad(gamepad);
-        return handled;
-    }
-    return false;
+    send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE);
+    clear_waitlist_offer();
+    tv_set_notice("Declined slot offer");
 }
 
-/* ---- Guest hooks (search & friend-list cursor capture) ----------------- */
-
-extern void sub_002AF610(void); /* live_search_results_update */
-extern void sub_002AFC30(void); /* live_friend_list_update */
-
-static void tv_search_results_update(void)
+void recomp_live_tv_leave_from_pad(void)
 {
-    const uint32_t ctx = kernel_arg(1u);
-    sub_002AF610();
-    if (ctx != 0u && recomp_live_tv_guest_ready()) {
-        tv.search_substate = (int)*recomp_memory_u32(ctx + 0x124u);
-        tv.search_cursor = (int)*recomp_memory_u32(ctx + 0x128u);
-        tv.search_count = (int)*recomp_memory_u32(ctx + 0x12cu);
-    }
-}
-
-static void tv_friend_list_update(void)
-{
-    const uint32_t ctx = kernel_arg(1u);
-    sub_002AFC30();
-    if (ctx != 0u && recomp_live_tv_guest_ready()) {
-        tv.friend_cursor = (int)*recomp_memory_u32(ctx + 0x264u);
-        tv.friend_count = (int)*recomp_memory_u32(ctx + 0x268u);
-    }
-}
-
-RecompFunction recomp_live_tv_lookup(uint32_t guest_address)
-{
-    if (recomp_live_backend() == NULL) return NULL;
-    switch (guest_address) {
-    case 0x002af610u: return tv_search_results_update;
-    case 0x002afc30u: return tv_friend_list_update;
-    default: return NULL;
+    const bool on_lobby = guest_on_lobby_page();
+    recomp_live_tv_leave();
+    if (tv.native_ui) {
+        if (on_lobby) tv.reopen_browser_on_main_menu = true;
+        else recomp_live_tv_open_browser();
     }
 }

@@ -457,7 +457,7 @@ static void test_on_demand_publish_and_step_back(void)
     *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
     *recomp_memory_u32(0x00f25208u) = 21u;
     recomp_live_tv_tick(200u);
-    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_send_calls == 1u && last_guest_send[2] == 5u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_send_calls == 0u);
     CHECK(guest_leave_calls >= 1u && *recomp_memory_u32(0x00f25208u + 0x870u) == 4u);
     /* Once guest session clears AND session_lobby exits to page 2, enters slotless watching! */
     *recomp_memory_u32(0x00f099ecu) = 0u;
@@ -615,10 +615,10 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     recomp_live_tv_ui_snapshot(&snap);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING && snap.join_after_match);
 
-    /* Fight returns to lobby (!IN_FIGHT) -> auto-joins, calls online_session_leave, sets case 4! */
+    /* Fight returns to lobby (!IN_FIGHT) -> auto-joins, calls online_session_leave + fallback teardown, sets case 4! */
     st.flags = 0u;
     mock.cbs.on_state(&st, mock.cbs.user);
-    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_JOINING && guest_leave_calls >= 1u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_JOINING && guest_leave_calls >= 1u && guest_teardown_calls >= 1u);
     CHECK(*recomp_memory_u32(0x00f24904u) == 6u && *recomp_memory_u32(0x00f25208u + 0x870u) == 4u);
 
     /* Even when player count drops to 0, tick MUST NOT call online_session_join while still on page 21! */
@@ -658,6 +658,22 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
         CHECK(held_b.analog_buttons[1] == 0u);
     }
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+
+    /* Disconnect (NULL pad) resets held-button edge state so reconnecting with B pressed triggers cleanly. */
+    recomp_live_tv_open_browser();
+    recomp_live_tv_filter_pad(0u, NULL, 380u);
+    memset(&held_b, 0, sizeof held_b);
+    held_b.analog_buttons[1] = 255u;
+    recomp_live_tv_filter_pad(0u, &held_b, 400u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+
+    /* Resetting while watching tears down the active shadow session instead of leaving DOA2U stuck. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(420u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    const unsigned leaves_before_reset = guest_leave_calls;
+    recomp_live_tv_reset();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset + 1u);
 }
 
 int main(void)
