@@ -16,6 +16,7 @@ static uint8_t stage_tag_match;                    /* at 0x87d49d */
 static uint8_t game_mode;                          /* at 0x878392 */
 static uint8_t stage_cursor;                       /* at 0xdf57c4 */
 static uint8_t stage_confirming[2];               /* at 0xdf57ce */
+static uint8_t stage_selection_random;             /* at 0xdf5812 */
 static uint8_t stage_rows[32];                     /* at 0xdf5f10 */
 static uint8_t kernel_page[0x80];                  /* reserved page +0xc00 */
 static uint32_t white_storm_storm;                 /* at 0x6fe9d0 */
@@ -54,6 +55,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0xdf57c4u && width == 1u) return &stage_cursor;
     if (address >= 0xdf57ceu && address + width <= 0xdf57ceu + sizeof stage_confirming)
         return &stage_confirming[address - 0xdf57ceu];
+    if (address == 0xdf5812u && width == 1u) return &stage_selection_random;
     if (address >= 0xdf5f10u && address + width <= 0xdf5f10u + sizeof stage_rows) return &stage_rows[address - 0xdf5f10u];
     if (address >= XBOX_KERNEL_DATA_BASE + 0xc00u && address + width <= XBOX_KERNEL_DATA_BASE + 0xc00u + sizeof kernel_page)
         return &kernel_page[address - XBOX_KERNEL_DATA_BASE - 0xc00u];
@@ -83,8 +85,9 @@ static uint32_t call_cdecl(uint32_t address, uint32_t a, uint32_t b)
     return recomp_runtime.registers.esp == 0x1004u ? recomp_runtime.registers.eax : 0xbeefu;
 }
 
-/* The lifted functions the confirm hook calls, as the game would run them. */
-static uint32_t sfx_played, commit_side, commit_id, commit_loader, commit_slot, original_calls, original_slot;
+/* The lifted functions the confirm and open hooks call, as the game would run them. */
+static uint32_t sfx_played, commit_calls, commit_side, commit_id, commit_loader, commit_slot;
+static uint32_t opened_row, open_calls, original_calls, original_slot;
 static uint32_t online_slot, sent_stage, sent_count; /* 0x298f70 and 0x293f00 */
 
 static uint32_t arg(unsigned i) { return *recomp_memory_u32(recomp_runtime.registers.esp + 4u * i); }
@@ -101,10 +104,17 @@ void sub_000FED70(void)
 }
 void sub_0012F360(void)
 {
+    ++commit_calls;
     commit_side = arg(1u);
     commit_id = arg(2u);
     commit_loader = arg(3u);
     commit_slot = arg(4u);
+    ret(commit_side == 0u ? 2u : 1u);
+}
+void sub_001357A0(void)
+{
+    ++open_calls;
+    opened_row = arg(1u);
     ret(0u);
 }
 void sub_001357F0(void)
@@ -560,9 +570,91 @@ static int test_mode_rotations(void)
     return failed == NULL;
 }
 
+static uint8_t open_hook_seen_default, open_hook_return;
+static uint8_t test_open_hook(uint8_t default_row)
+{
+    open_hook_seen_default = default_row;
+    return open_hook_return;
+}
+
+static uint32_t call_preview(uint32_t from, uint32_t enable, uint32_t stage)
+{
+    RecompFunction function = recomp_stage_select_lookup_manual(0x0012f360u);
+    if (function == NULL) return 0xdeadu;
+    recomp_runtime.registers.esp = 0x1000u;
+    *recomp_memory_u32(0x1000u) = from;
+    *recomp_memory_u32(0x1004u) = enable;
+    *recomp_memory_u32(0x1008u) = stage;
+    *recomp_memory_u32(0x100cu) = 0x001364e0u;
+    *recomp_memory_u32(0x1010u) = 0xffffffffu;
+    function();
+    return recomp_runtime.registers.esp == 0x1004u ? recomp_runtime.registers.eax : 0xbeefu;
+}
+
+/* Stage Select opens on Random in every mode (regular, offline Tag/Team,
+   online Regular/Tag/Team) unless an open hook overrides it, and clears any
+   stale Random-confirm flag. Preview requests for Random (0xff) are skipped so
+   stage_preview_task never deadlocks, and the online retry timeout marks
+   Random confirmed. */
+static int test_default_random(void)
+{
+    const char *failed = NULL;
+    uint8_t *modes = &stage_table[4];
+    modes[2] = 0x10u; modes[3] = 5u; modes[4] = 0u; modes[5] = 0x15u; /* tag: 16-20, regular: 0-20 */
+    build_stage_entries(&stage_table[0x10]);
+    const struct { uint8_t tag, mode, online; uint32_t want; const char *name; } cases[] = {
+        {0u, 5u, 0u, 22u, "offline regular"},
+        {1u, 5u, 0u, 5u, "offline tag"},
+        {0u, 8u, 0u, 5u, "offline mode 8"},
+        {0u, 5u, 1u, 22u, "online regular"},
+        {1u, 5u, 1u, 6u, "online tag"},
+        {0u, 8u, 1u, 6u, "online mode 8"},
+    };
+    recomp_stage_select_set_open_hook(NULL);
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        stage_tag_match = cases[i].tag;
+        game_mode = cases[i].mode;
+        selected_mode = cases[i].online ? 0x12u : 0u;
+        online_select_flag = cases[i].online;
+        stage_selection_random = 1u;
+        open_calls = 0u;
+        opened_row = 99u;
+        if (call_cdecl(0x001357a0u, 2u, 0u) != 0u || open_calls != 1u ||
+            opened_row != cases[i].want || stage_selection_random != 0u) {
+            failed = cases[i].name;
+            break;
+        }
+    }
+    stage_tag_match = 0u;
+    game_mode = 5u;
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    open_hook_seen_default = 0u;
+    open_hook_return = 4u;
+    recomp_stage_select_set_open_hook(test_open_hook);
+    if (failed == NULL && (call_cdecl(0x001357a0u, 2u, 0u) != 0u ||
+        open_hook_seen_default != 22u || opened_row != 4u)) failed = "open hook override";
+    recomp_stage_select_set_open_hook(NULL);
+
+    commit_calls = 0u;
+    stage_selection_random = 0u;
+    if (failed == NULL && (call_preview(0x00139790u, 1u, 0xffu) != 0u ||
+        commit_calls != 0u || stage_selection_random != 0u)) failed = "enter random preview skipped";
+    if (failed == NULL && (call_preview(0x001331cbu, 1u, 0xffu) != 0u ||
+        commit_calls != 0u || stage_selection_random != 1u)) failed = "online retry timeout random";
+    stage_selection_random = 0u;
+    if (failed == NULL && (call_preview(0x00139790u, 0u, 0xffu) != 2u ||
+        commit_calls != 1u || commit_side != 0u)) failed = "disable preview passes through";
+    if (failed == NULL && (call_preview(0x00139790u, 1u, 15u) != 1u ||
+        commit_calls != 2u || commit_id != 15u || stage_selection_random != 0u)) failed = "real stage preview passes through";
+    if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
+    return failed == NULL;
+}
+
 int main(void)
 {
     if (recomp_stage_select_lookup_manual(0x00135400u) != NULL) return 1;
     return test_stage_entry_early() && test_stage_select() && test_miyama_variants() &&
-        test_stage_alts() && test_stage_alts_offline_only() && test_mode_rotations() ? 0 : 1;
+        test_stage_alts() && test_stage_alts_offline_only() && test_mode_rotations() &&
+        test_default_random() ? 0 : 1;
 }

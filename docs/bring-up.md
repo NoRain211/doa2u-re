@@ -1094,14 +1094,22 @@ remembered group before `select_state_apply_preset_picks` (`0x11f830`) loads the
 costume without jumping from costume 0. The unlocked group count is checked
 first, so an earned-only profile never preselects a locked costume. Every
 offline mode that opens Character Select is covered; the code does not look at
-the game mode. Stage Select's grid open (`0x1357a0`) takes the remembered
-stage's row instead of the caller's default (a Miyama variant also becomes the
-variant that row shows), and `stage_select_confirm_input` records the confirmed
-stage. The picks live in `private/last-picks.json`, not `launcher.json`, because
-the launchers rewrite that file with only their own keys. Every hook stands down
-while `frontend_online_select_enabled` (`0x134550`, an identical copy of the
-`0xcfa20` above) is true, and the runner turns the feature off for rollback and
-SyncTest sessions, so Live selection and fight state keep the game's own values.
+the game mode. Stage Select's grid open (`0x1357a0`, `stage_select.c`) defaults to Random (the
+last row of the active list) in every mode, offline and online, unless Remember
+Picks supplies a listed remembered stage offline (a Miyama or alt variant also
+becomes the variant that row shows); it also clears `g_frontend_selection_invalid`
+(`0xdf5812`) on entry. Because the interactive Stage Select enters (`0x139660`,
+`0x131720`, `0x132fd0`) and the online retry timeout (`0x1330e0`) pass the
+current row's stage straight into `stage_preview_request` (`0x12f360`), which
+would queue `0xff` for `stage_preview_task` (`0x12eb70`) and wedge it once both
+stage slots hold stages, `stage_select.c` skips `0xff` preview requests and sets
+`0xdf5812` on the online retry timeout (`0x1331cb`), while
+`stage_select_confirm_input` records the confirmed stage. The picks live in
+`private/last-picks.json`, not `launcher.json`, because the launchers rewrite
+that file with only their own keys. Every select-memory hook stands down while
+`frontend_online_select_enabled` (`0x134550`, an identical copy of the `0xcfa20`
+above) is true, and the runner turns the feature off for rollback and SyncTest
+sessions, so Live selection and fight state keep the game's own values.
 
 Modes that pick stages without Stage Select read fixed lists, so Miyama is
 added to those too. Time Attack (game mode 4) fills one stage per opponent

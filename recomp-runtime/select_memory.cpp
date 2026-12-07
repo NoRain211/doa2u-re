@@ -27,9 +27,10 @@
    Character Select goes through frontend_match_enter (0x138e10) and
    select_init_new_match (0x1203f0), and none is singled out here.
 
-   Stage Select opens through stage_select_open_grid (0x1357a0), which builds
-   the rows and passes the row to centre and select to the grid; its confirmed
-   stage goes through stage_select_confirm_input (0x1357f0, stage_select.c).
+   Stage Select opens through stage_select_open_grid (0x1357a0, stage_select.c),
+   which asks this module's open hook for the remembered stage's row before
+   opening on its Random default; its confirmed stage goes through
+   stage_select_confirm_input (0x1357f0, stage_select.c).
 
    Live selection uses the same records through the online select states, so
    every hook stands down while frontend_online_select_enabled (0x134550; the
@@ -59,7 +60,6 @@ void sub_0011EE20(void); /* select_player_reset(record, cursor) */
 void sub_0011EFF0(void); /* select_get_pick_slot_index(record) */
 void sub_00121650(void); /* select_setup_new_match() */
 void sub_00122FA0(void); /* select_confirm_character(state, slot, column) */
-void sub_001357A0(void); /* stage_select_open_grid(default row) */
 void sub_0011E360(void); /* select_character_to_cursor_index(character) */
 void sub_0011E250(void); /* select_get_grid_character(cursor) */
 void sub_0011E410(void); /* select_get_unlocked_costume_group_count(character, side) */
@@ -299,24 +299,6 @@ void setup_new_match()
     kernel_return(0u, result);
 }
 
-/* stage_select_open_grid(default row): centre the grid on the remembered
-   stage's row instead. */
-void stage_open_grid()
-{
-    uint32_t row = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
-    if (enabled() && stage >= 0) {
-        const uint8_t remembered = recomp_stage_select_row_for_stage(static_cast<uint8_t>(stage));
-        if (remembered != 0xffu) {
-            row = remembered;
-            recomp_stage_select_show_stage(static_cast<uint8_t>(stage));
-            note("stage select starts on row %u for stage %u", row, stage);
-        }
-    }
-    uint32_t arguments[1] = {row};
-    kernel_call_lifted(sub_001357A0, arguments, 1u);
-    kernel_return(0u, recomp_runtime.registers.eax);
-}
-
 } // namespace
 
 void recomp_select_memory_install(const char *path, bool online)
@@ -324,6 +306,7 @@ void recomp_select_memory_install(const char *path, bool online)
     picks[0] = picks[1] = picks[2] = picks[3] = Pick{};
     stage = -1;
     std::fill(restorePending, restorePending + SELECT_RECORD_COUNT, false);
+    recomp_stage_select_set_open_hook(recomp_select_memory_open_row);
     recomp_stage_select_set_confirm_hook(recomp_select_memory_note_stage);
     settingsPath = path != nullptr ? path : "";
     featureEnabled = false;
@@ -344,6 +327,19 @@ void recomp_select_memory_set_online(bool online)
     sessionOnline = online;
 }
 
+uint8_t recomp_select_memory_open_row(uint8_t default_row)
+{
+    if (enabled() && stage >= 0) {
+        const uint8_t remembered = recomp_stage_select_row_for_stage(static_cast<uint8_t>(stage));
+        if (remembered != 0xffu) {
+            recomp_stage_select_show_stage(static_cast<uint8_t>(stage));
+            note("stage select starts on row %u for stage %u", remembered, stage);
+            return remembered;
+        }
+    }
+    return default_row;
+}
+
 void recomp_select_memory_note_stage(uint8_t remembered)
 {
     if (!enabled() || remembered >= 0x80u || stage == remembered) return;
@@ -358,7 +354,6 @@ RecompFunction recomp_select_memory_lookup_manual(uint32_t guest_address)
     case 0x0011ee20u: return player_reset;
     case 0x00121650u: return setup_new_match;
     case 0x00122fa0u: return confirm_character;
-    case 0x001357a0u: return stage_open_grid;
     default: return NULL;
     }
 }

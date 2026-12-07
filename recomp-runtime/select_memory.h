@@ -22,6 +22,9 @@ void recomp_select_memory_install(const char *path, bool online);
 void recomp_select_memory_set_enabled(bool on);
 /* DOA ONLINE's logon state: while online, remembered picks stay unapplied. */
 void recomp_select_memory_set_online(bool online);
+/* Stage Select opening (stage_select.c): returns the remembered stage's row
+   when enabled and listed, else default_row. */
+uint8_t recomp_select_memory_open_row(uint8_t default_row);
 /* Stage Select confirmed a stage (stage_select.c); random (0xff) is ignored. */
 void recomp_select_memory_note_stage(uint8_t stage);
 RecompFunction recomp_select_memory_lookup_manual(uint32_t guest_address);

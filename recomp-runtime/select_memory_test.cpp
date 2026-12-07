@@ -70,8 +70,6 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
     return reinterpret_cast<uint32_t *>(recomp_memory(address, 4u));
 }
 
-uint32_t openedRow;
-
 /* The game's own select_player_reset: the pad's default (character 5, cursor
    0, costume group 0). */
 extern "C" {
@@ -94,9 +92,6 @@ void sub_00122FA0(void)
     fields[nextCursor] = 1u;
     recomp_runtime.registers.eax = 1u;
 }
-
-/* stage_select_open_grid: keeps the row it was given. */
-void sub_001357A0(void) { openedRow = arg(1u); }
 
 void sub_0011E360(void) { recomp_runtime.registers.eax = cursorOf(static_cast<uint8_t>(arg(1u))); }
 void sub_0011E250(void) { recomp_runtime.registers.eax = characterAt(static_cast<uint8_t>(arg(1u))); }
@@ -129,6 +124,8 @@ void sub_00121650(void)
 extern "C" uint8_t recomp_stage_select_row_for_stage(uint8_t stage) { return stage == 3u ? 5u : 0xffu; }
 unsigned shownStage = 0xffffu;
 extern "C" void recomp_stage_select_show_stage(uint8_t stage) { shownStage = stage; }
+RecompStageOpenHook stageOpenHook;
+extern "C" void recomp_stage_select_set_open_hook(RecompStageOpenHook hook) { stageOpenHook = hook; }
 RecompStageConfirmHook stageConfirmHook;
 extern "C" void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook) { stageConfirmHook = hook; }
 
@@ -168,15 +165,9 @@ void confirmPad(unsigned pad)
     recomp_select_memory_lookup_manual(0x00122fa0u)();
 }
 
-uint32_t openStageGrid(uint32_t row)
+uint32_t openStageGrid(uint8_t defaultRow)
 {
-    std::memset(stack, 0, sizeof stack);
-    recomp_runtime.registers.esp = STACK;
-    *recomp_memory_u32(STACK) = 0xdeadbeefu;
-    *recomp_memory_u32(STACK + 4u) = row;
-    openedRow = 0xffffffffu;
-    recomp_select_memory_lookup_manual(0x001357a0u)();
-    return openedRow;
+    return stageOpenHook != nullptr ? stageOpenHook(defaultRow) : defaultRow;
 }
 
 void freshRecords()
@@ -203,7 +194,7 @@ bool test_opt_in_default_off()
     resetPad(0u, 0xffu);
     setupNewMatch();
     check(record(0u)[0x12] == 5u && record(0u)[0x14] == 0u, "off by default keeps character default");
-    check(openStageGrid(2u) == 2u, "off by default keeps stage default");
+    check(openStageGrid(22u) == 22u, "off by default keeps stage default");
     /* Confirming while off does not overwrite the saved picks or stage. */
     nextCharacter = 6u;
     nextCursor = 2u;
@@ -214,7 +205,7 @@ bool test_opt_in_default_off()
     freshRecords();
     resetPad(0u, 0xffu);
     check(record(0u)[0x12] == 7u && record(0u)[0x14] == 3u, "enabling applies saved character");
-    check(openStageGrid(2u) == 5u, "enabling applies saved stage");
+    check(openStageGrid(22u) == 5u, "enabling applies saved stage");
     recomp_select_memory_set_enabled(false);
     freshRecords();
     resetPad(0u, 0xffu);
@@ -381,23 +372,23 @@ bool test_stage()
     writePicks(path, "{\"stage\":3}");
     recomp_select_memory_install(path.string().c_str(), false);
     recomp_select_memory_set_enabled(true);
+    check(stageOpenHook == recomp_select_memory_open_row, "install wires stage open to the picks");
     check(stageConfirmHook == recomp_select_memory_note_stage, "install wires stage confirms to the picks");
-    check(openStageGrid(2u) == 5u, "stage opens on its row");
+    check(openStageGrid(22u) == 5u, "stage opens on its row");
     check(shownStage == 3u, "its row shows the remembered variant");
-    check(recomp_runtime.registers.esp == STACK + 4u, "open pops only the return address");
-    /* A stage outside the list keeps the game's default row. */
+    /* A stage outside the list keeps the default Random row. */
     recomp_select_memory_note_stage(40u);
     check(std::filesystem::is_regular_file(path), "stage saved");
-    check(openStageGrid(2u) == 2u, "unlisted stage keeps the default");
+    check(openStageGrid(5u) == 5u, "unlisted stage keeps the default");
     /* Stage 3 again, then a confirmed random row does not replace it. */
     recomp_select_memory_note_stage(3u);
     recomp_select_memory_install(path.string().c_str(), false);
     recomp_select_memory_set_enabled(true);
-    check(openStageGrid(2u) == 5u, "stage restored from the file");
+    check(openStageGrid(22u) == 5u, "stage restored from the file");
     recomp_select_memory_note_stage(0xffu);
     recomp_select_memory_install(path.string().c_str(), false);
     recomp_select_memory_set_enabled(true);
-    check(openStageGrid(2u) == 5u, "random stage ignored");
+    check(openStageGrid(22u) == 5u, "random stage ignored");
     std::filesystem::remove(path);
     return failures == 0;
 }

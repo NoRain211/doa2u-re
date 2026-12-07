@@ -73,7 +73,8 @@ has the short version.
 - **Last picks.** PC SETTINGS' **Remember Picks** row (under **Gameplay**, off
   by default) makes Character Select start each controller on the character and
   costume it last confirmed, in every offline mode that opens it, and Stage
-  Select start on the last stage it confirmed when the list has it. The picks
+  Select start on the last stage it confirmed when the list has it (otherwise
+  Stage Select defaults to **Random** in all modes, offline and online). The picks
   are kept in `private\last-picks.json`; they are applied offline only, so Live selection
   keeps the game's defaults, and a costume the profile has not earned is not
   preselected.
