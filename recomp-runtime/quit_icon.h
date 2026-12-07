@@ -30,6 +30,9 @@ void recomp_extras_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_I
 /* The same for the Settings category's picture: a three-slider control panel. */
 void recomp_settings_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE],
     uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE]);
+/* The same for DOA ONLINE's DOA TV picture: a broadcast TV with antennas and play mark. */
+void recomp_tv_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE],
+    uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE]);
 
 #ifdef __cplusplus
 }

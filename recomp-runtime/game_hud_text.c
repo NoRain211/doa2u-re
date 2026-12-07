@@ -485,11 +485,15 @@ bool recomp_hud_text_row(const char *label, const char *value, int x, int y, int
    the low byte, unlike the text's bits 16-23), scales at +0x14, colour at +0x1c.
    ui_draw_sprite returns the queued entry pointer, or 0 if the 2D queue or
    node pool is full. */
-bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
+bool recomp_hud_sprite_draw_ex(uint32_t sprite_id, int x, int y,
+    float scale_x, float scale_y, uint32_t argb, uint8_t layer)
 {
     const int64_t x16 = (int64_t)x * X_SCALE, y16 = (int64_t)y * Y_SCALE;
     if (!frame.open || !recomp_hud_text_ready() || descriptor == 0u) return false;
     if (x16 < INT16_MIN || x16 > INT16_MAX || y16 < INT16_MIN || y16 > INT16_MAX) return false;
+    if (!(scale_x > 0.0f)) scale_x = 1.0f;
+    if (!(scale_y > 0.0f)) scale_y = 1.0f;
+    const uint32_t clamped_layer = layer <= 9u ? layer : RECOMP_HUD_TEXT_LAYER;
     Context context;
     context_save(&context);
     state_save();
@@ -499,10 +503,10 @@ bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
     put_u32(descriptor + 0x04u, sprite_id);
     put_u16(descriptor + 0x0cu, (uint16_t)(int16_t)x16);
     put_u16(descriptor + 0x0eu, (uint16_t)(int16_t)y16);
-    put_u32(descriptor + 0x10u, 0x10000000u | RECOMP_HUD_TEXT_LAYER);
-    put_f32(descriptor + 0x14u, 1.0f);
-    put_f32(descriptor + 0x18u, 1.0f);
-    put_u32(descriptor + 0x1cu, 0xffffffffu);
+    put_u32(descriptor + 0x10u, 0x10000000u | clamped_layer);
+    put_f32(descriptor + 0x14u, scale_x);
+    put_f32(descriptor + 0x18u, scale_y);
+    put_u32(descriptor + 0x1cu, argb);
     guest_call(UI_STATE_RESET, NULL, 0u);
     const uint32_t arguments[1] = {descriptor};
     guest_call(UI_SPRITE_DRAW, arguments, 1u);
@@ -510,6 +514,11 @@ bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
     state_restore();
     context_restore(&context);
     return drawn;
+}
+
+bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
+{
+    return recomp_hud_sprite_draw_ex(sprite_id, x, y, 1.0f, 1.0f, 0xffffffffu, RECOMP_HUD_TEXT_LAYER);
 }
 
 /* ---- Measurement -------------------------------------------------------- */

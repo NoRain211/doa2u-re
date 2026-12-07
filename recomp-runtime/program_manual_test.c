@@ -117,6 +117,12 @@ RecompFunction recomp_live_tv_lookup(uint32_t address)
     return NULL;
 }
 
+RecompFunction recomp_live_tv_ui_lookup(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 {
     (void)address;

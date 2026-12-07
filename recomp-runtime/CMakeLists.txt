@@ -1182,5 +1182,5 @@ if(RECOMP_PROGRAM_DIR)
     # Xbox Live: the guest XOnline/XNet API and the one socket it shares with
     # the matchmaker and every peer (live_transport.c).
     target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
-        live_transport.c live_game_datagram.c live_tv.c live_tv_input.c live_tv_shadow.c)
+        live_transport.c live_game_datagram.c live_tv.c live_tv_input.c live_tv_shadow.c live_tv_ui.c)
 endif()
