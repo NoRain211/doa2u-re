@@ -47,6 +47,9 @@ enum {
     PLATE_DEPTH = 4, PLATE_PAGE = 0x11,
     PLATES = 8, DEFAULT_ROW = 8, PLATE_ROWS = 9, SECOND_SET = 6,
     PLATE_X = 0x252, PLATE_Y = 0x58, PLATE_STEP = 0x22, PLATE_TOP = 0x4d, ICON_X = 500,
+    ACTION_X = 536, KEY_X = 650, /* the plate's left and right text edges, in the 720-wide screen */
+    TEXT_SCALE = 0x3f59999au,       /* 0.85 */
+    SMALL_TEXT_SCALE = 0x3f19999au, /* 0.6 */
     LIST_X = 0xa1, LIST_Y = 0x6b, LIST_STEP = 0x1e,
     NAME_CHARS = 16,
     HELP_CHARS = 96,
@@ -407,9 +410,10 @@ static void update_rebind_help(void)
     set_u16(help_text + 2u * out, 0u);
 }
 
-static void draw_text(uint32_t text, uint32_t x, uint32_t y, uint32_t fade, uint32_t brightness, uint32_t align)
+static void draw_text(uint32_t text, uint32_t x, uint32_t y, uint32_t fade, uint32_t brightness, uint32_t align,
+    uint32_t scale)
 {
-    const uint32_t args[8] = {text, x, y, 3u, fade, brightness, align, 0x3f59999au};
+    const uint32_t args[8] = {text, x, y, 3u, fade, brightness, align, scale};
     kernel_call_lifted(sub_000978E0, args, 8u);
 }
 
@@ -531,7 +535,7 @@ static void list_sprite(void)
         const unsigned row = u16(PAGE) == PLATE_PAGE ? 0u : id - SPRITE_TYPE_A;
         const unsigned device = u16(PAGE) == PLATE_PAGE ? live_chosen() : item_device(list_top + row);
         if (device != NO_DEVICE) /* a row past the last item stays blank */
-            draw_text(device_label(device, row), LIST_X, LIST_Y + LIST_STEP * row, kernel_arg(5u), kernel_arg(6u), 1u);
+            draw_text(device_label(device, row), LIST_X, LIST_Y + LIST_STEP * row, kernel_arg(5u), kernel_arg(6u), 1u, TEXT_SCALE);
     }
     kernel_return_caller_cleanup(0u);
 }
@@ -546,6 +550,14 @@ static void config_text(void)
             return;
         }
         const bool asking = u16(PAGE) == PLATE_PAGE && row == u16(CURSORS + 2u * PLATE_DEPTH) && host.listening();
+        const uint32_t action = kernel_arg(1u); /* the profile's action for this button: F+P, KICK, FREE... */
+        if (!asking && shown_set() == 0u && action != 0u) {
+            /* Action on the left, its key or button on the right, smaller to fit the plate. */
+            draw_text(action, ACTION_X, kernel_arg(3u), kernel_arg(5u), kernel_arg(6u), 0u, SMALL_TEXT_SCALE);
+            draw_text(plate_name(row, binding), KEY_X, kernel_arg(3u), kernel_arg(5u), kernel_arg(6u), 2u, SMALL_TEXT_SCALE);
+            kernel_return_caller_cleanup(0u);
+            return;
+        }
         set_arg(1u, asking ? text_for(MSG_PRESS + (shown_device() > 0u)) : plate_name(row, binding));
     }
     sub_000978E0();
@@ -566,7 +578,7 @@ static void config_sprite(void)
             return;
         }
         if (icon && shown_set() == 1u && row < PLATES) {
-            draw_text(text_for(MSG_LABELS + row), ICON_X, PLATE_Y + PLATE_STEP * row, kernel_arg(5u), 0x3f800000u, 0u);
+            draw_text(text_for(MSG_LABELS + row), ICON_X, PLATE_Y + PLATE_STEP * row, kernel_arg(5u), 0x3f800000u, 0u, TEXT_SCALE);
             kernel_return_caller_cleanup(0u);
             return;
         }

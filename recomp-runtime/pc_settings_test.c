@@ -762,13 +762,14 @@ int main(void)
     nav_delta = 0; text_count = 0u;
     hook(0x00096720u, &config, 1u);
     /* Each connected pad by name (port 1 has none; a pad whose name has no letter is Controller). */
-    expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count == 7u &&
+    expect("device list", pad_type_seen == 0u && list_sprites == 0u && text_count == 9u &&
         strcmp(texts[0].s, "Keyboard") == 0 && strcmp(texts[1].s, "All Controllers") == 0 &&
         strcmp(texts[2].s, "PS5 Controller") == 0 && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "DualSense Wireless...") == 0 && texts[1].y > texts[0].y && texts[4].y > texts[3].y);
     expect("device names are host-only", rd16(texts[2].text) == 0u && rd16(texts[4].text) == 0u);
-    /* The pad plate draws the label (host_label's "L1"), not the bound name. */
-    expect("plate names", strcmp(texts[5].s, "L1") == 0 && strcmp(texts[6].s, "W") == 0 &&
+    /* Each plate draws the game's action text left and the label (host_label's "L1"), not the bound name, right. */
+    expect("plate names", texts[5].text == 0x9999u && texts[5].x == 536u && strcmp(texts[6].s, "L1") == 0 &&
+        texts[6].x == 650u && texts[7].text == 0x9999u && strcmp(texts[8].s, "W") == 0 &&
         config_sprites == 2u && config_lines == 1u);
     /* All Controllers opens the shared set's plates; its buttons listen and reset as a device of their own. */
     confirm_pressed = 1u;
@@ -813,7 +814,7 @@ int main(void)
     /* Four items in five rows: the fifth row is blank, not a dash. */
     text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("empty row blank", text_count == 6u && strcmp(texts[3].s, "Controller") == 0 &&
+    expect("empty row blank", text_count == 8u && strcmp(texts[3].s, "Controller") == 0 &&
         strcmp(texts[4].s, "-") != 0);
     pad_names[3] = "DualSense Wireless ControllerÃ©";
     /* A pad's own item opens its plates; A on a plate listens on that device. */

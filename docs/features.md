@@ -271,7 +271,9 @@ To rebind, open **Options**, **Controller**, **Rebind**. This opens the game's
 Button Config screen with **Keyboard**, **All Controllers** and each connected
 controller, by name, in its left list. (With four controllers the six entries
 scroll as the cursor passes the last row.) Choose one, pick a button's plate,
-press A, then press the new key or controller button on that device; a press
+press A, then press the new key or controller button on that device (each plate
+shows the action the game's button type gives that button, such as F+P or KICK,
+beside its key); a press
 on the keyboard (for a controller) or on a controller (for the keyboard)
 cancels. The key or button swaps with the Xbox button that had it. Left/Right
 turns the plates to Up, Down, Left, Right, Start and Back. **Default** restores
