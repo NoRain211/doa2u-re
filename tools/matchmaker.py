@@ -904,9 +904,14 @@ class Matchmaker:
         account.state, account.kid = state, kid
         session = self.sessions.get(kid) if state & PRESENCE_SESSION else None
         if session is not None and account.xuid in session.members:
-            pair = self.live_pairs.get(pair_key(account.xuid, session.host.xuid))
-            if pair is not None:
-                pair.used = now  # a member's heartbeat keeps its pair with the host, which membership needs
+            # A member's heartbeat keeps its existing pairs with the host and current
+            # session siblings alive, so host migration does not lose a long-lived pair.
+            for member_xuid in session.members:
+                if member_xuid == account.xuid:
+                    continue
+                pair = self.live_pairs.get(pair_key(account.xuid, member_xuid))
+                if pair is not None:
+                    pair.used = now
         self.by_endpoint[sender] = account
         return logged(HRESULT_OK, account.ina, account.gamertag)
 
@@ -1082,8 +1087,8 @@ class Matchmaker:
             return []
         if fresh:
             pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
-        if hosting:
-            pair.used = now  # a CONNECT to a player who still hosts keeps the pair; one-sided repeats do not
+        if hosting or (not fresh and self.session_siblings(me, other, now)):
+            pair.used = now  # a CONNECT to a host or current session sibling keeps the pair alive
         if pair.met is None:
             pair.connected.add(me.xuid)
             if len(pair.connected) == 2:

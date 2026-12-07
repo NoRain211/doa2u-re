@@ -753,6 +753,53 @@ class LiveTest(unittest.TestCase):
                            mm.DONE))
         self.assertEqual(add(B_AT, C, 1.1), [])
 
+    def test_sibling_pair_survives_past_pair_seconds_and_host_migration(self):
+        fourth = proof_for(bytes((3,)) * 32)
+        d = xuid_for(fourth)
+        d_at = ("203.0.113.44", 50004)
+        self.online()
+        self.logon(d_at, d, proof=fourth, tag=b"RYU", now=0.0)
+        kid1 = self.put(now=0.0)[2]  # A hosts the initial lobby
+        add = self.connector((A, B, C, d))
+
+        # B and C join A's lobby and pair with A and with each other.
+        self.join(B_AT, B, kid1, 0.0)
+        self.join(C_AT, C, kid1, 0.0)
+        self.assertEqual(len(add(B_AT, A, 0.0)), 2)
+        self.assertEqual(len(add(C_AT, A, 0.0)), 2)
+        self.members(kid1, [A, B, C], 0.1)
+        self.assertEqual(len(add(B_AT, C, 0.2)), 2)
+        self.assertEqual(len(add(C_AT, B, 0.2)), 2)
+
+        # Past PAIR_SECONDS on kid1, heartbeats keep the sibling pair (B, C) alive too.
+        later = 0.2
+        while later < mm.PAIR_SECONDS + 20.0:
+            later += 5.0
+            for sender, xuid in ((A_AT, A), (B_AT, B), (C_AT, C)):
+                self.join(sender, xuid, kid1, later)
+            self.logon(d_at, d, proof=fourth, tag=b"RYU", now=later)
+            self.server.sweep(later)
+        self.assertIn(mm.pair_key(B, C), self.server.live_pairs)
+
+        # A leaves and host migrates to C (kid2); B moves to kid2 without re-CONNECTing C.
+        self.done(self.one(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), kid1)), A_AT, later,
+                           mm.DONE))
+        kid2 = self.put(sender=C_AT, now=later)[2]
+        self.join(C_AT, C, kid2, later)
+        self.join(B_AT, B, kid2, later)
+        # D joins the migrated lobby and CONNECTs the new host C; C reports [C, B, D].
+        self.join(d_at, d, kid2, later, proof=fourth)
+        self.assertEqual(len(add(d_at, C, later)), 2)
+        self.assertEqual(len(add(C_AT, d, later)), 2)
+        self.members(kid2, [C, B, d], later, sender=C_AT)
+        # B's pair with C survived migration, so B and D are recognized as session siblings.
+        self.assertEqual(len(add(B_AT, d, later + 1.0)), 2)
+        self.assertEqual(len(add(d_at, B, later + 1.0)), 2)
+        # A repeated CONNECT between current siblings also refreshes pair.used.
+        bc_pair = self.server.live_pairs[mm.pair_key(B, C)]
+        self.assertEqual(len(add(B_AT, C, later + 10.0)), 2)
+        self.assertEqual(bc_pair.used, later + 10.0)
+
     def test_a_session_member_needs_a_pair_with_its_host(self):
         self.online()
         kid = self.put(now=0.0)[2]
