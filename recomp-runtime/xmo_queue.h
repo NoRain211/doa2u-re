@@ -30,6 +30,12 @@ typedef struct RecompXmoPacket {
     uint32_t packet_context;
 } RecompXmoPacket;
 
+typedef struct RecompXmoCompleted {
+    uint32_t buffer_addr;
+    uint32_t status;
+    uint32_t completed_size;
+} RecompXmoCompleted;
+
 typedef struct RecompXmoQueue {
     uint32_t max_packets;
     uint32_t sample_rate;
@@ -41,6 +47,9 @@ typedef struct RecompXmoQueue {
     uint32_t head;
     uint32_t count;
     RecompXmoPacket packets[RECOMP_XMO_MAX_PACKETS];
+    uint32_t recent_head;
+    uint32_t recent_count;
+    RecompXmoCompleted recent[RECOMP_XMO_MAX_PACKETS];
 } RecompXmoQueue;
 
 typedef void (*RecompXmoBeforeComplete)(const RecompXmoPacket *pkt, void *user);

@@ -239,13 +239,20 @@ int main(void)
             call_fn(recomp_xvoice_lookup_manual(0x003c06f1u), flush_mic, 1u) == 0u && cb_count == 2u);
         cb_count = 0u;
     }
-    /* Hidden replay of an already-completed buffer reapplies SUCCESS + completed size. */
-    *recomp_memory_u32(comp_addr) = 0u;
+    /* Hidden replay of an already-flushed buffer reapplies its recorded FLUSHED status;
+       an unseen buffer on a full queue is still rejected instead of forging SUCCESS. */
+    *recomp_memory_u32(comp_addr) = 99u;
     *recomp_memory_u32(stat_addr) = 1u;
     rollback_hidden = true;
-    check("hidden rollback replay of completed buffer reapplies SUCCESS",
+    check("hidden rollback replay of flushed buffer reapplies FLUSHED",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
-        *recomp_memory_u32(stat_addr) == 0u && *recomp_memory_u32(comp_addr) == 0x280u);
+        *recomp_memory_u32(stat_addr) == 3u && *recomp_memory_u32(comp_addr) == 0u);
+    *recomp_memory_u32(xmp + 0x00u) = pcm_buf + 0x400u; /* unseen buffer */
+    *recomp_memory_u32(stat_addr) = 0u;
+    check("hidden rollback replay of unseen buffer does not forge SUCCESS",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u &&
+        *recomp_memory_u32(stat_addr) == 1u);
+    *recomp_memory_u32(xmp + 0x00u) = pcm_buf;
     rollback_hidden = false;
     check("requeue single mic packet for cadence test",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), proc_args, 3u) == 0u);
@@ -383,8 +390,15 @@ int main(void)
         call_fn(recomp_dsound_stream_lookup_manual(0x00364104u), gst_args, 2u) == 0u &&
         (*recomp_memory_u32(st_out) & 0x10000u) == 0u);
 
-    /* Hidden FlushEx defers audio reset until the next live pump. */
+    /* Hidden FlushEx defers audio reset until resume, unless a later hidden Process cancels it. */
     const unsigned resets_before = reset_count;
+    rollback_hidden = true;
+    check("hidden FlushEx followed by hidden Process cancels deferred reset",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u &&
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u);
+    rollback_hidden = false;
+    recomp_dsound_streams_pump(5900u);
+    check("cancelled deferred FlushEx does not wipe post-flush audio", reset_count == resets_before);
     rollback_hidden = true;
     check("hidden FlushEx defers audio reset",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u &&

@@ -271,7 +271,11 @@ static void stream_process(void)
         return;
     }
     const int32_t vol = effective_volume_db(s);
-    if (!recomp_live_rollback_hidden()) {
+    if (recomp_live_rollback_hidden()) {
+        /* A later replayed Process after a replayed FlushEx means audio resumed
+           post-flush, so drop the pending reset instead of wiping live PCM. */
+        s->hidden_reset = false;
+    } else {
         if (s->hidden_reset) {
             s->hidden_reset = false;
             reset_voice_slot(audio_slot(s));
