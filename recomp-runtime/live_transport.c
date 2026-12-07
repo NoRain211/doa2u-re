@@ -852,6 +852,24 @@ static void receive_all(void)
     }
 }
 
+/* Discards datagrams already queued on the non-blocking UDP socket without
+   dispatching them, so logoff never re-enters receive_all() or leaves stale
+   pre-logoff peer/LPEER datagrams behind for a fast relogon. */
+static void discard_socket(void)
+{
+    if (!live.open) return;
+    uint8_t raw[MATCH_ASKED + GUEST_HEADER + LIVE_GUEST_BYTES + 64u];
+    for (unsigned i = 0u; i < 256u; ++i) {
+        const int size = (int)recvfrom((SOCKET)live.net.socket, (char *)raw, (int)sizeof raw, 0, NULL, NULL);
+        if (size < 0) {
+#ifdef _WIN32
+            if (WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAEMSGSIZE) continue;
+#endif
+            break;
+        }
+    }
+}
+
 static void peer_send_upgrade_punches(const LivePeer *peer)
 {
     if (live.local_ina == 0u) return;
@@ -1384,6 +1402,7 @@ void recomp_live_transport_forget(uint32_t virtual_ina)
         live.guest_count = 0u;
         live.rollback_head = 0u;
         live.rollback_count = 0u;
+        discard_socket();
         if (forgot != 0u) fprintf(stderr, "recomp live: forgot all %u players\n", forgot);
         return;
     }
