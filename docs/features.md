@@ -276,8 +276,13 @@ controller, by name, in its left list. (With four controllers the six entries
 scroll as the cursor passes the last row.) Choose one, pick a button's plate,
 press A, then press the new key or controller button on that device; a press
 on the keyboard (for a controller) or on a controller (for the keyboard)
-cancels. The key or button swaps with the Xbox button that had it. Left/Right
-turns the plates to Up, Down, Left, Right, Start and Back. **Default** restores
+cancels. Each plate on the first set reads the action its Xbox button has and
+the key or button behind it, such as `F+P = Z` or `KICK = X`: a controller
+uses its own port's controller type, the keyboard uses its configured port,
+and **All Controllers** uses the menu's active player slot (verified against
+disassembly and synthetic tests, not yet in a live session). The key or button
+swaps with the Xbox button that had it. Left/Right turns the plates to Up,
+Down, Left, Right, Start and Back (showing only the key or button). **Default** restores
 that device's defaults, B goes back, and leaving the screen saves. A
 controller's buttons belong to its model, so two pads of one model share them,
 they come back when it is plugged in again, and they change at once.

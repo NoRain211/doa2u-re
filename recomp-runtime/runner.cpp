@@ -353,7 +353,8 @@ static void installPcSettings(bool online)
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
     recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choices[RECOMP_PC_FPS]));
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
-        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName};
+        recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName,
+        recomp_input_host_keyboard_port};
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();
