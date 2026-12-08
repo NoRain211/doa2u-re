@@ -188,7 +188,7 @@ bool recomp_input_host_playstation_pad(void)
 
 bool recomp_input_host_port_playstation_pad(uint32_t port)
 {
-    return port < RECOMP_INPUT_PORT_COUNT && playstation_type(pad_type(pads[port]));
+    return port < RECOMP_INPUT_PORT_COUNT && pad_family(pads[port]) != RECOMP_INPUT_PAD_FAMILY_XBOX;
 }
 
 RecompInputPromptMode recomp_input_host_prompt_mode(void)

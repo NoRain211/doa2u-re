@@ -255,6 +255,11 @@ uint32_t recomp_game_active_pad(void)
     return pad < 4u ? (uint32_t)pad : 0u;
 }
 
+bool recomp_game_live_is_host(void)
+{
+    return *recomp_memory_u32(ONLINE_HOST_TASK) != 0u;
+}
+
 static bool session_slot_is_host(uint32_t slot)
 {
     return (*recomp_memory(SESSION_PLAYER0_FLAGS + slot * SESSION_PLAYER_STRIDE, 1u) & 0x80u) != 0u;

@@ -77,6 +77,7 @@ class LiftParallelManualTests(unittest.TestCase):
                 {},
                 set(),
                 set(),
+                None,
                 frozenset(),
                 None,
                 None,

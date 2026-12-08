@@ -86,6 +86,9 @@ bool recomp_game_live_overlay_saves(void);
 /* The controller port the local player entered the menus with
    (g_frontend_active_pad, 0xdf57bc; 0..3, defaulting to 0 if out of range). */
 uint32_t recomp_game_active_pad(void);
+/* True while this console owns the Live session's host task handle
+   (g_online_host_task 0xf1c93c, online_is_session_host 0x2a0bf0). */
+bool recomp_game_live_is_host(void);
 /* How to deliver retail's type-6 player-left datagram when opponent_ina drops
    during a Live fight:
    - NONE: opponent is absent (or XUID 0), or no live host/successor exists.

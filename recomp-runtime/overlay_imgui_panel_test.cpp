@@ -167,7 +167,7 @@ int main()
         fd.page = page;
         fd.locked = (page == RECOMP_FRAME_DATA_PAGE_RIGHT);
         recomp_overlay_hud_publish_frame_data(&fd);
-        ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, empty_text,
+        ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("frame data page emits draw commands",
             dd != nullptr && dd->CmdListsCount > 0 && dd->TotalVtxCount > 100);
@@ -201,7 +201,7 @@ int main()
     };
     for (const auto &sz : sizes) {
         const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
-        ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, empty_text,
+        ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("combined frame data + netplay renders cleanly across resolutions",
             dd != nullptr && dd->CmdListsCount > 0 && dd->TotalVtxCount > 200);
@@ -209,7 +209,7 @@ int main()
 
     /* Photo mode / hide suppresses both HUD panels completely */
     recomp_overlay_hud_set_hidden(true);
-    ImDrawData *dd_hidden = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, empty_text,
+    ImDrawData *dd_hidden = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     expect("photo mode hide draws nothing", dd_hidden == nullptr);
     recomp_overlay_hud_set_hidden(false);
@@ -222,10 +222,10 @@ int main()
     recomp_overlay_clear(&cam_text);
     recomp_overlay_set_title(&cam_text, "Free Camera");
     recomp_overlay_set_hint(&cam_text, "WASD move");
-    ImDrawData *dd_cam_first = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, cam_text,
+    ImDrawData *dd_cam_first = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &cam_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     expect("modal text suppresses fight HUDs on first frame", dd_cam_first == nullptr);
-    ImDrawData *dd_cam = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, cam_text,
+    ImDrawData *dd_cam = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &cam_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     expect("modal text renders cleanly", dd_cam != nullptr && dd_cam->CmdListsCount > 0);
 
@@ -235,7 +235,7 @@ int main()
     ns.stalled = false;
     ns.loopback = true;
     recomp_overlay_hud_publish_netplay(&ns);
-    ImDrawData *dd_net = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, empty_text,
+    ImDrawData *dd_net = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     expect("netplay alone renders cleanly",
         dd_net != nullptr && dd_net->CmdListsCount > 0 && dd_net->TotalVtxCount > 80);

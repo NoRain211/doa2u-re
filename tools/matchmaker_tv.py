@@ -479,7 +479,7 @@ class MatchmakerTv:
         if (stream_kind not in (TV_STREAM_HEADER, TV_STREAM_FRAME, TV_STREAM_END) or
                 payload_len > TV_MAX_PAYLOAD or TV_PUBLISH_HEAD.size + payload_len != len(body)):
             return []
-        refresh, refused = self.mm.check_cookie(sender, cookie, nonce, now)
+        refresh, refused = self.mm.check_cookie(sender, cookie, nonce, now, self.mm.by_endpoint.get(sender))
         if refused is not None:
             return refused
         me = self.mm.online_at(sender, now)

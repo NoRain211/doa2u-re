@@ -909,7 +909,7 @@ if(TARGET recomp_imgui)
         overlay_text.c overlay_hud.c overlay_imgui_panel_test.cpp)
     target_include_directories(recomp_overlay_imgui_panel_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
-    target_link_libraries(recomp_overlay_imgui_panel_test PRIVATE recomp_imgui)
+    target_link_libraries(recomp_overlay_imgui_panel_test PRIVATE recomp_imgui recomp_live_chat)
     add_test(NAME recomp-runtime-overlay-imgui-panel COMMAND recomp_overlay_imgui_panel_test)
 endif()
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
