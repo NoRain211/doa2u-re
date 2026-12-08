@@ -7,7 +7,7 @@
    nothing here opens a second one.
 
    Reused from netplay.c: recomp_netplay_listen
-   opens and randomizes the socket, recomp_netplay_resolve looks up the
+   opens and randomizes the socket, recomp_netplay_resolve_addr looks up the
    server, netplay_send_raw sends, netplay_now_ms reads the clock, and the
    matchmaker's cookie/nonce framing is matchmaker_wire.h's, shared with
    netplay.c. Punching repeats
@@ -169,6 +169,7 @@ typedef struct LiveQosPeer {
     uint64_t deadline_ms; /* the window closes here once probing starts */
     bool started;
     bool paired;          /* a peer existed at the start: losing it is a no-reply */
+    bool search;          /* never paired: probed through the matchmaker (MATCH_SEARCH_QOS) */
     uint16_t rtt_min_ms;
     uint16_t rtt_med_ms;
 } LiveQosPeer;
@@ -193,10 +194,9 @@ typedef enum PeerState {
 typedef struct LivePeer {
     PeerState state;
     uint32_t virtual_ina; /* network order */
-    /* The public and LAN endpoints the matchmaker gave, network order, port 0
+    /* The public and LAN endpoints the matchmaker gave, IPv4 or IPv6, port 0
        when unknown. Punching sends to both until one answers. */
-    uint32_t address[2];
-    uint16_t port[2];
+    RecompNetAddr address[2];
     /* The pair's token, which the matchmaker sends both players identically and
        their punches repeat. It is not a socket nonce: knowing it only proves
        membership of this pairing. */
@@ -204,8 +204,7 @@ typedef struct LivePeer {
     bool relay;       /* our packets to it go through the matchmaker */
     bool relay_forced; /* matchmaker paired us with intro->relay (--relay-only): never probe direct */
     bool connected;   /* a token-checked punch set the direct path */
-    uint32_t address_now;
-    uint16_t port_now;
+    RecompNetAddr address_now;
     uint64_t punch_start;
     uint64_t next_punch;
     uint64_t last_direct_ms; /* last verified direct packet, for relay-fallback grace */
@@ -232,7 +231,7 @@ enum { LOOKUP_RUNNING, LOOKUP_FOUND, LOOKUP_FAILED, LOOKUP_DROPPED };
 typedef struct LiveLookup {
     char host[256];
     RecompLiveResolver resolve;
-    uint32_t address; /* network order, once the state is LOOKUP_FOUND */
+    RecompNetAddr address; /* once the state is LOOKUP_FOUND */
 #ifdef _WIN32
     volatile LONG state;
 #else
@@ -421,7 +420,7 @@ static void put_ina(uint8_t *at, uint32_t virtual_ina)
 }
 
 /* Sends one guest datagram to one endpoint. */
-static void send_wire(uint32_t address, uint16_t port, uint32_t virtual_ina, uint16_t guest_port, uint8_t kind,
+static void send_wire(const RecompNetAddr *to, uint32_t virtual_ina, uint16_t guest_port, uint8_t kind,
     const uint8_t *data, size_t size)
 {
     uint8_t packet[GUEST_HEADER + LIVE_GUEST_BYTES];
@@ -432,13 +431,12 @@ static void send_wire(uint32_t address, uint16_t port, uint32_t virtual_ina, uin
     memcpy(packet + 9u, &guest_port, 2u);
     if (size != 0u) memcpy(packet + GUEST_HEADER, data, size);
     /* A full send buffer drops this datagram; the game repeats what matters. */
-    netplay_send_raw(&live.net, address, port, packet, GUEST_HEADER + size);
+    netplay_send_raw(&live.net, to, packet, GUEST_HEADER + size);
 }
 
 /* A punch is the guest header plus the pair's token. Only its answer proves the
    path, and a token from another pairing cannot move it. */
-static void send_punch(uint32_t address, uint16_t port, const uint8_t token[RECOMP_NETPLAY_TOKEN_BYTES],
-    bool answer)
+static void send_punch(const RecompNetAddr *to, const uint8_t token[RECOMP_NETPLAY_TOKEN_BYTES], bool answer)
 {
     uint8_t packet[GUEST_HEADER + RECOMP_NETPLAY_TOKEN_BYTES + 1u];
     memcpy(packet, GUEST_MAGIC, sizeof GUEST_MAGIC);
@@ -447,7 +445,7 @@ static void send_punch(uint32_t address, uint16_t port, const uint8_t token[RECO
     memcpy(packet + 9u, &live.guest_port, 2u);
     memcpy(packet + GUEST_HEADER, token, RECOMP_NETPLAY_TOKEN_BYTES);
     packet[GUEST_HEADER + RECOMP_NETPLAY_TOKEN_BYTES] = 1u; /* sent only on an answer */
-    netplay_send_raw(&live.net, address, port, packet, sizeof packet - (answer ? 0u : 1u));
+    netplay_send_raw(&live.net, to, packet, sizeof packet - (answer ? 0u : 1u));
 }
 
 /* Wraps one guest datagram or punch (kind) for the relay, naming the
@@ -458,7 +456,7 @@ static void send_relay(uint32_t destination_ina, uint16_t guest_port, uint8_t ki
 {
     uint8_t packet[MATCH_ASKED + 4u + GUEST_HEADER + LIVE_GUEST_BYTES];
     static bool said_too_big;
-    if (live.net.match.server_port == 0u) return;
+    if (live.net.match.server.port == 0u) return;
     /* The server refuses a request longer than its cap, which leaves the guest
        datagram LIVE_RELAY_BYTES: a rollback packet of 1,185 bytes still fits.
        A send while relaying fails with WSAEMSGSIZE first; this is one queued
@@ -476,7 +474,7 @@ static void send_relay(uint32_t destination_ina, uint16_t guest_port, uint8_t ki
     put_ina(body + 5u, live.local_ina);
     memcpy(body + 9u, &guest_port, 2u);
     if (size != 0u) memcpy(body + GUEST_HEADER, data, size);
-    netplay_send_raw(&live.net, live.net.match.server_address, live.net.match.server_port, packet,
+    netplay_send_raw(&live.net, &live.net.match.server, packet,
         MATCH_ASKED + 4u + GUEST_HEADER + size);
 }
 
@@ -488,7 +486,7 @@ static void peer_send_kind(LivePeer *peer, uint16_t port, uint8_t kind, const ui
         send_relay(peer->virtual_ina, port, kind, data, size);
         return;
     }
-    if (peer->connected) send_wire(peer->address_now, peer->port_now, live.local_ina, port, kind, data, size);
+    if (peer->connected) send_wire(&peer->address_now, live.local_ina, port, kind, data, size);
     /* No path yet: the callers queue, and the punch above opens one. */
 }
 
@@ -565,25 +563,17 @@ static void qos_finish(LiveQosPeer *entry, uint8_t state)
 }
 
 /* An answer finds its request by the tag it echoes, then the entry by its
-   index, and only from the peer that entry names. A probe is answered on the
-   path it arrived by; an old runner never sends one and never answers. */
-static void qos_packet(LivePeer *peer, const uint8_t *body)
+   index, and only from the player that entry names. */
+static void qos_record_reply(uint32_t virtual_ina, const uint8_t *body)
 {
     const uint16_t tag = (uint16_t)(body[0] | (uint16_t)body[1] << 8);
     const unsigned index = body[2];
     const unsigned sequence = body[3];
-    if ((body[4] & 1u) == 0u) {
-        uint8_t reply[LIVE_QOS_BODY_BYTES];
-        memcpy(reply, body, sizeof reply);
-        reply[4] |= 1u;
-        peer_send_kind(peer, live.guest_port, GUEST_QOS, reply, sizeof reply);
-        return;
-    }
     for (unsigned i = 0u; i < RECOMP_LIVE_QOS_SLOTS; ++i) {
         LiveQosRequest *request = &live.qos[i];
         if (!request->used || request->tag != tag || index >= request->count) continue;
         LiveQosPeer *entry = &request->peers[index];
-        if (entry->virtual_ina != peer->virtual_ina || entry->state != RECOMP_LIVE_QOS_PENDING) return;
+        if (entry->virtual_ina != virtual_ina || entry->state != RECOMP_LIVE_QOS_PENDING) return;
         if (sequence >= RECOMP_LIVE_QOS_PROBES || sequence >= entry->sent ||
             (entry->answered & (1u << sequence)) != 0u)
             return;
@@ -594,6 +584,51 @@ static void qos_packet(LivePeer *peer, const uint8_t *body)
         entry->rtt[entry->received++] = (uint16_t)rtt;
         return;
     }
+}
+
+/* A probe is answered on the path it arrived by; an old runner never sends
+   one and never answers. */
+static void qos_packet(LivePeer *peer, const uint8_t *body)
+{
+    if ((body[4] & 1u) == 0u) {
+        uint8_t reply[LIVE_QOS_BODY_BYTES];
+        memcpy(reply, body, sizeof reply);
+        reply[4] |= 1u;
+        peer_send_kind(peer, live.guest_port, GUEST_QOS, reply, sizeof reply);
+        return;
+    }
+    qos_record_reply(peer->virtual_ina, body);
+}
+
+/* A QoS body to a player this runner has no route to, through the matchmaker,
+   which forwards it with our virtual address and never says either endpoint. */
+static void send_search_qos(uint32_t virtual_ina, const uint8_t *body)
+{
+    uint8_t packet[MATCH_ASKED + 4u + LIVE_QOS_BODY_BYTES];
+    uint8_t *at = match_header(packet, MATCH_SEARCH_QOS, live.net.match.nonce, live.net.match.cookie);
+    put_ina(at, virtual_ina);
+    memcpy(at + 4u, body, LIVE_QOS_BODY_BYTES);
+    netplay_send_raw(&live.net, &live.net.match.server, packet, sizeof packet);
+}
+
+/* The matchmaker's MATCH_SEARCH_QOS: the other player's virtual address, then
+   the body. A searcher's probe is answered the same way, except in a fight,
+   whose link is left to the rollback; an answer is one of our probes'. */
+static void search_qos_packet(const uint8_t *at)
+{
+    uint32_t virtual_ina;
+    memcpy(&virtual_ina, at, 4u);
+    const uint8_t *body = at + 4u;
+    if (virtual_ina == 0u) return;
+    if ((body[4] & 1u) == 0u) {
+        if (live.rollback_bound) return;
+        uint8_t reply[LIVE_QOS_BODY_BYTES];
+        memcpy(reply, body, sizeof reply);
+        reply[4] |= 1u;
+        send_search_qos(virtual_ina, reply);
+        return;
+    }
+    qos_record_reply(virtual_ina, body);
 }
 
 /* The first datagram to an address without a route asks the backend to pair
@@ -658,13 +693,18 @@ static void queue_rollback(uint32_t virtual_ina, uint16_t port, const uint8_t *d
 /* Whether a direct packet came from one of the matchmaker's introduced
    endpoints for this peer. Used to guard relay-to-direct upgrades so a third
    party that knows the pair token cannot hijack a relayed peer off the relay. */
-static bool is_introduced_endpoint(const LivePeer *peer, const struct sockaddr_in *from)
+static bool is_introduced_endpoint(const LivePeer *peer, const RecompNetAddr *from)
 {
     if (from == NULL) return false;
     for (unsigned i = 0u; i < 2u; ++i)
-        if (peer->port[i] != 0u && peer->address[i] == from->sin_addr.s_addr && peer->port[i] == from->sin_port)
-            return true;
+        if (peer->address[i].port != 0u && recomp_net_addr_equal(&peer->address[i], from)) return true;
     return false;
+}
+
+/* Whether a direct packet came by the path a checked punch set. */
+static bool on_path(const LivePeer *peer, const RecompNetAddr *from)
+{
+    return from != NULL && peer->connected && recomp_net_addr_equal(&peer->address_now, from);
 }
 
 /* Whether a peer has no active direct path (never proved one, or no verified
@@ -685,7 +725,7 @@ static bool direct_stale(const LivePeer *peer)
    source, so a NAT rebinding still finds its way; it never reaches the game.
    Every game datagram on the direct path must come from that path; a relayed
    one is server-stamped and trusted for an introduced peer. */
-static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_in *from, bool relayed)
+static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *from, bool relayed)
 {
     if (size < GUEST_HEADER || memcmp(raw, GUEST_MAGIC, sizeof GUEST_MAGIC) != 0 ||
         (raw[4] != GUEST_VERSION && raw[4] != GUEST_PUNCH && raw[4] != GUEST_QOS))
@@ -706,8 +746,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (relayed) {
             peer_heard(peer);
             if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
-        } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
-            peer->port_now != from->sin_port) {
+        } else if (!on_path(peer, from)) {
             return;
         } else {
             peer_heard(peer);
@@ -733,18 +772,15 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
             return; /* another pairing's punch proves nothing */
         /* A relayed peer only upgrades to a matchmaker-introduced endpoint or
            its already-authenticated direct path (e.g. after a NAT rebind). */
-        const bool known_direct = from != NULL && peer->connected &&
-            peer->address_now == from->sin_addr.s_addr && peer->port_now == from->sin_port;
+        const bool known_direct = on_path(peer, from);
         if (peer->relay && !is_introduced_endpoint(peer, from) && !known_direct) return;
         /* It is this pairing's: only now is the peer seen to be alive. */
         peer_heard(peer);
         peer->last_direct_ms = peer->last_ms;
         /* Answer a punch, not an answer: the other side may have been
            introduced after its own punches arrived here and were dropped. */
-        if (!answer && from != NULL) send_punch(from->sin_addr.s_addr, from->sin_port, peer->token, true);
-        if (from != NULL &&
-            (!peer->connected || peer->address_now != from->sin_addr.s_addr ||
-                peer->port_now != from->sin_port || (peer->relay && !peer->relay_forced))) {
+        if (!answer && from != NULL) send_punch(from, peer->token, true);
+        if (from != NULL && (!on_path(peer, from) || (peer->relay && !peer->relay_forced))) {
             if (peer->relay && !peer->relay_forced) {
                 peer->relay = false;
                 fprintf(stderr, "recomp live: upgraded to direct path\n");
@@ -752,8 +788,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
                 fprintf(stderr, "recomp live: reached the other player directly\n");
             }
             peer->connected = true;
-            peer->address_now = from->sin_addr.s_addr;
-            peer->port_now = from->sin_port;
+            peer->address_now = *from;
         }
         return;
     }
@@ -761,8 +796,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
     if (relayed) {
         peer_heard(peer);
         if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
-    } else if (from == NULL || !peer->connected || peer->address_now != from->sin_addr.s_addr ||
-        peer->port_now != from->sin_port) {
+    } else if (!on_path(peer, from)) {
         return; /* not the path a checked punch made */
     } else {
         peer_heard(peer); /* activity on the peer's own path */
@@ -799,7 +833,7 @@ static void server_packet(const uint8_t *raw, size_t size)
             memcpy(again, live.asked, live.asked_size);
             memcpy(again + MATCH_HEADER, live.net.match.nonce, RECOMP_NETPLAY_TOKEN_BYTES);
             memcpy(again + MATCH_BODY, live.net.match.cookie, RECOMP_NETPLAY_TOKEN_BYTES);
-            netplay_send_raw(&live.net, live.net.match.server_address, live.net.match.server_port, again,
+            netplay_send_raw(&live.net, &live.net.match.server, again,
                 live.asked_size);
         }
         live.asked_size = 0u; /* once */
@@ -812,6 +846,11 @@ static void server_packet(const uint8_t *raw, size_t size)
         if (size > MATCH_BODY) peer_packet(raw + MATCH_BODY, size - MATCH_BODY, NULL, true);
         return;
     }
+    if (raw[5] == MATCH_SEARCH_QOS) {
+        /* Like a relay, the body follows the nonce. */
+        if (size == MATCH_BODY + 4u + LIVE_QOS_BODY_BYTES) search_qos_packet(raw + MATCH_BODY);
+        return;
+    }
     if (live.handler != NULL) live.handler(raw, size);
 }
 
@@ -820,10 +859,10 @@ static void receive_all(void)
     /* Room for a relayed datagram, the largest thing the server forwards. */
     uint8_t raw[MATCH_ASKED + GUEST_HEADER + LIVE_GUEST_BYTES + 64u];
     for (;;) {
-        struct sockaddr_in from;
-        SocketLength from_size = sizeof from;
+        struct sockaddr_storage source;
+        SocketLength from_size = sizeof source;
         const int size = (int)recvfrom((SOCKET)live.net.socket, (char *)raw, (int)sizeof raw, 0,
-            (struct sockaddr *)&from, &from_size);
+            (struct sockaddr *)&source, &from_size);
         if (size < 0) {
 #ifdef _WIN32
             /* Windows reports an earlier send's ICMP port-unreachable as a
@@ -832,9 +871,9 @@ static void receive_all(void)
 #endif
             break;
         }
-        if (from.sin_family != AF_INET) continue;
-        if (live.net.match.server_port != 0u && from.sin_addr.s_addr == live.net.match.server_address &&
-            from.sin_port == live.net.match.server_port) {
+        RecompNetAddr from;
+        if (!netplay_addr_from_sockaddr((const struct sockaddr *)&source, &from)) continue;
+        if (live.net.match.server.port != 0u && recomp_net_addr_equal(&from, &live.net.match.server)) {
             server_packet(raw, (size_t)size);
             continue;
         }
@@ -864,15 +903,15 @@ static void peer_tick(LivePeer *peer, uint64_t now)
     if (peer->relay) {
         peer_flush(peer);
         /* A relay-only peer never probes direct; a relayed one keeps trying for a while. */
-        if (!peer->relay_forced && (peer->port[0] != 0u || peer->port[1] != 0u) &&
+        if (!peer->relay_forced && (peer->address[0].port != 0u || peer->address[1].port != 0u) &&
             now <= peer->punch_start + LIVE_UPGRADE_WINDOW_MS && now >= peer->next_punch) {
             peer->next_punch = now + LIVE_UPGRADE_PUNCH_MS;
             for (unsigned i = 0u; i < 2u; ++i)
-                if (peer->port[i] != 0u) send_punch(peer->address[i], peer->port[i], peer->token, false);
+                if (peer->address[i].port != 0u) send_punch(&peer->address[i], peer->token, false);
         }
         return;
     }
-    if (peer->port[0] == 0u && peer->port[1] == 0u) {
+    if (peer->address[0].port == 0u && peer->address[1].port == 0u) {
         peer_relay_on(peer, "matched without endpoints");
         return;
     }
@@ -886,7 +925,7 @@ static void peer_tick(LivePeer *peer, uint64_t now)
        the pair's token, so the peer takes only a punch from this pairing as its
        path, and the game datagrams that waited go out once it answers. */
     for (unsigned i = 0u; i < 2u; ++i)
-        if (peer->port[i] != 0u) send_punch(peer->address[i], peer->port[i], peer->token, false);
+        if (peer->address[i].port != 0u) send_punch(&peer->address[i], peer->token, false);
 }
 
 /* Sends this request's next probe, at most one per pump so a late frame
@@ -903,7 +942,8 @@ static void qos_probe(LiveQosRequest *request, LiveQosPeer *entry, LivePeer *pee
     entry->sent_ms[sequence] = now;
     ++entry->sent;
     entry->next_ms = now + LIVE_QOS_PROBE_MS;
-    peer_send_kind(peer, live.guest_port, GUEST_QOS, body, sizeof body);
+    if (entry->search) send_search_qos(entry->virtual_ina, body);
+    else peer_send_kind(peer, live.guest_port, GUEST_QOS, body, sizeof body);
 }
 
 /* Advances every pending entry: waits for a route, sends the probes, and
@@ -924,14 +964,22 @@ static void qos_tick(uint64_t now)
             }
             LivePeer *peer = peer_find(entry->virtual_ina);
             const bool path = peer != NULL && peer->state == PEER_INTRODUCED && (peer->relay || peer->connected);
-            if (!entry->started) {
-                /* Never paired with this runner: a search result. Empty bars on
-                   every listed host would read as a bad line, not an unknown one.
-                   A peer forgotten since the start has left. */
-                if (peer == NULL) {
-                    qos_finish(entry, entry->paired ? RECOMP_LIVE_QOS_NO_REPLY : RECOMP_LIVE_QOS_FALLBACK);
+            if (!entry->started && peer == NULL) {
+                /* A peer forgotten since the start has left. One never paired
+                   with this runner is a search result: it is probed through the
+                   matchmaker, and one that does not answer (an older runner)
+                   keeps the shipped figure, since empty bars on every listed
+                   host would read as a bad line, not an unknown one. */
+                if (entry->paired) {
+                    qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY);
                     continue;
                 }
+                entry->search = true;
+                entry->started = true;
+                entry->next_ms = now;
+                entry->deadline_ms = now + LIVE_QOS_WINDOW_MS;
+            }
+            if (!entry->started) {
                 if (peer->state == PEER_INTRODUCED) entry->paired = true; /* its LPEER may arrive after the start */
                 if (entry->path_ms == 0u) entry->path_ms = now + LIVE_QOS_PATH_MS;
                 if (path) {
@@ -952,7 +1000,7 @@ static void qos_tick(uint64_t now)
                     qos_finish(entry, RECOMP_LIVE_QOS_FALLBACK);
                     continue;
                 }
-                if (peer == NULL) { /* forgotten mid-request: nothing to probe */
+                if (peer == NULL && !entry->search) { /* forgotten mid-request: nothing to probe */
                     qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY);
                     continue;
                 }
@@ -961,7 +1009,7 @@ static void qos_tick(uint64_t now)
                     continue;
                 }
                 /* A frame stalled past the window: settle on the replies in. */
-            } else if (peer == NULL && entry->received < LIVE_QOS_MIN_REPLIES) {
+            } else if (peer == NULL && !entry->search && entry->received < LIVE_QOS_MIN_REPLIES) {
                 qos_finish(entry, RECOMP_LIVE_QOS_NO_REPLY); /* left after the last probe */
                 continue;
             }
@@ -1103,11 +1151,11 @@ bool recomp_live_transport_open(const char *server_host, uint16_t server_port)
     return true;
 }
 
-static RecompLiveResolver resolver = recomp_netplay_resolve;
+static RecompLiveResolver resolver = recomp_netplay_resolve_addr;
 
 void recomp_live_transport_set_resolver(RecompLiveResolver replacement)
 {
-    resolver = replacement != NULL ? replacement : recomp_netplay_resolve;
+    resolver = replacement != NULL ? replacement : recomp_netplay_resolve_addr;
 }
 
 /* Moves a lookup on from running, or reads its state with to = LOOKUP_RUNNING.
@@ -1159,13 +1207,20 @@ static LiveLookup *lookup_start(const char *host)
     return NULL;
 }
 
-/* An address needs no lookup. */
-static bool literal_address(const char *host, uint32_t *address)
+/* An IPv4 or IPv6 address needs no lookup. */
+static bool literal_address(const char *host, RecompNetAddr *address)
 {
-    struct in_addr parsed;
-    if (inet_pton(AF_INET, host, &parsed) != 1) return false;
-    *address = parsed.s_addr;
-    return true;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+    memset(&v4, 0, sizeof v4);
+    memset(&v6, 0, sizeof v6);
+    v4.sin_family = AF_INET;
+    v6.sin6_family = AF_INET6;
+    if (inet_pton(AF_INET, host, &v4.sin_addr) == 1)
+        return netplay_addr_from_sockaddr((const struct sockaddr *)&v4, address);
+    if (inet_pton(AF_INET6, host, &v6.sin6_addr) == 1) /* ::ffff:a.b.c.d is IPv4 */
+        return netplay_addr_from_sockaddr((const struct sockaddr *)&v6, address);
+    return false;
 }
 
 /* Looks the server up and opens the socket from the first request on, so a
@@ -1177,7 +1232,8 @@ static bool live_socket_up(void)
 {
     if (live.open) return true;
     if (!live.started) return false;
-    uint32_t address = 0u;
+    RecompNetAddr address;
+    memset(&address, 0, sizeof address);
     if (live.lookup != NULL) {
         const int state = lookup_leave(live.lookup, LOOKUP_RUNNING);
         if (state == LOOKUP_RUNNING) return false;
@@ -1202,8 +1258,10 @@ static bool live_socket_up(void)
         fprintf(stderr, "recomp live: cannot open the socket\n");
         return false;
     }
-    live.net.match.server_address = address;
-    live.net.match.server_port = htons(live.server_port);
+    if (address.family == 6u && !live.net.socket_ipv6)
+        fprintf(stderr, "recomp live: the matchmaker has only an IPv6 address and this host has no IPv6 socket\n");
+    live.net.match.server = address;
+    live.net.match.server.port = htons(live.server_port);
     live.open = true;
     return true;
 }
@@ -1236,7 +1294,43 @@ void recomp_live_transport_send_server(const uint8_t *packet, size_t size)
     memcpy(live.asked + MATCH_BODY, live.net.match.cookie, RECOMP_NETPLAY_TOKEN_BYTES);
     live.asked_size = size;
     live.asked_ms = netplay_now_ms();
-    netplay_send_raw(&live.net, live.net.match.server_address, live.net.match.server_port, live.asked, size);
+    netplay_send_raw(&live.net, &live.net.match.server, live.asked, size);
+}
+
+bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port)
+{
+    *address = 0u;
+    *port = 0u;
+    if (!live.open || live.net.match.server.family != 4u) return false;
+    struct sockaddr_storage bound;
+    SocketLength bound_size = sizeof bound;
+    if (getsockname((SOCKET)live.net.socket, (struct sockaddr *)&bound, &bound_size) != 0)
+        return false;
+    RecompNetAddr bound_addr;
+    if (!netplay_addr_from_sockaddr((const struct sockaddr *)&bound, &bound_addr) || bound_addr.port == 0u)
+        return false;
+    uint32_t local = bound_addr.family == 4u ? recomp_net_addr_ipv4(&bound_addr) : 0u;
+    if (local == htonl(INADDR_ANY)) {
+        /* A connected UDP socket takes the source address of its route to the
+           server; connect sends nothing. */
+        const SOCKET route = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (route == INVALID_SOCKET) return false;
+        struct sockaddr_in server, chosen;
+        memset(&server, 0, sizeof server);
+        server.sin_family = AF_INET;
+        server.sin_addr.s_addr = recomp_net_addr_ipv4(&live.net.match.server);
+        server.sin_port = live.net.match.server.port;
+        SocketLength chosen_size = sizeof chosen;
+        if (connect(route, (const struct sockaddr *)&server, sizeof server) == 0 &&
+            getsockname(route, (struct sockaddr *)&chosen, &chosen_size) == 0 && chosen.sin_family == AF_INET)
+            local = chosen.sin_addr.s_addr;
+        closesocket(route);
+    }
+    /* A loopback address reaches no other machine. */
+    if (local == htonl(INADDR_ANY) || (ntohl(local) >> 24) == 127u) return false;
+    *address = local;
+    *port = bound_addr.port;
+    return true;
 }
 
 void recomp_live_transport_nonce(uint8_t nonce[8])
@@ -1271,8 +1365,8 @@ bool recomp_live_transport_wait_readable(unsigned milliseconds)
 /* Whether an introduction names the endpoints and pair token the peer holds. */
 static bool intro_same_route(const LivePeer *peer, const RecompLivePeerIntro *intro)
 {
-    return peer->address[0] == intro->public_address && peer->port[0] == intro->public_port &&
-        peer->address[1] == intro->lan_address && peer->port[1] == intro->lan_port &&
+    return recomp_net_addr_equal(&peer->address[0], &intro->public_endpoint) &&
+        recomp_net_addr_equal(&peer->address[1], &intro->lan_endpoint) &&
         memcmp(peer->token, intro->token, sizeof peer->token) == 0;
 }
 
@@ -1290,10 +1384,8 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
     if (known && !moved && peer->relay_forced == intro->relay && (!intro->relay || peer->relay)) return;
     const uint64_t now = netplay_now_ms();
     peer->state = PEER_INTRODUCED;
-    peer->address[0] = intro->public_address;
-    peer->port[0] = intro->public_port;
-    peer->address[1] = intro->lan_address;
-    peer->port[1] = intro->lan_port;
+    peer->address[0] = intro->public_endpoint;
+    peer->address[1] = intro->lan_endpoint;
     memcpy(peer->token, intro->token, sizeof peer->token);
     peer->last_ms = now;
     if (moved) {
@@ -1302,8 +1394,7 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         peer->heard = false;
         peer->connected = false;
         peer->relay = false;
-        peer->address_now = 0u;
-        peer->port_now = 0u;
+        memset(&peer->address_now, 0, sizeof peer->address_now);
         peer->last_direct_ms = 0u;
     }
     if (moved || !known) {
@@ -1321,8 +1412,7 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
     if (intro->relay) {
         /* Entering --relay-only closes any old direct path too. */
         peer->connected = false;
-        peer->address_now = 0u;
-        peer->port_now = 0u;
+        memset(&peer->address_now, 0, sizeof peer->address_now);
         peer->last_direct_ms = 0u;
         peer_relay_on(peer, "the matchmaker paired us on the relay");
     }
@@ -1475,7 +1565,7 @@ static void rollback_send(const RecompNetplay *net, const uint8_t *packet, size_
     peer_send(peer, live.guest_port, packet, size);
 }
 
-static int rollback_receive(RecompNetplay *net, uint8_t *packet, size_t capacity, struct sockaddr_in *from)
+static int rollback_receive(RecompNetplay *net, uint8_t *packet, size_t capacity, RecompNetAddr *from)
 {
     (void)net;
     /* The session's wait loops do not return to the runner's frame, so its
@@ -1487,10 +1577,7 @@ static int rollback_receive(RecompNetplay *net, uint8_t *packet, size_t capacity
     memcpy(packet, slot->data, size);
     /* netplay_from_peer compares the source to the bound opponent, so the
        source is that, whatever port the sender's own socket had. */
-    memset(from, 0, sizeof *from);
-    from->sin_family = AF_INET;
-    from->sin_addr.s_addr = live.rollback_ina;
-    from->sin_port = htons(LIVE_GUEST_PORT);
+    *from = recomp_net_addr_from_ipv4(live.rollback_ina, htons(LIVE_GUEST_PORT));
     live.rollback_head = (uint16_t)((live.rollback_head + 1u) % LIVE_ROLLBACK_QUEUE);
     --live.rollback_count;
     return (int)size;
@@ -1505,8 +1592,7 @@ bool recomp_live_transport_bind_rollback(uint32_t opponent_ina, RecompNetplay *n
     if (!netplay_set_route(net, &ROLLBACK_ROUTE)) return false;
     /* What netplay_from_peer and the session's logs compare against, so its
        existing checks hold unchanged on the new path. */
-    net->peer_address = opponent_ina;
-    net->peer_port = htons(LIVE_GUEST_PORT);
+    net->peer = recomp_net_addr_from_ipv4(opponent_ina, htons(LIVE_GUEST_PORT));
     live.rollback_bound = true;
     live.rollback_ina = opponent_ina;
     live.rollback_net = net;

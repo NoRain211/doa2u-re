@@ -164,7 +164,27 @@ static bool bind_loopback(SOCKET *out, struct sockaddr_in *address)
     return getsockname(*out, (struct sockaddr *)address, &length) == 0;
 }
 
-static int read_socket(SOCKET handle, uint8_t *packet, size_t capacity, struct sockaddr_in *from,
+/* An IPv6 loopback socket and its address; false where the host has no IPv6. */
+static bool bind_loopback6(SOCKET *out, struct sockaddr_in6 *address)
+{
+    *out = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (*out == INVALID_SOCKET) return false;
+    struct sockaddr_in6 local;
+    memset(&local, 0, sizeof local);
+    local.sin6_family = AF_INET6;
+    ((uint8_t *)&local.sin6_addr)[15] = 1u; /* ::1 */
+    SocketLength length = sizeof *address;
+    if (bind(*out, (const struct sockaddr *)&local, sizeof local) != 0 ||
+        getsockname(*out, (struct sockaddr *)address, &length) != 0) {
+        closesocket(*out);
+        *out = INVALID_SOCKET;
+        return false;
+    }
+    return true;
+}
+
+/* A datagram from either family's socket; from may be NULL. */
+static int read_any(SOCKET handle, uint8_t *packet, size_t capacity, struct sockaddr *from, SocketLength length,
     unsigned milliseconds)
 {
     fd_set readable;
@@ -175,13 +195,19 @@ static int read_socket(SOCKET handle, uint8_t *packet, size_t capacity, struct s
     timeout.tv_sec = (long)(milliseconds / 1000u);
     timeout.tv_usec = (long)(milliseconds % 1000u) * 1000L;
     if (select((int)handle + 1, &readable, NULL, NULL, &timeout) <= 0) return -1;
-    SocketLength length = sizeof *from;
-    return (int)recvfrom(handle, (char *)packet, (int)capacity, 0, (struct sockaddr *)from, &length);
+    return (int)recvfrom(handle, (char *)packet, (int)capacity, 0, from, from != NULL ? &length : NULL);
 }
 
-static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8_t *packet, size_t size)
+static int read_socket(SOCKET handle, uint8_t *packet, size_t capacity, struct sockaddr_in *from,
+    unsigned milliseconds)
 {
-    (void)sendto(handle, (const char *)packet, (int)size, 0, (const struct sockaddr *)to, sizeof *to);
+    return read_any(handle, packet, capacity, (struct sockaddr *)from, sizeof *from, milliseconds);
+}
+
+static void send_any(SOCKET handle, const struct sockaddr *to, SocketLength length, const uint8_t *packet,
+    size_t size)
+{
+    (void)sendto(handle, (const char *)packet, (int)size, 0, to, length);
     /* macOS delivers loopback datagrams a moment later, and the transport's
        pump reads without waiting. Wait (100 ms at most) until the transport's
        socket has something to read. Windows and Linux deliver a loopback
@@ -194,6 +220,11 @@ static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8
 #ifdef __APPLE__
     usleep(2000);
 #endif
+}
+
+static void send_socket(SOCKET handle, const struct sockaddr_in *to, const uint8_t *packet, size_t size)
+{
+    send_any(handle, (const struct sockaddr *)to, sizeof *to, packet, size);
 }
 
 /* How long a check that nothing was sent waits. Loopback delivers before
@@ -231,12 +262,12 @@ static void nap_ms(unsigned milliseconds)
 #endif
 }
 
-static bool slow_resolver(const char *host, uint32_t *address)
+static bool slow_resolver(const char *host, RecompNetAddr *address)
 {
     (void)host;
     /* Gives up after 5 s so a test that fails still ends. */
     for (unsigned waited = 0u; !gate_open() && waited < 5000u; ++waited) nap_ms(1u);
-    *address = htonl(0x7f000001u);
+    *address = recomp_net_addr_from_ipv4(htonl(0x7f000001u), 0u);
 #ifdef _WIN32
     InterlockedIncrement(&lookups);
 #else
@@ -313,6 +344,19 @@ static size_t match_relay(uint8_t *out, const uint8_t nonce[8], const uint8_t *b
     memcpy(out + 6u, nonce, 8u);
     memcpy(out + 14u, body, size);
     return 14u + size;
+}
+
+/* What the server forwards for MATCH_SEARCH_QOS: its header, the
+   destination's nonce, the other player's virtual address, then the body. */
+static size_t match_search_qos(uint8_t *out, const uint8_t nonce[8], uint32_t virtual_ina, const uint8_t body[5])
+{
+    memcpy(out, "D2MM", 4u);
+    out[4] = 2u;
+    out[5] = MATCH_SEARCH_QOS;
+    memcpy(out + 6u, nonce, 8u);
+    memcpy(out + 14u, &virtual_ina, 4u);
+    memcpy(out + 18u, body, 5u);
+    return 23u;
 }
 
 /* A virtual address in network order, as the number the matchmaker's LOGGED
@@ -673,6 +717,12 @@ int main(void)
     uint8_t socket_nonce[8];
     recomp_live_transport_nonce(socket_nonce);
     check("the request carries the socket's nonce", memcmp(nonce, socket_nonce, sizeof nonce) == 0);
+    {
+        uint32_t lan_address = 1u;
+        uint16_t lan_port = 1u;
+        check("a loopback route names no LAN endpoint", !recomp_live_transport_local_endpoint(&lan_address,
+            &lan_port) && lan_address == 0u && lan_port == 0u);
+    }
     bool cookie_zero = true;
     for (unsigned i = 0u; i < 8u; ++i) cookie_zero = cookie_zero && packet[14u + i] == 0u;
     check("no cookie before the server sends one", cookie_zero);
@@ -718,8 +768,7 @@ int main(void)
     RecompLivePeerIntro intro;
     memset(&intro, 0, sizeof intro);
     intro.virtual_ina = ina_b;
-    intro.public_address = peer_address.sin_addr.s_addr;
-    intro.public_port = peer_address.sin_port;
+    intro.public_endpoint = recomp_net_addr_from_ipv4(peer_address.sin_addr.s_addr, peer_address.sin_port);
     memcpy(intro.token, PAIR_TOKEN, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     check("still punching after LPEER", !recomp_live_transport_reachable(ina_b));
@@ -783,14 +832,14 @@ int main(void)
     /* --- QoS probes on the direct path --- */
     const uint64_t qos_t0 = netplay_now_ms() + 100u;
     {
-        uint32_t qos_inas[2] = {ina_b, ina_f};
+        uint32_t qos_inas[2] = {ina_b, 0u};
         RecompLiveQosEntry qos[2];
         bool qos_done = false;
         check("qos starts", recomp_live_transport_qos_start(0u, qos_inas, 2u));
         recomp_live_transport_pump(qos_t0);
         check("qos probes are pending", recomp_live_transport_qos_results(0u, qos, 2u, &qos_done) == 2u &&
             qos[0].state == RECOMP_LIVE_QOS_PENDING && !qos_done);
-        check("an address never paired keeps the shipped 50 ms", qos[1].state == RECOMP_LIVE_QOS_FALLBACK &&
+        check("a placeholder address keeps the shipped 50 ms", qos[1].state == RECOMP_LIVE_QOS_FALLBACK &&
             qos[1].probes_sent == 0u && qos[1].rtt_min_ms == 50u && qos[1].rtt_med_ms == 50u);
         for (unsigned i = 0u; i < 5u; ++i) {
             if (i != 0u) recomp_live_transport_pump(qos_t0 + (uint64_t)i * 100u);
@@ -811,6 +860,59 @@ int main(void)
             qos[0].state == RECOMP_LIVE_QOS_ANSWERED && qos_done && qos[0].probes_sent == 5u &&
             qos[0].probes_received == 5u && qos[0].rtt_min_ms == 50u && qos[0].rtt_med_ms == 50u);
         recomp_live_transport_qos_stop(0u);
+    }
+
+    /* An address never paired (a search result) is probed through the
+       matchmaker, which forwards each probe to the host and its answer back
+       with the other's virtual address, never an endpoint. */
+    {
+        uint32_t qos_ina = ina_f;
+        RecompLiveQosEntry qos;
+        bool qos_done = false;
+        const uint64_t search_t0 = netplay_now_ms() + 100u;
+        check("search qos starts", recomp_live_transport_qos_start(0u, &qos_ina, 1u));
+        for (unsigned i = 0u; i < 5u; ++i) {
+            recomp_live_transport_pump(search_t0 + (uint64_t)i * 100u);
+            size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+            check("a search probe goes to the matchmaker", size == (int)MATCH_ASKED + 9 &&
+                packet[5] == MATCH_SEARCH_QOS && memcmp(packet + 6u, nonce, 8u) == 0 &&
+                memcmp(packet + MATCH_ASKED, &ina_f, 4u) == 0 && packet[MATCH_ASKED + 7u] == i &&
+                packet[MATCH_ASKED + 8u] == 0u);
+            if (size <= 0) break;
+            uint8_t answer[5];
+            memcpy(answer, packet + MATCH_ASKED + 4u, sizeof answer);
+            answer[4] |= 1u;
+            size = (int)match_search_qos(packet, nonce, ina_f, answer);
+            send_socket(server_socket, &client_endpoint, packet, (size_t)size);
+            recomp_live_transport_pump(search_t0 + (uint64_t)i * 100u + 50u);
+        }
+        check("search qos measures the matchmaker's path", recomp_live_transport_qos_results(0u, &qos, 1u,
+            &qos_done) == 1u && qos.state == RECOMP_LIVE_QOS_ANSWERED && qos_done && qos.probes_sent == 5u &&
+            qos.probes_received == 5u && qos.rtt_med_ms == 50u);
+        recomp_live_transport_qos_stop(0u);
+
+        /* A host that never answers (an older runner) keeps the shipped figure. */
+        check("unanswered search qos starts", recomp_live_transport_qos_start(0u, &qos_ina, 1u));
+        for (unsigned i = 0u; i < 5u; ++i) {
+            recomp_live_transport_pump(search_t0 + 1000u + (uint64_t)i * 100u);
+            (void)read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+        }
+        recomp_live_transport_pump(search_t0 + 1650u);
+        check("an unanswered search falls back to 50 ms", recomp_live_transport_qos_results(0u, &qos, 1u,
+            &qos_done) == 1u && qos.state == RECOMP_LIVE_QOS_FALLBACK && qos_done && qos.rtt_med_ms == 50u);
+        recomp_live_transport_qos_stop(0u);
+
+        /* A searcher's probe, forwarded to this runner as a host, is answered
+           through the matchmaker too. */
+        const uint8_t probe[5] = {7u, 0u, 2u, 1u, 0u};
+        size = (int)match_search_qos(packet, nonce, ina_f, probe);
+        send_socket(server_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+        const uint8_t reply[5] = {7u, 0u, 2u, 1u, 1u};
+        check("a host answers a search probe through the matchmaker", size == (int)MATCH_ASKED + 9 &&
+            packet[5] == MATCH_SEARCH_QOS && memcmp(packet + MATCH_ASKED, &ina_f, 4u) == 0 &&
+            memcmp(packet + MATCH_ASKED + 4u, reply, sizeof reply) == 0);
     }
 
     /* A peer that never answers the probes (an older runner) keeps the
@@ -1004,8 +1106,7 @@ int main(void)
     /* No answer for 1.5 s: the packets go through the matchmaker, as a room's do. */
     memset(&intro, 0, sizeof intro);
     intro.virtual_ina = ina_d;
-    intro.public_address = htonl(INADDR_LOOPBACK);
-    intro.public_port = htons(9u); /* nothing listens there */
+    intro.public_endpoint = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), htons(9u)); /* nothing listens there */
     memcpy(intro.token, RELAY_TOKEN, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     recomp_live_transport_pump(netplay_now_ms() + 1000u);
@@ -1028,8 +1129,7 @@ int main(void)
        punch reaches the endpoint, and a checked answer moves the path back. */
     memset(&intro, 0, sizeof intro);
     intro.virtual_ina = ina_h;
-    intro.public_address = upgrade_address.sin_addr.s_addr;
-    intro.public_port = upgrade_address.sin_port;
+    intro.public_endpoint = recomp_net_addr_from_ipv4(upgrade_address.sin_addr.s_addr, upgrade_address.sin_port);
     memcpy(intro.token, UPGRADE_TOKEN, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     recomp_live_transport_pump(netplay_now_ms() + 2000u);
@@ -1124,8 +1224,7 @@ int main(void)
        its relayed punch turns the relay on but never reaches the game. */
     memset(&intro, 0, sizeof intro);
     intro.virtual_ina = ina_g;
-    intro.public_address = htonl(INADDR_LOOPBACK);
-    intro.public_port = htons(9u);
+    intro.public_endpoint = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), htons(9u));
     memcpy(intro.token, RELAY_TOKEN, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     size = (int)punch_wire(packet, ina_g, port_1000, (const uint8_t *)"NEWTOKEN");
@@ -1191,7 +1290,7 @@ int main(void)
     pad.analog_buttons[3] = 0xffu;
     recomp_rollback_add_local(&session, &pad);
     check("bind the rollback session", recomp_live_transport_bind_rollback(ina_b, &net));
-    check("the bound session names its opponent", net.peer_address == ina_b && net.peer_port == port_1000);
+    check("the bound session names its opponent", recomp_net_addr_ipv4(&net.peer) == ina_b && net.peer.port == port_1000);
     recomp_netplay_send(&net, &session, 0);
     size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
     check("the session's packet crosses as a guest datagram", size > 0 && parse_guest(packet, (size_t)size,
@@ -1299,6 +1398,12 @@ int main(void)
         check("and settles at 50 ms", recomp_live_transport_qos_results(0u, &qos, 1u, &qos_done) == 1u &&
             qos.state == RECOMP_LIVE_QOS_FALLBACK && qos_done && qos.probes_sent == 0u && qos.rtt_med_ms == 50u);
         recomp_live_transport_qos_stop(0u);
+        const uint8_t probe[5] = {9u, 0u, 0u, 0u, 0u};
+        size = (int)match_search_qos(packet, nonce, ina_f, probe);
+        send_socket(server_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a fight answers no search probe", read_socket(server_socket, packet, sizeof packet, &source,
+            QUIET_MS) < 0);
         recomp_live_transport_unbind_rollback();
     }
 
@@ -1371,8 +1476,7 @@ int main(void)
     fresh_token[0] ^= 0xffu;
     memset(&intro, 0, sizeof intro);
     intro.virtual_ina = ina_b;
-    intro.public_address = htonl(INADDR_LOOPBACK);
-    intro.public_port = htons(9u);
+    intro.public_endpoint = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), htons(9u));
     memcpy(intro.token, fresh_token, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     check("a moved introduction drops the old route", !recomp_live_transport_reachable(ina_b));
@@ -1388,8 +1492,7 @@ int main(void)
     for (unsigned i = 0u; i < 9u; ++i) {
         memset(&intro, 0, sizeof intro);
         intro.virtual_ina = net_ina(0x0a000010u + i);
-        intro.public_address = peer_address.sin_addr.s_addr;
-        intro.public_port = peer_address.sin_port;
+        intro.public_endpoint = recomp_net_addr_from_ipv4(peer_address.sin_addr.s_addr, peer_address.sin_port);
         for (unsigned b = 0u; b < sizeof intro.token; ++b) intro.token[b] = (uint8_t)(0x40u + i + b);
         recomp_live_transport_peer(&intro);
         newest_ina = intro.virtual_ina;
@@ -1404,8 +1507,7 @@ int main(void)
     for (unsigned i = 0u; i < 8u; ++i) {
         memset(&intro, 0, sizeof intro);
         intro.virtual_ina = net_ina(0x0a000050u + i);
-        intro.public_address = peer_address.sin_addr.s_addr;
-        intro.public_port = peer_address.sin_port;
+        intro.public_endpoint = recomp_net_addr_from_ipv4(peer_address.sin_addr.s_addr, peer_address.sin_port);
         for (unsigned b = 0u; b < sizeof intro.token; ++b) intro.token[b] = (uint8_t)(0x90u + i + b);
         recomp_live_transport_peer(&intro);
     }
@@ -1463,8 +1565,7 @@ int main(void)
         const uint32_t leaving_ina = net_ina(0x0a000060u);
         memset(&intro, 0, sizeof intro);
         intro.virtual_ina = leaving_ina;
-        intro.public_address = htonl(INADDR_LOOPBACK);
-        intro.public_port = htons(9u); /* nobody answers its punches */
+        intro.public_endpoint = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), htons(9u)); /* nobody answers its punches */
         memcpy(intro.token, PAIR_TOKEN, sizeof intro.token);
         recomp_live_transport_peer(&intro);
         RecompLiveQosEntry qos[1];
@@ -1477,7 +1578,8 @@ int main(void)
             qos[0].state == RECOMP_LIVE_QOS_NO_REPLY && qos[0].rtt_med_ms == 0xffffu && qos_done);
     }
     /* A slot the game only sent to, still waiting for its LPEER, never paired:
-       losing it keeps the shipped 50 ms. */
+       losing it makes it a search result, probed through the matchmaker, and
+       with no answer it keeps the shipped 50 ms. */
     {
         const uint32_t asked_ina = net_ina(0x0a000061u);
         RecompLiveQosEntry qos[1];
@@ -1486,7 +1588,10 @@ int main(void)
             (const uint8_t *)"hi", 2u) == 2);
         check("qos starts on a send-only slot", recomp_live_transport_qos_start(0u, &asked_ina, 1u));
         recomp_live_transport_forget(asked_ina);
-        recomp_live_transport_pump(netplay_now_ms());
+        const uint64_t asked_t0 = netplay_now_ms();
+        for (unsigned i = 0u; i <= 7u; ++i) recomp_live_transport_pump(asked_t0 + (uint64_t)i * 100u);
+        while (read_socket(server_socket, packet, sizeof packet, &source, 50u) > 0) { /* its search probes */
+        }
         check("a send-only slot that goes keeps the shipped 50 ms",
             recomp_live_transport_qos_results(0u, qos, 1u, &qos_done) == 1u &&
             qos[0].state == RECOMP_LIVE_QOS_FALLBACK && qos[0].rtt_med_ms == 50u && qos_done);
@@ -1501,8 +1606,7 @@ int main(void)
         check("qos starts before the introduction", recomp_live_transport_qos_start(0u, &late_ina, 1u));
         memset(&intro, 0, sizeof intro);
         intro.virtual_ina = late_ina;
-        intro.public_address = htonl(INADDR_LOOPBACK);
-        intro.public_port = htons(9u); /* nobody answers its punches */
+        intro.public_endpoint = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), htons(9u)); /* nobody answers its punches */
         memcpy(intro.token, PAIR_TOKEN, sizeof intro.token);
         recomp_live_transport_peer(&intro);
         recomp_live_transport_pump(netplay_now_ms());
@@ -1520,8 +1624,7 @@ int main(void)
     uint8_t newer_token[8] = {61u, 62u, 63u, 64u, 65u, 66u, 67u, 68u};
     memset(&intro, 0, sizeof intro);
     intro.virtual_ina = net_ina(0x0a000030u);
-    intro.public_address = peer_address.sin_addr.s_addr;
-    intro.public_port = peer_address.sin_port;
+    intro.public_endpoint = recomp_net_addr_from_ipv4(peer_address.sin_addr.s_addr, peer_address.sin_port);
     memcpy(intro.token, older_token, sizeof intro.token);
     recomp_live_transport_peer(&intro);
     spin_ms(2u);
@@ -1535,8 +1638,7 @@ int main(void)
     for (unsigned i = 0u; i < 7u; ++i) {
         memset(&intro, 0, sizeof intro);
         intro.virtual_ina = net_ina(0x0a000040u + i);
-        intro.public_address = peer_address.sin_addr.s_addr;
-        intro.public_port = peer_address.sin_port;
+        intro.public_endpoint = recomp_net_addr_from_ipv4(peer_address.sin_addr.s_addr, peer_address.sin_port);
         for (unsigned b = 0u; b < sizeof intro.token; ++b) intro.token[b] = (uint8_t)(0x70u + i + b);
         recomp_live_transport_peer(&intro);
     }
@@ -1547,6 +1649,50 @@ int main(void)
     recomp_live_transport_pump(netplay_now_ms());
     check("a rejected datagram is not activity", recomp_live_transport_reachable(net_ina(0x0a000031u)) &&
         !recomp_live_transport_reachable(net_ina(0x0a000030u)));
+
+    /* --- an LPEER6 peer on IPv6 punches and is reached as an IPv4 one is --- */
+    SOCKET peer6_socket = INVALID_SOCKET;
+    struct sockaddr_in6 peer6_address;
+    if (bind_loopback6(&peer6_socket, &peer6_address)) {
+        const uint32_t ina_v6 = net_ina(0x0a000050u);
+        struct sockaddr_in6 transport6; /* the transport's dual-stack socket, on ::1 */
+        memset(&transport6, 0, sizeof transport6);
+        transport6.sin6_family = AF_INET6;
+        ((uint8_t *)&transport6.sin6_addr)[15] = 1u;
+        transport6.sin6_port = client_endpoint.sin_port;
+        memset(&intro, 0, sizeof intro);
+        intro.virtual_ina = ina_v6;
+        intro.public_endpoint.family = 6u;
+        memcpy(intro.public_endpoint.bytes, &peer6_address.sin6_addr, 16u);
+        intro.public_endpoint.port = peer6_address.sin6_port;
+        memcpy(intro.token, PAIR_TOKEN, sizeof intro.token);
+        recomp_live_transport_peer(&intro);
+        recomp_live_transport_pump(netplay_now_ms() + 1000u);
+        size = read_any(peer6_socket, packet, sizeof packet, NULL, 0, 1000u);
+        check("an IPv6 endpoint is punched", size > 0 && parse_guest(packet, (size_t)size, &from_ina, &from_port,
+            &payload, &payload_size) && parsed_kind == 2u && from_ina == ina_a &&
+            memcmp(payload, PAIR_TOKEN, sizeof PAIR_TOKEN) == 0);
+        size = (int)punch_wire(packet, ina_v6, port_1000, PAIR_TOKEN);
+        send_any(peer6_socket, (const struct sockaddr *)&transport6, sizeof transport6, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms() + 1000u);
+        check("its punch sets the IPv6 path", recomp_live_transport_reachable(ina_v6) &&
+            !recomp_live_transport_relay(ina_v6));
+        while (read_any(peer6_socket, packet, sizeof packet, NULL, 0, 50u) > 0) { /* punches and the answer */
+        }
+        check("a datagram to the IPv6 peer is taken",
+            recomp_live_transport_guest_send(ina_v6, port_1000, (const uint8_t *)"six", 3u) == 3);
+        size = read_any(peer6_socket, packet, sizeof packet, NULL, 0, 1000u);
+        check("and goes out on the IPv6 path", size > 0 && parse_guest(packet, (size_t)size, &from_ina,
+            &from_port, &payload, &payload_size) && parsed_kind == 1u && payload_size == 3u &&
+            memcmp(payload, "six", 3u) == 0);
+        size = (int)guest_wire(packet, ina_v6, port_1000, (const uint8_t *)"back", 4u);
+        send_any(peer6_socket, (const struct sockaddr *)&transport6, sizeof transport6, packet, (size_t)size);
+        check("an IPv6 peer's datagram reaches the game", guest_read(data, sizeof data, &from_ina, &from_port) == 4 &&
+            from_ina == ina_v6 && memcmp(data, "back", 4u) == 0);
+        closesocket(peer6_socket);
+    } else {
+        puts("SKIP live transport IPv6 peer: no IPv6 loopback");
+    }
 
     recomp_live_transport_close();
     check("a closed transport receives nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
@@ -1602,6 +1748,27 @@ int main(void)
     check("a lookup outlives the close that dropped it", lookups_after_wait(3) == 3 &&
         read_socket(server_socket, packet, sizeof packet, &client_endpoint, QUIET_MS) < 0);
     recomp_live_transport_set_resolver(NULL);
+
+    /* --- an IPv6 matchmaker address needs no lookup and answers on IPv6 --- */
+    SOCKET server6_socket = INVALID_SOCKET;
+    struct sockaddr_in6 server6_address, client6;
+    if (bind_loopback6(&server6_socket, &server6_address)) {
+        check("an IPv6 server opens", recomp_live_transport_open("::1", ntohs(server6_address.sin6_port)));
+        recomp_live_transport_send_server(request, named_size);
+        size = read_any(server6_socket, packet, sizeof packet, (struct sockaddr *)&client6, sizeof client6, 1000u);
+        check("an IPv6 server hears the request", size == (int)named_size && memcmp(packet, "D2MM", 4u) == 0);
+        memcpy(nonce, packet + 6u, sizeof nonce);
+        const size_t cookie6_size = match_cookie(packet, nonce, COOKIE);
+        send_any(server6_socket, (const struct sockaddr *)&client6, sizeof client6, packet, cookie6_size);
+        recomp_live_transport_pump(netplay_now_ms());
+        size = read_any(server6_socket, packet, sizeof packet, NULL, 0, 1000u);
+        check("and its cookie is taken from its IPv6 address", size == (int)named_size &&
+            memcmp(packet + 14u, COOKIE, 8u) == 0);
+        recomp_live_transport_close();
+        closesocket(server6_socket);
+    } else {
+        puts("SKIP live transport IPv6 matchmaker: no IPv6 loopback");
+    }
 
     if (server_socket != INVALID_SOCKET) closesocket(server_socket);
     if (peer_socket != INVALID_SOCKET) closesocket(peer_socket);

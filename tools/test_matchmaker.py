@@ -21,11 +21,14 @@ from unittest import mock
 # where the matchmaker module is not on the path; `discover -s tools` already
 # has it there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ed25519
 import matchmaker as mm
 
 A_AT = ("203.0.113.7", 47701)
 B_AT = ("198.51.100.9", 51234)
 C_AT = ("192.0.2.44", 40000)
+A6_AT = ("2001:db8::7", 47701)
+B6_AT = ("2001:db8:1::9", 51234)
 BUILD = b"a" * mm.DIGEST
 OTHER_BUILD = b"b" * mm.DIGEST
 NO_TOKENS = bytes(2 * mm.TOKEN)  # LiveTest.send fills in the sender's nonce and cookie
@@ -46,6 +49,18 @@ OTHER_PROOF = proof_for(bytes((1,)) * 32)
 THIRD_PROOF = proof_for(bytes((2,)) * 32)
 A, B, C = xuid_for(PROOF), xuid_for(OTHER_PROOF), xuid_for(THIRD_PROOF)
 PROOFS = {A: PROOF, B: OTHER_PROOF, C: THIRD_PROOF}
+
+
+def ed_seed_for(secret):
+    """The Ed25519 seed a client makes from a 32-byte secret (live_identity.c)."""
+    return hashlib.sha256(b"doa2u-live-ed25519" + secret).digest()
+
+
+# The Ed25519 accounts of the same secrets: other XUIDs, those of their public keys.
+ED_SEED, ED_OTHER_SEED = ed_seed_for(bytes(32)), ed_seed_for(bytes((1,)) * 32)
+ED_PUBLIC, ED_OTHER_PUBLIC = ed25519.public_key(ED_SEED), ed25519.public_key(ED_OTHER_SEED)
+ED_A, ED_B = mm.xuid_of_ed(ED_PUBLIC), mm.xuid_of_ed(ED_OTHER_PUBLIC)
+SERVER_SEED = hashlib.sha256(b"matchmaker test server").digest()
 NO_KID = bytes(8)
 # DOA2U's title id, from its XBE certificate (VA 0x10184 + 8), as LIVE_TITLE in
 # recomp-runtime/live_client.c.
@@ -54,7 +69,8 @@ TITLE = 0x54430006
 
 def nonce(sender):
     """A stand-in for the random nonce of the client socket at sender."""
-    return mm.endpoint(sender) + b"\0\0"
+    key = mm.endpoint(sender)
+    return key + b"\0\0" if len(key) == 6 else hashlib.sha256(key).digest()[:mm.TOKEN]
 
 
 def live(kind, body):
@@ -75,6 +91,10 @@ def challenge_body(req=1, xuid=A):
     return mm.CHALLENGE_BODY.pack(req, xuid)
 
 
+def ed_challenge_body(req=1, xuid=ED_A, legacy=0):
+    return mm.ED_CHALLENGE_BODY.pack(req, xuid, legacy)
+
+
 def logon_body(req=1, xuid=A, proof=None, digest=BUILD, title=TITLE, state=0, kid=NO_KID, tag=b"KASUMI",
                nonce=None):
     """A LOGON as a client with this proof sends it: the proof itself for a new XUID (no nonce),
@@ -86,6 +106,32 @@ def logon_body(req=1, xuid=A, proof=None, digest=BUILD, title=TITLE, state=0, ki
         return body
     answer = mm.logon_answer(hashlib.sha256(proof).digest(), nonce, body)
     return body[:mm.LOGON_ANSWER.start] + answer + body[mm.LOGON_ANSWER.stop:]
+
+
+def ed_logon_body(req=1, seed=ED_SEED, nonce=bytes(16), xuid=None, public=None, digest=BUILD, title=TITLE,
+                  state=0, kid=NO_KID, tag=b"KASUMI"):
+    """An ED_LOGON as a client with this seed signs it over the server's nonce."""
+    signer = ed25519.public_key(seed)
+    public = signer if public is None else public
+    xuid = mm.xuid_of_ed(public) if xuid is None else xuid
+    body = mm.ED_LOGON_BODY.pack(req, xuid, public, bytes(64), digest, title, state, kid, len(tag), tag.ljust(15, b"\0"))
+    signature = ed25519.sign(seed, mm.ed_logon_signed(nonce, body), signer)
+    return body[:mm.ED_LOGON_SIGNATURE.start] + signature + body[mm.ED_LOGON_SIGNATURE.stop:]
+
+
+def ed_upgrade_body(req=1, xuid=A, proof=PROOF, seed=ED_SEED, nonce=bytes(16), server_public=None, public=None,
+                    digest=BUILD, title=TITLE, state=0, kid=NO_KID, tag=b"KASUMI"):
+    """An ED_UPGRADE converting an existing HMAC account in place to Ed25519."""
+    signer = ed25519.public_key(seed)
+    public = signer if public is None else public
+    if server_public is None:
+        server_public = ed25519.public_key(SERVER_SEED)
+    body = mm.ED_UPGRADE_BODY.pack(req, xuid, public, bytes(64), bytes(32), digest, title, state, kid,
+                                   len(tag), tag.ljust(15, b"\0"))
+    mac = mm.ed_upgrade_hmac(hashlib.sha256(proof).digest(), nonce, server_public, body)
+    body = body[:mm.ED_UPGRADE_HMAC.start] + mac + body[mm.ED_UPGRADE_HMAC.stop:]
+    signature = ed25519.sign(seed, mm.ed_upgrade_signed(nonce, server_public, body), signer)
+    return body[:mm.ED_UPGRADE_SIGNATURE.start] + signature + body[mm.ED_UPGRADE_SIGNATURE.stop:]
 
 
 def put_body(req=2, kid=NO_KID, slots=(1, 7, 0, 0), attrs=b"\x01\x02"):
@@ -210,6 +256,25 @@ class LiveTest(unittest.TestCase):
         body = self.one(live(mm.LOGON, logon_body(req, xuid, proof, digest, title, state, kid, tag,
                                                   nonce if known else None)), sender, now, mm.LOGGED)
         return mm.LOGGED_BODY.unpack(body)
+
+    def ed_challenge(self, sender=A_AT, xuid=ED_A, now=0.0, req=None, legacy=0):
+        """Asks for an ED_LOGON's nonce: request, status, target XUID, nonce, server key and signature."""
+        req = self.next_request() if req is None else req
+        return mm.ED_NONCE_BODY.unpack(self.one(live(mm.ED_CHALLENGE, ed_challenge_body(req, xuid, legacy)),
+                                                sender, now, mm.ED_NONCE))
+
+    def ed_logon(self, sender=A_AT, seed=ED_SEED, now=0.0, tag=b"KASUMI", state=0, kid=NO_KID, req=None, legacy=0):
+        """A whole Ed25519 logon: ED_CHALLENGE, then the ED_LOGON signed over its nonce."""
+        xuid = mm.xuid_of_ed(ed25519.public_key(seed))
+        req, _, target, nonce, _, _ = self.ed_challenge(sender, xuid, now, req, legacy=legacy)
+        body = self.one(live(mm.ED_LOGON, ed_logon_body(req, seed, nonce, xuid=target, state=state, kid=kid,
+                                                        tag=tag)), sender, now, mm.LOGGED)
+        return mm.LOGGED_BODY.unpack(body)
+
+    def heartbeat(self, sender=A_AT, xuid=ED_A, now=0.0, state=0, kid=NO_KID, req=None):
+        req = self.next_request() if req is None else req
+        return mm.LOGGED_BODY.unpack(self.one(live(mm.HEARTBEAT, mm.HEARTBEAT_BODY.pack(req, xuid, state, kid)),
+                                              sender, now, mm.LOGGED))
 
     def put(self, sender=A_AT, now=0.0, req=None, kid=NO_KID, slots=(1, 7, 0, 0), attrs=b"\x01\x02"):
         body = self.one(live(mm.SESSION_PUT, put_body(self.next_request() if req is None else req, kid, slots, attrs)),
@@ -482,6 +547,42 @@ class LiveTest(unittest.TestCase):
         self.assertEqual([struct.unpack(">Q", row[4][0])[0] for row in rows],
                          list(range(mm.MAX_RESULTS + 5, 5, -1)))  # newest first, 25 of 30
         self.assertEqual({row[3] for row in rows}, {mm.MAX_RESULTS})
+
+    def test_sessions_born_together_list_a_player_then_the_lower_round_trip_first(self):
+        self.online()
+        a, c = self.server.accounts[A], self.server.accounts[C]
+        a.rtt_samples, c.rtt_samples = [80], [20]
+        for index, (host, slots, born) in enumerate(((a, (0, 7, 0, 0), 5.0), (a, (1, 7, 0, 0), 5.0),
+                                                     (c, (1, 7, 0, 0), 5.0), (a, (0, 7, 0, 0), 6.0))):
+            self.server.add_session(mm.LiveSession(struct.pack(">Q", index + 1), bytes(16), host, BUILD, slots,
+                                                   b"", born))
+
+        def listed():
+            return [struct.unpack(">Q", row[4][0])[0] for row in self.search(B_AT, now=7.0)]
+
+        self.assertEqual(listed(), [4, 3, 2, 1])  # newest first still; then a player, then 20 ms before 80
+        c.rtt_samples = []
+        self.assertEqual(listed(), [4, 2, 3, 1])  # a known round trip before none
+
+    def test_a_heartbeat_times_its_first_answer_and_keeps_the_median_of_five(self):
+        self.logon(now=0.0)
+        account = self.server.accounts[A]
+        self.assertIsNone(account.rtt_ms)  # answered the instant it was asked: nothing to time
+        medians = []
+        for start, delay in ((10, 0.125), (20, 0.875), (30, 0.25), (40, 2.0), (50, 0.5), (60, 1.5)):
+            req, _, nonce = self.challenge(now=float(start))
+            logon = live(mm.LOGON, logon_body(req, A, nonce=nonce))
+            self.one(logon, A_AT, start + delay, mm.LOGGED)
+            self.one(logon, A_AT, start + delay + 0.5, mm.LOGGED)  # a resend is no second sample
+            medians.append(account.rtt_ms)
+        # 125, 875, 250, 1000 (capped), 500, 1000: the sixth pushes the first out.
+        self.assertEqual(medians, [125, 875, 250, 875, 500, 875])
+        self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
+        # A resent CHALLENGE skips the sample so a lost NONCE does not inflate RTT with resend delay.
+        req, _, nonce = self.challenge(now=70.0)
+        self.challenge(now=70.5, req=req)
+        self.one(live(mm.LOGON, logon_body(req, A, nonce=nonce)), A_AT, 70.55, mm.LOGGED)
+        self.assertEqual(account.rtt_samples, [875, 250, 1000, 500, 1000])
 
     def test_the_gamertag_and_session_indexes_follow_accounts_and_sessions(self):
         self.logon(A_AT, A, tag=b"KASUMI")
@@ -821,7 +922,7 @@ class LiveTest(unittest.TestCase):
         pair.used = later - 1.0
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, later)), 2)
         self.assertEqual(pair.met, 0.0)
-        self.assertEqual(self.server.met[frozenset((A, B))], 0.0)
+        self.assertNotIn(frozenset((A, B)), self.server.met)
         self.assertEqual(self.done(self.one(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A,
                                                                            ((1, 1, 1),))), B_AT, later, mm.DONE))[1],
                          mm.E_ACCESSDENIED)
@@ -903,6 +1004,110 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.send(live_relaying(ina_a, port=51234), B_AT, 1.0),
                          [(mm.header(mm.RELAY) + nonce(A_AT) + expected, A_AT)])
 
+    def lan(self, sender, address, port, now):
+        """A client's LAN_ENDPOINT, which nothing answers."""
+        body = mm.LAN_ENDPOINT_BODY.pack(self.next_request(), socket.inet_aton(address), port)
+        self.assertEqual(self.send(live(mm.LAN_ENDPOINT, body), sender, now), [])
+
+    def lan_lpeers(self, sender, target_ina, now):
+        """The LAN endpoint field of each LPEER a CONNECT gives, by receiver."""
+        return {to: mm.LPEER_BODY.unpack_from(packet, mm.ASKED - mm.TOKEN)[2] for packet, to in
+                self.send(live(mm.CONNECT, connect_body(self.next_request(), target_ina)), sender, now)}
+
+    def test_a_lan_endpoint_goes_only_to_a_player_behind_the_same_address(self):
+        neighbour = (A_AT[0], A_AT[1] + 1)  # B behind A's router
+        self.logon(A_AT, A, now=0.0)
+        self.logon(neighbour, B, tag=b"AYANE", now=0.0)
+        self.logon(C_AT, C, tag=b"HAYATE", now=0.0)
+        self.put(now=0.0)  # A hosts
+        ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
+        self.lan(A_AT, "192.168.1.20", 47701, 0.5)
+        a_lan = socket.inet_aton("192.168.1.20") + struct.pack(">H", 47701)
+        # B shares A's public address, so it hears A's LAN endpoint; A hears zeros, as B sent none.
+        self.assertEqual(self.lan_lpeers(neighbour, ina_a, 1.0), {neighbour: a_lan, A_AT: bytes(6)})
+        # C is behind another address and never hears it.
+        self.assertEqual(self.lan_lpeers(C_AT, ina_a, 1.0), {C_AT: bytes(6), A_AT: bytes(6)})
+        # A zero port clears it, and so does a new socket.
+        self.lan(A_AT, "192.168.1.20", 0, 1.5)
+        self.assertIsNone(self.server.accounts[A].lan_endpoint)
+        self.lan(A_AT, "192.168.1.20", 47701, 2.0)
+        self.assertEqual(self.server.accounts[A].lan_endpoint, a_lan)
+        self.logon((A_AT[0], 50000), A, now=2.5)
+        self.assertIsNone(self.server.accounts[A].lan_endpoint)
+        # Relay-only never hands out an endpoint.
+        self.server.relay_only = True
+        self.put(sender=(A_AT[0], 50000), now=3.0)
+        self.lan((A_AT[0], 50000), "192.168.1.20", 50000, 3.0)
+        self.assertEqual(set(self.lan_lpeers(neighbour, ina_a, 3.5).values()), {bytes(6)})
+        # Nobody offline sets one.
+        self.lan(("192.0.2.200", 1), "10.0.0.2", 1, 3.5)
+
+    def search_qos(self, sender, target_ina, body, now):
+        return self.send(live(mm.SEARCH_QOS, struct.pack(">I", target_ina) + body), sender, now)
+
+    def test_search_qos_reaches_a_joinable_host_and_only_its_answer_comes_back(self):
+        self.online()
+        ina = {xuid: self.server.accounts[xuid].ina for xuid in (A, B, C)}
+        number = {xuid: struct.unpack(">I", value)[0] for xuid, value in ina.items()}
+        kid = self.put(now=0.0)[2]  # A hosts a public session
+        probe, answer = bytes((7, 0, 2, 1, 0)), bytes((7, 0, 2, 1, 1))
+        # B's probe reaches A stamped with B's virtual address, never an endpoint.
+        self.assertEqual(self.search_qos(B_AT, number[A], probe, 1.0),
+                         [(mm.header(mm.SEARCH_QOS) + nonce(A_AT) + ina[B] + probe, A_AT)])
+        # A's answer goes back once; a repeat, or one nobody asked for, goes nowhere.
+        self.assertEqual(self.search_qos(A_AT, number[B], answer, 1.1),
+                         [(mm.header(mm.SEARCH_QOS) + nonce(B_AT) + ina[A] + answer, B_AT)])
+        self.assertEqual(self.search_qos(A_AT, number[B], answer, 1.2), [])
+        self.assertEqual(self.search_qos(A_AT, number[C], answer, 1.2), [])
+        # An answer after the probe expired is dropped.
+        self.search_qos(B_AT, number[A], probe, 2.0)
+        self.assertEqual(self.search_qos(A_AT, number[B], answer, 2.0 + mm.QOS_SECONDS), [])
+        # Only a host with a session the searcher may join: not C, who hosts nothing,
+        # not an invite-only session, and not another build.
+        self.assertEqual(self.search_qos(B_AT, number[C], probe, 8.0), [])
+        self.put(now=8.0, kid=kid, slots=(1, 0, 0, 1))
+        self.assertEqual(self.search_qos(B_AT, number[A], probe, 8.0), [])
+        self.put(now=8.0, kid=kid)
+        self.server.accounts[B].digest = OTHER_BUILD
+        self.assertEqual(self.search_qos(B_AT, number[A], probe, 8.0), [])
+        self.server.accounts[B].digest = BUILD
+        # A wrong size and a stale cookie are refused; nothing is cached.
+        self.assertEqual(self.search_qos(B_AT, number[A], probe[:4], 8.0), [])
+        self.assertEqual(self.send(live(mm.SEARCH_QOS, struct.pack(">I", number[A]) + probe), B_AT, 8.0,
+                                   cookie=bytes(mm.TOKEN))[0][0][5], mm.COOKIE)
+        self.assertNotIn(mm.SEARCH_QOS, {key[3] for key in self.server.live_cache})
+        # Capped per address.
+        sent = sum(len(self.search_qos(B_AT, number[A], bytes((seq, 0, 0, 0, 0)), 9.5))
+                   for seq in range(mm.QOS_PER_SECOND + 3))
+        self.assertEqual(sent, mm.QOS_PER_SECOND)
+
+    def test_lan_endpoint_accepts_only_private_cgnat_and_link_local_ipv4(self):
+        self.logon(A_AT, A, now=0.0)
+        for allowed in ("10.0.0.5", "172.16.4.2", "192.168.1.9", "100.64.0.1", "169.254.1.2"):
+            self.lan(A_AT, allowed, 47701, now=0.0)
+            self.assertEqual(self.server.accounts[A].lan_endpoint,
+                             socket.inet_aton(allowed) + struct.pack(">H", 47701), allowed)
+        for refused in ("0.0.0.0", "127.0.0.1", "8.8.8.8", "172.32.0.1", "224.0.0.1", "255.255.255.255"):
+            self.lan(A_AT, "192.168.1.9", 47701, now=0.0)
+            self.lan(A_AT, refused, 47701, now=0.0)
+            self.assertIsNone(self.server.accounts[A].lan_endpoint, refused)
+
+    def test_search_qos_replies_do_not_consume_host_cap_and_pending_is_capped_per_searcher(self):
+        host_ina = self.logon(A_AT, A, now=0.0)[2]
+        searcher_ina = self.logon(B_AT, B, now=0.0)[2]
+        third_ina = self.logon(C_AT, C, now=0.0)[2]
+        self.assertEqual(self.put(A_AT, now=0.0)[1], 0)
+        with mock.patch.object(mm, "QOS_PER_SECOND", 10), mock.patch.object(mm, "QOS_PENDING_PER_SEARCHER", 2):
+            for seq in (1, 2):
+                body = struct.pack(">HBBB", 1, 0, seq, 0)
+                self.assertEqual(len(self.search_qos(B_AT, host_ina, body, 0.0)), 1)
+            self.assertEqual(self.search_qos(B_AT, host_ina, struct.pack(">HBBB", 1, 0, 3, 0), 0.0), [])
+            self.assertEqual(len(self.search_qos(C_AT, host_ina, struct.pack(">HBBB", 2, 0, 1, 0), 0.0)), 1)
+            for target, tag, seq in ((searcher_ina, 1, 1), (searcher_ina, 1, 2), (third_ina, 2, 1)):
+                self.assertEqual(len(self.search_qos(A_AT, target, struct.pack(">HBBB", tag, 0, seq, 1), 0.0)), 1)
+            self.assertEqual(self.server.qos_counts.get(A_AT[0], 0), 0)
+            self.assertEqual(self.server.qos_pending, {})
+            self.assertEqual(self.server.qos_pending_by_searcher, {})
     def test_connect_is_capped_per_address(self):
         self.online()
         self.put(sender=B_AT, now=0.0)  # B hosts
@@ -941,6 +1146,74 @@ class LiveTest(unittest.TestCase):
             expected = probe[:5] + self.server.accounts[B if sender == B_AT else A].ina + probe[9:]
             self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", claimed) + probe), sender, 3.6),
                              [(mm.header(mm.RELAY) + nonce(to) + expected, to)])
+
+    def lpeers(self, answers):
+        """Each answer's addressee and its LPEER or LPEER6 body, unpacked after its kind."""
+        found = {}
+        for packet, to in answers:
+            body = mm.LPEER_BODY if packet[5] == mm.LPEER else mm.LPEER6_BODY
+            found[to] = (packet[5],) + body.unpack_from(packet, mm.ASKED - mm.TOKEN)
+        return found
+
+    def test_an_ipv6_pair_gets_lpeer6_with_its_public_endpoints(self):
+        self.logon(A6_AT, A, now=0.0)
+        self.logon(B6_AT, B, now=0.0)
+        self.put(sender=A6_AT, now=0.0)
+        ina = {xuid: struct.unpack(">I", self.server.accounts[xuid].ina)[0] for xuid in (A, B)}
+        found = self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B6_AT, 0.0))
+        token = self.server.live_pairs[mm.pair_key(A, B)].token
+        for to, other, other_at in ((B6_AT, A, A6_AT), (A6_AT, B, B6_AT)):
+            self.assertEqual(found[to], (mm.LPEER6, ina[other], 6, socket.inet_pton(socket.AF_INET6, other_at[0]),
+                                         other_at[1], 0, bytes(16), 0, token, 0))
+        # The relay carries IPv6 players' datagrams as it does IPv4 ones'.
+        claimed = guest(port=1000)
+        expected = claimed[:5] + self.server.accounts[B].ina + claimed[9:]
+        self.assertEqual(self.send(live_relaying(ina[A]), B6_AT, 1.0),
+                         [(mm.header(mm.RELAY) + nonce(A6_AT) + expected, A6_AT)])
+
+    def test_relay_only_hides_ipv6_endpoints_too(self):
+        self.server.relay_only = True
+        self.logon(A6_AT, A, now=0.0)
+        self.logon(B6_AT, B, now=0.0)
+        self.put(sender=A6_AT, now=0.0)
+        ina_a = struct.unpack(">I", self.server.accounts[A].ina)[0]
+        found = self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B6_AT, 0.0))
+        self.assertEqual(set(found), {A6_AT, B6_AT})
+        for intro in found.values():
+            self.assertEqual((intro[0], intro[2:5], intro[-1]), (mm.LPEER6, (0, bytes(16), 0), 1))
+
+    def test_an_ipv4_and_an_ipv6_player_meet_on_the_relay(self):
+        self.logon(A_AT, A, now=0.0)
+        self.logon(B6_AT, B, now=0.0)
+        self.put(sender=A_AT, now=0.0)
+        ina = {xuid: struct.unpack(">I", self.server.accounts[xuid].ina)[0] for xuid in (A, B)}
+        found = self.lpeers(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[A])), B6_AT, 0.0))
+        token = self.server.live_pairs[mm.pair_key(A, B)].token
+        # No endpoint either way, since neither can punch to the other; the
+        # IPv4 player's LPEER is one an older client reads.
+        self.assertEqual(found[A_AT], (mm.LPEER, ina[B], bytes(6), bytes(6), token, 1))
+        self.assertEqual(found[B6_AT], (mm.LPEER6, ina[A], 0, bytes(16), 0, 0, bytes(16), 0, token, 1))
+        for sender, to, destination in ((B6_AT, A_AT, ina[A]), (A_AT, B6_AT, ina[B])):
+            claimed = guest()
+            expected = claimed[:5] + self.server.accounts[B if sender == B6_AT else A].ina + claimed[9:]
+            self.assertEqual(self.send(live_relaying(destination), sender, 1.0),
+                             [(mm.header(mm.RELAY) + nonce(to) + expected, to)])
+
+    def test_ipv6_caps_count_a_whole_slash_64(self):
+        self.assertEqual(mm.source(("2001:db8::1", 1)), mm.source(("2001:db8::ffff:2", 2)))
+        self.assertNotEqual(mm.source(("2001:db8::1", 1)), mm.source(("2001:db8:0:1::1", 1)))
+        self.assertEqual(mm.source(A_AT), A_AT[0])
+
+    def test_a_mapped_ipv4_sender_is_plain_ipv4(self):
+        self.assertEqual(mm.normalize_sender(("::ffff:203.0.113.7", 47701, 0, 0)), A_AT)
+        self.assertEqual(mm.normalize_sender(A_AT), A_AT)
+        self.assertEqual(mm.normalize_sender(("2001:db8::7", 47701, 0, 0)), A6_AT)
+        # Keyed as before: the cookie of a mapped sender is its IPv4 one, and an
+        # IPv6 sender's covers its whole address.
+        self.assertEqual(len(mm.endpoint(A6_AT)), 18)
+        self.assertEqual(self.server.cookie(mm.normalize_sender(("::ffff:203.0.113.7", 47701, 0, 0)), 0),
+                         self.server.cookie(A_AT, 0))
+        self.assertNotEqual(self.server.cookie(A6_AT, 0), self.server.cookie(B6_AT, 0))
 
     def test_the_cached_cookie_follows_the_epoch_and_the_endpoint(self):
         self.online()
@@ -1191,6 +1464,30 @@ class LiveTest(unittest.TestCase):
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, C, ((2, 1, 1 << 40),))), C_AT, 2.0)
         self.assertEqual(read(39)[1][2], (1, mm.SUMMED_ROW_CAP))
 
+    def test_summed_totals_kept_up_to_date_match_a_recount(self):
+        self.online()
+        def write(xuid, stats, sender):
+            self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 43, xuid, stats)), sender, 0.0)
+        def check():
+            kept = list(self.server.summed[43])
+            self.server.summed.clear()
+            self.server.summed_row(0, 39, 1)
+            self.assertEqual(kept, self.server.summed[43])
+        write(A, ((0, 1, 3), (15, 1, 2), (0xFFFE, 2, 7)), A_AT)
+        self.server.summed_row(0, 39, 1)  # the totals are kept from here
+        write(B, ((0, 1, 1), (1, 1, 1 << 40), (2, 1, -5), (3, 1, 0)), B_AT)  # a new row, over the cap and below 1
+        check()
+        write(A, ((0, 1, 10), (1, 1, 1 << 20), (15, 2, 99), (29, 3, 0), (30, 1, 50)), A_AT)  # updates, kinds 2 and 3
+        check()
+        write(B, ((1, 1, 2), (2, 1, 4)), B_AT)  # down from the cap, up from below 1
+        check()
+        write(C, ((0, 1, 6),), C_AT)
+        self.assertEqual(self.server.summed[43][0], 17)
+        self.server.accounts[A].seen = self.server.accounts[C].seen = 100.0  # only B is offline at 100 s
+        self.assertTrue(self.server.evict_account(100.0))
+        check()
+        self.assertEqual(self.server.summed[43][:3], [16, mm.SUMMED_ROW_CAP, 0])
+
     def test_every_usage_board_sums_its_own_source_board(self):
         self.online()
         for source, summed in ((35, 31), (36, 32), (37, 33), (38, 34), (43, 39), (44, 40), (45, 41), (46, 42)):
@@ -1257,6 +1554,14 @@ class LiveTest(unittest.TestCase):
                                                     mm.DONE)), (req, 0))
             self.assertEqual(self.server.feedback[(B, 2)], {A, C})
             self.assertFalse(self.server.dirty)  # nothing changed, so nothing to rewrite
+
+    def test_only_a_type_3_value_must_be_a_finite_double(self):
+        bits = {value: struct.unpack(">q", struct.pack(">d", value))[0] for value in (1.5, float("inf"), -float("inf"))}
+        self.assertTrue(mm.sortable_stat((3, bits[1.5])))
+        self.assertFalse(mm.sortable_stat((3, bits[float("inf")])))
+        self.assertFalse(mm.sortable_stat((3, bits[-float("inf")])))
+        self.assertTrue(mm.sortable_stat((2, bits[float("inf")])))  # the same bits as a LONGLONG
+        self.assertEqual(mm.stat_number((3, bits[1.5])), 1.5)
 
     def test_a_non_finite_score_is_refused_and_an_empty_stored_row_is_dropped(self):
         self.online()
@@ -1391,10 +1696,29 @@ class LiveTest(unittest.TestCase):
         self.assertEqual([row[7] for row in self.stats(req=10, now=3.0, xuids=(A, B))], [1, 2])
 
     def test_the_ranking_cache_stays_bounded(self):
+        self.online()
         for board in range(mm.MAX_RANKINGS + 20):
+            self.server.stats[(board, A)] = {0: (1, 1)}
+            self.server.stats_by_board[board] = {A}
             self.server.board_ranking(board)
         self.assertEqual(len(self.server.rankings), mm.MAX_RANKINGS)
         self.assertNotIn(0, self.server.rankings)  # the oldest made room
+
+    def test_empty_boards_and_refused_reads_keep_the_ranking_cache(self):
+        self.online()
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A, ((0xFFFE, 2, 5),))), A_AT, 0.0)
+        self.assertEqual(self.server.board_ranking(1), [(1, A)])
+        for board in range(2, mm.MAX_RANKINGS + 20):
+            self.assertEqual(self.server.board_ranking(board), [])
+        for board in range(2, 20):
+            self.assertEqual(self.leaders(board=board, now=0.5)[0][3:5], (0, 0))
+        self.assertEqual(list(self.server.rankings), [1])
+        # Nor does a read from a client that is not logged on rank anything, nor name the board's size.
+        self.server.rankings.clear()
+        stranger = ("192.0.2.200", 4000)
+        for answers in (self.stats(stranger, now=0.5), self.leaders(stranger, now=0.5)):
+            self.assertEqual([row[1:5] for row in answers], [(mm.E_ACCESSDENIED, 0, 0, 0)])
+        self.assertEqual(self.server.rankings, {})
 
     def test_a_group_7_board_keeps_and_returns_its_62_entries(self):
         self.online()
@@ -1511,6 +1835,45 @@ class LiveTest(unittest.TestCase):
         # The next second has a new budget.
         self.assertTrue(self.send(live(mm.STAT_READ, read_body(self.next_request(), 1, (A,))), B_AT, 2.5))
 
+    def test_a_spent_budget_skips_reads_and_keeps_their_answers_out_of_the_cache(self):
+        self.online()
+        self.server.answer_bytes[B_AT[0]] = mm.LIVE_BYTES_PER_SECOND
+        with mock.patch.object(self.server, "live_request", wraps=self.server.live_request) as request:
+            self.assertEqual(self.send(live(mm.STAT_READ, read_body(self.next_request(), 1, (A,))), B_AT, 0.5), [])
+            request.assert_not_called()  # spent already: nothing is built to be dropped
+        self.assertEqual(self.server.over_cap, 1)
+        # A read the budget drops is not cached, so its retry next second is read afresh.
+        self.server.answer_bytes[B_AT[0]] = mm.LIVE_BYTES_PER_SECOND - 1
+        read = live(mm.STAT_READ, read_body(self.next_request(), 1, (A,)))
+        self.assertEqual(self.send(read, B_AT, 0.5), [])
+        self.assertEqual(self.server.live_cache, {})
+        self.assertTrue(self.send(read, B_AT, 1.5))
+        self.assertEqual(len(self.server.live_cache), 1)
+
+    def test_cached_answers_stay_under_their_byte_cap(self):
+        self.online()
+        stats = tuple((stat_id, 1, stat_id) for stat_id in range(mm.MAX_STATS))
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A, stats)), A_AT, 0.0)
+        done = self.server.cache_bytes  # the write's DONE
+        size = len(self.stats(req=1000, now=0.5)[0][9])
+        self.assertEqual(self.server.cache_bytes, done + size)
+        with mock.patch.object(mm, "MAX_CACHE_BYTES", 2 * size):
+            first = (A_AT, nonce(A_AT), struct.pack(">I", 1000), mm.STAT_READ)
+            self.assertIn(first, self.server.live_cache)
+            self.stats(B_AT, req=1001, now=0.5)
+            self.stats(C_AT, req=1002, now=0.5)
+            self.assertNotIn(first, self.server.live_cache)  # the oldest made room
+            self.assertNotIn(A_AT[0], self.server.cache_keys)
+            self.assertEqual(len(self.server.live_cache), 2)
+            self.assertEqual(self.server.cache_bytes, 2 * size)
+            self.assertEqual(sum(self.server.cache_sizes.values()), 2 * size)
+            # An answer past the whole cap is never kept, and costs no other answer.
+            self.assertEqual(len(self.stats(req=1003, now=0.5, xuids=(A, A, A))), 3)
+            self.assertEqual(len(self.server.live_cache), 2)
+        self.send(live(mm.MUTES, mutes_body(1)), A_AT, mm.CACHE_SECONDS + 1.0)  # a sweep drops them, counts too
+        self.assertEqual(list(self.server.cache_sizes), list(self.server.live_cache))
+        self.assertEqual(self.server.cache_bytes, sum(self.server.cache_sizes.values()))
+
     def test_a_full_cache_leaves_no_empty_address_entries(self):
         self.logon()
         self.server.cache_keys = {}
@@ -1616,6 +1979,8 @@ class LiveTest(unittest.TestCase):
         self.assertNotIn((newest, victim), self.server.invites)
         self.assertNotIn(victim, self.server.mutes.get(keeper, set()))
         self.assertNotIn(victim, self.server.mutes)
+        self.assertNotIn(keeper, self.server.mutes)  # its only mute went, and the empty set with it
+        self.assertNotIn(keeper, self.server.friends)
         self.assertNotIn((victim, 1), self.server.feedback)
         self.assertNotIn(victim, self.server.feedback_kinds)
         self.assertEqual(self.server.feedback[(keeper, 1)], {newest})
@@ -1707,7 +2072,7 @@ class LiveTest(unittest.TestCase):
             text = Path(path).read_text(encoding="utf-8")
             stored = json.loads(text)
             self.assertEqual(sorted(stored), ["accounts", "feedback", "friends", "invites", "mutes", "requests",
-                                              "stats", "version"])
+                                              "server_key", "stats", "version"])
             self.assertEqual([(entry["xuid"], entry["gamertag"]) for entry in stored["accounts"]],
                              [(A, "KASUMI"), (B, "AYANE"), (C, "HAYATE")])
             self.assertNotIn(PROOF.hex(), text)  # only the hash of the proof
@@ -1974,10 +2339,12 @@ class LiveTest(unittest.TestCase):
     def test_live_status_holds_only_counts(self):
         self.online()
         self.put(now=0.0)
+        self.send(live(mm.SEARCH, search_body(self.next_request(), 0, b"")), A_AT, 0.0, cookie=bytes(mm.TOKEN))
         line = self.server.live_status(1.0)
         self.assertEqual(line, "live: accounts 3, online 3, sessions 1, connects 0, pushes 0, friends 0, "
-                               "requests 0, invites 0, mutes 0, stats 0, feedback 0, relayed 0 (0 KiB), "
-                               "over the cap 0")
+                               "requests 0, invites 0, mutes 0, stats 0, feedback 0, pairs 0, cache 1 (0 KiB), "
+                               "relayed 0 (0 KiB), over the cap 0, bad cookies 1")
+        self.assertTrue(self.server.live_status(2.0).endswith("bad cookies 0"))  # counted since the line before
         for secret in ("KASUMI", "AYANE", "HAYATE", A_AT[0], B_AT[0], str(A)):
             self.assertNotIn(secret, line)
 
@@ -1988,6 +2355,540 @@ class LiveTest(unittest.TestCase):
         for kind in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
             self.assertEqual(self.send(mm.header(kind) + NO_TOKENS, A_AT, 0.0), [])
 
+    def stored_state(self):
+        """A server holding a row of every kind the store keeps."""
+        self.server = mm.Matchmaker(random_bytes=self.random, clock=lambda: 1000.0, wall=lambda: 1_700_000_000.5)
+        self.online(now=900.25)
+        self.server.add_friend(A, B)
+        self.server.add_friend(C, A)
+        self.server.requests.update({(B, C): 950.0, (A, C): 940.0})
+        self.server.invites.update({(B, A): mm.Invite(b"k" * 8, "", 960.0),
+                                    (A, B): mm.Invite(NO_KID, "\u00e9\ufffd yes", 930.0)})
+        self.server.mutes.update({A: {C, B}, C: {A}})
+        self.server.feedback.update({(B, 2): {C, A}, (B, 1): {A}, (A, 4): {B}})
+        self.server.stats.update({(7, A): {stat_id: (kind, value) for stat_id, kind, value in group_7_stats()},
+                                  (1, B): {2: (2, -(1 << 63)), 1: (1, 100)}, (1, A): {1: (3, 5)}})
+
+    def test_a_snapshot_writes_the_bytes_the_document_does(self):
+        self.stored_state()
+        expected = (json.dumps(self.server.document(1000.0), sort_keys=True, separators=(",", ":")) + "\n").encode()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(mm.matchmaker_store, "ROWS_PER_WRITE", 2):
+            snapshot, document = os.path.join(folder, "snapshot.json"), os.path.join(folder, "document.json")
+            self.assertTrue(mm.matchmaker_store.write_snapshot(
+                snapshot, mm.matchmaker_store.snapshot_state(self.server, 1000.0)))
+            self.assertTrue(mm.write_document(document, self.server.document(1000.0)))
+            self.assertEqual(Path(snapshot).read_bytes(), expected)
+            self.assertEqual(Path(document).read_bytes(), expected)
+
+    def test_a_snapshot_keeps_the_state_it_was_taken_with(self):
+        self.stored_state()
+        before = self.server.document(1000.0)
+        snapshot = mm.matchmaker_store.snapshot_state(self.server, 1000.0)
+        # What the event loop changes while the thread writes.
+        self.server.add_friend(B, C)
+        self.server.feedback[(B, 1)].add(C)
+        self.server.mutes[C].add(B)
+        self.server.stats[(1, A)][2] = (2, 7)
+        self.server.invites[(A, B)].seen = 999.0
+        self.server.accounts[A].seen = 999.0
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            mm.matchmaker_store.write_snapshot(path, snapshot)
+            self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8")), before)
+
+    def test_a_loaded_store_holds_requests_and_invites_oldest_first(self):
+        self.stored_state()
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            mm.write_document(path, self.server.document(1000.0))  # sorted by XUIDs, not by age
+            reloaded = mm.Matchmaker(store=path, random_bytes=self.random, clock=lambda: 1000.0,
+                                     wall=lambda: 1_700_000_000.5)
+            self.assertEqual(list(reloaded.requests), [(A, C), (B, C)])
+            self.assertEqual(list(reloaded.invites), [(A, B), (B, A)])
+            self.assertEqual(set(reloaded.requests.naming(C)), {(A, C), (B, C)})
+            self.assertEqual(set(reloaded.invites.naming(A)), {(A, B), (B, A)})
+
+    def test_stored_numbers_at_the_wire_limits_load_and_past_them_are_skipped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            proof = (b"p" * 32).hex()
+            top = 2 ** 64 - 1
+            data = {"version": 1,
+                    "accounts": [{"xuid": top, "proof": proof, "gamertag": "TOP", "title": 2 ** 32 - 1},
+                                 {"xuid": A, "proof": proof, "gamertag": "NEG", "title": -1},
+                                 {"xuid": "x", "proof": proof, "gamertag": "STR", "title": 1}],
+                    "friends": [[A, top], [A, 1.5], [A, float("inf")]],
+                    "stats": [{"board": 2 ** 32 - 1, "xuid": top,
+                               "stats": [[0xFFFF, 2, 2 ** 63 - 1], [0, 1, -(2 ** 63)]]},
+                              {"board": 1, "xuid": A, "stats": [[1, 2, 2 ** 63]]},
+                              {"board": 1, "xuid": A, "stats": [[-1, 2, 1]]},
+                              {"board": -1, "xuid": A, "stats": [[1, 2, 1]]},
+                              {"board": 1, "xuid": A, "stats": [[1, 0, 1]]}]}
+            Path(path).write_text(json.dumps(data), encoding="utf-8")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                server = mm.Matchmaker(lambda: 1, store=path, random_bytes=self.random)
+            self.assertEqual(list(server.accounts), [top])
+            self.assertEqual(server.accounts[top].title, 2 ** 32 - 1)
+            self.assertTrue(server.are_friends(A, top))
+            self.assertTrue(server.are_friends(A, 1))  # int() of a float, as before
+            self.assertEqual(server.stats, {(2 ** 32 - 1, top): {0xFFFF: (2, 2 ** 63 - 1), 0: (1, -(2 ** 63))}})
+            self.assertIn("skipped 7 malformed entries", errors.getvalue())
+
+    def test_a_heartbeat_does_not_check_a_settled_name_again(self):
+        self.logon(tag=b"KASUMI")
+        self.assertFalse(self.server.accounts[A].tag_replaceable)
+        fallback = mock.Mock(wraps=mm.FALLBACK_TAG)
+        with mock.patch.object(mm, "printable", side_effect=AssertionError("printable")), \
+                mock.patch.object(mm, "name_banned", side_effect=AssertionError("name_banned")), \
+                mock.patch.object(mm, "FALLBACK_TAG", fallback):
+            self.assertEqual(self.logon(tag=b"AYANE", now=5.0)[1:2], (0,))
+        fallback.fullmatch.assert_not_called()
+        self.assertEqual(self.server.accounts[A].gamertag, b"KASUMI")
+        # A fallback name is still replaceable, and is not once replaced.
+        self.logon(B_AT, B, tag=b"")
+        self.assertTrue(self.server.accounts[B].tag_replaceable)
+        self.assertEqual(self.logon(B_AT, B, tag=b"AYANE", now=1.0)[4][:5], b"AYANE")
+        self.assertFalse(self.server.accounts[B].tag_replaceable)
+
+    def test_a_minute_rollover_reuses_the_last_cookie_as_the_previous_one(self):
+        self.logon()
+        account = self.server.accounts[A]
+        old = self.server.cookie(A_AT, 0)
+        self.server.check_cookie(A_AT, old, nonce(A_AT), 59.0, account)
+        with mock.patch.object(self.server, "cookie", wraps=self.server.cookie) as cookie:
+            # The old cookie in the next minute: only the new one is hashed.
+            refresh, refused = self.server.check_cookie(A_AT, old, nonce(A_AT), 61.0, account)
+            self.assertIsNone(refused)
+            self.assertEqual(refresh, [(mm.COOKIE_HEAD + nonce(A_AT) + self.server.cookie(A_AT, 1), A_AT)])
+            self.assertEqual(cookie.call_count, 2)  # one by check_cookie, one by this test
+            self.assertEqual(account.cookie_cache[0], 1)
+            cookie.reset_mock()
+            self.server.check_cookie(A_AT, old, nonce(A_AT), 62.0, account)
+            cookie.assert_not_called()
+            # Another endpoint hashes both, once, then keeps them.
+            self.server.check_cookie(B_AT, old, nonce(B_AT), 62.0, account)
+            self.server.check_cookie(B_AT, old, nonce(B_AT), 62.0, account)
+            self.assertEqual(cookie.call_count, 2)
+            # A cookie two minutes old is refused.
+            self.assertIsNone(self.server.check_cookie(A_AT, old, nonce(A_AT), 121.0, account)[0])
+
+    def test_a_pair_counts_each_side_per_second(self):
+        pair = mm.LivePair(0.0, bytes(8))
+        self.assertEqual([pair.tick(A, 0.1), pair.tick(B, 0.2), pair.tick(A, 0.9), pair.tick(B, 0.95)],
+                         [1, 1, 2, 2])
+        self.assertEqual([pair.tick(B, 1.0), pair.tick(A, 1.5), pair.tick(B, 1.9)], [1, 1, 2])
+
+    def test_live_pairs_count_their_openers_however_they_change(self):
+        pairs = self.server.live_pairs
+        pairs[(1, 2)] = mm.LivePair(0.0, bytes(8), "192.0.2.1")
+        pairs[(1, 3)] = mm.LivePair(0.0, bytes(8), "192.0.2.1")
+        pairs[(2, 3)] = mm.LivePair(0.0, bytes(8))
+        self.assertEqual(self.server.live_pairs_at("192.0.2.1"), 2)
+        pairs[(1, 2)] = mm.LivePair(0.0, bytes(8), "192.0.2.2")  # a replaced pair counts for its new opener
+        self.assertEqual((self.server.live_pairs_at("192.0.2.1"), self.server.live_pairs_at("192.0.2.2")), (1, 1))
+        del pairs[(1, 3)]
+        self.assertIsNotNone(pairs.pop((1, 2)))
+        self.assertIsNone(pairs.pop((1, 2)))
+        self.assertEqual(pairs.by_opener, {})
+        pairs[(1, 2)] = mm.LivePair(0.0, bytes(8), "192.0.2.1")
+        pairs.clear()
+        self.assertEqual(self.server.live_pairs_at("192.0.2.1"), 0)
+
+    def test_virtual_addresses_skip_a_zero_host_part_and_wrap(self):
+        self.assertEqual(self.server.next_ina(), bytes((10, 1, 0, 1)))
+        self.server.ina_next = 0x0100fe
+        self.assertEqual([self.server.next_ina() for _ in range(2)], [bytes((10, 1, 0, 255)), bytes((10, 1, 1, 1))])
+        self.server.ina_next = 0xfefffe
+        self.server.by_ina[bytes((10, 1, 0, 1))] = None  # taken
+        self.assertEqual([self.server.next_ina() for _ in range(2)], [bytes((10, 254, 255, 255)), bytes((10, 1, 0, 2))])
+
+    def test_requests_invites_and_meetings_stay_oldest_first_so_sweep_stops_early(self):
+        self.server.requests[(A, B)] = 0.0
+        self.server.requests[(B, C)] = 1.0
+        self.server.requests[(A, B)] = 2.0  # asked again: now the newest
+        self.assertEqual(list(self.server.requests), [(B, C), (A, B)])
+        self.assertEqual(self.server.requests.naming(A), [(A, B)])
+        self.server.invites[(A, B)] = mm.Invite(NO_KID, None, 0.0)
+        self.server.invites[(B, C)] = mm.Invite(NO_KID, None, 1.0)
+        self.server.invites[(A, B)] = mm.Invite(NO_KID, None, 2.0)
+        self.server.met[frozenset((A, B))] = 0.0
+        self.server.met[frozenset((B, C))] = 1.0
+        self.server.sweep(mm.REQUEST_SECONDS + 1.5)
+        self.assertEqual(list(self.server.requests), [(A, B)])
+        self.assertEqual(list(self.server.invites), [])
+        self.assertEqual(self.server.met, {})
+        # Answering an invite makes it the newest seen.
+        self.online(now=10.0)
+        kid = self.put(sender=B_AT, now=10.0)[2]
+        self.send(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 4, A, kid=kid)), B_AT, 10.0)
+        self.server.invites[(C, A)] = mm.Invite(NO_KID, None, 11.0)
+        self.send(live(mm.FRIEND_OP, friend_op_body(self.next_request(), 6, B, 1, kid)), A_AT, 12.0)
+        self.assertEqual(list(self.server.invites), [(C, A), (B, A)])
+
+    def test_a_store_loads_requests_and_invites_oldest_first(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            wall = 1_700_000_000.0
+            with open(path, "w", encoding="utf-8") as store:
+                json.dump({"version": mm.STORE_VERSION, "accounts": [],
+                           "requests": [[A, B, wall - 10], [A, C, wall - 30], [B, C, wall - 20]],
+                           "invites": [{"kid": NO_KID.hex(), "from": A, "to": B, "answer": None, "seen": wall - 10},
+                                       {"kid": NO_KID.hex(), "from": B, "to": C, "answer": None, "seen": wall - 30}]},
+                          store)
+            reloaded = mm.Matchmaker(store=path, clock=lambda: 1000.0, wall=lambda: wall)
+            self.assertEqual(list(reloaded.requests), [(A, C), (B, C), (A, B)])
+            self.assertEqual(list(reloaded.invites), [(B, C), (A, B)])
+
+    def test_a_search_result_row_follows_an_update_and_a_new_gamertag(self):
+        self.online()
+        kid = self.put(sender=A_AT, now=0.0, slots=(1, 7, 0, 0), attrs=b"\x01")[2]
+        self.assertEqual(self.search(B_AT, now=0.5)[0][4][5:], (1, 7, 0, 0, 1))
+        self.put(sender=A_AT, now=1.0, kid=kid, slots=(2, 6, 0, 0), attrs=b"\x02\x03")
+        row = self.search(B_AT, now=1.5)[0]
+        self.assertEqual(row[4][5:], (2, 6, 0, 0, 2))
+        self.server.set_gamertag(self.server.accounts[A], b"LEIFANG")
+        self.assertEqual(self.search(B_AT, now=2.0)[0][4][3].rstrip(b"\0"), b"LEIFANG")
+
+    def test_a_search_keeps_sessions_born_together_in_the_order_they_were_made(self):
+        self.online()
+        first = self.put(sender=A_AT, now=1.0)[2]
+        second = self.put(sender=C_AT, now=1.0)[2]
+        third = self.put(sender=C_AT, now=2.0)[2]
+        self.assertEqual([row[4][0] for row in self.search(B_AT, now=3.0)], [third, first, second])
+
+    def test_an_ed25519_logon_registers_with_the_public_key_alone(self):
+        self.server = mm.Matchmaker(random_bytes=self.random, server_key=SERVER_SEED)
+        req, status, xuid, nonce, server, signature = self.ed_challenge(now=0.0)
+        self.assertEqual((status, xuid, server), (0, ED_A, ed25519.public_key(SERVER_SEED)))
+        signed = mm.ED_NONCE_LABEL + nonce + mm.ED_NONCE_SIGNED.pack(req, ED_A, 0)
+        self.assertTrue(ed25519.verify(server, signed, signature))
+        body = self.one(live(mm.ED_LOGON, ed_logon_body(req, nonce=nonce)), A_AT, 0.0, mm.LOGGED)
+        _, hresult, ina, length, tag = mm.LOGGED_BODY.unpack(body)
+        self.assertEqual((hresult, tag[:length]), (0, b"KASUMI"))
+        account = self.server.accounts[ED_A]
+        self.assertEqual((account.auth, account.key, account.ina), ("ed25519", ED_PUBLIC, struct.pack(">I", ina)))
+        # The next logon finds the account, and the store keeps its public key and nothing secret.
+        self.assertEqual(self.ed_challenge(now=1.0)[1], 1)
+        self.assertEqual(self.ed_logon(now=2.0)[1], 0)
+        row = self.server.document()["accounts"][0]
+        self.assertEqual((row["xuid"], row["auth"], row["pubkey"]), (ED_A, "ed25519", ED_PUBLIC.hex()))
+        self.assertNotIn("proof", row)
+        self.assertNotIn(ED_SEED.hex(), json.dumps(self.server.document()))
+
+    def test_an_ed25519_logon_is_refused_without_the_key(self):
+        req, _, _, nonce, _, _ = self.ed_challenge(now=0.0)
+        forged = ed_logon_body(req, ED_OTHER_SEED, nonce, public=ED_PUBLIC)  # another key signed it
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, forged), A_AT, 0.0, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        self.assertNotIn(ED_A, self.server.accounts)
+        # A challenge is answered once: the right signature after a refusal is refused too.
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, ed_logon_body(req, nonce=nonce)), A_AT,
+                                                        0.0, mm.LOGGED))[1], mm.E_ACCESSDENIED)
+        # The XUID must be the key's.
+        req, _, _, nonce, _, _ = self.ed_challenge(xuid=A, now=0.1)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, ed_logon_body(req, nonce=nonce, xuid=A)),
+                                                        A_AT, 0.1, mm.LOGGED))[1], mm.E_ACCESSDENIED)
+        # A field changed after signing.
+        req, _, _, nonce, _, _ = self.ed_challenge(now=0.2)
+        body = bytearray(ed_logon_body(req, nonce=nonce))
+        body[-16] = 3  # the tag length
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, bytes(body)), A_AT, 0.2, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        # A good logon, then a capture of it against a new challenge.
+        req, _, _, nonce, _, _ = self.ed_challenge(now=0.3)
+        captured = live(mm.ED_LOGON, ed_logon_body(req, nonce=nonce))
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(captured, A_AT, 0.3, mm.LOGGED))[1], 0)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(captured, A_AT, 0.4, mm.LOGGED))[1], 0)  # said again
+        self.ed_challenge(now=0.5, req=req + 100)
+        replay = captured[:mm.ASKED] + struct.pack(">I", req + 100) + captured[mm.ASKED + 4:]
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(replay, A_AT, 0.5, mm.LOGGED))[1], mm.E_ACCESSDENIED)
+        # No challenge at all.
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, ed_logon_body(999)), B_AT, 0.6,
+                                                        mm.LOGGED))[1], mm.E_ACCESSDENIED)
+
+    def test_the_two_account_kinds_never_answer_for_each_other(self):
+        # An Ed25519 account's key is public, so an HMAC keyed by it logs nothing on.
+        self.assertEqual(self.ed_logon(now=0.0)[1], 0)
+        req, known, nonce = self.challenge(B_AT, ED_A, 1.0)
+        self.assertEqual(known, 1)
+        body = mm.LOGON_BODY.pack(req, ED_A, bytes(32), BUILD, TITLE, 0, NO_KID, 1, b"X".ljust(15, b"\0"))
+        body = body[:mm.LOGON_ANSWER.start] + mm.logon_answer(ED_PUBLIC, nonce, body) + body[mm.LOGON_ANSWER.stop:]
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.LOGON, body), B_AT, 1.0, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        # Even if an HMAC account already holds the same XUID (a 48-bit hash collision or store
+        # entry), an Ed25519 logon for that XUID is refused.
+        hmac_at_ed_b = mm.Account(ED_B, hashlib.sha256(OTHER_PROOF).digest(), b"AYANE", TITLE)
+        hmac_at_ed_b.ina = self.server.next_ina()
+        self.server.add_account(hmac_at_ed_b)
+        self.assertEqual(self.server.accounts[ED_B].auth, "hmac")
+        req, _, _, nonce, _, _ = self.ed_challenge(C_AT, ED_B, 3.0)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, ed_logon_body(req, ED_OTHER_SEED, nonce)),
+                                                        C_AT, 3.0, mm.LOGGED))[1], mm.E_ACCESSDENIED)
+
+    def test_a_heartbeat_keeps_an_account_online_from_its_own_socket(self):
+        self.assertEqual(self.ed_logon(now=0.0)[1], 0)
+        account = self.server.accounts[ED_A]
+        kid = self.put(sender=A_AT, now=1.0)[2]
+        _, hresult, ina, length, tag = self.heartbeat(now=5.0, state=mm.PRESENCE_SESSION, kid=kid, req=50)
+        self.assertEqual((hresult, struct.pack(">I", ina), tag[:length]), (0, account.ina, b"KASUMI"))
+        self.assertEqual((account.seen, account.state, account.kid), (5.0, mm.PRESENCE_SESSION, kid))
+        # Only the socket that logged the account on, with its nonce, for its own XUID.
+        self.assertEqual(self.heartbeat(B_AT, now=6.0)[1], mm.E_ACCESSDENIED)
+        self.assertEqual(self.heartbeat(xuid=A, now=6.0)[1], mm.E_ACCESSDENIED)
+        packet = mm.header(mm.HEARTBEAT) + b"another!" + self.server.cookie(A_AT, 0) + \
+            mm.HEARTBEAT_BODY.pack(51, ED_A, 0, NO_KID)
+        answers = self.server.handle(packet, A_AT, 6.0)
+        self.assertEqual(mm.LOGGED_BODY.unpack_from(answers[0][0], mm.ASKED - mm.TOKEN)[1], mm.E_ACCESSDENIED)
+        self.assertEqual(account.seen, 5.0)
+        # A heartbeat is not a cached answer: the same request after the account went offline is refused.
+        self.assertEqual(self.heartbeat(now=5.0 + mm.LIVE_SECONDS + 1.0, req=50)[1], mm.E_ACCESSDENIED)
+        # A fresh logon from the same socket brings it back.
+        self.assertEqual(self.ed_logon(now=30.0)[1], 0)
+        self.assertEqual(self.heartbeat(now=31.0)[1], 0)
+
+    def test_ed25519_work_is_capped_per_address(self):
+        with mock.patch.object(mm, "ED_PER_SECOND", 2):
+            self.ed_challenge(now=0.0)
+            self.ed_challenge(now=0.0)
+            self.assertEqual(self.send(live(mm.ED_CHALLENGE, ed_challenge_body(self.next_request(), ED_A)), A_AT, 0.0),
+                             [])
+            self.assertEqual(self.ed_challenge(B_AT, ED_B, now=0.0)[1], 0)  # another address has its own
+            self.assertEqual(self.ed_logon(now=1.5)[1], 0)  # a sweep later
+
+    def test_the_server_key_and_ed25519_accounts_survive_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            self.server = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertTrue(self.server.dirty)  # a new key is written with the first save
+            self.assertEqual(self.ed_logon(now=0.0)[1], 0)
+            self.assertEqual(self.logon(B_AT, B, now=0.0)[1], 0)
+            self.server.save(1.0)
+            stored = json.loads(Path(path).read_text(encoding="utf-8"))
+            self.assertEqual(stored["server_key"], self.server.server_seed.hex())
+            rows = {row["xuid"]: row for row in stored["accounts"]}
+            self.assertEqual((rows[ED_A]["auth"], rows[ED_A]["pubkey"]), ("ed25519", ED_PUBLIC.hex()))
+            self.assertNotIn("auth", rows[B])
+            reloaded = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertEqual(reloaded.server_public, self.server.server_public)
+            self.assertFalse(reloaded.dirty)
+            self.assertEqual((reloaded.accounts[ED_A].auth, reloaded.accounts[ED_A].key), ("ed25519", ED_PUBLIC))
+            self.assertEqual(reloaded.accounts[B].auth, "hmac")
+            # The restarted server does not know the socket: the heartbeat is told to log on again, and does.
+            self.server = reloaded
+            self.assertEqual(self.heartbeat(now=2.0)[1], mm.E_ACCESSDENIED)
+            req, status, xuid, _, server, _ = self.ed_challenge(now=2.0)
+            self.assertEqual((status, xuid, server), (1, ED_A, ed25519.public_key(self.server.server_seed)))
+            self.assertEqual(self.ed_logon(now=2.0)[1], 0)
+            self.assertEqual(self.heartbeat(now=3.0)[1], 0)
+            # A key given to the server is the one it signs with, whatever the store holds.
+            given = mm.Matchmaker(store=path, random_bytes=self.random, server_key=SERVER_SEED)
+            self.assertEqual(given.server_public, ed25519.public_key(SERVER_SEED))
+            self.assertTrue(given.dirty)
+
+    def test_hmac_account_upgrades_in_place_to_ed25519_keeping_friends_and_stats(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            self.server = mm.Matchmaker(store=path, random_bytes=self.random, server_key=SERVER_SEED)
+            # Existing HMAC player A with a friend, mute, and leaderboard stat.
+            _, hresult, ina_before, _, _ = self.logon(A_AT, A, tag=b"KASUMI", now=0.0)
+            self.assertEqual(hresult, 0)
+            self.assertEqual(self.logon(B_AT, B, tag=b"AYANE", now=0.0)[1], 0)
+            self.server.add_friend(A, B)
+            self.server.mutes[A] = {C}
+            self.server.stats[(1, A)] = {1: (1, 42)}
+            self.server.stats_by_board[1] = {A}
+            self.server.boards_of[A] = {1}
+            # Upgraded client sends ED_CHALLENGE naming both ED_A and legacy A -> gets status 2 for A.
+            req, status, xuid, nonce, server_pub, sig = self.ed_challenge(A_AT, ED_A, now=1.0, legacy=A)
+            self.assertEqual((status, xuid, server_pub), (mm.ED_STATUS_UPGRADE, A, ed25519.public_key(SERVER_SEED)))
+            self.assertTrue(ed25519.verify(server_pub, mm.ED_NONCE_LABEL + nonce +
+                                           mm.ED_NONCE_SIGNED.pack(req, A, mm.ED_STATUS_UPGRADE), sig))
+            # Plain ED_LOGON cannot bypass ED_UPGRADE on a status-2 challenge.
+            self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, ed_logon_body(req, ED_SEED, nonce, xuid=A)),
+                                                            A_AT, 1.0, mm.LOGGED))[1], mm.E_ACCESSDENIED)
+            # Fresh challenge -> real ED_UPGRADE converts the account in place.
+            req, status, xuid, nonce, server_pub, _ = self.ed_challenge(A_AT, ED_A, now=1.1, legacy=A)
+            self.assertEqual((status, xuid), (mm.ED_STATUS_UPGRADE, A))
+            upgrade = live(mm.ED_UPGRADE, ed_upgrade_body(req, A, PROOF, ED_SEED, nonce, server_pub))
+            _, hresult, ina_after, length, tag = mm.LOGGED_BODY.unpack(self.one(upgrade, A_AT, 1.1, mm.LOGGED))
+            self.assertEqual((hresult, ina_after, tag[:length]), (0, ina_before, b"KASUMI"))
+            # Resending ED_UPGRADE (lost LOGGED) gets the cached OK answer even though auth is now ed25519.
+            self.assertEqual(mm.LOGGED_BODY.unpack(self.one(upgrade, A_AT, 1.2, mm.LOGGED))[1], 0)
+            self.assertEqual((self.server.accounts[A].auth, self.server.accounts[A].key), ("ed25519", ED_PUBLIC))
+            self.assertNotIn(ED_A, self.server.accounts)
+            self.assertEqual(self.server.friends[A], {B})
+            self.assertEqual(self.server.mutes[A], {C})
+            self.assertEqual(self.server.stats[(1, A)], {1: (1, 42)})
+            # Fast HEARTBEAT works under legacy XUID A, and old HMAC logon is now refused (no downgrade).
+            self.assertEqual(self.heartbeat(A_AT, xuid=A, now=2.0)[1], 0)
+            self.assertEqual(self.logon(A_AT, A, now=2.5)[1], mm.E_ACCESSDENIED)
+            # Store saves only pubkey (HMAC key is gone), and after restart ED_CHALLENGE returns status 1 for A.
+            self.server.save(3.0)
+            stored = json.loads(Path(path).read_text(encoding="utf-8"))
+            rows = {row["xuid"]: row for row in stored["accounts"]}
+            self.assertEqual((rows[A]["auth"], rows[A]["pubkey"]), ("ed25519", ED_PUBLIC.hex()))
+            self.assertNotIn("proof", rows[A])
+            self.server = mm.Matchmaker(store=path, random_bytes=self.random)
+            req, status, xuid, nonce, _, _ = self.ed_challenge(A_AT, ED_A, now=4.0, legacy=A)
+            self.assertEqual((status, xuid), (mm.ED_STATUS_KNOWN, A))
+            self.assertEqual(self.ed_logon(A_AT, ED_SEED, now=4.0, legacy=A)[1], 0)
+            self.assertEqual(self.heartbeat(A_AT, xuid=A, now=5.0)[1], 0)
+            self.assertEqual(self.server.friends[A], {B})
+            self.assertEqual(self.server.stats[(1, A)], {1: (1, 42)})
+
+    def test_ed_upgrade_refuses_bad_hmac_signature_server_key_or_wrong_status(self):
+        self.server = mm.Matchmaker(random_bytes=self.random, server_key=SERVER_SEED)
+        self.assertEqual(self.logon(A_AT, A, now=0.0)[1], 0)
+        # Wrong HMAC is rejected BEFORE burning Ed25519 verify budget.
+        req, status, xuid, nonce, server_pub, _ = self.ed_challenge(B_AT, ED_B, now=1.0, legacy=A)
+        self.assertEqual((status, xuid), (mm.ED_STATUS_UPGRADE, A))
+        before_ed = self.server.ed_global_count
+        bad_hmac = ed_upgrade_body(req, A, OTHER_PROOF, ED_OTHER_SEED, nonce, server_pub)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_UPGRADE, bad_hmac), B_AT, 1.0, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        self.assertEqual(self.server.ed_global_count, before_ed)
+        self.assertEqual(self.server.accounts[A].auth, "hmac")
+        # Bound to another server's public key is refused.
+        req, _, _, nonce, _, _ = self.ed_challenge(A_AT, ED_A, now=1.1, legacy=A)
+        wrong_server = ed_upgrade_body(req, A, PROOF, ED_SEED, nonce, ED_OTHER_PUBLIC)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_UPGRADE, wrong_server), A_AT, 1.1, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        # Small-order public key is refused.
+        req, _, _, nonce, server_pub, _ = self.ed_challenge(A_AT, ED_A, now=1.2, legacy=A)
+        identity = (1).to_bytes(32, "little")
+        small = ed_upgrade_body(req, A, PROOF, ED_SEED, nonce, server_pub, public=identity)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_UPGRADE, small), A_AT, 1.2, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        # Bad Ed25519 signature (mismatched signing seed) is refused.
+        req, _, _, nonce, server_pub, _ = self.ed_challenge(A_AT, ED_A, now=1.3, legacy=A)
+        bad_sig = ed_upgrade_body(req, A, PROOF, ED_OTHER_SEED, nonce, server_pub, public=ED_PUBLIC)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_UPGRADE, bad_sig), A_AT, 1.3, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        self.assertEqual(self.server.accounts[A].auth, "hmac")
+        # ED_UPGRADE against a non-upgrade challenge (status 0) is refused.
+        req, status, _, nonce, server_pub, _ = self.ed_challenge(C_AT, ED_B, now=1.4)
+        self.assertEqual(status, mm.ED_STATUS_NEW)
+        wrong_status = ed_upgrade_body(req, ED_B, PROOF, ED_OTHER_SEED, nonce, server_pub)
+        self.assertEqual(mm.LOGGED_BODY.unpack(self.one(live(mm.ED_UPGRADE, wrong_status), C_AT, 1.4, mm.LOGGED))[1],
+                         mm.E_ACCESSDENIED)
+        # Fallback CHALLENGE under the same request id as an unanswered ED_CHALLENGE succeeds.
+        req = self.next_request()
+        self.ed_challenge(A_AT, ED_A, now=2.0, req=req, legacy=A)
+        self.assertEqual(self.logon(A_AT, A, now=2.0, req=req)[1], 0)
+
+    def test_hmac_cannot_squat_an_ed25519_xuid_with_its_public_key(self):
+        # Seeing a player's Ed25519 public key on the wire must never let an attacker claim
+        # that player's Ed25519 XUID by registering an HMAC account with answer = pubkey.
+        self.assertNotEqual(mm.xuid_of(ED_PUBLIC), mm.xuid_of_ed(ED_PUBLIC))
+        self.assertEqual(self.logon(B_AT, ED_A, proof=ED_PUBLIC, now=0.0)[1], mm.E_ACCESSDENIED)
+        self.assertEqual(self.logon(B_AT, mm.xuid_of(ED_PUBLIC), proof=ED_PUBLIC, now=0.0)[1], 0)
+        self.assertEqual(self.ed_logon(A_AT, ED_SEED, now=0.0)[1], 0)
+
+    def test_small_order_ed25519_key_is_refused(self):
+        identity = (1).to_bytes(32, "little")
+        xuid = mm.xuid_of_ed(identity)
+        req, _, _, _nonce, _, _ = self.ed_challenge(A_AT, xuid, now=0.0)
+        sig = identity + bytes(32)
+        body = mm.ED_LOGON_BODY.pack(req, xuid, identity, sig, BUILD, TITLE, 0, NO_KID, 6, b"KASUMI".ljust(15, b"\0"))
+        logged = mm.LOGGED_BODY.unpack(self.one(live(mm.ED_LOGON, body), A_AT, 0.0, mm.LOGGED))
+        self.assertEqual(logged[1], mm.E_ACCESSDENIED)
+        self.assertNotIn(xuid, self.server.accounts)
+
+    def test_ed_challenge_resend_uses_cached_signature_and_global_cap(self):
+        with mock.patch.object(mm, "ED_PER_SECOND", 2), mock.patch.object(mm, "ED_GLOBAL_PER_SECOND", 3):
+            req = self.next_request()
+            with mock.patch.object(ed25519, "sign", wraps=ed25519.sign) as signed:
+                first = self.ed_challenge(A_AT, ED_A, now=0.0, req=req)
+                second = self.ed_challenge(A_AT, ED_A, now=0.0, req=req)
+                self.assertEqual(first, second)
+                self.assertEqual(signed.call_count, 1)  # resend did not re-sign or burn cap
+                self.assertEqual(self.server.ed_global_count, 1)
+            # One abusive address past ED_PER_SECOND must not burn the global cap for others.
+            self.ed_challenge(A_AT, ED_A, now=0.0)  # A_AT count=2, global=2
+            self.assertEqual(self.send(live(mm.ED_CHALLENGE, ed_challenge_body(self.next_request(), ED_A)), A_AT, 0.0), [])
+            self.assertEqual(self.server.ed_global_count, 2)
+            self.assertEqual(self.ed_challenge(B_AT, ED_B, now=0.0)[1], 0)  # global=3
+            self.assertEqual(self.send(live(mm.ED_CHALLENGE, ed_challenge_body(self.next_request(), ED_B)), C_AT, 0.0), [])
+
+    def test_ipv6_account_and_ed25519_caps_share_a_48_and_clean_keys(self):
+        v6_a = ("2001:db8:1:1::1", 47701)
+        v6_b = ("2001:db8:1:2::1", 47702)  # different /64, same /48
+        v6_other = ("2001:db8:2:1::1", 47703)  # different /48
+        with mock.patch.object(mm, "ED_PER_SECOND", 2), mock.patch.object(mm, "ACCOUNTS_PER_ADDRESS", 2):
+            self.ed_challenge(v6_a, ED_A, now=0.0)
+            self.ed_challenge(v6_b, ED_B, now=0.0)
+            self.assertEqual(self.send(live(mm.ED_CHALLENGE, ed_challenge_body(self.next_request(), ED_A)), v6_b, 0.0), [])
+            self.assertEqual(self.ed_challenge(v6_other, ED_A, now=0.0)[1], 0)
+            # Registration cap also buckets by /48.
+            self.assertEqual(self.logon(v6_a, A, now=0.0)[1], 0)
+            self.assertEqual(self.logon(v6_b, B, now=0.0)[1], 0)
+            self.assertEqual(self.logon(v6_b, C, now=0.0)[1], mm.E_FAIL)
+            self.assertEqual(self.logon(v6_other, C, now=0.0)[1], 0)
+        # IPv6 challenge_keys and cache_keys are keyed by source(sender) and cleaned on sweep.
+        self.assertTrue(self.server.challenge_keys)
+        self.assertEqual(self.put(v6_a, now=0.0)[1], 0)
+        self.assertTrue(self.server.cache_keys)
+        self.server.sweep(100.0)
+        self.assertEqual(self.server.challenge_keys, {})
+        self.assertEqual(self.server.cache_keys, {})
+
+    def test_unreadable_store_is_never_overwritten_and_serve_refuses_to_start(self):
+        cases = (
+            ("corrupt", "{not json"),
+            ("future version", json.dumps({"version": mm.STORE_VERSION + 1})),
+            ("malformed server_key", json.dumps({"version": mm.STORE_VERSION, "server_key": "deadbeef"})),
+            ("whitespace server_key", json.dumps({"version": mm.STORE_VERSION, "server_key": "aa " * 16 + "aa" * 8})),
+        )
+        for label, contents in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "live.json")
+                Path(path).write_text(contents, encoding="utf-8")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    server = mm.Matchmaker(store=path, random_bytes=self.random)
+                    self.assertTrue(server.store_unreadable)
+                    self.assertFalse(server.dirty)
+                    server.dirty = True
+                    self.assertFalse(server.save(1.0))
+                    self.assertEqual(Path(path).read_text(encoding="utf-8"), contents)
+                    with self.assertRaises(RuntimeError):
+                        asyncio.run(mm.serve("127.0.0.1", 0, False, 0.0, store=path))
+                    self.assertEqual(Path(path).read_text(encoding="utf-8"), contents)
+
+    def test_store_skips_bad_length_and_small_order_keys(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            identity = (1).to_bytes(32, "little")
+            off_curve = (2).to_bytes(32, "little")
+            doc = {
+                "version": mm.STORE_VERSION,
+                "server_key": SERVER_SEED.hex(),
+                "accounts": [
+                    {"xuid": ED_A, "auth": "ed25519", "pubkey": (ED_PUBLIC + b"\x00").hex(),
+                     "gamertag": "LONG", "title": TITLE},
+                    {"xuid": mm.xuid_of_ed(identity), "auth": "ed25519", "pubkey": identity.hex(),
+                     "gamertag": "TORSION", "title": TITLE},
+                    {"xuid": mm.xuid_of_ed(off_curve), "auth": "ed25519", "pubkey": off_curve.hex(),
+                     "gamertag": "OFFCURVE", "title": TITLE},
+                    {"xuid": A, "proof": (b"\x11" * 33).hex(), "gamertag": "HMACLONG", "title": TITLE},
+                    {"xuid": B, "proof": hashlib.sha256(OTHER_PROOF).hexdigest(), "gamertag": "GOOD", "title": TITLE},
+                ],
+            }
+            Path(path).write_text(json.dumps(doc), encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                reloaded = mm.Matchmaker(store=path, random_bytes=self.random)
+            self.assertFalse(reloaded.store_unreadable)
+            self.assertEqual(set(reloaded.accounts), {B})
+
+    def test_every_live_kind_has_a_handler(self):
+        self.assertEqual(set(mm.LIVE_HANDLERS), set(mm.LIVE_CHECKS))
+        self.assertEqual(mm.DONE_HEAD, mm.header(mm.DONE))
+
+    def test_removing_a_friend_leaves_no_empty_sets(self):
+        self.server.add_friend(A, B)
+        self.server.drop_friend(A, B)
+        self.assertEqual(self.server.friends, {})
+
 
 # The shared byte vectors: one session that sends every Live kind, so the C
 # client in recomp-runtime/live_client.c and this server cannot drift apart.
@@ -1995,11 +2896,17 @@ VECTOR_SECRET = bytes(range(32))
 VECTOR_GAMERTAG = b"KASUMI"
 
 
+VECTOR_SERVER_KEY = hashlib.sha256(b"doa2u-live vector server").digest()
+
+
 def live_identity(secret=VECTOR_SECRET):
-    """The XUID, proof and key a client derives from a secret."""
+    """The XUID, proof and key a client derives from a secret, and its Ed25519 seed, key and XUID."""
     proof = hashlib.sha256(b"doa2u-live" + secret).digest()
+    seed = ed_seed_for(secret)
+    public = ed25519.public_key(seed)
     return {"secret": secret.hex(), "xuid": xuid_for(proof), "proof": proof.hex(),
-            "key": hashlib.sha256(proof).hexdigest()}
+            "key": hashlib.sha256(proof).hexdigest(), "ed_seed": seed.hex(), "ed_key": public.hex(),
+            "ed_xuid": mm.xuid_of_ed(public)}
 
 
 class VectorClient:
@@ -2045,6 +2952,32 @@ class VectorClient:
         requests.append(packet)
         return requests, answers + self.hear(packet, now)
 
+    def ed_logon(self, seed, legacy_xuid, now, state=0, kid=NO_KID):
+        """An Ed25519 logon, as live_client.c does it: ED_CHALLENGE, again with the cookie when the
+        server asks, then ED_LOGON under the same request id."""
+        xuid = mm.xuid_of_ed(ed25519.public_key(seed))
+        packet, answers = self.send(mm.ED_CHALLENGE, mm.ED_CHALLENGE_BODY.pack(0, xuid, legacy_xuid)[4:], now)
+        requests = [packet]
+        challenge = self.request
+        if [answer[5] for answer in answers] == [mm.COOKIE]:  # the first ask, with no cookie
+            packet, again = self.retry(packet, now)
+            requests.append(packet)
+            answers = answers + again
+        assert answers[-1][5] == mm.ED_NONCE
+        _, _, target, nonce, _, _ = mm.ED_NONCE_BODY.unpack(answers[-1][mm.ASKED - mm.TOKEN:])
+        body = ed_logon_body(challenge, seed, nonce, xuid=target, digest=self.digest, state=state, kid=kid,
+                             tag=self.tag)
+        packet = mm.header(mm.ED_LOGON) + self.nonce + self.cookie + body
+        requests.append(packet)
+        return requests, answers + self.hear(packet, now)
+
+    def heartbeat(self, xuid, now, state, kid):
+        """An Ed25519 account's heartbeat, followed at once by MEMBERS, empty for a player in no session."""
+        packet, answers = self.send(mm.HEARTBEAT, mm.HEARTBEAT_BODY.pack(0, xuid, state, kid)[4:], now)
+        members, heard = self.send(mm.MEMBERS, mm.MEMBERS_BODY.pack(0, NO_KID, 0)[4:], now)
+        assert heard == []
+        return [packet, members], answers
+
     def hear(self, packet, now):
         answers = []
         for answer, to in self.server.handle(packet, self.sender, now):
@@ -2059,7 +2992,7 @@ class VectorClient:
 def live_vectors():
     """The transcript tools/live_vectors.json holds; every kind appears once."""
     identity = live_identity()
-    me = identity["xuid"]
+    me = identity["ed_xuid"]  # the client logs on with its Ed25519 account; B and C keep HMAC ones
     serial = 0
 
     def random_bytes(count):
@@ -2067,7 +3000,7 @@ def live_vectors():
         serial += 1
         return bytes((serial * 41 + i) & 0xff for i in range(count))
 
-    server = mm.Matchmaker(secret=VECTOR_SECRET, random_bytes=random_bytes)
+    server = mm.Matchmaker(secret=VECTOR_SECRET, random_bytes=random_bytes, server_key=VECTOR_SERVER_KEY)
     steps = []
     now = 0.0
 
@@ -2119,8 +3052,12 @@ def live_vectors():
         return answers
 
     def step_logon(call, now, heartbeat=False, **presence):
-        requests, answers = a.logon(me, bytes.fromhex(identity["proof"]), now, heartbeat=heartbeat, **presence)
-        entry = {"call": call, "kind": mm.LOGON, "requests": [packet.hex() for packet in requests],
+        if heartbeat:
+            requests, answers = a.heartbeat(me, now, **presence)
+        else:
+            requests, answers = a.ed_logon(bytes.fromhex(identity["ed_seed"]), identity["xuid"], now, **presence)
+        entry = {"call": call, "kind": mm.HEARTBEAT if heartbeat else mm.ED_LOGON,
+                 "requests": [packet.hex() for packet in requests],
                  "answers": [answer.hex() for answer in answers]}
         if presence:
             entry.update(state=presence["state"], kid=presence["kid"].hex())
@@ -2128,9 +3065,9 @@ def live_vectors():
         return answers
 
     now += 0.5
-    # The first logon of this XUID: the server has no account, so the LOGON carries the proof.
+    # The first logon of this XUID: the server has no account, so the ED_LOGON registers its public key.
     answers = step_logon("logon", now)
-    assert [answer[5] for answer in answers] == [mm.COOKIE, mm.NONCE, mm.LOGGED]
+    assert [answer[5] for answer in answers] == [mm.COOKIE, mm.ED_NONCE, mm.LOGGED]
     assert answers[1][mm.ASKED - mm.TOKEN + 4] == 0
     now += 0.25
     answers = step("session_create", mm.SESSION_PUT,
@@ -2142,10 +3079,10 @@ def live_vectors():
          mm.SESSION_PUT_BODY.pack(0, kid_a, 2, 6, 0, 0, 1)[4:] + b"\x33", now,
          kid=kid_a.hex(), slots=[2, 6, 0, 0], attrs="33")
     now += 0.25
-    # The heartbeat: the account is there now, so the LOGON answers the nonce with its key.
+    # The heartbeat: the account is online from this socket, so one HEARTBEAT keeps it there.
     answers = step_logon("presence", now, heartbeat=True, state=0x13, kid=kid_a)
-    assert [answer[5] for answer in answers] == [mm.NONCE, mm.LOGGED]
-    assert answers[0][mm.ASKED - mm.TOKEN + 4] == 1
+    assert [answer[5] for answer in answers] == [mm.LOGGED]
+    assert mm.LOGGED_BODY.unpack(answers[0][mm.ASKED - mm.TOKEN:])[1] == mm.HRESULT_OK
     now += 0.25
     # The host names who its game let in; nothing answers.
     assert step("members", mm.MEMBERS, mm.MEMBERS_BODY.pack(0, kid_a, 2)[4:] + struct.pack(">2Q", me, C), now,
@@ -2238,11 +3175,130 @@ def c_strings(source, name):
     return ast.literal_eval("[" + re.sub(r'"((?:[^"\\]|\\.)*)"', r'b"\1"', body) + "]")
 
 
+def ask_cookie(family, server):
+    """Sends a CHALLENGE with no cookie from a new socket and returns the kind of the answer, or None."""
+    with socket.socket(family, socket.SOCK_DGRAM) as client:
+        client.settimeout(0.2)
+        packet = live(mm.CHALLENGE, challenge_body())
+        for _ in range(25):  # until the server is up
+            client.sendto(packet, server)
+            try:
+                return client.recvfrom(2048)[0][5]
+            except ConnectionResetError:
+                time.sleep(0.02)  # Windows reports an unbound loopback port at once, without waiting out the timeout
+            except TimeoutError:
+                pass
+    return None
+
+
 class ServeTest(unittest.TestCase):
-    def test_an_ipv6_address_is_refused_at_startup(self):
-        # A dual-stack socket would hand IPv4 clients over as ::ffff: senders that endpoint() cannot pack.
-        with self.assertRaises(socket.gaierror):
-            asyncio.run(asyncio.wait_for(mm.serve("::", 0, False, 0), 5))
+    def serving(self, address, check):
+        """Runs check(port) in a thread against serve(address) on a free port."""
+        with socket.socket(socket.AF_INET6 if ":" in (address or "::") else socket.AF_INET,
+                           socket.SOCK_DGRAM) as probe:
+            probe.bind((address or "::", 0))
+            port = probe.getsockname()[1]
+
+        async def run():
+            server = asyncio.create_task(mm.serve(address, port, False, 0))
+            try:
+                return await asyncio.to_thread(check, port)
+            finally:
+                server.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await server
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            return asyncio.run(run())
+
+    def test_the_default_address_serves_ipv4_and_ipv6_clients(self):
+        if not socket.has_ipv6:
+            self.skipTest("no IPv6")
+        try:
+            mm.bind_udp("::", 0, dual_stack=True).close()
+            mm.bind_udp("::1", 0).close()
+        except OSError:
+            self.skipTest("no dual-stack IPv6 loopback")
+        kinds = self.serving(None, lambda port: (ask_cookie(socket.AF_INET, ("127.0.0.1", port)),
+                                                 ask_cookie(socket.AF_INET6, ("::1", port))))
+        self.assertEqual(kinds, (mm.COOKIE, mm.COOKIE))
+
+    def test_an_ipv6_loopback_address_serves_ipv6_clients(self):
+        try:
+            mm.bind_udp("::1", 0).close()
+        except OSError:
+            self.skipTest("no IPv6 loopback")
+        self.assertEqual(self.serving("::1", lambda port: ask_cookie(socket.AF_INET6, ("::1", port))), mm.COOKIE)
+
+    def test_an_ipv4_address_serves_ipv4_clients(self):
+        self.assertEqual(self.serving("127.0.0.1", lambda port: ask_cookie(socket.AF_INET, ("127.0.0.1", port))),
+                         mm.COOKIE)
+
+    def test_scoped_ipv6_senders_are_dropped(self):
+        async def run():
+            protocol = mm.Server(mm.Matchmaker(), dual_stack=True)
+            sent = []
+            protocol.connection_made(mock.Mock(sendto=lambda packet, target: sent.append((packet, target))))
+            packet = mm.header(mm.CHALLENGE) + bytes(2 * mm.TOKEN) + mm.CHALLENGE_BODY.pack(1, A)
+            protocol.datagram_received(packet, ("fe80::1", 47701, 0, 2))
+            protocol.datagram_received(packet, ("fe80::1%eth0", 47701, 0, 0))
+            self.assertEqual(sent, [])
+
+        asyncio.run(run())
+
+    def test_the_socket_buffers_are_raised_and_a_refusal_is_no_error(self):
+        raised, setsockopt = [], socket.socket.setsockopt
+
+        def refusing(sock, level, option, value, *rest):
+            if level == socket.SOL_SOCKET and option in (socket.SO_RCVBUF, socket.SO_SNDBUF):
+                raised.append((option, value))
+                raise OSError("capped")
+            return setsockopt(sock, level, option, value, *rest)
+
+        async def run():
+            server = asyncio.create_task(mm.serve("127.0.0.1", 0, False, 0))
+            for _ in range(500):
+                if len(raised) == 2 or server.done():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertFalse(server.done())  # still serving
+            server.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await server
+
+        with mock.patch.object(socket.socket, "setsockopt", refusing), contextlib.redirect_stdout(io.StringIO()):
+            asyncio.run(run())
+        self.assertEqual(raised, [(socket.SO_RCVBUF, 2 << 20), (socket.SO_SNDBUF, 2 << 20)])
+
+    def test_sigterm_ends_serving_and_saves_a_changed_store(self):
+        made, real = [], mm.Matchmaker
+
+        def making(*args, **kwargs):
+            made.append(real(*args, **kwargs))
+            return made[-1]
+
+        async def run(path):
+            loop, handlers = asyncio.get_running_loop(), {}
+            # The handlers are kept, not installed, so this runs on Windows and sends no real signal.
+            loop.add_signal_handler = lambda signum, callback: handlers.__setitem__(signum, callback)
+            loop.remove_signal_handler = handlers.pop
+            server = asyncio.create_task(mm.serve("127.0.0.1", 0, False, 0, store=path))
+            for _ in range(500):
+                if mm.signal.SIGTERM in handlers or server.done():
+                    break
+                await asyncio.sleep(0.01)
+            made[0].add_account(mm.Account(A, bytes(32), b"KASUMI", TITLE))
+            made[0].dirty = True
+            handlers[mm.signal.SIGTERM]()
+            await asyncio.wait_for(server, 5)  # returns: no cancel, no error
+            self.assertEqual(handlers, {})
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "live.json")
+            with mock.patch.object(mm, "Matchmaker", making), contextlib.redirect_stdout(io.StringIO()):
+                asyncio.run(run(path))
+            self.assertFalse(made[0].dirty)
+            self.assertEqual([account.xuid for account in real(store=path).accounts.values()], [A])
 
 
 class NameCheckTest(unittest.TestCase):
@@ -2264,6 +3320,71 @@ class NameCheckTest(unittest.TestCase):
         for name in c_strings(self.test, "banned"):
             self.assertTrue(mm.name_banned(name), name)
         self.assertTrue(mm.name_banned(b"a" * 299))  # too long to check
+
+    def test_the_compiled_check_matches_the_run_by_run_one(self):
+        def run_length(text, at):
+            end = at
+            while end < len(text) and text[end] == text[at]:
+                end += 1
+            return end - at
+
+        def runs_at(text, at, term):
+            t = 0
+            while t < len(term):
+                if at >= len(text) or text[at] != term[t]:
+                    return None
+                want, have = run_length(term, t), run_length(text, at)
+                if have < want:
+                    return None
+                t, at = t + want, at + have
+            return at
+
+        def word_banned(word):
+            for term in mm.NAMES_WHOLE:
+                end = runs_at(word, 0, term)
+                if end is not None and (end == len(word) or
+                                        (word[end] == "s" and end + run_length(word, end) == len(word))):
+                    return True
+            return False
+
+        def reference(name):  # the check as netplay_names.c reads, one run at a time
+            text = name.decode("latin-1")
+            code = "".join(c.lower() for c in text if c.isascii() and c.isalnum())
+            if len(text) > mm.MAX_NAME or any(term in code for term in mm.NAMES_CODES):
+                return True
+            for leet in (False, True):
+                mapped = text.translate(mm.NAME_LEET) if leet else text
+                letters = "".join(c.lower() if c.isascii() and c.isalpha() else " " for c in mapped)
+                if any(word_banned(word) for word in letters.split()) or word_banned(letters.replace(" ", "")):
+                    return True
+                joined = letters.replace(" ", "")
+                at = 0
+                while at < len(joined):
+                    if any(runs_at(joined, at, term) is not None for term in mm.NAMES_ANYWHERE):
+                        return True
+                    at += run_length(joined, at)
+            return False
+
+        import random
+        rng = random.Random(2)
+        terms = mm.NAMES_ANYWHERE + mm.NAMES_WHOLE + mm.NAMES_CODES
+        # Latin-1 letters and digits (\xe9, \xaa, \xb2) are not ASCII ones: they split words and codes.
+        pieces = [b"s", b"S", b" ", b".", b"\xe9", b"\xaa", b"\xb2", b"0", b"1", b"3", b"4", b"8", b"@", b"$", b"!",
+                  b"a", b"g", b"n", b"o", b"x"] + [term.encode() for term in terms]
+        names = [term.encode() for term in terms] + [b"a" * 256, b"a" * 257]
+        for _ in range(4000):
+            name = b"".join(rng.choice(pieces) for _ in range(rng.randint(0, 6)))
+            name = name.upper() if rng.random() < 0.2 else name
+            # Doubled or cut letters test the runs; a cut term must not match.
+            name = bytes(c for c in name for _ in range(rng.choice((1, 1, 1, 2)))) if rng.random() < 0.3 else name
+            if name and rng.random() < 0.3:
+                cut = rng.randrange(len(name))
+                name = name[:cut] + name[cut + 1:]
+            names.append(name)
+        for name in names:
+            self.assertEqual(mm.name_banned(name), reference(name), name)
+        self.assertGreater(sum(map(mm.name_banned, names)), 100)
+        self.assertGreater(sum(not mm.name_banned(name) for name in names), 100)
 
 
 class LiveVectorTest(unittest.TestCase):

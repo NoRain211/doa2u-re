@@ -50,6 +50,8 @@
     "tools/xact.py",
     "tools/test_xact.py",
     "tools/test_extract_iso.py",
+    "tools/ed25519.py",
+    "tools/test_ed25519.py",
     "tools/matchmaker.py",
     "tools/matchmaker_store.py",
     "tools/matchmaker.service",
@@ -135,6 +137,10 @@
     ".jsonl"
   ],
   "byte_literal_exceptions": [
+    {
+      "sha256": "76e33797f8137a87a953ee17ee97767ef46a6f083d1c5a651d06d7ee5bff1db8",
+      "reason": "The Ed25519 group order L (RFC 8032, section 5.1), little endian, in ed25519.c; a public constant, not retail data."
+    },
     {
       "sha256": "640be49999b84c9cedbbc66ef9ea1de4cbbc51b9bd4d263aaf1767b2b7eb5ef0",
       "reason": "A made-up Live session id (\"D2INV\" and three counters) the in-memory Live backend seeds and its test reads back; not retail data."

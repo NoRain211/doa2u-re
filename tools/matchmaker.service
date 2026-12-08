@@ -6,7 +6,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 /opt/doa2u-matchmaker/matchmaker.py --port 47700
+ExecStart=/usr/bin/python3 /opt/doa2u-matchmaker/matchmaker.py --port 47700 --store /var/lib/doa2u-matchmaker/live.json
+# The store's folder, owned by the dynamic user and readable by it alone: the store holds every account's key.
+StateDirectory=doa2u-matchmaker
+StateDirectoryMode=0700
 Restart=always
 RestartSec=2
 DynamicUser=yes
@@ -24,7 +27,7 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 # AF_UNIX for asyncio's internal socket pair.
-RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryMax=256M
 
 [Install]

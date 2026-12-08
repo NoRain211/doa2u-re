@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_identity.h"
 
+#include "ed25519.h"
 #include "platform_random.h"
 
 #include <errno.h>
@@ -25,6 +26,30 @@ bool doaxbv_sha256_digest(const uint8_t *bytes, size_t size, uint8_t digest[32])
 static const char identity_file[] = "live-identity.bin";
 static const char servers_suffix[] = ".servers.txt";
 static const char proof_prefix[] = "doa2u-live";
+static const char ed_prefix[] = "doa2u-live-ed25519";
+static const char ed_xuid_prefix[] = "doa2u-ed25519-xuid";
+
+/* 0x0009 over a digest's first six bytes as a big-endian 48-bit number. */
+static uint64_t xuid_of_digest(const uint8_t digest[32])
+{
+    return (uint64_t)RECOMP_LIVE_XUID_TYPE << 48 |
+        (uint64_t)digest[0] << 40 | (uint64_t)digest[1] << 32 | (uint64_t)digest[2] << 24 |
+        (uint64_t)digest[3] << 16 | (uint64_t)digest[4] << 8 | digest[5];
+}
+
+/* SHA-256(tag || bytes), wiping the temporary buffer so secret material is not left on the stack. */
+static bool sha256_tagged(const char *tag, const uint8_t *bytes, size_t size, uint8_t digest[32])
+{
+    uint8_t buffer[64];
+    const size_t tag_len = strlen(tag);
+    if (tag_len + size > sizeof buffer) return false;
+    memcpy(buffer, tag, tag_len);
+    memcpy(buffer + tag_len, bytes, size);
+    const bool ok = doaxbv_sha256_digest(buffer, tag_len + size, digest);
+    volatile uint8_t *at = buffer;
+    for (size_t i = 0u; i < tag_len + size; ++i) at[i] = 0u;
+    return ok;
+}
 
 /* Creates a new file only, readable by the player alone: the secret is the
    whole account, and a name already taken, by a file or by a symlink, belongs
@@ -112,11 +137,9 @@ static bool write_file(const char *path, const void *bytes, size_t size, bool re
 bool recomp_live_identity_from_secret(const uint8_t secret[RECOMP_LIVE_IDENTITY_SECRET_BYTES],
     RecompLiveIdentity *identity)
 {
-    uint8_t material[sizeof proof_prefix - 1u + RECOMP_LIVE_IDENTITY_SECRET_BYTES];
+    uint8_t ed_digest[32];
     identity->servers[0] = '\0';
     memcpy(identity->secret, secret, RECOMP_LIVE_IDENTITY_SECRET_BYTES);
-    memcpy(material, proof_prefix, sizeof proof_prefix - 1u);
-    memcpy(material + sizeof proof_prefix - 1u, secret, RECOMP_LIVE_IDENTITY_SECRET_BYTES);
     /* The XUID is derived from the proof the server checks, not from the
        secret, and only the first six bytes of SHA-256(proof) reach it, so the
        proof itself is not published: the type in the high 16 bits, then those
@@ -124,18 +147,25 @@ bool recomp_live_identity_from_secret(const uint8_t secret[RECOMP_LIVE_IDENTITY_
        XUID does not match its proof. That hash is also the key: the server
        keeps it from the proof that registered the XUID, and this side never
        sends it. */
-    uint8_t *digest = identity->key;
-    if (!doaxbv_sha256_digest(material, sizeof material, identity->proof) ||
-        !doaxbv_sha256_digest(identity->proof, RECOMP_LIVE_IDENTITY_PROOF_BYTES, digest)) {
+    if (!sha256_tagged(proof_prefix, secret, RECOMP_LIVE_IDENTITY_SECRET_BYTES, identity->proof) ||
+        !doaxbv_sha256_digest(identity->proof, RECOMP_LIVE_IDENTITY_PROOF_BYTES, identity->key) ||
+        !sha256_tagged(ed_prefix, secret, RECOMP_LIVE_IDENTITY_SECRET_BYTES, identity->ed_seed)) {
         /* Without a digest there is no account to publish: an empty identity
            makes the load fail instead of sending proof the server cannot
            check. */
         memset(identity, 0, sizeof *identity);
         return false;
     }
-    identity->xuid = (uint64_t)RECOMP_LIVE_XUID_TYPE << 48 |
-        (uint64_t)digest[0] << 40 | (uint64_t)digest[1] << 32 | (uint64_t)digest[2] << 24 |
-        (uint64_t)digest[3] << 16 | (uint64_t)digest[4] << 8 | digest[5];
+    identity->xuid = xuid_of_digest(identity->key);
+    /* The Ed25519 XUID is domain-separated from the HMAC proof hash, so
+       sending a public key on the wire never lets someone register that key as
+       an HMAC proof and claim the same XUID. */
+    recomp_ed25519_public_key(identity->ed_seed, identity->ed_key);
+    if (!sha256_tagged(ed_xuid_prefix, identity->ed_key, RECOMP_LIVE_ED_KEY_BYTES, ed_digest)) {
+        memset(identity, 0, sizeof *identity);
+        return false;
+    }
+    identity->ed_xuid = xuid_of_digest(ed_digest);
     return true;
 }
 
@@ -192,36 +222,56 @@ bool recomp_live_identity_load(const char *storage, RecompLiveIdentity *identity
     return true;
 }
 
-/* Whether the list names the server: 1, 0, or -1 for a list that is there but cannot be read. */
-static int listed_server(const RecompLiveIdentity *identity, const char *server)
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Scans the server list for server (bare line when key is NULL, or
+   "server <64 hex>" filling key). Returns 1 if found, 0 if absent, -1 on I/O error. */
+static int scan_servers(const RecompLiveIdentity *identity, const char *server, uint8_t *key)
 {
     char line[512];
-    bool known = false;
+    uint8_t parsed[RECOMP_LIVE_ED_KEY_BYTES];
+    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return 0;
     FILE *file = fopen(identity->servers, "rb");
     if (file == NULL) return errno == ENOENT ? 0 : -1;
-    while (!known && fgets(line, sizeof line, file) != NULL) {
+    const size_t named = strlen(server);
+    int found = 0;
+    while (found == 0 && fgets(line, sizeof line, file) != NULL) {
         line[strcspn(line, "\r\n")] = '\0';
-        known = strcmp(line, server) == 0;
+        if (key == NULL) {
+            found = strcmp(line, server) == 0;
+            continue;
+        }
+        if (strncmp(line, server, named) != 0 || line[named] != ' ' || strlen(line + named + 1u) != 64u) continue;
+        found = 1;
+        for (unsigned i = 0u; i < RECOMP_LIVE_ED_KEY_BYTES && found != 0; ++i) {
+            const int high = hex_value(line[named + 1u + 2u * i]), low = hex_value(line[named + 2u + 2u * i]);
+            if (high < 0 || low < 0) found = 0;
+            else parsed[i] = (uint8_t)(high << 4 | low);
+        }
+        if (found != 0) memcpy(key, parsed, sizeof parsed);
     }
     const bool failed = ferror(file) != 0;
     fclose(file);
-    return known ? 1 : failed ? -1 : 0;
+    return found != 0 ? 1 : failed ? -1 : 0;
 }
 
 bool recomp_live_identity_knows_server(const RecompLiveIdentity *identity, const char *server)
 {
-    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return false;
-    return listed_server(identity, server) != 0; /* an unreadable list may name it, so the proof stays here */
+    return scan_servers(identity, server, NULL) != 0; /* an unreadable list may name it, so the proof stays here */
 }
 
-bool recomp_live_identity_remember_server(const RecompLiveIdentity *identity, const char *server)
+/* Adds a line to the list, replacing the file whole as the secret is written. */
+static bool append_line(const RecompLiveIdentity *identity, const char *line)
 {
-    /* shortcut: a list over 4 KB (some 150 servers) takes no more, raise it when a player has that many */
-    char text[4096];
+    /* shortcut: a list over 16 KB (some 150 pinned servers) takes no more, raise it when a player has that many */
+    char text[16384];
     size_t size = 0u;
-    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return true;
-    const int listed = listed_server(identity, server);
-    if (listed != 0) return listed > 0; /* unreadable: writing now would drop the servers it names */
     FILE *file = fopen(identity->servers, "rb");
     if (file != NULL) {
         size = fread(text, 1, sizeof text - 1u, file);
@@ -232,7 +282,37 @@ bool recomp_live_identity_remember_server(const RecompLiveIdentity *identity, co
         return false; /* readable a moment ago: still never written over unread */
     }
     if (size != 0u && text[size - 1u] != '\n') text[size++] = '\n'; /* a last line someone left open */
-    const int needed = snprintf(text + size, sizeof text - size, "%s\n", server);
+    const int needed = snprintf(text + size, sizeof text - size, "%s\n", line);
     if (needed < 0 || (size_t)needed >= sizeof text - size) return false;
     return write_file(identity->servers, text, size + (size_t)needed, true);
+}
+
+bool recomp_live_identity_remember_server(const RecompLiveIdentity *identity, const char *server)
+{
+    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return true;
+    const int listed = scan_servers(identity, server, NULL);
+    if (listed != 0) return listed > 0; /* unreadable: writing now would drop the servers it names */
+    return append_line(identity, server);
+}
+
+int recomp_live_identity_server_key(const RecompLiveIdentity *identity, const char *server,
+    uint8_t key[RECOMP_LIVE_ED_KEY_BYTES])
+{
+    return scan_servers(identity, server, key);
+}
+
+bool recomp_live_identity_pin_server(const RecompLiveIdentity *identity, const char *server,
+    const uint8_t key[RECOMP_LIVE_ED_KEY_BYTES])
+{
+    char line[600];
+    uint8_t pinned[RECOMP_LIVE_ED_KEY_BYTES];
+    if (identity == NULL || server == NULL || server[0] == '\0' || identity->servers[0] == '\0') return true;
+    const int listed = scan_servers(identity, server, pinned);
+    if (listed < 0) return false; /* unreadable: writing now would drop the servers it names */
+    if (listed > 0) return memcmp(pinned, key, sizeof pinned) == 0;
+    int at = snprintf(line, sizeof line, "%s ", server);
+    if (at < 0 || (size_t)at + 2u * RECOMP_LIVE_ED_KEY_BYTES >= sizeof line) return false;
+    for (unsigned i = 0u; i < RECOMP_LIVE_ED_KEY_BYTES; ++i)
+        at += snprintf(line + at, sizeof line - (size_t)at, "%02x", key[i]);
+    return append_line(identity, line);
 }

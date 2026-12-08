@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,12 +35,46 @@ enum {
     RECOMP_NETPLAY_TOKEN_BYTES = 8u, /* a socket's nonce and the matchmaker's cookie */
 };
 
+/* An IPv4 or IPv6 address and its port. family is 4 with the address in
+   bytes[0..3], 6 with all 16, or 0 for none; the address bytes and the port
+   are in network order. An IPv4 peer on the dual-stack socket is family 4,
+   never ::ffff:a.b.c.d. */
+typedef struct RecompNetAddr {
+    uint8_t family;
+    uint8_t bytes[16];
+    uint16_t port;
+} RecompNetAddr;
+
+/* An IPv4 address and port, both in network order. */
+static inline RecompNetAddr recomp_net_addr_from_ipv4(uint32_t address, uint16_t port)
+{
+    RecompNetAddr out;
+    memset(&out, 0, sizeof out);
+    out.family = 4u;
+    memcpy(out.bytes, &address, 4u);
+    out.port = port;
+    return out;
+}
+
+/* The IPv4 address in network order; a Live peer's is its virtual address. */
+static inline uint32_t recomp_net_addr_ipv4(const RecompNetAddr *address)
+{
+    uint32_t out;
+    memcpy(&out, address->bytes, 4u);
+    return out;
+}
+
+static inline bool recomp_net_addr_equal(const RecompNetAddr *a, const RecompNetAddr *b)
+{
+    return a->family == b->family && a->port == b->port &&
+        memcmp(a->bytes, b->bytes, a->family == 6u ? 16u : 4u) == 0;
+}
+
 /* A socket's matchmaker (tools/matchmaker.py): its address and the tokens
    that prove each side. Live's transport (live_transport.c) owns the rest of
    the match: peers, their endpoints and the relay. */
 typedef struct RecompNetplayMatch {
-    uint32_t server_address; /* network order; port 0 means none */
-    uint16_t server_port;
+    RecompNetAddr server; /* port 0 means none */
     /* Random for each socket; the server's packets echo it, so forged ones are dropped. */
     uint8_t nonce[RECOMP_NETPLAY_TOKEN_BYTES];
     /* The server's proof of this socket's address, zeros until it sends one. */
@@ -48,8 +83,8 @@ typedef struct RecompNetplayMatch {
 
 typedef struct RecompNetplay {
     uintptr_t socket;
-    uint32_t peer_address; /* IPv4, network order */
-    uint16_t peer_port;    /* network order */
+    bool socket_ipv6; /* AF_INET6 with IPV6_V6ONLY off, so it reaches IPv4 peers too */
+    RecompNetAddr peer;
     bool peer_seen;
     uint32_t peer_ack;     /* local pads the peer holds */
     uint32_t peer_frame;   /* the peer's next frame when it last sent */
@@ -81,17 +116,19 @@ typedef struct RecompNetplay {
     RecompNetplayMatch match;
 } RecompNetplay;
 
-/* Binds port on all interfaces with no peer yet. Live's transport sets the
+/* Binds port on all interfaces with no peer yet: one dual-stack IPv6 socket,
+   or IPv4 alone where the host has no such socket. Live's transport sets the
    peer from the matchmaker's introductions. */
 bool recomp_netplay_listen(RecompNetplay *net, uint16_t port);
-/* A host name's IPv4 address, in network order; false when it does not
-   resolve. It blocks for as long as the resolver takes, so the Live transport
-   calls it on a thread of its own. */
-bool recomp_netplay_resolve(const char *host, uint32_t *address);
+/* A host name's address, with port 0: its IPv4 address when it has one, which
+   either socket reaches, else its IPv6 one (an IPv6-only or NAT64 host). False
+   when it does not resolve. It blocks for as long as the resolver takes, so
+   the Live transport calls it on a thread of its own. */
+bool recomp_netplay_resolve_addr(const char *host, RecompNetAddr *address);
 void recomp_netplay_close(RecompNetplay *net);
 /* Starts a session's counters over (peer state, round trip, sync samples and
    desync checks) and keeps the socket, the peer's address and the matchmaker's
-   tokens. */
+   address and tokens. */
 void recomp_netplay_reset_session(RecompNetplay *net);
 /* True for a profile name that is not allowed online, or one too long to
    check. Takes UTF-8. */

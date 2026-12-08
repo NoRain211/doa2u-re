@@ -31,8 +31,14 @@ file (see [What Live stores](#what-live-stores)).
 
 `--status` sets the seconds between status lines, 60 by default and 0 for
 none. Each line counts the accounts, sessions, friends, requests, invites,
-mutes, stats and feedback, then the relayed packets and KiB and the packets
-over a cap since the line before. It holds no addresses or names.
+mutes, stats and feedback, the CONNECT pairs and the cached answers and their
+KiB, then the relayed packets and KiB, the packets over a cap and the packets
+whose cookie was refused since the line before (a new socket's first request
+is one of them). It holds no addresses or names.
+
+SIGTERM or Ctrl+C ends the server cleanly: it closes the socket and writes
+what changed to the store before it exits, so `systemctl stop` or a restart
+loses nothing.
 
 The runner's built-in server is a deployed one; [Deploying](#deploying) says
 how it is set up. The relay costs bandwidth: a Live session sends about 60
@@ -57,12 +63,14 @@ These steps set up one like it.
    than the server needs and avoids the A1 capacity shortages. Ubuntu
    24.04 has Python 3.12; Oracle Linux 9's Python 3.9 is too old.
 4. In the subnet's security list, add an ingress rule: source 0.0.0.0/0,
-   UDP, destination port 47700.
+   UDP, destination port 47700 (and `::/0`, UDP 47700 if the instance has a
+   public IPv6 address).
 5. On the VM, from a copy of this repository's `tools` folder, once:
 
-       sudo install -D -m 0644 matchmaker.py /opt/doa2u-matchmaker/matchmaker.py
+       sudo install -D -m 0644 -t /opt/doa2u-matchmaker matchmaker.py matchmaker_store.py ed25519.py
        sudo install -m 0644 matchmaker.service /etc/systemd/system/doa2u-matchmaker.service
        sudo iptables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
+       sudo ip6tables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
        sudo apt-get update
        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y iptables-persistent
        sudo netfilter-persistent save
@@ -71,14 +79,20 @@ These steps set up one like it.
 
    Oracle's Ubuntu images end the INPUT chain with a REJECT, so the port
    is opened there as well as in the security list. To update the server,
-   copy `matchmaker.py` again and run
-   `sudo systemctl restart doa2u-matchmaker`.
+   reinstall `matchmaker.py`, `matchmaker_store.py`, `ed25519.py` and
+   `matchmaker.service` with the first two commands, then run
+   `sudo systemctl daemon-reload` and `sudo systemctl restart doa2u-matchmaker`.
+   The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
+   (systemd makes the folder, readable by the service alone), so accounts,
+   friends, stats and the server's Ed25519 key outlive a restart.
    `journalctl -u doa2u-matchmaker -f` shows a status line every minute.
 6. From home, run the game with `RECOMP_LIVE_SERVER=<VM address>:47700`
+   (or `[<VM IPv6 address>]:47700` for a literal IPv6 address)
    and log on. The next status line
    counts the account, and `online 1` while it stays logged on, which proves
    both firewalls let the port through.
-7. In Cloudflare DNS, add an A record such as `mm` with the VM's public
+7. In Cloudflare DNS, add an A record (and an AAAA record if the VM has a
+   public IPv6 address) such as `mm` with the VM's public
    address and proxy status DNS only. Cloudflare's proxy carries HTTP, so a
    proxied name would not reach a UDP server.
 8. Start the game with `RECOMP_LIVE_SERVER=<name from step 7>:47700` on two
@@ -126,14 +140,15 @@ amplifier.
 
 The game's own Live menus talk to the same server, on the same socket and
 port, in kinds 12 and up. Every packet is at most 1,200 bytes, except a
-LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY carries a
+LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY and
+SEARCH_QOS carries a
 request id which its answer echoes, so a lost answer is asked for again
 rather than applied twice.
 
 Nothing about a player reaches the log: the status line says only
 `live: accounts 3, online 1, sessions 1, connects 0, pushes 0, friends 2,
-requests 1, invites 0, mutes 0, stats 4, feedback 0, relayed 0 (0 KiB), over
-the cap 0`.
+requests 1, invites 0, mutes 0, stats 4, feedback 0, pairs 0, cache 1 (0 KiB),
+relayed 0 (0 KiB), over the cap 0, bad cookies 0`.
 
 ### Live packets
 
@@ -159,6 +174,13 @@ the cap 0`.
 | 34 LIVE_RELAY | either player of a Live pair | the other player's virtual address, then one guest datagram | 9 RELAY to that player: the datagram, with the sender's virtual address filled in |
 | 35 CHALLENGE | player, before each LOGON, so every 5 s | request, XUID | 36 NONCE: request, 1 when the XUID has an account and 0 when it has none, 16-byte nonce |
 | 37 MEMBERS | player in a session, when its game's player table changes and with every heartbeat | request, session id, count (at most 8), then the XUIDs in that table | none; the server keeps the list only from the session's host |
+| 38 LAN_ENDPOINT | player, after its logon and with every heartbeat | request, the socket's LAN IPv4 address and port | none; never stored or logged |
+| 39 SEARCH_QOS | a searcher, or the host it probes | the other player's virtual address, then the 5-byte QoS body (tag, entry, sequence, flags; flags bit 0 marks an answer); no request id, never cached | 39 SEARCH_QOS to that player, with the sender's virtual address in place of the target's |
+| 40 LPEER6 | server | the other's virtual address, public family/address/port, LAN family/address/port, the pair's 8-byte token, relay flag (sent instead of LPEER when either player is IPv6) | — |
+| 41 ED_CHALLENGE | player, before each ED_LOGON or ED_UPGRADE | request, Ed25519 XUID, legacy HMAC XUID (or 0) | 42 ED_NONCE: request, status (0 new, 1 known Ed25519, 2 upgrade HMAC in place), target XUID, 16-byte nonce, the server's 32-byte Ed25519 key, and its 64-byte signature of `doa2u-nonce`, the nonce, the request, the target XUID and status |
+| 43 ED_LOGON | player, after ED_NONCE status 0 or 1 | the ED_CHALLENGE's request, XUID, 32-byte public key, 64-byte signature, then LOGON's digest, title id, presence state, presence session id, gamertag length and 15 bytes | 13 LOGGED |
+| 44 HEARTBEAT | player logged on with ED_LOGON or ED_UPGRADE, every 5 s | request, XUID, presence state, presence session id | 13 LOGGED; access denied unless the account is online from this socket |
+| 45 ED_UPGRADE | player, after ED_NONCE status 2 | the ED_CHALLENGE's request, legacy XUID, 32-byte public key, 64-byte Ed25519 signature, 32-byte HMAC under the old account key, then LOGON's digest, title id, presence state, presence session id, gamertag length and 15 bytes | 13 LOGGED; replaces the stored HMAC key with the public key in place |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the
@@ -229,6 +251,10 @@ a fresh nonce) and one path for the logon and the heartbeat on both sides.
 The cost is a second round trip for each heartbeat. The client sends each
 half again every 500 ms for up to 5 s, as it does any request, so a lost
 packet is repeated inside the heartbeat instead of waiting for the next one.
+The server times each heartbeat from its NONCE to the first LOGON that answers
+it, from 1 to 1,000 ms (a resend is not timed), and keeps the median of an
+account's last five in memory only; search uses it to order sessions created
+together.
 
 What a reader of the wire, or of the store, can do:
 
@@ -272,9 +298,75 @@ What a reader of the wire, or of the store, can do:
   stats. The XUID fixes its key, so neither the player nor an operator can
   change the key of an account.
 
-Signatures made with a private key would close the registration and the
-store: the server would hold only a public key. Neither side has them without
-a new dependency, so they are in [Not done yet](#not-done-yet).
+An Ed25519 account closes the registration, the forged NONCE and the store
+([Ed25519 accounts](#ed25519-accounts)); a current client starts with one, and
+falls back to the HMAC account above after 2.5 s without an ED_NONCE on an
+unpinned server (so pre-Ed25519 servers stay reachable during rollout; once a
+server's key is pinned, fallback is disabled).
+
+#### Ed25519 accounts
+
+The same secret gives an Ed25519 key pair: the seed is SHA-256 of
+`doa2u-live-ed25519` and the secret, and a new account's XUID is 0x0009
+followed by the first six bytes of SHA-256 of `doa2u-ed25519-xuid` and the
+public key (domain-separated from HMAC proofs so publishing a public key cannot
+squat the XUID via HMAC). An existing HMAC account on a server upgrades in
+place on its first logon from a current client, keeping its existing XUID,
+gamertag, friends, mutes and leaderboard stats while replacing its stored HMAC
+key with the Ed25519 public key. Both sides implement RFC 8032 themselves
+(`tools/ed25519.py`, with an optional `cryptography` fast path when installed,
+and `recomp-runtime/ed25519.c`), and verification requires S below the group
+order, canonical point encodings, and a non-small-order public key.
+
+1. ED_CHALLENGE names both the Ed25519 XUID and the legacy HMAC XUID, and gets
+   CHALLENGE's nonce with the same rules. When the server holds an account at
+   the legacy XUID (and none at the Ed25519 XUID), ED_NONCE selects the legacy
+   XUID with status 2 if it is still an HMAC account, or status 1 if it has
+   already upgraded; otherwise it selects the Ed25519 XUID with status 0 (new)
+   or 1 (known). ED_NONCE signs the nonce, request, selected XUID and status
+   with the server's own key.
+2. The client checks that signature and that the selected XUID is its own
+   (matching the status). On its first logon to a server it accepts the key the
+   answer names; after a successful logon it pins that key in the server list
+   as `host:port` and the key in hex. An answer under another key, or with a
+   bad signature, is dropped, so a forged ED_NONCE neither logs the player on
+   nor ends the wait for the server's own.
+3. For status 0 or 1, ED_LOGON carries the selected XUID, the public key and a
+   signature of the nonce, the kind byte (43) and every other field in order.
+   The server checks that a new XUID matches `doa2u-ed25519-xuid` of the key
+   (or that an existing account—native or upgraded—is an Ed25519 account with
+   that key), and verifies the signature; the nonce is used up as LOGON's is. A
+   new XUID registers with the public key alone, so the server and its store
+   hold nothing that logs on, and a server that lost the account is simply
+   registered with again: no list line needs removing.
+4. For status 2 (one-time upgrade), ED_UPGRADE carries the legacy XUID, the new
+   Ed25519 public key, an HMAC under the old account key (covering the nonce,
+   the server's public key, kind byte 45, the XUID, the new public key and the
+   rest of the body—never sending the proof), and an Ed25519 signature over the
+   same plus the HMAC. The server checks the HMAC first (before spending
+   Ed25519 verify CPU), then verifies the Ed25519 signature, and atomically
+   replaces the account's stored HMAC key with the public key (`auth: ed25519`).
+   Once upgraded, the old HMAC key is removed from memory and the store, plain
+   HMAC LOGONs for that XUID are refused, and every subsequent logon uses
+   ED_LOGON and HEARTBEAT under the kept XUID.
+
+An HMAC account never takes an ED_LOGON and an Ed25519 account never takes a
+LOGON, whose HMAC its public key would otherwise key. Once logged on, the
+client sends HEARTBEAT every 5 s instead of a whole logon. The server takes
+it only from the socket that logged the account on, with the same socket
+nonce, for that XUID, while the account is online, and answers LOGGED; it
+signs nothing and checks no signature. Anything else is answered with access
+denied, as after a server restart or a NAT rebind, and the client then logs
+on afresh with ED_CHALLENGE; only a refusal of that logon signs the player
+out.
+
+A server that predates ED_CHALLENGE drops the kind. When an ED_CHALLENGE has
+gone five sends (2.5 s) without an answer and no key is pinned for the server,
+the client sends CHALLENGE under the same request id and logs on with the HMAC
+account for the rest of the run (still accepting a late ED_NONCE before any
+unsigned NONCE arrives). A server whose key is pinned never gets the
+HMAC logon, so dropping its answers cannot force the older one there. An
+earlier client still logs on to a current server with CHALLENGE and LOGON.
 
 A store from before the challenge needs no change. It kept each account's
 SHA-256 of the proof under the name `proof`, and that value is the key, so
@@ -319,7 +411,9 @@ service's order instead, public open, private open, public filled, private
 filled, and `recomp-runtime/live_xapi.c` writes them that way. A session is
 listed while it has an open public slot (slot 1 in the create order), its host
 is online, its digest matches the searcher's and its attributes answer the
-search's filters, newest first, at most 25. A
+search's filters, newest first, at most 25. Of sessions created at the same
+moment, one with a player in it comes first, then the one whose host has the
+lower heartbeat round trip ([Accounts](#accounts)), then the one made first. A
 session whose only open slot is private is invite-only: SEARCH does not list
 it, and FIND answers it only for its host or a player holding a pending or
 accepted invite from its host; anyone else gets `E_INVALIDARG`, as for a
@@ -400,10 +494,26 @@ An address may open at most 16 (pairs others opened with its players do
 not count, nor do pairs between members of one session, so a lobby behind one
 router does not fill it); `--relay-only` zeroes both endpoints and sets the
 relay flag. Two lobby members who answer each other are a full pair, so a
-match between them can write its results. The LAN endpoint stays zero: LOGON
-carries none, so Live players behind one router punch through their public
-addresses. A token belongs to one pairing: once it expires, another
+match between them can write its results. The LAN endpoint is the one the
+other player's last LAN_ENDPOINT gave (restricted to private, CGNAT, or
+link-local IPv4 addresses), and only when both players share one
+public IPv4 address and the server does not relay-only; otherwise it stays
+zero, so a LAN address never reaches a player behind another router (note that
+subscribers behind the same carrier-grade NAT can share one public IPv4
+address). A token belongs to one pairing: once it expires, another
 CONNECT makes a new pair and a new token.
+
+A search result has no pair, so its QoS probes go through SEARCH_QOS. The
+server forwards a probe only to an online host of the same build with a
+session the searcher may join (a public open slot or a live invite), and
+forwards the host's answer only to a probe it forwarded in the last 5 s.
+Neither side learns the other's endpoint, so the measured round trip includes
+the detour through the matchmaker (an upper bound when direct punching succeeds
+later). An address sends at most 150 probes a second and keeps at most 150
+pending probes per searcher, so 25 listed hosts take their 5 probes each; valid
+host answers to pending probes do not consume the host's probe cap. A host's
+runner answers outside a fight; a host that does not answer keeps the shipped
+50 ms.
 
 ### Friends, invites, mutes and rankings
 
@@ -558,18 +668,31 @@ so its resend is tried afresh, and neither is CONNECT: applying it twice
 changes nothing, its LPEERs must name the endpoints as they are now, and its
 resends then meet the CONNECT cap. Nor are CHALLENGE and LOGON: a nonce's
 own entry repeats it and its LOGON's answer, so a logon never depends on
-room in this cache.
+room in this cache. The same holds for ED_CHALLENGE and ED_LOGON, and
+HEARTBEAT is answered afresh, as it says whether the account is online now.
+An IPv4 address or IPv6 `/48` gets 10 Ed25519 signatures and checks between
+sweeps (capped at 40 across the whole server per second; an ED_CHALLENGE resend
+reuses its cached signature without re-signing), and past that its ED_CHALLENGE
+or ED_LOGON gets no answer and is asked again by the client 500 ms later; a
+logon needs two. Account creation is also capped per IPv4 address or IPv6
+`/48`.
 
 ### What Live stores
 
 Without `--store` everything is in memory and a restart forgets it. With
 `--store PATH` one JSON file holds:
 
-- each account's XUID, its key (the hex SHA-256 of its proof, under the
-  name `proof` as earlier stores have it), its gamertag, title id and when
+- the server's Ed25519 seed (`server_key`), which signs every ED_NONCE and
+  which clients pin, so a restart keeps it. A server without a store makes a
+  new one each start, and clients that pinned the old one refuse it;
+- each account's XUID, its key (for an HMAC account the hex SHA-256 of its
+  proof, under the name `proof` as earlier stores have it; for an Ed25519
+  account `auth` is `ed25519` and `pubkey` holds its public key), its
+  gamertag, title id and when
   it was last heard, as wall clock time. The proof itself is never written,
-  and neither is a client's address. The key is what answers a challenge, so
-  whoever can read the file can log on as its accounts
+  and neither is a client's address. An HMAC account's key is what answers a
+  challenge, so whoever can read the file can log on as those accounts, and
+  sign as the server
   ([Accounts](#accounts)): keep it readable by the server's user alone. A
   store from before the last-heard field existed, or holding the old
   loop-clock seconds, loads its accounts as heard now;
@@ -589,15 +712,19 @@ flushed and synced to the disk there, and renamed over `PATH`, so a crash
 leaves the last good file; a write that fails is reported on stderr and
 removes its temporary file, and the last good file stays. On POSIX systems
 the new file is owner-only (`0600`), so a store the server did not create
-that way is narrowed on its next save. A missing file is no error; a damaged
-one is reported on stderr and left alone.
+that way is narrowed on its next save. A missing file is no error; a damaged,
+unreadable, or future-version store (or one with a malformed `server_key`) is
+reported on stderr and never overwritten, and `serve()` refuses to start until
+the operator repairs or removes it.
 
 ### In the game
 
 The Live client in `recomp-runtime/live_client.c` sends those kinds through
 the transport's socket: a request goes out again every 500 ms and fails after
-5 s, a logon is a CHALLENGE and then the LOGON that answers its NONCE, a
-logged-on player logs on again that way every 5 s with its presence, a PUSH
+5 s, a logon is an ED_CHALLENGE and then the ED_LOGON that answers its
+ED_NONCE (CHALLENGE and LOGON with the HMAC account), a logged-on player
+sends HEARTBEAT every 5 s with its presence (the HMAC account logs on again
+instead), a PUSH
 makes it ask for its friend list again, and while the game keeps its friends
 enumerate task open and polls it, the list is asked for again every 10 s, because the server
 reports a friend's presence and session only when asked. A refresh that fails keeps the last list and tries again
@@ -615,7 +742,9 @@ names), and the name of the newest game profile, cut to 15 bytes, or
 that account has logged on to are listed in the same folder, in a text file
 with the identity file's name and `.servers.txt` after it
 (`live-identity.bin.servers.txt`), one `host:port` a line; a server in it is
-never sent the proof again ([Accounts](#accounts)), and making a new identity
+never sent the proof again ([Accounts](#accounts)). A server an Ed25519 logon
+succeeded on has a `host:port` line with its key in hex after a space, which
+pins that key ([Ed25519 accounts](#ed25519-accounts)). Making a new identity
 removes the list. The server is
 the built-in one; `RECOMP_LIVE_SERVER=host:port` overrides it, with host
 names allowed, and a bare `host` keeps the built-in server's port. The
@@ -629,37 +758,23 @@ after it began. An address in place of a name needs no lookup.
 
 ## Not done yet
 
-- A search result carries no round-trip figure, and the matchmaker reveals no
-  endpoint before CONNECT, so a runner cannot measure a listed host's
-  latency. The game still asks for it, so each search entry reports the
-  shipped 50 ms (three bars); empty bars on every host would read as a bad
-  line rather than an unknown one. Measuring it needs a matchmaker kind that forwards a small ping to
-  the listed host and its answer back; the host would then learn the
-  searcher's endpoint, as it already does on CONNECT, unless the server
-  measures the round trip itself and puts it in RESULT.
 - The default server is one small VM. While it is down, a client cannot log
   on or list sessions, and its requests fail after 5 s.
 - Punching has only been tested on one machine, not through real routers.
-- The server listens on IPv4 only, so a player who has IPv6 alone (NAT64)
-  cannot reach it.
-- The LOGON that registers an XUID carries its proof, and the server and
-  its store hold every account's key ([Accounts](#accounts)). Whoever reads
-  that one packet, the store, or a LOGON from before the challenge can log
-  on as that account on every matchmaker that has it, and the remedy is a
-  new identity. A signature made with a private key, with only the public
-  key registered and stored, would close all three; it needs a signature
-  scheme that neither side has without a new dependency.
-- The client withholds the proof from a server it has logged on to, so a
-  forged "no account" NONCE gets the proof only at a first registration.
-  The client cannot tell that forgery from a server that lost its accounts:
-  the player must remove the server's line from the list beside the identity
-  file to register again, and that registration is exposed like the first.
-- The client cannot tell the server's NONCE from a forged one. Someone who
-  reads a player's packets and answers before the server can have the
-  player answer a nonce the server gave them, and is logged on as the
-  player for the 20 s a logon lasts ([Accounts](#accounts)). A NONCE
-  signed by the server, with a key the client keeps from its first logon
-  there, would close it; it needs the same signature scheme.
+- The HMAC account, which a client uses only with a server that predates
+  ED_CHALLENGE, keeps its weaknesses ([Accounts](#accounts)): the LOGON that
+  registers an XUID carries its proof, the server and its store hold every
+  such account's key, a forged "no account" NONCE gets the proof at a first
+  registration, and the client cannot tell the server's NONCE from a forged
+  one. An Ed25519 account has none of them
+  ([Ed25519 accounts](#ed25519-accounts)); an existing HMAC account upgrades in
+  place via ED_UPGRADE on its first logon from a current client (though if its
+  proof was already exposed under the pre-challenge protocol, the server cannot
+  tell the owner from a reader before the first upgrade).
+- An Ed25519 key is pinned on first use: someone who answers a player's very
+  first logon to a server can have their own key pinned, and a server
+  operator who replaces the key (or runs without `--store`) is refused until
+  the player removes the server's line.
 - Only the logon is authenticated. Each later request is tied to its socket
   by the address and the cookie, and nothing is encrypted. Someone who can
   read a logged-on player's packets and send from that player's address can

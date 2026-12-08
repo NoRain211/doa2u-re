@@ -147,6 +147,42 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     return true;
 }
 
+/* A non-blocking UDP socket on every interface; an IPv6 one with
+   IPV6_V6ONLY off, so IPv4 peers reach it as ::ffff:a.b.c.d. */
+static SOCKET bind_socket(int family, uint16_t local_port)
+{
+    const SOCKET handle = socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (handle == INVALID_SOCKET) return INVALID_SOCKET;
+    struct sockaddr_storage local; /* zero is INADDR_ANY and in6addr_any */
+    memset(&local, 0, sizeof local);
+    SocketLength length;
+    bool configured = true;
+    if (family == AF_INET6) {
+        struct sockaddr_in6 *any = (struct sockaddr_in6 *)&local;
+        any->sin6_family = AF_INET6;
+        any->sin6_port = htons(local_port);
+        length = (SocketLength)sizeof *any;
+        const int off = 0;
+        configured = setsockopt(handle, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off) == 0;
+    } else {
+        struct sockaddr_in *any = (struct sockaddr_in *)&local;
+        any->sin_family = AF_INET;
+        any->sin_port = htons(local_port);
+        length = (SocketLength)sizeof *any;
+    }
+#ifdef _WIN32
+    u_long nonblocking = 1u;
+    configured = configured && ioctlsocket(handle, FIONBIO, &nonblocking) == 0;
+#else
+    configured = configured && fcntl(handle, F_SETFL, fcntl(handle, F_GETFL) | O_NONBLOCK) == 0;
+#endif
+    if (!configured || bind(handle, (const struct sockaddr *)&local, length) != 0) {
+        closesocket(handle);
+        return INVALID_SOCKET;
+    }
+    return handle;
+}
+
 static bool open_socket(RecompNetplay *net, uint16_t local_port)
 {
     memset(net, 0, sizeof *net);
@@ -156,28 +192,67 @@ static bool open_socket(RecompNetplay *net, uint16_t local_port)
     WSADATA data;
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
 #endif
-    const SOCKET handle = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    SOCKET handle = bind_socket(AF_INET6, local_port);
+    net->socket_ipv6 = handle != INVALID_SOCKET;
+    if (handle == INVALID_SOCKET) handle = bind_socket(AF_INET, local_port);
     if (handle == INVALID_SOCKET) return false;
-    struct sockaddr_in local;
-    memset(&local, 0, sizeof local);
-    local.sin_family = AF_INET;
-    local.sin_port = htons(local_port);
-    local.sin_addr.s_addr = htonl(INADDR_ANY);
-#ifdef _WIN32
-    u_long nonblocking = 1u;
-    const bool configured = ioctlsocket(handle, FIONBIO, &nonblocking) == 0;
-#else
-    const bool configured = fcntl(handle, F_SETFL, fcntl(handle, F_GETFL) | O_NONBLOCK) == 0;
-#endif
-    if (!configured || bind(handle, (const struct sockaddr *)&local, sizeof local) != 0) {
-        closesocket(handle);
-        return false;
-    }
     net->socket = (uintptr_t)handle;
     return true;
 }
 
-bool recomp_netplay_resolve(const char *host, uint32_t *address)
+bool netplay_addr_from_sockaddr(const struct sockaddr *from, RecompNetAddr *address)
+{
+    static const uint8_t MAPPED[12] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xffu, 0xffu};
+    memset(address, 0, sizeof *address);
+    if (from->sa_family == AF_INET) {
+        const struct sockaddr_in *v4 = (const struct sockaddr_in *)(const void *)from;
+        *address = recomp_net_addr_from_ipv4(v4->sin_addr.s_addr, v4->sin_port);
+        return true;
+    }
+    if (from->sa_family != AF_INET6) return false;
+    const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)(const void *)from;
+    const uint8_t *bytes = (const uint8_t *)&v6->sin6_addr;
+    if (memcmp(bytes, MAPPED, sizeof MAPPED) == 0) {
+        address->family = 4u;
+        memcpy(address->bytes, bytes + 12, 4u);
+    } else {
+        address->family = 6u;
+        memcpy(address->bytes, bytes, 16u);
+    }
+    address->port = v6->sin6_port;
+    return true;
+}
+
+/* The socket's form of an address: IPv4 maps to ::ffff:a.b.c.d on the
+   dual-stack socket. False when the socket cannot reach it. */
+static bool to_sockaddr(const RecompNetplay *net, const RecompNetAddr *to, struct sockaddr_storage *out,
+    SocketLength *length)
+{
+    memset(out, 0, sizeof *out);
+    if (net->socket_ipv6 && (to->family == 4u || to->family == 6u)) {
+        struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
+        uint8_t *bytes = (uint8_t *)&v6->sin6_addr;
+        v6->sin6_family = AF_INET6;
+        v6->sin6_port = to->port;
+        if (to->family == 6u) {
+            memcpy(bytes, to->bytes, 16u);
+        } else {
+            bytes[10] = bytes[11] = 0xffu;
+            memcpy(bytes + 12, to->bytes, 4u);
+        }
+        *length = (SocketLength)sizeof *v6;
+        return true;
+    }
+    if (to->family != 4u) return false;
+    struct sockaddr_in *v4 = (struct sockaddr_in *)out;
+    v4->sin_family = AF_INET;
+    v4->sin_port = to->port;
+    memcpy(&v4->sin_addr, to->bytes, 4u);
+    *length = (SocketLength)sizeof *v4;
+    return true;
+}
+
+bool recomp_netplay_resolve_addr(const char *host, RecompNetAddr *address)
 {
     struct addrinfo hints, *found = NULL;
 #ifdef _WIN32
@@ -185,13 +260,34 @@ bool recomp_netplay_resolve(const char *host, uint32_t *address)
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
 #endif
     memset(&hints, 0, sizeof hints);
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
-    const bool ok = getaddrinfo(host, NULL, &hints, &found) == 0 && found != NULL;
-    if (ok) {
-        *address = ((const struct sockaddr_in *)(const void *)found->ai_addr)->sin_addr.s_addr;
+#ifdef AI_ADDRCONFIG
+    /* Filter out address families the host has no configured route for, so an
+       IPv6-only/NAT64 host does not pick an unreachable A record over AAAA. */
+    hints.ai_flags = AI_ADDRCONFIG;
+#endif
+    bool ok = false;
+    int resolved = getaddrinfo(host, NULL, &hints, &found);
+#ifdef AI_ADDRCONFIG
+    if (resolved == EAI_NONAME || resolved == EAI_BADFLAGS
+#ifdef EAI_NODATA
+        || resolved == EAI_NODATA
+#endif
+    ) {
+        hints.ai_flags = 0; /* loopback-only hosts can reject AI_ADDRCONFIG */
+        resolved = getaddrinfo(host, NULL, &hints, &found);
+    }
+#endif
+    if (resolved == 0) {
+        /* IPv4 first when available: both sockets reach it, and an IPv6 route may not exist. */
+        for (int pass = 0; pass < 2 && !ok; ++pass)
+            for (const struct addrinfo *at = found; at != NULL && !ok; at = at->ai_next)
+                if ((at->ai_family == AF_INET) == (pass == 0))
+                    ok = netplay_addr_from_sockaddr(at->ai_addr, address);
         freeaddrinfo(found);
     }
+    if (ok) address->port = 0u;
 #ifdef _WIN32
     WSACleanup();
 #endif
@@ -214,22 +310,18 @@ void recomp_netplay_reset_session(RecompNetplay *net)
     const RecompNetplay kept = *net;
     memset(net, 0, sizeof *net);
     net->socket = kept.socket;
-    net->peer_address = kept.peer_address;
-    net->peer_port = kept.peer_port;
+    net->socket_ipv6 = kept.socket_ipv6;
+    net->peer = kept.peer;
     net->match = kept.match;
 }
 
-void netplay_send_raw(const RecompNetplay *net, uint32_t address, uint16_t port,
-    const uint8_t *packet, size_t size)
+void netplay_send_raw(const RecompNetplay *net, const RecompNetAddr *to, const uint8_t *packet, size_t size)
 {
-    struct sockaddr_in peer;
-    memset(&peer, 0, sizeof peer);
-    peer.sin_family = AF_INET;
-    peer.sin_port = port;
-    peer.sin_addr.s_addr = address;
+    struct sockaddr_storage peer;
+    SocketLength length;
+    if (!to_sockaddr(net, to, &peer, &length)) return;
     /* A full send buffer drops this packet; the next one repeats its pads. */
-    (void)sendto((SOCKET)net->socket, (const char *)packet, (int)size, 0,
-        (const struct sockaddr *)&peer, sizeof peer);
+    (void)sendto((SOCKET)net->socket, (const char *)packet, (int)size, 0, (const struct sockaddr *)&peer, length);
 }
 
 /* Sessions whose packets belong to another owner's socket: a Live fight's,
@@ -275,7 +367,7 @@ static void send_session(const RecompNetplay *net, const uint8_t *packet, size_t
     if (route != NULL)
         route->send(net, packet, size);
     else
-        netplay_send_raw(net, net->peer_address, net->peer_port, packet, size);
+        netplay_send_raw(net, &net->peer, packet, size);
 }
 
 void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *s, int32_t advantage)
@@ -298,16 +390,16 @@ void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving)
 
 /* The next queued packet's size, or -1 when none is left. A routed session
    asks its owner's queue; otherwise the socket's own datagrams arrive here. */
-int netplay_receive_from(RecompNetplay *net, uint8_t *packet, size_t capacity,
-    struct sockaddr_in *from)
+int netplay_receive_from(RecompNetplay *net, uint8_t *packet, size_t capacity, RecompNetAddr *from)
 {
     const RecompNetplayRoute *route = route_of(net);
     if (route != NULL) return route->receive(net, packet, capacity, from);
     uint8_t raw[RECOMP_NETPLAY_MAX_PACKET + 1u];
     for (;;) {
-        SocketLength from_size = sizeof *from;
+        struct sockaddr_storage source;
+        SocketLength from_size = sizeof source;
         int size = (int)recvfrom((SOCKET)net->socket, (char *)raw, (int)sizeof raw, 0,
-            (struct sockaddr *)from, &from_size);
+            (struct sockaddr *)&source, &from_size);
         /* Windows reports an ICMP port-unreachable from an earlier send as a
            failed receive, and a datagram longer than any packet here as a
            failure where others cut it. */
@@ -317,16 +409,16 @@ int netplay_receive_from(RecompNetplay *net, uint8_t *packet, size_t capacity,
 #endif
             return -1;
         }
-        if (from->sin_family != AF_INET) continue;
+        if (!netplay_addr_from_sockaddr((const struct sockaddr *)&source, from)) continue;
         if ((size_t)size > capacity) size = (int)capacity;
         memcpy(packet, raw, (size_t)size);
         return size;
     }
 }
 
-bool netplay_from_peer(const RecompNetplay *net, const struct sockaddr_in *from)
+bool netplay_from_peer(const RecompNetplay *net, const RecompNetAddr *from)
 {
-    return from->sin_addr.s_addr == net->peer_address && from->sin_port == net->peer_port;
+    return recomp_net_addr_equal(from, &net->peer);
 }
 
 uint64_t netplay_now_ms(void)
@@ -350,7 +442,7 @@ uint64_t netplay_now_ms(void)
 void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *s)
 {
     uint8_t packet[RECOMP_NETPLAY_MAX_PACKET + 1u];
-    struct sockaddr_in from;
+    RecompNetAddr from;
     int size;
     while ((size = netplay_receive_from(net, packet, sizeof packet, &from)) >= 0)
         if (netplay_from_peer(net, &from)) (void)recomp_netplay_decode(net, s, packet, (size_t)size);

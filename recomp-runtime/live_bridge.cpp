@@ -30,20 +30,43 @@ static std::string recomp_live_default_matchmaker()
 
 namespace {
 
-/* "host:port" as RECOMP_LIVE_SERVER and the built-in server give it. */
-bool splitServer(const std::string &text, std::string &host, std::uint16_t &port)
+bool parsePort(const char *digits, std::uint16_t &port)
 {
-    const std::size_t colon = text.rfind(':');
-    if (colon == std::string::npos || colon == 0u || colon + 1u == text.size()) return false;
-    const char *digits = text.c_str() + colon + 1u;
     if (!std::isdigit(static_cast<unsigned char>(*digits))) return false;
     char *end = nullptr;
     const unsigned long number = std::strtoul(digits, &end, 10);
     while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
     if (end == digits || *end != '\0' || number == 0u || number > 65535u) return false;
-    host = text.substr(0u, colon);
     port = static_cast<std::uint16_t>(number);
     return true;
+}
+
+/* RECOMP_LIVE_SERVER and the built-in server: "host:port", "[IPv6]:port",
+   or with no port (port 0) "host", "[IPv6]" or a bare IPv6 address, whose
+   colons leave no room for one. */
+bool splitServer(const std::string &text, std::string &host, std::uint16_t &port)
+{
+    port = 0u;
+    if (!text.empty() && text[0] == '[') {
+        const std::size_t close = text.find(']');
+        if (close == std::string::npos || close == 1u) return false;
+        host = text.substr(1u, close - 1u);
+        return close + 1u == text.size() || (text[close + 1u] == ':' && parsePort(text.c_str() + close + 2u, port));
+    }
+    const std::size_t colon = text.find(':');
+    if (colon == std::string::npos) {
+        host = text;
+        return !host.empty();
+    }
+    if (text.find(':', colon + 1u) != std::string::npos) {
+        for (const unsigned char c : text)
+            if (!std::isxdigit(c) && c != ':' && c != '.') return false;
+        host = text;
+        return true;
+    }
+    if (colon == 0u) return false;
+    host = text.substr(0u, colon);
+    return parsePort(text.c_str() + colon + 1u, port);
 }
 
 /* The name the game shows for this player: the profile's, cut to 15 bytes and
@@ -78,7 +101,7 @@ static const RecompLiveBackend *startClient(const char *storage, const char *dig
     const std::string builtin = recomp_live_default_matchmaker();
     std::string builtinHost;
     std::uint16_t fallback = 0u;
-    if (!splitServer(builtin, builtinHost, fallback)) {
+    if (!splitServer(builtin, builtinHost, fallback) || fallback == 0u) {
         std::fprintf(stderr, "recomp live: the built-in matchmaker is not host:port\n");
         return nullptr;
     }
@@ -88,20 +111,17 @@ static const RecompLiveBackend *startClient(const char *storage, const char *dig
     std::string host;
     std::uint16_t port = 0u;
     if (!splitServer(server, host, port)) {
-        if (server.find(':') != std::string::npos) {
-            std::fprintf(stderr, "recomp live: invalid matchmaker address %s\n", server.c_str());
-            return nullptr;
-        }
-        /* A bare host (RECOMP_LIVE_SERVER=host) takes the built-in server's port. */
-        host = server;
-        port = fallback;
+        std::fprintf(stderr, "recomp live: invalid matchmaker address %s\n", server.c_str());
+        return nullptr;
     }
+    if (port == 0u) port = fallback; /* RECOMP_LIVE_SERVER=host takes the built-in server's port */
     if (!recomp_live_transport_open(host.c_str(), port)) {
         std::fprintf(stderr, "recomp live: the matchmaker name is too long\n");
         return nullptr;
     }
     const std::string gamertag = ownGamertag(folder);
-    const std::string named = host + ":" + std::to_string(port);
+    const std::string shown = host.find(':') != std::string::npos ? "[" + host + "]" : host;
+    const std::string named = shown + ":" + std::to_string(port);
     const RecompLiveBackend *backend = recomp_live_client_attach(&identity, gamertag.c_str(), digest, named.c_str());
     if (backend == nullptr) recomp_live_transport_close();
     return backend;

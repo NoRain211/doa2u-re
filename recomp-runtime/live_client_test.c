@@ -3,6 +3,7 @@
    Python server generated each request and answer, so this test proves the C
    client sends the same bytes and reads the same answers. The transport
    (live_transport.c) stands in here, so the test needs no socket. */
+#include "ed25519.h"
 #include "live_backend.h"
 #include "live_client.h"
 #include "live_identity.h"
@@ -92,6 +93,18 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
 void recomp_live_transport_set_local(uint32_t virtual_ina)
 {
     local_ina = virtual_ina;
+}
+
+/* The socket's LAN endpoint, which the vectors' runs leave unknown. */
+static bool lan_known;
+static uint32_t lan_address;
+static uint16_t lan_port;
+
+bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port)
+{
+    *address = lan_known ? lan_address : 0u;
+    *port = lan_known ? lan_port : 0u;
+    return lan_known;
 }
 
 static unsigned forget_calls;
@@ -538,25 +551,84 @@ static void feed_body(uint8_t kind, const uint8_t *body, size_t size)
     feed(packet, MATCH_BODY + size);
 }
 
-/* The matchmaker's side of a logon: a NONCE for the CHALLENGE the client sent
-   last, which makes it send its LOGON, then that LOGON's LOGGED. */
-/* The last CHALLENGE's request id: a heartbeat's MEMBERS goes out after it. */
-static uint32_t challenge_id(void)
+static uint64_t read64be(const uint8_t *in)
 {
-    for (unsigned i = captured_count; i-- > 0u;)
-        if (captured[i][5] == LIVE_CHALLENGE) return read32be(captured[i] + MATCH_ASKED);
-    return 0u;
+    return (uint64_t)read32be(in) << 32 | read32be(in + 4u);
 }
 
+/* The test matchmaker's Ed25519 seed, which signs its ED_NONCE answers: the
+   string's first 32 bytes. */
+static const uint8_t server_seed[RECOMP_ED25519_SEED_BYTES + 1u] = "the test matchmaker's own seed!!";
+
+/* Where the last logon or heartbeat the client sent is in captured, or
+   captured_count when there is none: CHALLENGE, ED_CHALLENGE or HEARTBEAT.
+   A heartbeat's MEMBERS goes out after it. */
+static unsigned last_logon(void)
+{
+    for (unsigned i = captured_count; i-- > 0u;) {
+        const uint8_t kind = captured[i][5];
+        if (kind == LIVE_CHALLENGE || kind == LIVE_ED_CHALLENGE || kind == LIVE_HEARTBEAT) return i;
+    }
+    return captured_count;
+}
+
+static uint32_t challenge_id(void)
+{
+    const unsigned at = last_logon();
+    return at < captured_count ? read32be(captured[at] + MATCH_ASKED) : 0u;
+}
+
+/* An ED_NONCE body for the last ED_CHALLENGE, naming status and xuid, signed
+   with seed: request, status, xuid, the nonce (0x5a bytes), server key, sig. */
+static void ed_nonce_for(uint8_t body[125], uint8_t status, uint64_t xuid, const uint8_t seed[RECOMP_ED25519_SEED_BYTES])
+{
+    static const char label[] = "doa2u-nonce";
+    uint8_t message[11u + 16u + 12u + 1u];
+    const unsigned at = last_logon();
+    memset(body, 0, 125u);
+    if (at >= captured_count) return;
+    memcpy(body, captured[at] + MATCH_ASKED, 4u);
+    body[4] = status;
+    for (unsigned i = 0u; i < 8u; ++i) body[5u + i] = (uint8_t)(xuid >> (56u - 8u * i));
+    memset(body + 13u, 0x5a, 16u);
+    recomp_ed25519_public_key(seed, body + 29u);
+    memcpy(message, label, 11u);
+    memcpy(message + 11u, body + 13u, 16u);
+    memcpy(message + 27u, body, 4u); /* request */
+    memcpy(message + 31u, body + 5u, 8u); /* XUID */
+    message[39] = status;
+    recomp_ed25519_sign(seed, message, sizeof message, body + 61u);
+}
+
+static void ed_nonce_body(uint8_t body[125], bool registered, const uint8_t seed[RECOMP_ED25519_SEED_BYTES])
+{
+    const unsigned at = last_logon();
+    if (at >= captured_count) {
+        memset(body, 0, 125u);
+        return;
+    }
+    ed_nonce_for(body, registered ? 1u : 0u, read64be(captured[at] + MATCH_ASKED + 4u), seed);
+}
+
+/* The matchmaker's side of a logon: a NONCE for the CHALLENGE the client sent
+   last (a signed ED_NONCE for an ED_CHALLENGE), which makes it send its LOGON,
+   then that LOGON's LOGGED. A HEARTBEAT is answered with its LOGGED alone. */
 static void answer_logon(bool registered, uint32_t hresult, uint32_t virtual_ina)
 {
-    uint8_t nonce[21], logged[28];
-    if (captured_count == 0u) return;
-    const uint32_t id = challenge_id();
-    memset(nonce, 0x5a, sizeof nonce);
-    put32be(nonce, id);
-    nonce[4] = registered ? 1u : 0u;
-    feed_body(LIVE_NONCE, nonce, sizeof nonce);
+    uint8_t nonce[21], ed_nonce[125], logged[28];
+    const unsigned at = last_logon();
+    if (at >= captured_count) return;
+    const uint8_t kind = captured[at][5];
+    const uint32_t id = read32be(captured[at] + MATCH_ASKED);
+    if (kind == LIVE_CHALLENGE) {
+        memset(nonce, 0x5a, sizeof nonce);
+        put32be(nonce, id);
+        nonce[4] = registered ? 1u : 0u;
+        feed_body(LIVE_NONCE, nonce, sizeof nonce);
+    } else if (kind == LIVE_ED_CHALLENGE) {
+        ed_nonce_body(ed_nonce, registered, server_seed);
+        feed_body(LIVE_ED_NONCE, ed_nonce, sizeof ed_nonce);
+    }
     memset(logged, 0, sizeof logged);
     put32be(logged, id);
     put32be(logged + 4u, hresult);
@@ -608,10 +680,13 @@ static void checkPushSlots(const RecompLiveIdentity *identity)
     recomp_live_client_detach();
 }
 
+/* The HMAC account's heartbeat, a whole logon every 5 s: an identity without
+   an Ed25519 key, or a run that fell back to it. */
 static void checkHeartbeat(const RecompLiveIdentity *identity)
 {
     static RecompLiveIdentity copy;
     copy = *identity;
+    copy.ed_xuid = 0u;
     backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
     check("attach for the heartbeat test", backend != NULL);
     recomp_live_client_tick(1000u);
@@ -666,6 +741,52 @@ static void checkHeartbeat(const RecompLiveIdentity *identity)
     recomp_live_client_tick(60000u);
     recomp_live_client_tick(120000u);
     check("a logoff stops the heartbeat", captured_count == 0u);
+    recomp_live_client_detach();
+}
+
+/* With a LAN endpoint known, a logon says it at once and each heartbeat
+   again, after MEMBERS: request id, address, port, all as the wire has them. */
+static void checkLanEndpoint(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    copy.ed_xuid = 0u;
+    const uint8_t address[4] = {192u, 168u, 1u, 20u};
+    memcpy(&lan_address, address, sizeof address);
+    lan_port = (uint16_t)(0xBA << 8 | 0x55); /* 0xBA55 in memory order, as a network-order port */
+    lan_known = true;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for the LAN endpoint test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    const RecompLiveRequest request = backend->logon(backend->self);
+    answer_logon(false, 0u, 0x0a01000bu);
+    backend->release(backend->self, request);
+    captured_count = 0u;
+    recomp_live_client_tick(1100u);
+    uint8_t port_bytes[2];
+    memcpy(port_bytes, &lan_port, sizeof port_bytes);
+    check("a logon says its LAN endpoint", captured_count == 1u && captured[0][5] == LIVE_LAN_ENDPOINT &&
+        captured_size[0] == MATCH_ASKED + 10u && memcmp(captured[0] + MATCH_ASKED + 4u, address, 4u) == 0 &&
+        memcmp(captured[0] + MATCH_ASKED + 8u, port_bytes, 2u) == 0);
+    captured_count = 0u;
+    recomp_live_client_tick(1200u);
+    check("and only once until the heartbeat", captured_count == 0u);
+    recomp_live_client_tick(6200u);
+    check("a heartbeat says it again", captured_count == 3u && captured[0][5] == LIVE_CHALLENGE &&
+        captured[1][5] == LIVE_MEMBERS && captured[2][5] == LIVE_LAN_ENDPOINT);
+    answer_logon(true, 0u, 0x0a01000bu);
+    lan_known = false;
+    captured_count = 0u;
+    recomp_live_client_tick(11300u);
+    static const uint8_t zero_lan[6] = {0u};
+    check("losing the LAN endpoint sends zero to clear it", captured_count == 3u &&
+        captured[2][5] == LIVE_LAN_ENDPOINT && memcmp(captured[2] + MATCH_ASKED + 4u, zero_lan, 6u) == 0);
+    answer_logon(true, 0u, 0x0a01000bu);
+    captured_count = 0u;
+    recomp_live_client_tick(16400u);
+    check("a still-unknown LAN endpoint repeats the zero clear", captured_count == 3u &&
+        captured[2][5] == LIVE_LAN_ENDPOINT && memcmp(captured[2] + MATCH_ASKED + 4u, zero_lan, 6u) == 0);
+    backend->logoff(backend->self);
     recomp_live_client_detach();
 }
 
@@ -916,6 +1037,43 @@ static void checkConnectRetry(const RecompLiveIdentity *identity)
     captured_count = 0u;
     feed_body(LIVE_LPEER, body, 25u);
     check("and the same pairing again does not", captured_kind(LIVE_CONNECT) == 0u);
+
+    /* LPEER6: the public and LAN endpoints as family, 16 address bytes and
+       port, then the pair token and the relay flag. */
+    uint8_t body6[51];
+    memset(body6, 0, sizeof body6);
+    put32be(body6, 0x0a010006u);
+    body6[4] = 6u; /* 2001:db8::1 port 47701 */
+    body6[5] = 0x20u;
+    body6[6] = 0x01u;
+    body6[7] = 0x0du;
+    body6[8] = 0xb8u;
+    body6[20] = 1u;
+    body6[21] = 0xbau;
+    body6[22] = 0x55u;
+    body6[23] = 4u; /* an IPv4 endpoint in the first 4 bytes: 192.168.0.9 port 1234 */
+    body6[24] = 192u;
+    body6[25] = 168u;
+    body6[27] = 9u;
+    body6[40] = 0x04u;
+    body6[41] = 0xd2u;
+    memset(body6 + 42u, 0x66, 8u);
+    const unsigned intros6 = intro_count;
+    feed_body(LIVE_LPEER6, body6, sizeof body6 - 1u);
+    check("a short LPEER6 is dropped", intro_count == intros6);
+    feed_body(LIVE_LPEER6, body6, sizeof body6);
+    check("an LPEER6 reaches the transport with its IPv6 endpoint", intro_count == intros6 + 1u &&
+        last_intro.virtual_ina == net_ina(0x0a010006u) && last_intro.public_endpoint.family == 6u &&
+        memcmp(last_intro.public_endpoint.bytes, body6 + 5u, 16u) == 0 &&
+        memcmp(&last_intro.public_endpoint.port, body6 + 21u, 2u) == 0 && last_intro.lan_endpoint.family == 4u &&
+        memcmp(last_intro.lan_endpoint.bytes, body6 + 24u, 4u) == 0 &&
+        memcmp(&last_intro.lan_endpoint.port, body6 + 40u, 2u) == 0 && last_intro.token[0] == 0x66u &&
+        !last_intro.relay);
+    memset(body6 + 4u, 0, 38u); /* the relay bridging an IPv4 player: no endpoints */
+    body6[50] = 1u;
+    feed_body(LIVE_LPEER6, body6, sizeof body6);
+    check("an LPEER6 on the relay names no endpoint", last_intro.relay && last_intro.public_endpoint.family == 0u &&
+        last_intro.public_endpoint.port == 0u && last_intro.lan_endpoint.family == 0u);
     memset(heard_inas, 0, sizeof heard_inas);
     captured_count = 0u;
     recomp_live_client_detach();
@@ -930,6 +1088,7 @@ static void checkHeartbeatRefused(const RecompLiveIdentity *identity)
 {
     static RecompLiveIdentity copy;
     copy = *identity;
+    copy.ed_xuid = 0u; /* the HMAC account's heartbeat is a logon; checkEdLogon has the HEARTBEAT's */
     backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
     check("attach for the refused heartbeat test", backend != NULL);
     recomp_live_client_tick(1000u);
@@ -1177,6 +1336,7 @@ static void checkDowngradeGuard(const RecompLiveIdentity *identity)
     const char *list = "live-servers-test.txt";
     uint32_t hresult = 0u;
     copy = *identity;
+    copy.ed_xuid = 0u; /* the proof is the HMAC account's */
     snprintf(copy.servers, sizeof copy.servers, "%s", list);
     remove(list);
 
@@ -1307,6 +1467,280 @@ static void checkDowngradeGuard(const RecompLiveIdentity *identity)
     check("an unreadable list withholds the proof", captured_count == 1u && captured_kind(LIVE_LOGON) == 0u);
     backend->release(backend->self, request);
     recomp_live_client_detach();
+}
+
+/* "host:port <the key in hex>\n", as a pin is written. */
+static void pin_line(char *out, size_t capacity, const char *server, const uint8_t seed[RECOMP_ED25519_SEED_BYTES])
+{
+    uint8_t key[RECOMP_ED25519_KEY_BYTES];
+    recomp_ed25519_public_key(seed, key);
+    int at = snprintf(out, capacity, "%s ", server);
+    for (unsigned i = 0u; i < sizeof key && at > 0 && (size_t)at < capacity; ++i)
+        at += snprintf(out + at, capacity - (size_t)at, "%02x", key[i]);
+    if (at > 0 && (size_t)at + 1u < capacity) snprintf(out + at, capacity - (size_t)at, "\n");
+}
+
+/* The LOGGED a matchmaker answers request id with. */
+static void feed_logged(uint32_t id, uint32_t hresult, uint32_t virtual_ina)
+{
+    uint8_t logged[28] = {0u};
+    put32be(logged, id);
+    put32be(logged + 4u, hresult);
+    put32be(logged + 8u, virtual_ina);
+    feed_body(LIVE_LOGGED, logged, sizeof logged);
+}
+
+/* The Ed25519 logon: the ED_LOGON carries the public key and a signature of
+   the nonce and every other field, and registering sends nothing more. The
+   server's key is pinned once it logs the account on, and an answer under
+   another key, or with a bad signature, is dropped. The heartbeat is then one
+   HEARTBEAT, and a refused one logs on afresh before anything signs the
+   account out. A server that never answers gets the HMAC logon, unless its key
+   is pinned. */
+static void checkEdLogon(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    const char *list = "live-pins-test.txt";
+    uint8_t other_seed[RECOMP_ED25519_SEED_BYTES], body[125];
+    char pinned[160];
+    memset(other_seed, 0x24, sizeof other_seed);
+    copy = *identity;
+    snprintf(copy.servers, sizeof copy.servers, "%s", list);
+    remove(list);
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    check("attach for the Ed25519 test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    RecompLiveRequest request = backend->logon(backend->self);
+    check("an Ed25519 logon asks for a signed challenge", request != 0u && captured_count == 1u &&
+        captured[0][5] == LIVE_ED_CHALLENGE && captured_size[0] == MATCH_ASKED + 20u &&
+        read64be(captured[0] + MATCH_ASKED + 4u) == copy.ed_xuid &&
+        read64be(captured[0] + MATCH_ASKED + 12u) == copy.xuid);
+    ed_nonce_body(body, false, server_seed);
+    body[68] ^= 1u;
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("a nonce with a bad signature is dropped", captured_count == 1u);
+    ed_nonce_for(body, 0u, 0x0009000012345678ull, server_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("a nonce naming another XUID is dropped", captured_count == 1u);
+    ed_nonce_for(body, 2u, copy.ed_xuid, server_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("an upgrade nonce naming ed_xuid is dropped", captured_count == 1u);
+    answer_challenge(false);
+    check("an unsigned NONCE does not answer it", captured_count == 1u);
+    ed_nonce_body(body, false, server_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("a signed nonce is answered", captured_count == 2u && captured[1][5] == LIVE_ED_LOGON &&
+        captured_size[1] == MATCH_ASKED + 204u && read32be(captured[1] + MATCH_ASKED) == challenge_id() &&
+        read64be(captured[1] + MATCH_ASKED + 4u) == copy.ed_xuid &&
+        memcmp(captured[1] + MATCH_ASKED + 12u, copy.ed_key, sizeof copy.ed_key) == 0);
+    uint8_t message[16u + 1u + 44u + 96u];
+    memset(message, 0x5a, 16u); /* the nonce */
+    message[16] = LIVE_ED_LOGON;
+    memcpy(message + 17u, captured[1] + MATCH_ASKED, 44u);        /* request, XUID, key */
+    memcpy(message + 61u, captured[1] + MATCH_ASKED + 108u, 96u); /* everything after the signature */
+    check("the ED_LOGON is signed with the account's key",
+        recomp_ed25519_verify(copy.ed_key, message, sizeof message, captured[1] + MATCH_ASKED + 44u));
+    feed_logged(read32be(captured[1] + MATCH_ASKED), 0u, 0x0a010009u);
+    check("the Ed25519 logon is done", done(request) && local_ina == net_ina(0x0a010009u));
+    RecompLiveUser user;
+    check("the player is the Ed25519 account", backend->local_user(backend->self, &user) && user.xuid == copy.ed_xuid &&
+        user.address.mac[3] == (uint8_t)copy.ed_xuid);
+    pin_line(pinned, sizeof pinned, "example.test:47700", server_seed);
+    check("the server's key is pinned", serversHold(list, pinned));
+    backend->release(backend->self, request);
+
+    /* The heartbeat is one HEARTBEAT, and MEMBERS with it. */
+    captured_count = 0u;
+    recomp_live_client_tick(6000u);
+    check("an Ed25519 heartbeat is one HEARTBEAT", captured_count == 2u && captured[0][5] == LIVE_HEARTBEAT &&
+        captured_size[0] == MATCH_ASKED + 24u && read64be(captured[0] + MATCH_ASKED + 4u) == copy.ed_xuid &&
+        captured[1][5] == LIVE_MEMBERS);
+    answer_logon(true, 0u, 0x0a01000au);
+    check("its answer is adopted", local_ina == net_ina(0x0a01000au) && captured_count == 2u);
+
+    /* A refused heartbeat logs on afresh, and does not sign the account out. */
+    const unsigned before = forget_calls;
+    captured_count = 0u;
+    recomp_live_client_tick(11000u);
+    feed_logged(read32be(captured[0] + MATCH_ASKED), 0x80070005u, 0u);
+    check("a refused heartbeat logs on afresh", captured_count == 3u && captured[2][5] == LIVE_ED_CHALLENGE &&
+        forget_calls == before && local_ina == net_ina(0x0a01000au));
+    ed_nonce_body(body, true, other_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("a nonce under another key is dropped", captured_kind(LIVE_ED_LOGON) == 0u);
+    answer_logon(true, 0u, 0x0a01000au);
+    check("the pinned key logs the account on again", captured_kind(LIVE_ED_LOGON) == 1u &&
+        forget_calls == before && local_ina == net_ina(0x0a01000au));
+    /* A refused fresh logon signs it out. */
+    captured_count = 0u;
+    recomp_live_client_tick(16000u);
+    answer_logon(true, 0x80070005u, 0u); /* the HEARTBEAT */
+    answer_logon(true, 0x80070005u, 0u); /* and the logon it starts */
+    check("a refused fresh logon signs the account out", forget_calls == before + 1u && local_ina == 0u);
+    recomp_live_client_detach();
+
+    /* A heartbeat-triggered fresh logon that times out (e.g. pinned key mismatch
+       dropping every ED_NONCE) also signs the account out instead of looping. */
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    answer_logon(true, 0u, 0x0a01000au);
+    backend->release(backend->self, request);
+    const unsigned before_to = forget_calls;
+    captured_count = 0u;
+    recomp_live_client_tick(6000u); /* HEARTBEAT */
+    feed_logged(read32be(captured[0] + MATCH_ASKED), 0x80070005u, 0u);
+    ed_nonce_body(body, true, other_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body); /* dropped: wrong key */
+    recomp_live_client_tick(11100u); /* past LIVE_TIMEOUT_MS */
+    check("a timed-out relogon after heartbeat refusal signs out", forget_calls == before_to + 1u && local_ina == 0u);
+    recomp_live_client_detach();
+
+    /* An unreadable server list refuses Ed25519 answers rather than trusting any key. */
+    copy = *identity;
+    snprintf(copy.servers, sizeof copy.servers, "%s", ".");
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    ed_nonce_body(body, false, server_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("an unreadable server list refuses ED_NONCE", captured_kind(LIVE_ED_LOGON) == 0u);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+    copy = *identity;
+    snprintf(copy.servers, sizeof copy.servers, "%s", list);
+
+    /* The next run reads the pin: a silent server keeps getting ED_CHALLENGE,
+       and an answer under another key is refused there too. */
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    recomp_live_client_tick(1500u);
+    recomp_live_client_tick(2000u);
+    recomp_live_client_tick(2500u);
+    check("a pinned server is never sent the HMAC logon", captured_count == 4u &&
+        captured_kind(LIVE_ED_CHALLENGE) == 4u);
+    ed_nonce_body(body, true, other_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("and an answer under another key is refused", captured_kind(LIVE_ED_LOGON) == 0u);
+    answer_logon(true, 0u, 0x0a010009u);
+    check("the pinned key still logs on", done(request) && serversHold(list, pinned));
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+    remove(list);
+
+    /* A server that predates ED_CHALLENGE drops it: 2.5 s on (after five
+       sends), the HMAC logon goes instead, with the HMAC account's XUID, and
+       so do its heartbeats. */
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    recomp_live_client_tick(1500u);
+    recomp_live_client_tick(2000u);
+    recomp_live_client_tick(2500u);
+    recomp_live_client_tick(3000u);
+    check("an unanswered ED_CHALLENGE retries for 2.5 s", captured_count == 5u && captured_kind(LIVE_ED_CHALLENGE) == 5u);
+    recomp_live_client_tick(3500u);
+    check("then the HMAC logon goes", captured_count == 6u && captured[5][5] == LIVE_CHALLENGE &&
+        captured_size[5] == MATCH_ASKED + 12u &&
+        read32be(captured[5] + MATCH_ASKED) == read32be(captured[0] + MATCH_ASKED) &&
+        read64be(captured[5] + MATCH_ASKED + 4u) == copy.xuid);
+    answer_logon(false, 0u, 0x0a010009u);
+    check("and registers with the proof", captured[6][5] == LIVE_LOGON &&
+        memcmp(captured[6] + MATCH_ASKED + 12u, copy.proof, sizeof copy.proof) == 0 && done(request));
+    check("as the HMAC account", backend->local_user(backend->self, &user) && user.xuid == copy.xuid);
+    backend->release(backend->self, request);
+    captured_count = 0u;
+    recomp_live_client_tick(8500u);
+    check("whose heartbeat is a logon", captured_count == 2u && captured[0][5] == LIVE_CHALLENGE);
+    recomp_live_client_detach();
+
+    /* Once fallback CHALLENGE is sent, a late ED_NONCE is ignored so the server's
+       replaced challenge does not strand the working HMAC fallback logon. */
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    ed_nonce_body(body, false, server_seed); /* signed for the ED_CHALLENGE's id and ed_xuid */
+    recomp_live_client_tick(3500u); /* triggers fallback to LIVE_CHALLENGE */
+    check("fallback sent CHALLENGE", captured_count == 2u && captured[1][5] == LIVE_CHALLENGE);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("a late ED_NONCE after fallback is ignored", captured_count == 2u && captured_kind(LIVE_ED_LOGON) == 0u);
+    answer_logon(false, 0u, 0x0a01000bu);
+    check("so the fallback HMAC logon completes", done(request) &&
+        backend->local_user(backend->self, &user) && user.xuid == copy.xuid);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+
+    /* One-time in-place upgrade of an existing HMAC account: ED_NONCE with
+       status 2 and legacy XUID elicits ED_UPGRADE (carrying both the old key's
+       HMAC and the new Ed25519 signature), keeps the legacy XUID and pins the
+       server key; a subsequent logon uses normal ED_LOGON under that XUID. */
+    copy = *identity;
+    snprintf(copy.servers, sizeof copy.servers, "%s", list);
+    remove(list);
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    ed_nonce_for(body, 2u, copy.xuid, server_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("status 2 sends ED_UPGRADE", captured_count == 2u && captured[1][5] == LIVE_ED_UPGRADE &&
+        captured_size[1] == MATCH_ASKED + 236u &&
+        read64be(captured[1] + MATCH_ASKED + 4u) == copy.xuid &&
+        memcmp(captured[1] + MATCH_ASKED + 12u, copy.ed_key, sizeof copy.ed_key) == 0);
+    uint8_t server_pub[RECOMP_ED25519_KEY_BYTES], hmac_msg[16u + 32u + 1u + 44u + 96u], want_mac[32u];
+    uint8_t sig_msg[16u + 32u + 1u + 44u + 128u];
+    recomp_ed25519_public_key(server_seed, server_pub);
+    memset(hmac_msg, 0x5a, 16u);
+    memcpy(hmac_msg + 16u, server_pub, 32u);
+    hmac_msg[48] = LIVE_ED_UPGRADE;
+    memcpy(hmac_msg + 49u, captured[1] + MATCH_ASKED, 44u);
+    memcpy(hmac_msg + 93u, captured[1] + MATCH_ASKED + 140u, 96u);
+    check("ED_UPGRADE carries the old key's HMAC",
+        recomp_live_hmac(copy.key, hmac_msg, sizeof hmac_msg, want_mac) &&
+        memcmp(want_mac, captured[1] + MATCH_ASKED + 108u, 32u) == 0);
+    memset(sig_msg, 0x5a, 16u);
+    memcpy(sig_msg + 16u, server_pub, 32u);
+    sig_msg[48] = LIVE_ED_UPGRADE;
+    memcpy(sig_msg + 49u, captured[1] + MATCH_ASKED, 44u);
+    memcpy(sig_msg + 93u, captured[1] + MATCH_ASKED + 108u, 128u);
+    check("ED_UPGRADE is signed with the Ed25519 key",
+        recomp_ed25519_verify(copy.ed_key, sig_msg, sizeof sig_msg, captured[1] + MATCH_ASKED + 44u));
+    feed_logged(read32be(captured[1] + MATCH_ASKED), 0u, 0x0a01000cu);
+    check("upgraded logon keeps the legacy XUID and pins the server", done(request) &&
+        backend->local_user(backend->self, &user) && user.xuid == copy.xuid &&
+        user.address.mac[3] == (uint8_t)copy.xuid && serversHold(list, pinned));
+    backend->release(backend->self, request);
+    captured_count = 0u;
+    recomp_live_client_tick(6000u);
+    check("upgraded heartbeat uses the legacy XUID", captured_count == 2u && captured[0][5] == LIVE_HEARTBEAT &&
+        read64be(captured[0] + MATCH_ASKED + 4u) == copy.xuid);
+    recomp_live_client_detach();
+
+    /* After upgrading, the next run receives status 1 with the legacy XUID and
+       sends a normal ED_LOGON (no HMAC). */
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, "example.test:47700");
+    recomp_live_client_tick(1000u);
+    captured_count = 0u;
+    request = backend->logon(backend->self);
+    ed_nonce_for(body, 1u, copy.xuid, server_seed);
+    feed_body(LIVE_ED_NONCE, body, sizeof body);
+    check("an already-upgraded account sends ED_LOGON with legacy XUID", captured_count == 2u &&
+        captured[1][5] == LIVE_ED_LOGON && read64be(captured[1] + MATCH_ASKED + 4u) == copy.xuid);
+    feed_logged(read32be(captured[1] + MATCH_ASKED), 0u, 0x0a01000du);
+    check("and stays on the legacy XUID", done(request) &&
+        backend->local_user(backend->self, &user) && user.xuid == copy.xuid);
+    backend->release(backend->self, request);
+    recomp_live_client_detach();
+    remove(list);
 }
 
 static void checkIdentityFile(void)
@@ -1480,6 +1914,12 @@ int main(int argc, char **argv)
     uint8_t key[RECOMP_LIVE_IDENTITY_KEY_BYTES];
     check("the key comes from the secret",
         readHex(findKey(identity, "key"), key, sizeof key) == sizeof key && memcmp(key, mine.key, sizeof key) == 0);
+    uint8_t ed_seed[RECOMP_LIVE_ED_KEY_BYTES], ed_key[RECOMP_LIVE_ED_KEY_BYTES];
+    check("the Ed25519 account comes from the secret",
+        readHex(findKey(identity, "ed_seed"), ed_seed, sizeof ed_seed) == sizeof ed_seed &&
+        memcmp(ed_seed, mine.ed_seed, sizeof ed_seed) == 0 &&
+        readHex(findKey(identity, "ed_key"), ed_key, sizeof ed_key) == sizeof ed_key &&
+        memcmp(ed_key, mine.ed_key, sizeof ed_key) == 0 && mine.ed_xuid == readNumber(identity, "ed_xuid", 0u));
     /* RFC 4231, test case 1: its 20-byte key, which HMAC pads with zeros as this one is. */
     uint8_t rfc_key[RECOMP_LIVE_IDENTITY_KEY_BYTES] = {0u}, rfc_mac[RECOMP_LIVE_HMAC_BYTES], mac[RECOMP_LIVE_HMAC_BYTES];
     memset(rfc_key, 0x0b, 20u);
@@ -1516,6 +1956,7 @@ int main(int argc, char **argv)
     checkPushSlots(&mine);
     checkPushAfterTimeout(&mine);
     checkHeartbeat(&mine);
+    checkLanEndpoint(&mine);
     checkStatTypes(&mine);
     checkGroupChildren(&mine);
     checkInviteNeedsEverySlot(&mine);
@@ -1523,6 +1964,7 @@ int main(int argc, char **argv)
     checkLoggedTagLength(&mine);
     checkRowsAfterReuse(&mine);
     checkDowngradeGuard(&mine);
+    checkEdLogon(&mine);
     checkIdentityFile();
     checkLocalBackend();
 

@@ -12,19 +12,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "netplay.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct RecompNetplay RecompNetplay;
-
-/* What the matchmaker's PEER told both players of a pairing. */
+/* What the matchmaker's LPEER or LPEER6 told both players of a pairing. */
 typedef struct RecompLivePeerIntro {
-    uint32_t virtual_ina;      /* network order */
-    uint32_t public_address;   /* network order */
-    uint16_t public_port;
-    uint32_t lan_address;
-    uint16_t lan_port;
+    uint32_t virtual_ina;      /* network order; always IPv4, as the guest's XNADDR holds it */
+    RecompNetAddr public_endpoint; /* port 0 when unknown */
+    RecompNetAddr lan_endpoint;
     bool relay;                /* --relay-only or punching failed: through the server */
     uint8_t token[8];          /* the pair's token, which both sides' punches carry */
 } RecompLivePeerIntro;
@@ -34,9 +32,9 @@ typedef struct RecompLivePeerIntro {
    once the name is found, so a request goes out from the first one sent after
    that. No request waits for the lookup. False for a bad server. */
 bool recomp_live_transport_open(const char *server_host, uint16_t server_port);
-/* How a name is looked up: recomp_netplay_resolve unless the test makes it
-   slow. NULL restores it. */
-typedef bool (*RecompLiveResolver)(const char *host, uint32_t *address);
+/* How a name is looked up: recomp_netplay_resolve_addr unless the test makes
+   it slow. NULL restores it. */
+typedef bool (*RecompLiveResolver)(const char *host, RecompNetAddr *address);
 void recomp_live_transport_set_resolver(RecompLiveResolver resolver);
 void recomp_live_transport_close(void);
 /* Reads every queued packet and demuxes it; resends punches. Called once per
@@ -47,6 +45,10 @@ void recomp_live_transport_pump(uint64_t now_ms);
 typedef void (*RecompLiveServerHandler)(const uint8_t *packet, size_t size);
 void recomp_live_transport_set_server_handler(RecompLiveServerHandler handler);
 void recomp_live_transport_send_server(const uint8_t *packet, size_t size);
+/* The socket's LAN address and bound port (network order), as the route to
+   the matchmaker leaves this machine; false and zeros while the socket is
+   closed or the address is loopback. Nothing is sent to find it. */
+bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port);
 /* The socket's nonce, as the matchmaker's other packets carry it. */
 void recomp_live_transport_nonce(uint8_t nonce[8]);
 /* Waits up to milliseconds for a datagram to be ready on the host socket,
@@ -54,7 +56,7 @@ void recomp_live_transport_nonce(uint8_t nonce[8]);
    tests use it before the pump, which reads without waiting. */
 bool recomp_live_transport_wait_readable(unsigned milliseconds);
 
-/* Peers, from the matchmaker's PEER. */
+/* Peers, from the matchmaker's LPEER or LPEER6. */
 void recomp_live_transport_peer(const RecompLivePeerIntro *intro);
 /* Drops one player's slot and route, or every one of them for address 0 (a
    logoff). The table also evicts its stalest peer when a new one needs a slot. */
@@ -79,8 +81,9 @@ int recomp_live_transport_guest_receive(uint8_t *data, size_t capacity, uint32_t
    probes each address's peer on the route its game datagrams use, so a
    direct pairing measures the direct path and a relayed one the relay. A
    peer's runner that predates the probes ignores them, and the entry falls
-   back to the shipped 50 ms, as does an address never paired (a search
-   result). A peer forgotten mid-request is the console's no-reply entry
+   back to the shipped 50 ms. An address never paired (a search result) is
+   probed through the matchmaker (MATCH_SEARCH_QOS) and falls back the same
+   way. A peer forgotten mid-request is the console's no-reply entry
    (complete, wRtt 0xffff). */
 enum { RECOMP_LIVE_QOS_SLOTS = 8, RECOMP_LIVE_QOS_PROBES = 5 };
 typedef enum RecompLiveQosState {

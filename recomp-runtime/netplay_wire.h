@@ -53,13 +53,14 @@ static inline uint16_t get16(const uint8_t *in)
 
 /* Monotonic milliseconds. */
 uint64_t netplay_now_ms(void);
-void netplay_send_raw(const RecompNetplay *net, uint32_t address, uint16_t port,
-    const uint8_t *packet, size_t size);
+/* Drops a packet to an address the socket cannot reach (IPv6 from an IPv4 socket). */
+void netplay_send_raw(const RecompNetplay *net, const RecompNetAddr *to, const uint8_t *packet, size_t size);
 /* The next queued packet's size, or -1 when none is left; a routed session
    asks its owner's queue instead of the socket. */
-int netplay_receive_from(RecompNetplay *net, uint8_t *packet, size_t capacity,
-    struct sockaddr_in *from);
-bool netplay_from_peer(const RecompNetplay *net, const struct sockaddr_in *from);
+int netplay_receive_from(RecompNetplay *net, uint8_t *packet, size_t capacity, RecompNetAddr *from);
+bool netplay_from_peer(const RecompNetplay *net, const RecompNetAddr *from);
+/* A socket address as an address: ::ffff:a.b.c.d is IPv4. False for another family. */
+bool netplay_addr_from_sockaddr(const struct sockaddr *from, RecompNetAddr *address);
 
 /* A session that does not own the socket takes its route from its owner:
    live_transport.c binds the one for a Live fight, whose packets must go to
@@ -68,7 +69,7 @@ bool netplay_from_peer(const RecompNetplay *net, const struct sockaddr_in *from)
    set, netplay.c sends to and receives from its socket as before. */
 typedef struct RecompNetplayRoute {
     void (*send)(const RecompNetplay *net, const uint8_t *packet, size_t size);
-    int (*receive)(RecompNetplay *net, uint8_t *packet, size_t capacity, struct sockaddr_in *from);
+    int (*receive)(RecompNetplay *net, uint8_t *packet, size_t capacity, RecompNetAddr *from);
 } RecompNetplayRoute;
 /* Binds one RecompNetplay's route, or clears it with NULL; false when the
    table of routed sessions is full. */

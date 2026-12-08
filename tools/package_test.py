@@ -25,7 +25,8 @@ SUBMODULE = "tools/xboxrecomp"
 # A release holds what building and playing need; developer and agent material stays in the repository.
 DEV_FILES = {"AGENTS.md", "CONTEXT.md", "README.md", ".gitattributes", ".gitignore", ".gitmodules",
              "private/README.md", "tools/package_test.py", "tools/public_export.py",
-             "tools/doa2u/function_status.json", "tools/build_linux_launcher.sh", "tools/matchmaker.py", "tools/matchmaker.service", SUBMODULE}
+             "tools/doa2u/function_status.json", "tools/build_linux_launcher.sh", "tools/matchmaker.py",
+             "tools/matchmaker_store.py", "tools/ed25519.py", "tools/matchmaker.service", SUBMODULE}
 DEV_PREFIXES = (".github/", "docs/", "tools/test_", "tools/doa2u/ghidra/")
 # Files one platform family alone builds, runs or redistributes; recomp-runtime/CMakeLists.txt picks backends by WIN32.
 WINDOWS_ONLY = {"tools/launcher.cs", "tools/voice_editor.cs", "tools/jukebox_editor.cs", "tools/launcher-background.jpg", *(f"recomp-runtime/{name}" for name in (

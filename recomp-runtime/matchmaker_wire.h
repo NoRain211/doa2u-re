@@ -14,8 +14,11 @@
    nonce, then the server's cookie, then a body whose numbers are big endian.
    The kinds sit in their number order: 1..8 and 11 were the retired Versus
    rooms', 9..10 are the relay and cookie's, 12..33 are the Live
-   client's (live_client.c, whose LIVE_ names they keep), 34 relays for Live
-   and 35..36 are the challenge every LOGON answers. The version is the room
+   client's (live_client.c, whose LIVE_ names they keep), 34 relays for Live,
+   35..36 are the challenge every LOGON answers, 37..38 are reports nothing
+   answers, 39 carries a search's QoS probes, 40 is LPEER6 for IPv6 peers,
+   41..43 are the Ed25519 logon, 44 is its heartbeat, and 45 upgrades an
+   existing HMAC account to Ed25519 in place. The version is the room
    matchmaker's too, so a new Live kind does not change it: an older server
    gives an unknown kind no answer. */
 static const uint8_t MATCH_MAGIC[4] = {'D', '2', 'M', 'M'};
@@ -29,6 +32,10 @@ enum {
     MATCH_LIVE_RELAY = 34u, /* the Live client asks for one addressee */
     LIVE_CHALLENGE = 35u, LIVE_NONCE,
     LIVE_MEMBERS = 37u, /* a host names who its game let into its session */
+    LIVE_LAN_ENDPOINT = 38u, /* the socket's LAN address and port, for players behind one router */
+    MATCH_SEARCH_QOS = 39u,  /* a QoS probe to a listed host, or its answer, through the server */
+    LIVE_LPEER6 = 40u,       /* LPEER with IPv6 endpoints; an all-IPv4 pair still gets LPEER */
+    LIVE_ED_CHALLENGE = 41u, LIVE_ED_NONCE, LIVE_ED_LOGON, LIVE_HEARTBEAT, LIVE_ED_UPGRADE,
     MATCH_HEADER = 6u,
     MATCH_BODY = MATCH_HEADER + RECOMP_NETPLAY_TOKEN_BYTES, /* after the nonce */
     MATCH_ASKED = MATCH_BODY + RECOMP_NETPLAY_TOKEN_BYTES,  /* after the cookie */
