@@ -1287,7 +1287,7 @@ void recomp_jukebox_page_closed(void)
 
 const char *recomp_jukebox_label(unsigned row)
 {
-    static const char *const LABELS[RECOMP_JUKEBOX_ROWS] = {"ALBUM", "TRACK", "PLAY MODE", "ASSIGN TO", "ASSIGNED",
+    static const char *const LABELS[RECOMP_JUKEBOX_ROWS] = {"ALBUM", "TRACK", "PLAY MODE", "MUSIC SLOT", "SLOT PLAYS",
         "IMPORT DISC"};
     return row < RECOMP_JUKEBOX_ROWS ? LABELS[row] : "";
 }
@@ -1460,20 +1460,24 @@ const char *recomp_jukebox_help(unsigned row)
     const char *confirm = recomp_input_host_binding_label(RECOMP_INPUT_BIND_A);
     if (confirm == NULL) confirm = "A";
     switch (row) {
-    case ROW_ALBUM: return "Choose DOA2U's music, or DOA3's, DOA4's and DOAX's from your discs.";
+    case ROW_ALBUM: return "Pick DOA2U music, or DOA3/DOA4/DOAX music imported from your discs.";
     case ROW_TRACK:
         if (album->count == 0u) return "Import this game's disc with IMPORT DISC to add its music.";
-        snprintf(help, sizeof help, "Track %u of %u. Press %s to play or stop it.",
+        snprintf(help, sizeof help, "Track %u of %u. Press %s to preview or stop; pick a slot below to assign.",
             page.track + 1u, album->count, confirm);
         return help;
-    case ROW_MODE: return "Repeat One loops a track; Play All and Shuffle move on.";
+    case ROW_MODE: return "Repeat One loops this track; Play All and Shuffle advance tracks.";
     case ROW_TARGET:
-        snprintf(help, sizeof help, "Choose the game's music to change, then press %s to give it this track.",
-            confirm);
+        snprintf(help, sizeof help, "Stage/menu slot to replace. Press %s to assign this track here.", confirm);
         return help;
     case ROW_ASSIGNED:
-        snprintf(help, sizeof help, "What the music above plays. Press %s to put its own track back.", confirm);
-        return help;
+        /* The slot's name is on the row above; a long one would overflow the help bar. */
+        if (page.target < target_count && targets[page.target].album >= 0) {
+            snprintf(help, sizeof help, "Custom track set for this slot. Press %s to restore original music.",
+                confirm);
+            return help;
+        }
+        return "This slot uses its original music. Use the row above to replace it.";
     case ROW_IMPORT:
         if (import_state == RECOMP_JUKEBOX_IMPORT_RUNNING)
             return "Importing in the background; you can leave this page.";

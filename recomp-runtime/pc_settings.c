@@ -371,6 +371,7 @@ static bool drawing_top;
 static bool drawing_pc;          /* page 19's own draw is running */
 static bool pc_requested;        /* the main menu's PC SETTINGS asked for page 19 */
 static bool jukebox_mode;        /* page 19 shows the Jukebox, not PC Settings */
+static bool titles_swapped;      /* Options' SETTINGS titles read JUKEBOX (jukebox_titles) */
 static bool from_menu;           /* page 19 opened by the main menu: back leaves Options */
 static bool quick;               /* page 19 shows over the paused fight */
 static bool quick_dirty;         /* its rows changed: save on close */
@@ -386,6 +387,7 @@ static uint16_t u16(uint32_t address) { return *recomp_memory_u16(address); }
 static void set_u16(uint32_t address, uint16_t v) { *recomp_memory_u16(address) = v; }
 static void set_u32(uint32_t address, uint32_t v) { *recomp_memory_u32(address) = v; }
 static uint32_t call1(RecompFunction function, uint32_t a) { return kernel_call_lifted(function, &a, 1u); }
+static void jukebox_titles(bool on);
 
 static unsigned game_language(void) { return kernel_call_lifted(sub_000212E0, NULL, 0u) & 0xffu; }
 
@@ -587,6 +589,7 @@ bool recomp_pc_settings_quick_open(void)
     /* The main menu's Jukebox, left with Back, leaves the flag up until
        Options starts again; a fight can come first. */
     jukebox_mode = false;
+    jukebox_titles(false);
     quick = true;
     quick_dirty = false;
     category = 0u;
@@ -747,6 +750,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     drawing_pc = false;
     pc_requested = false;
     jukebox_mode = from_menu = false;
+    titles_swapped = false; /* each boot loads the game's nodes afresh */
     memcpy(live, ALWAYS_LIVE, sizeof live);
     category = 0u;
     on_categories = true;
@@ -906,11 +910,71 @@ static void jukebox_input(void)
     refresh_jukebox();
 }
 
+/* Options' two SETTINGS titles are static layout nodes of group 7 (0x688130
+   lists each group's nodes; 0xb29c0 draws a 0x101 node with 0xb1060: +4 the
+   sprite, +0xc/+0xe x and y in 1/16 px, +0x11 the anchor, bits 0-1 1 to
+   centre on its own width, +0x14/+0x18 the scales). Node 0x18, a child of
+   Options' banner (0x70028, drawn by 0xa3ee0 for frontend mode 0xa), is the
+   label at the top left: sprite 0x70009, the main menu's SETTINGS word
+   (96x24). Node 9, which only 0x95a70 draws, is the large title: sprite
+   0x7001f (179x37, x 0x1a00). While the Jukebox shows, both draw its main
+   menu label, cut from the same 24-row words; the large one scaled to 37 rows
+   and centred where SETTINGS was. The nodes are put back when it closes. */
+enum {
+    LAYOUT_GROUPS = 0x00688130u,
+    TITLE_GROUP = 7u,
+    SMALL_TITLE = 0x18u,
+    LARGE_TITLE = 9u,
+    NODE_SIZE = 0x20u,
+    SETTINGS_WORD = 0x70009u,
+    SETTINGS_TITLE = 0x7001fu,
+    LARGE_TITLE_W = 179,
+    LARGE_TITLE_H = 37,
+    WORD_ROWS = 24,
+};
+static uint8_t title_nodes[2][NODE_SIZE]; /* the game's own, while swapped */
+
+static uint32_t title_node(uint32_t index)
+{
+    const uint32_t nodes = *recomp_memory_u32(LAYOUT_GROUPS + 4u * TITLE_GROUP);
+    return nodes != 0u ? *recomp_memory_u32(nodes + 4u * index) : 0u;
+}
+
+static void jukebox_titles(bool on)
+{
+    if (on == titles_swapped) return;
+    const uint32_t label = recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_JUKEBOX_LABEL);
+    const uint32_t nodes[2] = {title_node(SMALL_TITLE), title_node(LARGE_TITLE)};
+    if (!on) {
+        for (unsigned i = 0u; i < 2u; ++i)
+            if (nodes[i] != 0u && *recomp_memory_u32(nodes[i] + 4u) == label)
+                memcpy(recomp_memory(nodes[i], NODE_SIZE), title_nodes[i], NODE_SIZE);
+        titles_swapped = false;
+        return;
+    }
+    if (recomp_runner_sprite_texels(RECOMP_RUNNER_SPRITE_JUKEBOX_LABEL) == 0u ||
+        nodes[0] == 0u || nodes[1] == 0u ||
+        *recomp_memory_u32(nodes[0] + 4u) != SETTINGS_WORD ||
+        *recomp_memory_u32(nodes[1] + 4u) != SETTINGS_TITLE)
+        return;
+    for (unsigned i = 0u; i < 2u; ++i) memcpy(title_nodes[i], recomp_memory(nodes[i], NODE_SIZE), NODE_SIZE);
+    const float scale = (float)LARGE_TITLE_H / (float)WORD_ROWS;
+    set_u32(nodes[0] + 4u, label);
+    set_u32(nodes[1] + 4u, label);
+    set_u16(nodes[1] + 0xcu, (uint16_t)(u16(nodes[1] + 0xcu) + LARGE_TITLE_W * 16 / 2));
+    uint8_t *anchor = recomp_memory(nodes[1] + 0x11u, 1u);
+    *anchor = (uint8_t)((*anchor & ~3u) | 1u);
+    memcpy(recomp_memory(nodes[1] + 0x14u, 4u), &scale, 4u);
+    memcpy(recomp_memory(nodes[1] + 0x18u, 4u), &scale, 4u);
+    titles_swapped = true;
+}
+
 static void options_update(void)
 {
     if (recomp_jukebox_take_request()) {
         /* The main menu's JUKEBOX: straight into its page. */
         jukebox_mode = true;
+        jukebox_titles(true);
         recomp_jukebox_page_opened();
         reset_jb_layout();
         refresh_jukebox();
@@ -956,6 +1020,7 @@ static void options_init(void)
 {
     if (jukebox_mode) recomp_jukebox_page_closed(); /* releases its mute */
     jukebox_mode = from_menu = quick = false;
+    jukebox_titles(false);
     sub_0011AFD0();
 }
 

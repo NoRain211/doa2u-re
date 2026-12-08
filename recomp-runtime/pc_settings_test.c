@@ -258,7 +258,7 @@ void recomp_jukebox_request_page(void) { jb_requested = true; }
 bool recomp_jukebox_take_request(void) { const bool r = jb_requested; jb_requested = false; return r; }
 void recomp_jukebox_page_opened(void) { ++jb_opened; }
 void recomp_jukebox_page_closed(void) { ++jb_closed; }
-const char *recomp_jukebox_label(unsigned row) { static const char *const l[6] = {"ALBUM", "TRACK", "PLAY MODE", "ASSIGN TO", "ASSIGNED", "IMPORT DISC"}; return l[row]; }
+const char *recomp_jukebox_label(unsigned row) { static const char *const l[6] = {"ALBUM", "TRACK", "PLAY MODE", "MUSIC SLOT", "SLOT PLAYS", "IMPORT DISC"}; return l[row]; }
 unsigned recomp_jukebox_choices(unsigned row) { return row == 1u ? 46u : 3u; }
 unsigned recomp_jukebox_choice(unsigned row) { return jb_choice[row]; }
 void recomp_jukebox_choose(unsigned row, unsigned choice) { jb_choice[row] = choice; }
@@ -862,16 +862,50 @@ int main(void)
 
     expect("unhooked", recomp_pc_settings_lookup_manual(0x0011c590u) == NULL);
 
-    /* The Jukebox: the main menu asks, the next update opens page 19 as it. */
+    /* Options' SETTINGS titles, group 7's layout nodes 0x18 (the banner's
+       label) and 9 (the large title), as DOA2.xbe has them. */
+    enum { LAYOUT_GROUPS = 0x00688130u, TITLE_NODES = 0x00687fb0u, SMALL = 0x006875c4u, LARGE = 0x006873e4u };
+    static const uint32_t small_node[8] = {0x01010020u, 0x00070009u, 0u, 0x022003d0u, 0x10000000u, 0x3f800000u, 0x3f800000u, 0xffffffffu};
+    static const uint32_t large_node[8] = {0x01010020u, 0x0007001fu, 0u, 0x02201a00u, 0x10000000u, 0x3f800000u, 0x3f800000u, 0xffffffffu};
+    wr32(LAYOUT_GROUPS + 4u * 7u, TITLE_NODES);
+    wr32(TITLE_NODES + 4u * 0x18u, SMALL);
+    wr32(TITLE_NODES + 4u * 9u, LARGE);
+    memcpy(recomp_memory(SMALL, 32u), small_node, 32u);
+    memcpy(recomp_memory(LARGE, 32u), large_node, 32u);
+    hook(0x00095a70u, &context, 1u);
+    expect("pc settings keeps settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
+        memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
+
+    /* Without the Jukebox runner sprite built, the SETTINGS titles stay untouched. */
     language = 1u;
     wr16(DEPTH, 0u); wr16(PAGE, 0u);
     recomp_jukebox_request_page();
     hook(0x0011cfc0u, none, 2u);
+    expect("jukebox keeps settings titles until sprite exists", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
+        memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
+    hook(0x0011afd0u, none, 0u);
+
+    /* The Jukebox: once the runner sprite exists, opening page 19 swaps both titles. */
+    uint32_t jb_palette_colours = 0u;
+    recomp_runner_sprite(RECOMP_RUNNER_SPRITE_JUKEBOX_LABEL, 7u, 5u, recomp_runner_palette(&jb_palette_colours));
+    jb_opened = jb_closed = 0u;
+    wr16(DEPTH, 0u); wr16(PAGE, 0u);
+    recomp_jukebox_request_page();
+    hook(0x0011cfc0u, none, 2u);
     expect("jukebox opens", jb_opened == 1u && rd16(DEPTH) == 1u && rd16(PAGE) == 19u && rd16(CURSORS + 2u) == 0u);
+    const uint32_t jukebox_label = recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_JUKEBOX_LABEL);
+    float title_scale;
+    memcpy(&title_scale, recomp_memory(LARGE + 0x14u, 4u), 4u);
+    expect("jukebox label top left", rd32(SMALL + 4u) == jukebox_label &&
+        memcmp(recomp_memory(SMALL + 8u, 24u), &small_node[2], 24u) == 0);
+    expect("jukebox large title", rd32(LARGE + 4u) == jukebox_label && rd16(LARGE + 0xcu) == 0x1a00u + 179u * 8u &&
+        rd16(LARGE + 0xeu) == 0x220u && *recomp_memory(LARGE + 0x11u, 1u) == 1u && title_scale == 37.0f / 24.0f &&
+        memcmp(recomp_memory(LARGE + 0x14u, 4u), recomp_memory(LARGE + 0x18u, 4u), 4u) == 0 &&
+        rd32(LARGE + 0x1cu) == 0xffffffffu);
     const uint32_t page19 = 19u;
     expect("jukebox rows", hook(0x0011ac90u, &page19, 1u) == RECOMP_JUKEBOX_ROWS);
     hook(draw, &context, 1u);
-    expect("jukebox labels", label_count == RECOMP_JUKEBOX_ROWS && ascii(labels[0]) == 'A' && ascii(labels[3]) == 'A' &&
+    expect("jukebox labels", label_count == RECOMP_JUKEBOX_ROWS && ascii(labels[0]) == 'A' && ascii(labels[3]) == 'M' &&
         rd16(labels[2] + 2u) == 'L');
     expect("jukebox values", value_count == RECOMP_JUKEBOX_ROWS && ascii(values[1]) == 'A' && rd16(values[1] + 10u) == 0u &&
         ascii(values[0]) == 'D');
@@ -912,8 +946,28 @@ int main(void)
     back_pressed = 0u;
     expect("no options list while leaving", left_options == leaving);
     hook(0x0011afd0u, none, 0u);
-    expect("options init clears jukebox", options_inits == 2u);
+    expect("options init clears jukebox", options_inits == 3u);
+    expect("options init restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
+        memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
     expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 6u); /* HUD, the category it left on */
+    /* A fight's QUICK SETTINGS after the Jukebox puts them back too, and safely
+       skips restoring when group 7 is unloaded. */
+    recomp_jukebox_request_page();
+    hook(0x0011cfc0u, none, 2u);
+    expect("jukebox titles again", rd32(SMALL + 4u) == jukebox_label && rd32(LARGE + 4u) == jukebox_label);
+    wr32(LAYOUT_GROUPS + 4u * 7u, 0u);
+    recomp_pc_settings_quick_open();
+    expect("unloaded group 7 does not crash or touch guest zero", rd32(0u) == 0u);
+    recomp_pc_settings_quick_close();
+    wr32(LAYOUT_GROUPS + 4u * 7u, TITLE_NODES);
+    memcpy(recomp_memory(SMALL, 32u), small_node, 32u);
+    memcpy(recomp_memory(LARGE, 32u), large_node, 32u);
+    recomp_jukebox_request_page();
+    hook(0x0011cfc0u, none, 2u);
+    recomp_pc_settings_quick_open();
+    expect("quick settings restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
+        memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
+    recomp_pc_settings_quick_close();
 
     /* QUICK SETTINGS over a fight: it reads the host's buttons, as the pause
        menu's pad, and draws through the pause menu's plates, header, text and
