@@ -96,9 +96,18 @@ extern void sub_00127A00(void); /* online_seed_random_from_session */
 extern void sub_00011810(void); /* fighter_should_crouch_after_move */
 
 /* Audited pure-draw passes skipped on hidden rollback rerun frames
-   (recomp_live_skip_hidden_draw): zero RNG, zero kept[] writes, exact RET N
-   stack cleanup verified against /DOA2.xbe. 0x288aa0 and 0x288e40 skip in
-   game_render_draw.c; 0x000b0600 skips in game_hud_text.c. */
+   (recomp_live_skip_hidden_draw): zero game RNG (mt19937), zero kept[]
+   writes, exact RET N stack cleanup verified against /DOA2.xbe. 0x288aa0
+   and 0x288e40 skip in game_render_draw.c; 0x000b0600 skips in
+   game_hud_text.c.
+   Some skipped bodies do call CRT _rand (0x3352a4): draw_stage_twinkle_points
+   directly, and fighter_draw (0x5b490, via 0x60d40) under
+   fighter_draw_secondary and the mirror and shadow passes. Its LCG at
+   ptd+0x14 is snapshotted guest RAM, so a skip leaves it at a different value
+   after a hidden rerun. That is safe only while no gameplay path reads _rand
+   in a Live session: the one known reader, the 0x11810 CPU crouch fallback,
+   is hooked above, and _rand is time-seeded per peer, so it never matched
+   across peers. */
 #define RECOMP_HIDDEN_DRAW_SKIP(hex, ret_bytes) \
     extern void sub_##hex(void); \
     static void skip_##hex(void) \
@@ -149,6 +158,27 @@ RECOMP_HIDDEN_DRAW_SKIP(001A54A0, 0u)  /* white_storm_snowfall_draw */
 RECOMP_HIDDEN_DRAW_SKIP(001ED3A0, 0u)  /* koku_an_snowfall_draw */
 RECOMP_HIDDEN_DRAW_SKIP(002660A0, 0u)  /* stage_points_draw */
 RECOMP_HIDDEN_DRAW_SKIP(0025AEE0, 0u)  /* draw_stage_twinkle_points */
+
+/* Stage-object draw primitives below 0x288000, called directly from stage
+   updates and effects. Void; they write only the render state at
+   0xea6660-0xea6720, D3D state copies at 0x355xxx, and per-frame queue
+   blocks, all of which render_reset_frame_queues and render_reset_d3d_state
+   rebuild each frame. No matrix stack writes. */
+RECOMP_HIDDEN_DRAW_SKIP(002878B0, 4u)  /* model_draw_ex (RET 4) */
+RECOMP_HIDDEN_DRAW_SKIP(00287B20, 4u)  /* model_queue_draw_alpha (RET 4) */
+RECOMP_HIDDEN_DRAW_SKIP(00287C20, 0u)  /* model_draw_strips_immediate (RET) */
+RECOMP_HIDDEN_DRAW_SKIP(00287DD0, 4u)  /* model_draw_instances (RET 4) */
+RECOMP_HIDDEN_DRAW_SKIP(00287F10, 8u)  /* model_draw_instances_flags (RET 8) */
+
+/* Stage effect passes (RET). water_draw and stage_effect_bump_draw touch only
+   their own constant-initialised statics (water_draw also renormalises its
+   private water plane normal at 0xe5b418-0xe5b420) and D3D state;
+   stage_draw_point_sprites and stage25_draw_uv_scroll_layers bracket their
+   matrix work in a push/pop pair. */
+RECOMP_HIDDEN_DRAW_SKIP(0026C980, 0u)  /* water_draw */
+RECOMP_HIDDEN_DRAW_SKIP(002807F0, 0u)  /* stage_effect_bump_draw */
+RECOMP_HIDDEN_DRAW_SKIP(00234420, 0u)  /* stage_draw_point_sprites */
+RECOMP_HIDDEN_DRAW_SKIP(001AA820, 0u)  /* stage25_draw_uv_scroll_layers */
 
 #undef RECOMP_HIDDEN_DRAW_SKIP
 
@@ -312,6 +342,17 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     case 0x001ed3a0u: return skip_001ED3A0;
     case 0x002660a0u: return skip_002660A0;
     case 0x0025aee0u: return skip_0025AEE0;
+    /* Stage-object draw primitives. */
+    case 0x002878b0u: return skip_002878B0;
+    case 0x00287b20u: return skip_00287B20;
+    case 0x00287c20u: return skip_00287C20;
+    case 0x00287dd0u: return skip_00287DD0;
+    case 0x00287f10u: return skip_00287F10;
+    /* Stage effect passes. */
+    case 0x0026c980u: return skip_0026C980;
+    case 0x002807f0u: return skip_002807F0;
+    case 0x00234420u: return skip_00234420;
+    case 0x001aa820u: return skip_001AA820;
     default: return NULL;
     }
 }

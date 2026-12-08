@@ -124,7 +124,7 @@ void sub_00011810(void)
     kernel_return_caller_cleanup(crouch_return_eax);
 }
 
-/* Stubs for the 30 hidden-draw hooks in live_fight.c. */
+/* Stubs for the 39 hidden-draw hooks in live_fight.c. */
 static unsigned hidden_draw_body_calls;
 static uint32_t hidden_draw_last_body;
 static uint32_t fighter_render_param3_seen;
@@ -167,6 +167,15 @@ DEFINE_HIDDEN_DRAW_STUB(001A54A0, 0x001a54a0u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(001ED3A0, 0x001ed3a0u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(002660A0, 0x002660a0u, 0u)
 DEFINE_HIDDEN_DRAW_STUB(0025AEE0, 0x0025aee0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(002878B0, 0x002878b0u, 4u)
+DEFINE_HIDDEN_DRAW_STUB(00287B20, 0x00287b20u, 4u)
+DEFINE_HIDDEN_DRAW_STUB(00287C20, 0x00287c20u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00287DD0, 0x00287dd0u, 4u)
+DEFINE_HIDDEN_DRAW_STUB(00287F10, 0x00287f10u, 8u)
+DEFINE_HIDDEN_DRAW_STUB(0026C980, 0x0026c980u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(002807F0, 0x002807f0u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(00234420, 0x00234420u, 0u)
+DEFINE_HIDDEN_DRAW_STUB(001AA820, 0x001aa820u, 0u)
 #undef DEFINE_HIDDEN_DRAW_STUB
 
 void sub_0005A740(void)
@@ -523,6 +532,12 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000ae300u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00281e00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000b0600u) == NULL);
+    /* draw_mesh_chunk: the shared leaf under every model draw, bound by
+       game_render_state.c, so its callers decide what skips. */
+    CHECK(recomp_live_fight_lookup(0x00287000u) == NULL);
+    /* fighter_strip_vertex_copy, called by fighter_render_task, which keeps
+       simulating cloth/hair/strands on hidden frames; the copy may feed it. */
+    CHECK(recomp_live_fight_lookup(0x0004e390u) == NULL);
 }
 
 static void test_hidden_draw_skips(void)
@@ -559,6 +574,15 @@ static void test_hidden_draw_skips(void)
         {0x001ed3a0u, 0u},
         {0x002660a0u, 0u},
         {0x0025aee0u, 0u},
+        {0x002878b0u, 4u},
+        {0x00287b20u, 4u},
+        {0x00287c20u, 0u},
+        {0x00287dd0u, 4u},
+        {0x00287f10u, 8u},
+        {0x0026c980u, 0u},
+        {0x002807f0u, 0u},
+        {0x00234420u, 0u},
+        {0x001aa820u, 0u},
     };
 
     reset_guest();
