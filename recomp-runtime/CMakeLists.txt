@@ -410,6 +410,8 @@ add_executable(recomp_hold_feedback_test hold_feedback.c hold_feedback_test.c)
 add_test(NAME recomp-runtime-hold-feedback COMMAND recomp_hold_feedback_test)
 add_executable(recomp_ko_replay_test ko_replay.c ko_replay_test.c)
 add_test(NAME recomp-runtime-ko-replay COMMAND recomp_ko_replay_test)
+add_executable(recomp_spectator_stage_test spectator_stage.c spectator_stage_test.c)
+add_test(NAME recomp-runtime-spectator-stage COMMAND recomp_spectator_stage_test)
 add_executable(recomp_pc_settings_store_test pc_settings_store.cpp settings_file.cpp pc_settings_store_test.cpp)
 add_test(NAME recomp-runtime-pc-settings-store COMMAND recomp_pc_settings_store_test)
 
@@ -1066,7 +1068,7 @@ if(RECOMP_PROGRAM_DIR)
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c
         game_hud_text.c
-        hit_voice.c ko_replay.c hold_feedback.c frame_meter.c
+        hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c button_config.c controller_names.c select_memory.cpp
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
         fight_menu.c
