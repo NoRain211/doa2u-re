@@ -485,9 +485,11 @@ static void finishLiveSession()
     // The frame pump repeats them from here (pumpLiveTail), so the frame thread is
     // not held for half a second.
     const bool peerGone = rollback.cur.phase == LivePhase::EndingPeerGone;
+    // Only a finish at this side's own stop frame; an end the other side caused sends nothing back.
+    const bool atOwnStop = !endRequested();
     rollback.cur.phase = LivePhase::Tail;
     rollback.cur.liveTailUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    if (rollback.cur.liveStop == LiveStop::FightLeft && !rollback.cur.liveTailTell) {
+    if (atOwnStop && rollback.cur.liveStop == LiveStop::FightLeft && !rollback.cur.liveTailTell) {
         /* The other side may still be fighting and would wait out its timeout for pads past
            the stop. The tail tells it once its last pads are out, so a side that left on
            the same frame finishes its own stop first. */
