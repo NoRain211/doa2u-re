@@ -121,9 +121,10 @@ static void grid_apply_impulse(uint32_t frame)
     }
 }
 
-/* 0x57c40: the edge between row-0 node EBX and last-row node ESI of a closed
-   grid (record+0 == 0), rest length at record+0x4c[j]. Two free nodes share
-   the correction; a pinned one leaves it all to the other. */
+/* 0x57c40: the edge between first-column node EBX and last-column node ESI
+   (same row j) of a closed grid (record+0 == 0), rest length at
+   record+0x4c[j]. Two free nodes share the correction; a pinned one leaves
+   it all to the other. */
 static void grid_close_edge(uint32_t frame)
 {
     RecompRegisters *const r = &recomp_runtime.registers;
@@ -411,7 +412,7 @@ static void grid_update_record(uint32_t frame)
         } while ((int32_t)r->esi < (int32_t)r->eax);
     }
 
-    /* A closed grid also pulls its last row towards row 0. */
+    /* A closed grid also joins its last column to column 0, row by row. */
     if (game_guest_read_u8(r->edi) == 0u) {
         r->esi = game_guest_read_u8(r->edi + 5u);
         r->eax = game_guest_read_u8(r->edi + 6u);

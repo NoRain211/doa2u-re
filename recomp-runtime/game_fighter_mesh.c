@@ -62,7 +62,7 @@
 
 /* Mesh-local guest addresses (shared addresses live in game_decomp_abi.h). */
 enum {
-    /* Skin-matrix stack base written into GAME_GAME_GUEST_SKIN_MATRIX_STACK at
+    /* Skin-matrix stack base written into GAME_GUEST_SKIN_MATRIX_STACK at
        0x4fd18. The game reuses this same address as GAME_GUEST_CLOTH_ALWAYS_PULL
        (g_cloth_always_pull) in the cloth simulation routines. */
     GUEST_SKIN_MATRIX_BASE = 0x00850348u,

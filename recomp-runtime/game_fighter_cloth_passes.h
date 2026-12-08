@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Internal to game_fighter_cloth.c and game_fighter_cloth_passes.c: the
    0x51f20 relaxation and yaw limit passes. Every pass takes the 0x51f20
-   register file, its aligned frame pointer and its entry ESP; see
-   game_fighter_cloth.c. */
+   register file and its aligned frame pointer; the yaw passes also take its
+   entry ESP. See game_fighter_cloth.c. */
 #ifndef GAME_FIGHTER_CLOTH_PASSES_H
 #define GAME_FIGHTER_CLOTH_PASSES_H
 
