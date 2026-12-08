@@ -54,9 +54,10 @@ has the short version.
   **Gameplay**, **HUD** and **Controllers** are listed on the left, and the
   selected
   category's settings are on the right (A or right goes into them, B comes
-  back). In an offline fight, the pause menu also has a **QUICK SETTINGS**
-  entry that opens the same page over the paused fight, and B returns to the
-  pause menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
+  back). In an offline fight, including Sparring, the pause menu also has a
+  **QUICK SETTINGS** entry (and **PHOTO MODE** while the free camera is on)
+  that opens the same page over the paused fight, and B returns to the pause
+  menu. **Display Mode**, **Unlocks**, **CPU Costumes**, **Free Camera**,
   **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**,
   **Hold Feedback**, **Hit Voices**, **KO Replay**, **Music Volume**,
   **S.E. Volume**, **Voice Volume**, **Netplay Stats**, **Input Delay**,

@@ -13,8 +13,9 @@ extern "C" {
 
 /* Two entries the runner adds to the fight's own pause menu, offline only:
    PHOTO MODE (free camera, frozen scene, hidden HUD) and QUICK SETTINGS (the
-   PC Settings page over the paused fight). Online the game never pauses, so
-   the menu keeps the game's list untouched. */
+   PC Settings page over the paused fight). Sparring's own menu gets the same
+   two, below its QUIT. Online the game never pauses, so the menu keeps the
+   game's list untouched. */
 
 typedef struct RecompFightMenuHost {
     /* The free camera can fly this run: its hooks are installed, and the game
@@ -51,7 +52,7 @@ void recomp_fight_menu_reopen_pause(void);
 
 /* The pause menu's input and sound, for pages drawn over it. The buttons are
    those pressed this frame on the pad of the player who paused (the other
-   pads do nothing, as in the game's menu), plus the game's own repeat of a
+   pads do nothing, as in the game's menu; in Sparring, its menu's pad), plus the game's own repeat of a
    held direction; the sound is the game's, by id. */
 uint32_t recomp_fight_menu_buttons(void);
 void recomp_fight_menu_sound(unsigned id);
