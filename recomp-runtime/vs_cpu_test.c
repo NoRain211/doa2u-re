@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "vs_cpu.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,8 @@ enum {
     BATTLE_MODE = 0x0087cfa0u,
     HANDOFF_PENDING = 0x00877ea8u,
     PLAYERS = 0x008783a8u,
+    HUMAN_SIDES = 0x0087cfb0u,
+    RANDOM_FLAGS = 0x00e0c664u,
     CPU_LEVEL = 0x0087d0d4u,
     HUMAN = 0x0087ae30u,
     PROFILE = 0x0087cfa8u,
@@ -39,8 +42,9 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 static uint8_t *b(uint32_t address) { return recomp_memory(address, 1u); }
 static uint32_t *u(uint32_t address) { return recomp_memory_u32_checked(address); }
 
-static unsigned pads = 1u, slot_calls, setup_calls;
+static unsigned pads = 1u, slot_calls, rematch_calls;
 static uint32_t seen_mode, seen_game;
+static uint8_t seen_human_sides, next_random_char = 10u, next_random_costume = 3u;
 
 void sub_00127CE0(void) { recomp_runtime.registers.eax = pads; }
 void sub_00134570(void) { ++slot_calls; *u(VERSUS_SLOT) = 0u; }
@@ -65,7 +69,20 @@ void sub_000D87C0(void)
     *b(BATTLE_MODE) = seen_game;
     *b(PLAYERS) = 0u;
 }
-void sub_000C6690(void) { ++setup_calls; }
+/* 0x121580: wipes non-human sides, then re-rolls sides flagged as Random. */
+void sub_00121580(void)
+{
+    ++rematch_calls;
+    seen_human_sides = *b(HUMAN_SIDES);
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        const bool wiped = (seen_human_sides & (1u << side)) == 0u;
+        const bool random = *b(RANDOM_FLAGS + side * 7u) != 0u;
+        if (wiped || random) {
+            *b(HUMAN + side * 0x94u + 1u) = next_random_char++;
+            *b(HUMAN + side * 0x94u + 2u) = next_random_costume++;
+        }
+    }
+}
 
 static int failures;
 static void expect(const char *name, int ok)
@@ -132,25 +149,58 @@ int main(void)
     expect("bad difficulty", *b(PLAYERS) == 1u && *b(CPU_LEVEL) == 3u);
     *b(HANDOFF_PENDING) = 0u;
 
-    /* AGAIN: the flag is 0 and the CPU side has another fighter. */
+    /* AGAIN with fixed picks: 0x121580 restores PLAYERS = 1, sees both sides
+       human so neither pick is wiped, and restores the human side mask. */
+    *b(HUMAN_SIDES) = 1u;
+    *b(RANDOM_FLAGS) = 0u;
+    *b(RANDOM_FLAGS + 7u) = 0u;
     *b(PLAYERS) = 0u;
-    pick(1u, 20u, 0u);
-    call(0x000c6690u);
-    expect("again", setup_calls == 0u && *b(PLAYERS) == 1u && *b(HUMAN + 0x94u + 1u) == 7u &&
-        *b(HUMAN + 0x94u + 2u) == 2u && *b(HUMAN + 1u) == 3u);
-    expect("again returns as the setup would", recomp_runtime.registers.esp == STACK + 4u);
-    recomp_runtime.registers.esp = STACK;
+    call(0x00121580u);
+    expect("again fixed", seen_human_sides == 3u && *b(HUMAN_SIDES) == 1u && *b(PLAYERS) == 1u &&
+        *b(HUMAN + 1u) == 3u && *b(HUMAN + 2u) == 1u &&
+        *b(HUMAN + 0x94u + 1u) == 7u && *b(HUMAN + 0x94u + 2u) == 2u);
 
-    /* CHARACTER: the select runs as Sparring again. */
+    /* AGAIN with CPU Random (issue #454): CPU cycles to a new character and
+       costume on each rematch while P1 stays fixed. */
+    *b(RANDOM_FLAGS + 7u) = 1u;
+    *b(PLAYERS) = 0u;
+    call(0x00121580u);
+    expect("again random cpu 1", *b(PLAYERS) == 1u && *b(HUMAN + 1u) == 3u && *b(HUMAN + 2u) == 1u &&
+        *b(HUMAN + 0x94u + 1u) == 10u && *b(HUMAN + 0x94u + 2u) == 3u);
+    *b(PLAYERS) = 0u;
+    call(0x00121580u);
+    expect("again random cpu 2", *b(PLAYERS) == 1u && *b(HUMAN + 1u) == 3u && *b(HUMAN + 2u) == 1u &&
+        *b(HUMAN + 0x94u + 1u) == 11u && *b(HUMAN + 0x94u + 2u) == 4u);
+
+    /* AGAIN with P1 Random and fixed CPU: P1 cycles while CPU stays fixed. */
+    pick(1u, 7u, 2u);
+    *b(RANDOM_FLAGS) = 1u;
+    *b(RANDOM_FLAGS + 7u) = 0u;
+    *b(PLAYERS) = 0u;
+    call(0x00121580u);
+    expect("again random p1", *b(PLAYERS) == 1u && *b(HUMAN + 1u) == 12u && *b(HUMAN + 2u) == 5u &&
+        *b(HUMAN + 0x94u + 1u) == 7u && *b(HUMAN + 0x94u + 2u) == 2u);
+
+    /* CHARACTER: the select runs as Sparring again. While active in a non-Versus
+       game mode (9), 0x121580 passes through without changing PLAYERS or the mask. */
     call(0x00138e10u);
     expect("character", seen_game == 9u && seen_mode == 6u);
+    *b(PLAYERS) = 0u;
+    *b(HUMAN_SIDES) = 1u;
+    call(0x00121580u);
+    expect("rematch untouched in non-versus mode", rematch_calls == 5u && seen_human_sides == 1u &&
+        *b(HUMAN_SIDES) == 1u && *b(PLAYERS) == 0u);
 
-    /* Back to the Normal/Tag screen with two pads: plain Versus. */
+    /* Back to the Normal/Tag screen with two pads: plain Versus (active is false). */
     pads = 2u;
     call(0x001389f0u);
     expect("two pads", seen_mode == 5u && *u(SELECTED_MODE) == 5u);
-    call(0x000c6690u);
-    expect("setup untouched", setup_calls == 1u);
+    *b(GAME_MODE) = 5u;
+    *b(PLAYERS) = 0u;
+    *b(HUMAN_SIDES) = 1u;
+    call(0x00121580u);
+    expect("rematch untouched outside vs cpu", rematch_calls == 6u && seen_human_sides == 1u &&
+        *b(HUMAN_SIDES) == 1u && *b(PLAYERS) == 0u);
 
     /* Real Sparring is left alone. */
     *u(SELECTED_MODE) = 6u;
