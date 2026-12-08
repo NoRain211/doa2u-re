@@ -114,6 +114,10 @@ static int test_lookups(void)
         { 0x4fb80u, recomp_cloth_collide_lookup_manual },
         { 0x51f20u, recomp_fighter_cloth_lookup_manual },
         { 0x57550u, recomp_fighter_cloth_grid_lookup_manual },
+        { 0x4bb60u, recomp_fighter_rope_lookup_manual },
+        { 0x4bde0u, recomp_fighter_rope_lookup_manual },
+        { 0x4df20u, recomp_fighter_rope_lookup_manual },
+        { 0x4ed80u, recomp_fighter_rope_lookup_manual },
         { 0x59c90u, recomp_fighter_rope_lookup_manual },
         { 0x4b8a0u, recomp_pose_shapes_lookup_manual },
         { 0x4b920u, recomp_pose_shapes_lookup_manual },
@@ -133,6 +137,10 @@ static int test_lookups(void)
     TEST_CHECK(recomp_fighter_cloth_lookup_manual(0x4ce80u) == NULL, "cloth moved 0x4ce80");
     TEST_CHECK(recomp_fighter_accessory_lookup_manual(0x284e10u) == NULL, "acc moved 0x284e10");
     TEST_CHECK(recomp_fighter_cloth_grid_lookup_manual(0x59c90u) == NULL, "grid moved 0x59c90");
+    TEST_CHECK(recomp_fighter_mesh_lookup_manual(0x4bb60u) == NULL, "mesh moved 0x4bb60");
+    TEST_CHECK(recomp_fighter_mesh_lookup_manual(0x4bde0u) == NULL, "mesh moved 0x4bde0");
+    TEST_CHECK(recomp_fighter_mesh_lookup_manual(0x4df20u) == NULL, "mesh moved 0x4df20");
+    TEST_CHECK(recomp_fighter_mesh_lookup_manual(0x4ed80u) == NULL, "mesh moved 0x4ed80");
     {
         static const struct { const char *list, *group; bool want; } cases[] = {
             { NULL, "fighter_cloth", true }, { "none", "fighter_cloth_grid", false },
