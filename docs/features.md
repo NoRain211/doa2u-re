@@ -117,7 +117,9 @@ has the short version.
   Live fight.
 - **Life bar colour.** PC SETTINGS' **Life Bar** row picks the life bars'
   colour from 16, at once, or **Custom**: any colour, set as
-  `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`.
+  `"lifeBarCustom": "RRGGBB"` in `private\launcher.json`. Red and reddish custom
+  life bars switch the pending-damage drain bar to gold so damage taken stays
+  visible.
 - **Netplay stats and input delay.** PC SETTINGS' **Netplay Stats** row (off by
   default) puts a small corner readout over a rollback fight: the pad ping and
   jitter, the active input delay and rollback window (or lockstep), the frames
