@@ -130,6 +130,10 @@ static struct {
     RecompFreeCameraControls controls;
     /* Objects built in this frame and the last (bit per object). */
     uint32_t built_frame, built_now, built_last;
+    /* The presented frame of the last camera build of any object; 2D screens
+       such as the Gallery never build one. */
+    uint32_t last_build_frame;
+    bool build_seen;
     bool cycle_pending, reset_pending;
     int aim_fighter;          /* next fighter to turn to; -1 none pending */
     unsigned aim_next;
@@ -179,6 +183,14 @@ static void clear_photo(void)
     state.photo = false;
     state.photo_from_pause = false;
     state.photo_leave = false;
+}
+
+/* A camera build within this many presented frames means a 3D scene is running. */
+#define BUILD_STALE_FRAMES 8u
+
+static bool camera_building(uint32_t frame)
+{
+    return state.build_seen && frame - state.last_build_frame <= BUILD_STALE_FRAMES;
 }
 
 static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks);
@@ -261,8 +273,9 @@ void recomp_free_camera_set_photo_exit(void (*hook)(void))
     photo_exit_hook = hook;
 }
 
-/* Called from the camera build: gives the camera back and, from the pause
-   menu's entry, puts the pause menu up again. */
+/* Called from the camera build, or from the frozen frame when no camera is
+   being built: gives the camera back and, from the pause menu's entry, puts
+   the pause menu up again. */
 static void leave_photo(void)
 {
     const bool from_pause = state.photo_from_pause;
@@ -448,7 +461,10 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     const bool toggle_keys = KEY(F1) || KEY(GRAVE);
     if ((toggle_keys && !state.toggle_held) || r3_press) {
         if (state.photo || state.active) state.photo_leave = true;
-        else recomp_free_camera_enter_photo(false, 0u);
+        /* A 2D screen builds no camera: photo mode there would freeze it with
+           nothing to fly. A P-paused scene builds none either. */
+        else if (recomp_scene_freeze_active() || camera_building(recomp_d3d8_swap_counter()))
+            recomp_free_camera_enter_photo(false, 0u);
     }
     state.toggle_held = toggle_keys;
 
@@ -582,7 +598,13 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
 /* While frozen the game stops polling; the freeze calls this once a frame. */
 static void frozen_frame(uint32_t frame)
 {
-    (void)frame;
+    /* Back with no camera build to hand the camera back in (a 2D screen, or the
+       scene stopped building): leave here, or the frozen scene never thaws.
+       Never invoke photo_exit_hook from this fiber-switch callback. */
+    if (state.photo_leave && !camera_building(frame)) {
+        state.photo_from_pause = false;
+        leave_photo();
+    }
     RecompInputGamepad pad;
     const uint32_t kb_port = recomp_input_host_keyboard_port();
     recomp_input_host_sample(state.port, &pad);
@@ -624,6 +646,8 @@ static void camera_build(void)
         sub_000399D0();
         return;
     }
+    state.last_build_frame = recomp_d3d8_swap_counter();
+    state.build_seen = true;
     /* Photo mode left last sample: hand the camera back, thaw and restore the
        HUD, and, from the pause menu's entry, bring the pause menu back. */
     if (state.photo_leave) {

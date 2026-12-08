@@ -53,7 +53,8 @@ void recomp_scene_freeze_set_overlay_hidden(bool on) { hidden = on; }
 bool recomp_scene_freeze_overlay_hidden(void) { return hidden; }
 void recomp_scene_freeze_keep(uint32_t function) { kept = function; }
 void recomp_scene_freeze_step(void) {}
-void recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook) { (void)hook; }
+static RecompSceneFreezeFrameHook frame_hook;
+void recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook) { frame_hook = hook; }
 bool recomp_scene_freeze_switch(uint32_t outgoing, uint32_t target) { (void)outgoing; (void)target; return false; }
 static unsigned shots;
 void recomp_screenshot_request(void) { ++shots; }
@@ -327,6 +328,55 @@ static void photo_tests(void)
     frame = 500u;
     build();
     check(recomp_free_camera_photo_active(), "the hook fires only once");
+
+    /* A 2D screen builds no camera: while a 3D build is fresh, the frozen frame
+       waits for the build to run the exit hook; once builds stop, the frozen
+       frame leaves without invoking the pause-reopen hook from the fiber. */
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    check(recomp_free_camera_photo_active(), "Back alone does not leave before a frame or build");
+    frame = 502u;
+    if (frame_hook != NULL) frame_hook(frame);
+    check(recomp_free_camera_photo_active(), "a fresh 3D build lets the build handle photo exit");
+    frame = 600u;
+    check(frame_hook != NULL, "the freeze's frame hook is installed");
+    if (frame_hook != NULL) frame_hook(frame);
+    check(!recomp_free_camera_photo_active() && !frozen && !hidden && kept == 0u && exits == 3u,
+        "with no camera build, the frozen frame leaves and thaws");
+    sample(0u, 0u);
+    check(recomp_free_camera_enter_photo(true, 0u), "enter from pause before stale exit");
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    frame = 650u;
+    if (frame_hook != NULL) frame_hook(frame);
+    check(!recomp_free_camera_photo_active() && !frozen && exits == 3u,
+        "stale frozen-frame exit does not call the pause-reopen hook");
+    sample(0u, 0u);
+
+    /* And photo mode is not entered there: no build for more than a few frames. */
+    frame = 700u;
+    const unsigned shots_before = shots;
+    keys[RECOMP_INPUT_HOST_KEY_F1] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_F1] = false;
+    sample(0u, 0x80u);
+    sample(0u, 0u);
+    check(!recomp_free_camera_photo_active() && !frozen, "F1 and R3 do not enter photo mode on a 2D screen");
+    keys[RECOMP_INPUT_HOST_KEY_F12] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_F12] = false;
+    check(shots == shots_before + 1u, "F12 still takes a screenshot there");
+    build();
+    sample(0u, 0x80u);
+    check(recomp_free_camera_photo_active(), "R3 enters again once a camera is built");
+    sample(0u, 0u);
+    sample(0u, 0x80u);
+    build();
+    check(!recomp_free_camera_photo_active(), "and R3 leaves with a build");
+    sample(0u, 0u);
+    check(recomp_free_camera_enter_photo(false, 0u), "enter again for the camera going away");
 
     /* The camera going away takes photo mode with it. */
     recomp_free_camera_set_enabled(false);
