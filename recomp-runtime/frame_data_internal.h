@@ -29,6 +29,9 @@ const RecompFrameLiveSide *recomp_frame_data_live_side(unsigned side);
 uint32_t recomp_frame_data_clock(void);
 bool recomp_frame_data_is_online(void);
 bool recomp_frame_data_panel_visible(void);
+
+/* Present-hook poll, not a pure query: may reset simulation-tracked state.
+   Call only from the per-frame draw hook (frame_data_draw). */
 RecompFramePresentStatus recomp_frame_data_present_poll(void);
 
 /* Host-view lifecycle called from frame_data.c (never during rollback resim). */

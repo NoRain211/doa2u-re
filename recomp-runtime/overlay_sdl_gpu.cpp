@@ -55,7 +55,7 @@ void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_GPUTextureFormat for
     Uint32 width, Uint32 height, float display_aspect, const RecompOverlayText *text)
 {
     if (device == nullptr || command_buffer == nullptr || target == nullptr ||
-        width == 0u || height == 0u ||
+        width == 0u || height == 0u || text == nullptr ||
         (recomp_overlay_empty(text) && !recomp_overlay_hud_any_visible())) {
         return;
     }

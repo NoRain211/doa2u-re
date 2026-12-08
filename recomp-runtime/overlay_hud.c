@@ -11,12 +11,24 @@ static RecompOverlayNetplayStats published_netplay;
 static bool hud_hidden;
 static RecompHostSpinlock hud_lock = RECOMP_HOST_SPINLOCK_INIT;
 
+static double published_netplay_ms;
+
+static bool snapshot_fresh(bool visible, double published_ms, double now_ms)
+{
+    if (!visible) return false;
+    if (published_ms <= 0.0 || now_ms <= 0.0) return true;
+    const double age = now_ms - published_ms;
+    return age >= 0.0 && age <= (double)RECOMP_OVERLAY_HUD_STALE_MS;
+}
+
 static bool frame_data_fresh(double now_ms)
 {
-    if (!published_frame_data.visible) return false;
-    if (published_frame_data_ms <= 0.0 || now_ms <= 0.0) return true;
-    const double age = now_ms - published_frame_data_ms;
-    return age >= 0.0 && age <= (double)RECOMP_OVERLAY_HUD_STALE_MS;
+    return snapshot_fresh(published_frame_data.visible, published_frame_data_ms, now_ms);
+}
+
+static bool netplay_fresh(double now_ms)
+{
+    return snapshot_fresh(published_netplay.visible, published_netplay_ms, now_ms);
 }
 
 void recomp_overlay_hud_publish_frame_data_at(const RecompOverlayFrameData *data, double now_ms)
@@ -37,12 +49,22 @@ void recomp_overlay_hud_publish_frame_data(const RecompOverlayFrameData *data)
     recomp_overlay_hud_publish_frame_data_at(data, recomp_host_monotonic_ms());
 }
 
-void recomp_overlay_hud_publish_netplay(const RecompOverlayNetplayStats *stats)
+void recomp_overlay_hud_publish_netplay_at(const RecompOverlayNetplayStats *stats, double now_ms)
 {
     recomp_host_spinlock_lock(&hud_lock);
-    if (stats == NULL) memset(&published_netplay, 0, sizeof published_netplay);
-    else published_netplay = *stats;
+    if (stats == NULL) {
+        memset(&published_netplay, 0, sizeof published_netplay);
+        published_netplay_ms = 0.0;
+    } else {
+        published_netplay = *stats;
+        published_netplay_ms = stats->visible ? now_ms : 0.0;
+    }
     recomp_host_spinlock_unlock(&hud_lock);
+}
+
+void recomp_overlay_hud_publish_netplay(const RecompOverlayNetplayStats *stats)
+{
+    recomp_overlay_hud_publish_netplay_at(stats, recomp_host_monotonic_ms());
 }
 
 bool recomp_overlay_hud_take_all_at(RecompOverlayHudSnapshot *out, double now_ms)
@@ -52,7 +74,7 @@ bool recomp_overlay_hud_take_all_at(RecompOverlayHudSnapshot *out, double now_ms
     recomp_host_spinlock_lock(&hud_lock);
     if (!hud_hidden) {
         if (frame_data_fresh(now_ms)) out->frame_data = published_frame_data;
-        if (published_netplay.visible) out->netplay = published_netplay;
+        if (netplay_fresh(now_ms)) out->netplay = published_netplay;
     }
     recomp_host_spinlock_unlock(&hud_lock);
     return out->frame_data.visible || out->netplay.visible;
@@ -91,7 +113,7 @@ bool recomp_overlay_hud_any_visible(void)
 {
     const double now_ms = recomp_host_monotonic_ms();
     recomp_host_spinlock_lock(&hud_lock);
-    const bool any = !hud_hidden && (frame_data_fresh(now_ms) || published_netplay.visible);
+    const bool any = !hud_hidden && (frame_data_fresh(now_ms) || netplay_fresh(now_ms));
     recomp_host_spinlock_unlock(&hud_lock);
     return any;
 }

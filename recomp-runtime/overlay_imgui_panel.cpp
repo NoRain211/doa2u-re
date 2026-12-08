@@ -22,6 +22,9 @@ void applyStyle(RecompOverlayImgui &state, float target_height)
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     const float scale = target_height > kReferenceHeight ? target_height / kReferenceHeight : 1.0f;
+    /* HUD fonts bake at the window height; the HUD draws at the fitted picture
+       height (<= window) and fitted widths, so glyphs are only ever minified,
+       never magnified. Re-baking per layout would churn the atlas on resize. */
     const float hud_scale = target_height / 720.0f;
     const float panel_px = std::clamp(kFontPixels * scale, 12.0f, 60.0f);
     const float body_px = std::clamp(16.0f * hud_scale, 10.5f, 52.0f);

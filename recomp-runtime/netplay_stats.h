@@ -15,9 +15,10 @@ extern "C" {
 /* A corner readout of a rollback fight, from the session the runtime keeps
    (docs/rollback-netcode.md): the pad ping, the rollback window, the frames
    the last rewind ran again and the most any rewind did in the last second,
-   and whether the fight waited on the other player. It reads the session and
-   draws host text only: no guest memory, no input and no network traffic.
-   PC SETTINGS' Netplay Stats row turns it on. */
+   and whether the fight waited on the other player, with a rolling ping,
+   rollback and stall graph. It reads the session and publishes a snapshot to
+   the presenter's ImGui HUD (overlay_hud.h): no guest memory, no input and no
+   network traffic. PC SETTINGS' Netplay Stats row turns it on. */
 
 /* One shown frame of a session, as netplay_session.cpp reports it. */
 typedef struct RecompNetplayStatsSample {
@@ -72,10 +73,10 @@ unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
    (for rendering and unit tests). */
 void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms, RecompOverlayNetplayStats *out);
-/* PC SETTINGS' Netplay Stats row: Off (the default) draws nothing. */
+/* PC SETTINGS' Netplay Stats row: Off (the default) publishes nothing. */
 void recomp_netplay_stats_set_enabled(bool on);
-/* The runner's overlay hook: samples the session and draws the readout in the
-   bottom-right corner once per shown frame. */
+/* The runner's overlay hook: samples the session once per shown frame and
+   publishes the snapshot the HUD draws (or clears it when off or idle). */
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target);
 
 /* The session's numbers for the meter (netplay_session.cpp). */

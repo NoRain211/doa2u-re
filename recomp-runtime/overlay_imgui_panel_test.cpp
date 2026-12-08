@@ -190,6 +190,7 @@ int main()
         ns.history[i].ping_ms = static_cast<uint16_t>(30u + i * 2u);
         ns.history[i].rollback = static_cast<uint8_t>(i % 4u);
         ns.history[i].stalled = (i == 15u) ? 1u : 0u;
+        ns.history[i].ping_known = i >= 2u ? 1u : 0u; /* first buckets predate the ping */
     }
     recomp_overlay_hud_publish_netplay(&ns);
 

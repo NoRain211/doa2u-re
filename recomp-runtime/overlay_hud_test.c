@@ -74,8 +74,8 @@ int main(void)
     ns.rollback_last = 2u;
     ns.rollback_max_1s = 5u;
     ns.history_count = 2u;
-    ns.history[0] = (RecompOverlayNetplayPoint){35u, 0u, 0u};
-    ns.history[1] = (RecompOverlayNetplayPoint){42u, 2u, 1u};
+    ns.history[0] = (RecompOverlayNetplayPoint){35u, 0u, 0u, 1u};
+    ns.history[1] = (RecompOverlayNetplayPoint){42u, 2u, 1u, 1u};
     recomp_overlay_hud_publish_netplay(&ns);
 
     expect("take_all returns both panels atomically",
@@ -91,9 +91,14 @@ int main(void)
     expect("unhiding restores visibility", recomp_overlay_hud_any_visible());
 
     recomp_overlay_hud_publish_frame_data_at(&fd, 1000.0);
+    recomp_overlay_hud_publish_netplay_at(&ns, 1200.0);
     expect("stale frame data expires while netplay remains visible",
         recomp_overlay_hud_take_all_at(&all, 1000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0) &&
         !all.frame_data.visible && all.netplay.visible);
+    expect("stale netplay snapshot expires too",
+        !recomp_overlay_hud_take_all_at(&all, 1200.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0) &&
+        !all.netplay.visible);
+    recomp_overlay_hud_publish_netplay(&ns);
 
     /* Clearing frame data leaves netplay visible. */
     recomp_overlay_hud_publish_frame_data(NULL);

@@ -196,7 +196,7 @@ void recomp_overlay_hud_draw_netplay(ImDrawList *dl, const RecompOverlayImgui &s
 
     uint32_t peak_ping = 100u;
     for (unsigned i = 0u; i < ns.history_count; ++i) {
-        if (ns.history[i].ping_ms > peak_ping) peak_ping = ns.history[i].ping_ms;
+        if (ns.history[i].ping_known != 0u && ns.history[i].ping_ms > peak_ping) peak_ping = ns.history[i].ping_ms;
     }
     const float inner_x0 = gx0 + 2.0f * s;
     const float inner_w = std::max(4.0f, (gx1 - 2.0f * s) - inner_x0);
@@ -223,15 +223,22 @@ void recomp_overlay_hud_draw_netplay(ImDrawList *dl, const RecompOverlayImgui &s
 
     if (ns.ping_known && ns.history_count >= 2u) {
         ImVec2 prev{};
+        bool have_prev = false;
         for (unsigned i = 0u; i < ns.history_count; ++i) {
+            /* Buckets from before ping was measured are gaps, not 0 ms. */
+            if (ns.history[i].ping_known == 0u) {
+                have_prev = false;
+                continue;
+            }
             const float px = inner_x0 + (static_cast<float>(offset + i) + 0.5f) * slot_w;
             const float frac = std::clamp(static_cast<float>(ns.history[i].ping_ms) / static_cast<float>(peak_ping),
                 0.06f, 0.96f);
             const ImVec2 cur(px, inner_y1 - inner_h * frac);
-            if (i > 0u) {
+            if (have_prev) {
                 dl->AddLine(prev, cur, IM_COL32(92, 228, 178, 225), std::max(1.2f, 1.4f * s));
             }
             prev = cur;
+            have_prev = true;
         }
     }
 

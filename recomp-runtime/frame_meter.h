@@ -69,11 +69,6 @@ typedef struct RecompFrameMeterSummary {
     int advantage;
 } RecompFrameMeterSummary;
 bool recomp_frame_meter_summary(RecompFrameMeterSummary *summary);
-/* The summary line, "P1  Startup 4F / Total 13F / Advantage +5F" (0 prints
-   as "0F"; parts not yet known are left out), in the game's blue when the exchange favours
-   player 1, red for player 2, and the value colour otherwise. False, and
-   an empty line, when there is nothing to show. */
-bool recomp_frame_meter_text(char *text, size_t size, RecompHudTextTone *tone);
 
 /* Frames recorded, and one side's phase on frame i; for tests. */
 unsigned recomp_frame_meter_length(void);

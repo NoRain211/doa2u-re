@@ -416,7 +416,7 @@ static void frame_begin(unsigned side, const RecompFrameDataSample *sample)
         sample->move_kind[side], sample->tracking[side],
     };
     const uint32_t seq = frame_set_move(side, sample->move[side], sample->record[side],
-        meta, sample->damage_pct[side]);
+        meta, 0u);
     track->tracking = true;
     track->state = sample->state[side];
     track->move = sample->move[side];
@@ -598,13 +598,13 @@ void recomp_frame_data_sample(const RecompFrameDataSample *sample)
         /* Refresh damage & revision % when a hit updates g_fighter_info_damage.
            A lone first hit sets g_fighter_info_damage before a multi-hit combo
            populates g_combo_damage, so use it as single-hit combo_damage. */
-        if (fd.move[side].valid && sample->move_damage[side] > 0u &&
+        if (fd.move[side].valid && sample->hit_damage[side] > 0u &&
             (sample->hit_overlap[side] != 0u || frame_reaction(sample->state[opp]))) {
-            fd.move[side].damage = sample->move_damage[side];
-            if (sample->damage_pct[side] > 0u) fd.move[side].damage_pct = sample->damage_pct[side];
+            fd.move[side].damage = sample->hit_damage[side];
+            if (sample->hit_pct[side] > 0u) fd.move[side].damage_pct = sample->hit_pct[side];
             if (sample->combo_damage[side] == 0u && sample->new_motion[opp] != 0u &&
                 sample->state[opp] != 7u && frame_reaction(sample->state[opp])) {
-                live->combo_damage = sample->move_damage[side];
+                live->combo_damage = sample->hit_damage[side];
                 if (live->combo_damage > live->max_combo) live->max_combo = live->combo_damage;
             }
         }
@@ -660,7 +660,7 @@ void recomp_frame_data_sample(const RecompFrameDataSample *sample)
                     sample->started_kind[attacker], sample->started_tracking[attacker],
                 };
                 catch_seq = frame_set_move(attacker, sample->started_move[attacker],
-                    sample->started_record[attacker], meta, sample->damage_pct[attacker]);
+                    sample->started_record[attacker], meta, 0u);
                 catch_move = sample->started_move[attacker];
             }
             frame_set_result(attacker, catch_move, catch_seq, RECOMP_FRAME_DATA_KNOCKDOWN,
@@ -794,7 +794,7 @@ static void frame_hit_pass(void)
             sample.tracking[side] = meta.tracking;
             sample.move_damage[side] = meta.damage;
         }
-        frame_read_info_damage(side, &sample.move_damage[side], &sample.damage_pct[side]);
+        frame_read_info_damage(side, &sample.hit_damage[side], &sample.hit_pct[side]);
     }
     /* The hit pass may start a move; that bit belongs to the next sample. */
     frame_clear_started();
@@ -808,7 +808,7 @@ static void frame_hit_pass(void)
             sample.crit_damage[side] = *recomp_memory_u16(FRAME_CRIT_TAKEN + 2u * opp);
             sample.crit_limit[side] = *recomp_memory_u16(FRAME_CRIT_LIMIT + 2u * opp);
         }
-        frame_read_info_damage(side, &sample.move_damage[side], &sample.damage_pct[side]);
+        frame_read_info_damage(side, &sample.hit_damage[side], &sample.hit_pct[side]);
     }
     recomp_frame_data_sample(&sample);
 }

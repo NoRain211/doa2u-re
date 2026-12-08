@@ -2,7 +2,6 @@
 #include "frame_meter.h"
 
 #include <limits.h>
-#include <stdio.h>
 #include <string.h>
 
 _Static_assert(RECOMP_FRAME_METER_FRAMES == RECOMP_OVERLAY_METER_FRAMES,
@@ -164,23 +163,6 @@ bool recomp_frame_meter_summary(RecompFrameMeterSummary *summary)
     if (summary_track.cancelled || summary_track.def_state != STUN_DONE) return true;
     summary->has_advantage = true;
     summary->advantage = (int)summary_track.free_d - (int)summary_track.free_a;
-    return true;
-}
-
-bool recomp_frame_meter_text(char *text, size_t size, RecompHudTextTone *tone)
-{
-    RecompFrameMeterSummary s;
-    if (text == NULL || tone == NULL) return false;
-    *tone = RECOMP_HUD_TEXT_VALUE;
-    if (size > 0u) text[0] = '\0';
-    if (size == 0u || !recomp_frame_meter_summary(&s)) return false;
-    int n = snprintf(text, size, "P%u  Startup %uF", s.attacker + 1u, s.startup);
-    if (s.has_total && n > 0 && (size_t)n < size) n += snprintf(text + n, size - (size_t)n, " / Total %uF", s.total);
-    if (s.has_advantage && n > 0 && (size_t)n < size)
-        snprintf(text + n, size - (size_t)n, s.advantage > 0 ? " / Advantage +%dF" : " / Advantage %dF",
-            s.advantage);
-    if (s.has_advantage && s.advantage != 0)
-        *tone = (s.advantage > 0) == (s.attacker == 0u) ? RECOMP_HUD_TEXT_POSITIVE : RECOMP_HUD_TEXT_NEGATIVE;
     return true;
 }
 

@@ -190,14 +190,37 @@ int main(void)
         expect("sliding 1s max still sees rollback 5 buckets ago (625 ms)", rsnap.rollback_max_1s == 4u);
         expect("subsequent quiet buckets reset per-bucket rollback to 0",
             rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 1u].rollback == 0u);
-        /* Multi-bucket stall: a 500 ms hitch fills 4 consecutive stalled bars. */
+        /* Multi-bucket stall: a 625 ms gap since the last bucket fills 5 consecutive stalled bars. */
         rs.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
         recomp_netplay_stats_frame(&ring, &rs, t + 500.0);
         recomp_netplay_stats_snapshot(&ring, &rs, t + 500.0, &rsnap);
-        bool all_stalled = true;
-        for (unsigned i = RECOMP_OVERLAY_NETPLAY_HISTORY - 4u; i < RECOMP_OVERLAY_NETPLAY_HISTORY; ++i)
-            if (rsnap.history[i].stalled == 0u) all_stalled = false;
-        expect("multi-bucket stall carries stalled marker across skipped buckets", all_stalled);
+        unsigned stalled_bars = 0u;
+        for (unsigned i = 0u; i < RECOMP_OVERLAY_NETPLAY_HISTORY; ++i)
+            if (rsnap.history[i].stalled != 0u) ++stalled_bars;
+        expect("multi-bucket stall carries stalled marker across skipped buckets", stalled_bars == 5u &&
+            rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 5u].stalled != 0u);
+        expect("a stall that closes buckets does not mark the new open bucket", ring.bucket_stalled == 0u);
+        expect("history points record ping validity",
+            rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 1u].ping_known != 0u);
+
+        /* A recovered stall does not paint a later idle gap as stalled. */
+        RecompNetplayStatsMeter gap = {0};
+        RecompNetplayStatsSample gs = rs;
+        gs.session = 100u;
+        gs.blocked_ms = 0.0;
+        gs.ping_known = false;
+        recomp_netplay_stats_frame(&gap, &gs, 1000.0);
+        gs.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
+        recomp_netplay_stats_frame(&gap, &gs, 1050.0);
+        gs.blocked_ms = 0.0;
+        recomp_netplay_stats_frame(&gap, &gs, 1625.0);
+        recomp_netplay_stats_snapshot(&gap, &gs, 1625.0, &rsnap);
+        stalled_bars = 0u;
+        for (unsigned i = 0u; i < rsnap.history_count; ++i)
+            if (rsnap.history[i].stalled != 0u) ++stalled_bars;
+        expect("only the bucket that stalled is marked", rsnap.history_count == 6u && stalled_bars == 1u &&
+            rsnap.history[1].stalled != 0u);
+        expect("points before a ping is measured are unknown", rsnap.history[0].ping_known == 0u);
     }
 
     /* The PC SETTINGS row: off publishes nothing even in a session. */

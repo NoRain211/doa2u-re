@@ -30,11 +30,13 @@ void recomp_netplay_stats_set_enabled(bool on)
 static void push_history(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample,
     uint8_t rollback, uint8_t stalled)
 {
-    const uint32_t ping = (sample->ping_known && !sample->loopback) ? sample->ping_ms : 0u;
+    const bool known = sample->ping_known && !sample->loopback;
+    const uint32_t ping = known ? sample->ping_ms : 0u;
     RecompOverlayNetplayPoint pt;
     pt.ping_ms = ping > 999u ? 999u : (uint16_t)ping;
     pt.rollback = rollback;
     pt.stalled = stalled;
+    pt.ping_known = known ? 1u : 0u;
     meter->history[meter->history_head] = pt;
     meter->history_head = (uint8_t)((meter->history_head + 1u) % RECOMP_OVERLAY_NETPLAY_HISTORY);
     if (meter->history_count < RECOMP_OVERLAY_NETPLAY_HISTORY) ++meter->history_count;
@@ -65,9 +67,12 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
         meter->session = sample->session;
     }
     const bool frame_stalled = sample->window != 0u && sample->blocked_ms >= RECOMP_NETPLAY_STATS_STALL_MS;
+    /* A stall that closes buckets is drawn in them, not again in the new open bucket. */
+    bool closed = false;
     if (meter->history_ms == 0.0) {
         meter->history_ms = now_ms;
         push_history(meter, sample, 0u, frame_stalled ? 1u : 0u);
+        closed = true;
     } else if (now_ms > meter->history_ms) {
         const double elapsed = now_ms - meter->history_ms;
         if (elapsed >= (double)HISTORY_BUCKET_MS) {
@@ -78,12 +83,15 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
             } else {
                 meter->history_ms += (double)steps * (double)HISTORY_BUCKET_MS;
             }
-            const uint8_t carry_stall = (meter->bucket_stalled != 0u || frame_stalled) ? 1u : 0u;
-            push_history(meter, sample, meter->bucket_rollback, carry_stall);
+            /* The closing bucket keeps its own stall; skipped buckets are stalled only
+               when this frame's wait spans them. */
+            push_history(meter, sample, meter->bucket_rollback,
+                (meter->bucket_stalled != 0u || frame_stalled) ? 1u : 0u);
             for (unsigned i = 1u; i < steps; ++i)
-                push_history(meter, sample, 0u, carry_stall);
+                push_history(meter, sample, 0u, frame_stalled ? 1u : 0u);
             meter->bucket_rollback = 0u;
             meter->bucket_stalled = 0u;
+            closed = true;
         }
     }
     if (sample->rewinds != meter->seen) {
@@ -95,7 +103,7 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
     if (frame_stalled) {
         meter->stall_ms = now_ms;
         meter->stall_seen = true;
-        meter->bucket_stalled = 1u;
+        if (!closed) meter->bucket_stalled = 1u;
     }
     meter->most = sliding_1s_max(meter);
     return true;

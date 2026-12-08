@@ -18,8 +18,8 @@ extern "C" {
 enum {
     RECOMP_OVERLAY_METER_FRAMES = 80,
     RECOMP_OVERLAY_NETPLAY_HISTORY = 48,
-    /* A frame-data snapshot not refreshed within this window (e.g. if a scene
-       stops flushing 2D without passing a clear path) expires automatically. */
+    /* A frame-data or netplay snapshot not refreshed within this window (e.g.
+       if a scene stops flushing 2D or the game stops presenting) expires. */
     RECOMP_OVERLAY_HUD_STALE_MS = 250,
 };
 
@@ -117,6 +117,7 @@ typedef struct RecompOverlayNetplayPoint {
     uint16_t ping_ms;
     uint8_t rollback;       /* deepest rollback recorded in this bucket */
     uint8_t stalled;        /* non-zero if a stall occurred in this bucket */
+    uint8_t ping_known;     /* ping_ms was measured; unknown points are not plotted */
 } RecompOverlayNetplayPoint;
 
 typedef struct RecompOverlayNetplayStats {
@@ -145,6 +146,7 @@ void recomp_overlay_hud_publish_frame_data(const RecompOverlayFrameData *data);
 void recomp_overlay_hud_publish_frame_data_at(const RecompOverlayFrameData *data, double now_ms);
 
 void recomp_overlay_hud_publish_netplay(const RecompOverlayNetplayStats *stats);
+void recomp_overlay_hud_publish_netplay_at(const RecompOverlayNetplayStats *stats, double now_ms);
 
 /* Atomically copies both active, unhidden HUD snapshots under a single lock.
    Returns true when at least one HUD panel is visible. */

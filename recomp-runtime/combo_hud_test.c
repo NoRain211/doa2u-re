@@ -1424,7 +1424,7 @@ int main(void)
     memset(&s, 0, sizeof s);
     s.started[0] = 1u; s.move[0] = 0x55u; s.state[0] = 3u;
     s.record[0][0] = 14u; s.record[0][1] = 4u; s.record[0][2] = 5u;
-    s.move_damage[0] = 37u; s.damage_pct[0] = 100u;
+    s.move_damage[0] = 37u;
     s.combo_damage[0] = 37u;
     s.crit_damage[0] = 20u; s.crit_limit[0] = 60u;
     s.crouching[0] = 1u; s.facing_away[0] = 1u;
@@ -1501,8 +1501,7 @@ int main(void)
 
     /* Photo mode / overlay hidden hides Frame Data panel cleanly. */
     recomp_overlay_hud_set_hidden(true);
-    draw_panel();
-    expect("overlay hidden suppresses frame data snapshot", !panel_snap.visible);
+    expect("overlay hidden suppresses frame data snapshot", draw_panel() && !panel_snap.visible);
     recomp_overlay_hud_set_hidden(false);
 
     /* Hit-scaled damage survives when the attacker recovers back to neutral. */
@@ -1511,11 +1510,11 @@ int main(void)
     memset(&s, 0, sizeof s);
     s.started[0] = 1u; s.move[0] = 0x57u; s.state[0] = 3u;
     s.record[0][0] = 12u; s.record[0][1] = 2u; s.record[0][2] = 18u;
-    s.move_damage[0] = 30u; s.damage_pct[0] = 100u;
+    s.move_damage[0] = 30u;
     recomp_frame_data_sample(&s);
     memset(&s, 0, sizeof s);
     s.move[0] = 0x57u; s.state[0] = 3u; s.hit_overlap[0] = 1u;
-    s.move_damage[0] = 46u; s.damage_pct[0] = 125u;
+    s.move_damage[0] = 30u; s.hit_damage[0] = 46u; s.hit_pct[0] = 125u;
     s.new_motion[1] = 1u; s.state[1] = 9u; s.move[1] = 0x10u;
     recomp_frame_data_sample(&s);
     memset(&s, 0, sizeof s);
@@ -1524,6 +1523,16 @@ int main(void)
     draw_panel();
     expect("hit-scaled damage survives move recovery",
         panel_snap.side[0].damage == 46u && panel_snap.side[0].damage_pct == 125u);
+
+    /* The next move shows its own base damage, not the last hit's stale info damage. */
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x58u; s.state[0] = 3u;
+    s.record[0][0] = 10u; s.record[0][1] = 3u; s.record[0][2] = 16u;
+    s.move_damage[0] = 20u; s.hit_damage[0] = 46u; s.hit_pct[0] = 125u;
+    recomp_frame_data_sample(&s);
+    draw_panel();
+    expect("new move ignores stale hit damage",
+        panel_snap.side[0].damage == 20u && panel_snap.side[0].damage_pct == 100u);
 
     recomp_frame_data_set_enabled(false);
 

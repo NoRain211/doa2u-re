@@ -48,7 +48,7 @@ int main(void)
 
     recomp_frame_meter_reset();
     RecompFrameMeterSummary s;
-    expect("null arguments", !recomp_frame_meter_summary(NULL) && !recomp_frame_meter_text(NULL, 8u, NULL));
+    expect("null arguments", !recomp_frame_meter_summary(NULL));
     expect("no exchange", !recomp_frame_meter_summary(&s));
     push_n(5u, RECOMP_METER_IDLE, RECOMP_METER_IDLE);
     expect("idle frames before an action are not recorded", recomp_frame_meter_length() == 0u);
@@ -67,10 +67,6 @@ int main(void)
 
     recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
     expect("full summary", recomp_frame_meter_summary(&s) && s.has_advantage && s.advantage == 5);
-    char text[96];
-    RecompHudTextTone tone;
-    expect("text", recomp_frame_meter_text(text, sizeof text, &tone) &&
-        strcmp(text, "P1  Startup 4F / Total 13F / Advantage +5F") == 0 && tone == RECOMP_HUD_TEXT_POSITIVE);
 
     /* Both free for a few frames: it freezes and takes no more frames. */
     push_n(RECOMP_FRAME_METER_HOLD, RECOMP_METER_IDLE, RECOMP_METER_IDLE);
@@ -110,8 +106,6 @@ int main(void)
     recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
     expect("p2 attacker, p1 free first", recomp_frame_meter_summary(&s) && s.attacker == 1u &&
         s.startup == 1u && s.total == 2u && s.has_advantage && s.advantage == 1);
-    expect("p2 favoured is red", recomp_frame_meter_text(text, sizeof text, &tone) &&
-        strncmp(text, "P2  ", 4) == 0 && tone == RECOMP_HUD_TEXT_NEGATIVE);
 
     /* A whiff has no advantage; a long exchange keeps its first frames. */
     recomp_frame_meter_reset();
@@ -119,6 +113,18 @@ int main(void)
         recomp_frame_meter_push(recomp_frame_meter_move_phase(f, 3u, 1u, 12u), RECOMP_METER_IDLE);
     recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
     expect("whiff", recomp_frame_meter_summary(&s) && s.has_total && s.total == 16u && !s.has_advantage);
+    /* An exchange longer than the bars: the snapshot caps the bars at 80 but
+       still reports the whole exchange's summary. */
+    recomp_frame_meter_reset();
+    for (unsigned f = 1u; f <= 100u; ++f)
+        recomp_frame_meter_push(recomp_frame_meter_move_phase(f, 3u, 1u, 90u),
+            f >= 4u && f <= 96u ? RECOMP_METER_HIT_STUN : RECOMP_METER_IDLE);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    recomp_frame_meter_snapshot(&snap);
+    expect("long exchange snapshot caps bars and keeps the full summary",
+        recomp_frame_meter_summary(&s) && s.has_total && s.total > RECOMP_OVERLAY_METER_FRAMES && s.has_advantage &&
+        snap.visible && snap.length == RECOMP_OVERLAY_METER_FRAMES && snap.summary_valid &&
+        snap.has_total && snap.total == s.total && snap.has_advantage && snap.advantage == s.advantage);
     /* A whiff, then a punish inside the hold: the defender's own move is no advantage. */
     recomp_frame_meter_reset();
     for (unsigned f = 1u; f <= 6u; ++f)
@@ -186,9 +192,7 @@ int main(void)
     recomp_frame_meter_push(RECOMP_METER_STARTUP, RECOMP_METER_IDLE);
     recomp_frame_meter_push(RECOMP_METER_STARTUP, RECOMP_METER_GUARD_STUN);
     push_n(2u, RECOMP_METER_IDLE, RECOMP_METER_IDLE);
-    expect("zero advantage", recomp_frame_meter_summary(&s) && s.has_advantage && s.advantage == 0 &&
-        recomp_frame_meter_text(text, sizeof text, &tone) && strcmp(text, "P1  Startup 2F / Total 2F / Advantage 0F") == 0 &&
-        tone == RECOMP_HUD_TEXT_VALUE);
+    expect("zero advantage", recomp_frame_meter_summary(&s) && s.has_advantage && s.advantage == 0);
 
     /* An already-active defender stun is not this move's contact, even if P1
        whiffs while P2 is still stunned. */

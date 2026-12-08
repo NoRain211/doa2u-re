@@ -38,7 +38,7 @@ void recomp_overlay_d3d11_draw(ID3D11Device *device, ID3D11DeviceContext *contex
     const RecompOverlayText *text)
 {
     if (device == nullptr || context == nullptr || target == nullptr ||
-        width == 0u || height == 0u ||
+        width == 0u || height == 0u || text == nullptr ||
         (recomp_overlay_empty(text) && !recomp_overlay_hud_any_visible())) {
         return;
     }
