@@ -117,7 +117,9 @@ static void track_frame(RecompMeterPhase p1, RecompMeterPhase p2)
     }
 
     /* A new defender stun must begin after start_a and by free_a; a stun
-       already active at start_a or begun after free_a is another move's. */
+       already active at start_a or begun after free_a is another move's.
+       A follow-up attack while the defender is still stunned invalidates
+       the first move's advantage. */
     switch (summary_track.def_state) {
     case STUN_WAIT_CLEAR:
         if (!stunned(pd))
@@ -135,6 +137,8 @@ static void track_frame(RecompMeterPhase p1, RecompMeterPhase p2)
         if (!stunned(pd)) {
             summary_track.free_d = f;
             summary_track.def_state = STUN_DONE;
+        } else if (summary_track.attacker_done && attacking(pa)) {
+            summary_track.def_state = STUN_NONE;
         }
         break;
     case STUN_DONE:
