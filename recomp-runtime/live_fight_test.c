@@ -528,8 +528,11 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x000ae300u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00281e00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000b0600u) == NULL);
-    /* game_render_state.c's draw_mesh_chunk; the strip copy the cloth may read. */
+    /* draw_mesh_chunk: the shared leaf under every model draw, bound by
+       game_render_state.c, so its callers decide what skips. */
     CHECK(recomp_live_fight_lookup(0x00287000u) == NULL);
+    /* fighter_strip_vertex_copy, called by fighter_render_task, which keeps
+       simulating cloth/hair/strands on hidden frames; the copy may feed it. */
     CHECK(recomp_live_fight_lookup(0x0004e390u) == NULL);
 }
 
