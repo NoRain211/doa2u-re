@@ -130,6 +130,7 @@ typedef struct FrameDataState {
     uint32_t clock;
     uint16_t last_move[2];
     FrameStartedMove started[2];
+    bool move_hit[2]; /* the current move has connected, so info damage is its own */
     bool live; /* the last hit pass or present ran in a Live rollback fight */
 } FrameDataState;
 
@@ -425,6 +426,7 @@ static void frame_begin(unsigned side, const RecompFrameDataSample *sample)
     track->active = sample->record[side][1];
     track->recovery = sample->record[side][2];
     track->seq = seq;
+    fd.move_hit[side] = false;
     if (frame_trace >= 1)
         fprintf(stderr, "recomp frame data: START s=%u move=%03x cls=%u c=%u record=%u/%u/%u\n",
             side, track->move, track->state, fd.clock, track->startup, track->active, track->recovery);
@@ -597,9 +599,13 @@ void recomp_frame_data_sample(const RecompFrameDataSample *sample)
         }
         /* Refresh damage & revision % when a hit updates g_fighter_info_damage.
            A lone first hit sets g_fighter_info_damage before a multi-hit combo
-           populates g_combo_damage, so use it as single-hit combo_damage. */
-        if (fd.move[side].valid && sample->hit_damage[side] > 0u &&
-            (sample->hit_overlap[side] != 0u || frame_reaction(sample->state[opp]))) {
+           populates g_combo_damage, so use it as single-hit combo_damage.
+           Info damage keeps the last hit's value, so a new move only takes it
+           once that move connects (frame_begin clears move_hit). */
+        if (sample->hit_overlap[side] != 0u ||
+            (sample->new_motion[opp] != 0u && frame_reaction(sample->state[opp])))
+            fd.move_hit[side] = true;
+        if (fd.move[side].valid && sample->hit_damage[side] > 0u && fd.move_hit[side]) {
             fd.move[side].damage = sample->hit_damage[side];
             if (sample->hit_pct[side] > 0u) fd.move[side].damage_pct = sample->hit_pct[side];
             if (sample->combo_damage[side] == 0u && sample->new_motion[opp] != 0u &&
@@ -637,6 +643,7 @@ void recomp_frame_data_sample(const RecompFrameDataSample *sample)
     for (unsigned defender = 0u; defender < 2u; ++defender) {
         const unsigned attacker = 1u - defender;
         if (sample->new_motion[defender] == 0u || !frame_reaction(sample->state[defender])) continue;
+        fd.move_hit[attacker] = true; /* a move started this sample connected */
         /* A throw attempt (16) or hold attempt (5) that connected switches the
            attacker directly into class 4/6 and the defender into class 10/11.
            A 0-frame hold can catch before the first hit pass sees class 5, so

@@ -1534,6 +1534,26 @@ int main(void)
     expect("new move ignores stale hit damage",
         panel_snap.side[0].damage == 20u && panel_snap.side[0].damage_pct == 100u);
 
+    /* A follow-up's startup keeps base damage while the opponent is still in hit stun. */
+    for (unsigned i = 0u; i < 3u; ++i) {
+        memset(&s, 0, sizeof s);
+        s.move[0] = 0x58u; s.state[0] = 3u;
+        s.move_damage[0] = 20u; s.hit_damage[0] = 46u; s.hit_pct[0] = 125u;
+        s.state[1] = 9u; s.move[1] = 0x10u;
+        recomp_frame_data_sample(&s);
+    }
+    draw_panel();
+    expect("follow-up startup ignores stale hit damage during opponent reaction",
+        panel_snap.side[0].damage == 20u && panel_snap.side[0].damage_pct == 100u);
+    memset(&s, 0, sizeof s);
+    s.move[0] = 0x58u; s.state[0] = 3u; s.hit_overlap[0] = 1u;
+    s.move_damage[0] = 20u; s.hit_damage[0] = 18u; s.hit_pct[0] = 90u;
+    s.new_motion[1] = 1u; s.state[1] = 9u; s.move[1] = 0x11u;
+    recomp_frame_data_sample(&s);
+    draw_panel();
+    expect("follow-up takes its own hit damage once it connects",
+        panel_snap.side[0].damage == 18u && panel_snap.side[0].damage_pct == 90u);
+
     recomp_frame_data_set_enabled(false);
 
     /* Unified life bar colour table: names and RGB stay paired in one table. */
