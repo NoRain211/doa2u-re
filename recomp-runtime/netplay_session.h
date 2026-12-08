@@ -19,7 +19,8 @@ struct RecompNetplaySessionHost {
     std::string digest;                  // RECOMP_NETPLAY_BUILD, so both sides simulate alike
     RecompInputPulseSource *pulses;      // this player's pad or input script
     bool scriptedInput;                  // --input-script-only
-    std::uint8_t *guestRam;              // for RECOMP_ROLLBACK_DUMP
+    std::uint8_t *guestRam;              // for RECOMP_ROLLBACK_DUMP and desync spans
+    std::filesystem::path logs;          // private/play-logs, for desync spans; empty writes none
 };
 void recomp_netplay_session_init(const RecompNetplaySessionHost &host);
 

@@ -852,7 +852,8 @@ int main(int argc, char **argv)
     static const std::string netplayDigest = installMods(discRoot);
     recomp_texture_pack_configure(textureFolder());
     recomp_playstation_buttons_configure(textureFolder(), glyphFolder());
-    recomp_netplay_session_init({discPath, netplayDigest.c_str(), &inputPulses, scriptedInputOnly, guestRam});
+    recomp_netplay_session_init({discPath, netplayDigest.c_str(), &inputPulses, scriptedInputOnly, guestRam,
+        std::filesystem::u8path(privateFolder()) / "play-logs"});
     recomp_netplay_session_start_live();
     bootGuest();
 }

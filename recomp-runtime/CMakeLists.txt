@@ -649,11 +649,15 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c guest_snapshot.c live_fight_test.c)
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
+add_executable(recomp_netplay_desync_dump_test netplay_desync_dump.cpp guest_snapshot.c live_fight_rules.c
+    netplay_desync_dump_test.cpp)
+add_test(NAME recomp-runtime-netplay-desync-dump COMMAND recomp_netplay_desync_dump_test)
+
 # WP4, rollback for Live fights: the session itself (netplay_session.cpp) over a
 # fake guest RAM, driven through the frame-boundary hook. The runner, presenter
 # and transport are stubbed; the rollback route is an in-memory queue.
-add_executable(recomp_netplay_session_test netplay_session.cpp rollback.c netplay.c live_fight_rules.c
-    synctest.c guest_snapshot.c netplay_session_test.cpp)
+add_executable(recomp_netplay_session_test netplay_session.cpp netplay_desync_dump.cpp rollback.c netplay.c
+    live_fight_rules.c synctest.c guest_snapshot.c netplay_session_test.cpp)
 if(WIN32)
     target_link_libraries(recomp_netplay_session_test PRIVATE ws2_32 bcrypt)
 endif()
@@ -1081,7 +1085,7 @@ if(RECOMP_PROGRAM_DIR)
         pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c jukebox_import.c jukebox_toast.c
         fight_menu.c
         story_roster.c vs_cpu.c
-        netplay_profile.cpp netplay_session.cpp game_state.c overlay.c
+        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c overlay.c
         live_client.c live_identity.c ed25519.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c
