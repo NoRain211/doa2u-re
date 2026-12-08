@@ -5,9 +5,14 @@
 
 #include <string.h>
 
+bool recomp_game_in_fight(void)
+{
+    return *recomp_memory(0x008a56d0u, 1u) == 5u;
+}
+
 bool recomp_game_round_live(void)
 {
-    if (*recomp_memory(0x008a56d0u, 1u) != 5u || *recomp_memory(0x008783c9u, 1u) != 0u ||
+    if (!recomp_game_in_fight() || *recomp_memory(0x008783c9u, 1u) != 0u ||
         *recomp_memory(0x0087ae08u, 1u) == 0u)
         return false;
     for (uint32_t side = 0u; side < 2u; ++side) {

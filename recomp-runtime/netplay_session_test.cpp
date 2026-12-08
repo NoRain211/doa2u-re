@@ -8,7 +8,8 @@
    test injects the other player's packets and reads this side's with no
    socket. The session paces itself on a 60 Hz grid against steady_clock,
    which the test cannot fake, so a frame waits its grid slot by spinning in
-   the sleep stub (about 17 ms a frame); nothing sleeps. */
+   the sleep stub (about 17 ms a frame); only the Live tail test sleeps to
+   wait out the 500 ms wall-clock tail timer. */
 #include "netplay.h"
 
 extern "C" {
@@ -46,6 +47,7 @@ extern "C" {
 #include <deque>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 static int failures;
@@ -175,6 +177,7 @@ bool recomp_input_host_sample(std::uint32_t port, RecompInputGamepad *gamepad)
 bool recomp_input_pulse_source_sample(RecompInputPulseSource *, RecompInputGamepad *) { return false; }
 
 static bool roundLive = true;
+bool recomp_game_in_fight(void) { return ram[modeAddress] == 5u; }
 bool recomp_game_round_live(void) { return roundLive; }
 static bool saveOverlay;
 bool recomp_game_live_overlay_saves(void) { return saveOverlay; }
@@ -1181,6 +1184,60 @@ static void testPeerLeftHostAndClientDatagrams()
     }
 }
 
+/* The game leaves the fight on this side alone: the session stops there, and once the tail
+   has repeated the last pads it tells the other side its session ended (without leaving),
+   so a peer still fighting does not wait out its timeout. */
+static void testFightLeftTellsPeer()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(5u);
+    ram[modeAddress] = 0u; // the game left mode 5
+    peer.acks = sentPads();
+    peer.send();
+    const unsigned before = sessionEnds;
+    const Frame ended = runFrame();
+    CHECK(!ended.ran && stops == 0u && !recomp_live_rollback_active());
+    CHECK(sessionEnds == before + 1u);
+    // Both players are still connected, and the goodbye waits behind the tail's pads.
+    CHECK(playerLeaves.empty() && endedSent() == 0u && goodbyesSent() == 0u);
+    recomp_netplay_session_on_swap();
+    CHECK(endedSent() == 0u && unbinds == 0u);
+    // Wait out finishLiveSession's 500 ms wall-clock tail so pumpLiveTail emits the ended notice and unbinds.
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    recomp_netplay_session_on_swap();
+    CHECK(endedSent() == 3u && goodbyesSent() == 0u && unbinds == 1u);
+    ends();
+}
+
+/* Leaving mode 5 on a predicted frame must not stick if a rewind restores mode 5:
+   the stop frame and tail goodbye are undone with the rewind, and the session continues. */
+static void testPredictedFightLeftUndoneByRewind()
+{
+    resetWorld();
+    remoteChanges[12u] = 0x4u;
+    peer.know(12u);
+    peer.send();
+    CHECK(startSession());
+    runFrames(12u); // frame 12 ran unconfirmed with mode == 5 saved in the ring
+    CHECK(recomp_live_rollback_frame() == 13u && ram[modeAddress] == 5u);
+    ram[modeAddress] = 0u; // predicted frame 12 left mode 5
+    peer.know(20u);
+    peer.acks = sentPads();
+    peer.send();
+    // Frontier 13 latches stop=13, then awaitFrontier rewinds to 12 (restoring mode==5) and clears stop.
+    const Frame rewound = runFrame();
+    CHECK(rewound.ran && rewound.hidden && rewound.number == 12u && ram[modeAddress] == 5u);
+    runFrames(3u); // frame 13 and beyond run normally without stopping
+    CHECK(recomp_live_rollback_active() && recomp_live_rollback_frame() >= 15u);
+    CHECK(ram[modeAddress] == 5u && endedSent() == 0u && goodbyesSent() == 0u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
 static void testRematchResetsSession()
 {
     resetWorld();
@@ -1375,6 +1432,8 @@ int main()
     run("desync hands the fight back", testDesyncHandsBack);
     run("peer left", testPeerLeft);
     run("peer left host vs client datagrams", testPeerLeftHostAndClientDatagrams);
+    run("fight left tells the peer", testFightLeftTellsPeer);
+    run("predicted fight left is undone by rewind", testPredictedFightLeftUndoneByRewind);
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);
