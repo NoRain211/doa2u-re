@@ -314,6 +314,19 @@ static char ascii(uint32_t text)
     return (char)rd16(text);
 }
 
+/* A whole help line, as ASCII (other units become '?'). */
+static char help_str[128];
+static const char *help_line(uint32_t text)
+{
+    unsigned n = 0u;
+    for (; n + 1u < sizeof help_str && rd16(text + 2u * n) != 0u; ++n) {
+        const uint16_t unit = rd16(text + 2u * n);
+        help_str[n] = unit < 0x80u ? (char)unit : '?';
+    }
+    help_str[n] = '\0';
+    return help_str;
+}
+
 static void make_layout(void)
 {
     /* Page 8's layout, which page 19 copies. */
@@ -424,7 +437,8 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_VOICE_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_NETPLAY_STATS) == 2u &&
-        recomp_pc_settings_choices(RECOMP_PC_FRAME_DATA) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_FRAME_DATA) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_HOLD_FEEDBACK) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_JUKEBOX_TOAST) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_NETPLAY_DELAY) == 10u &&
         recomp_pc_settings_choices(RECOMP_PC_REMEMBER_PICKS) == 2u &&
@@ -531,18 +545,25 @@ int main(void)
     hook(draw, &context, 1u);
     expect("into the settings", rd16(CURSORS + 2u) == 0u && label_cursors[0] == 1u && mark_cursors[0] == 0xffffu &&
         label_cursors[1] == 0u && mark_cursors[1] == 0u && changed_setting == 99u);
-    const uint32_t msaa_help[3] = {19u, 0u, 0u}, sharpen_help[3] = {19u, 2u, 0u}, lighting_help[3] = {19u, 4u, 0u};
+    const uint32_t msaa_help[3] = {19u, 0u, 0u}, smaa_help[3] = {19u, 1u, 0u}, sharpen_help[3] = {19u, 2u, 0u},
+        lighting_help[3] = {19u, 4u, 0u};
+    /* A setting's help says what it does; a live one adds nothing about timing. */
     hook(0x00091560u, msaa_help, 3u);
-    expect("live help", ascii(help_text) == 'T' && rd16(help_text + 26u) == 'i'); /* "Takes effect immediately." */
+    expect("live help", help_page == 0u && help_cursor == 0u &&
+        strcmp(help_line(help_text), "Multisample anti-aliasing: smooths jagged 3D edges.") == 0);
     hook(0x00091560u, lighting_help, 3u);
-    expect("lighting live help", rd16(help_text + 26u) == 'i');
+    expect("lighting live help", strcmp(help_line(help_text),
+        "Per-pixel smooths lighting; Original uses vertex lighting.") == 0);
+    hook(0x00091560u, smaa_help, 3u);
+    expect("next launch help", strcmp(help_line(help_text),
+        "SMAA post-process anti-aliasing: smooths edges cheaply. (Next launch)") == 0);
     wr16(CURSORS + 2u, 2u); step_delta = 1; /* the Sharpening row */
     hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
     expect("sharpen change", changed_setting == RECOMP_PC_SHARPEN && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_SHARPEN) == 1u);
     hook(0x00091560u, sharpen_help, 3u);
-    expect("sharpen help", rd16(help_text + 26u) == 'i');
+    expect("sharpen help", strcmp(help_line(help_text), "FidelityFX CAS sharpening applied after anti-aliasing.") == 0);
     hook(draw, &context, 1u);
     expect("values", value_count == 5u && ascii(values[2]) == 'L' && ascii(values[4]) == 'O'); /* Low, Original */
     /* Back returns to the categories, on Graphics; confirm goes in again. */
@@ -559,10 +580,17 @@ int main(void)
     confirm_pressed = 0u;
     const uint32_t free_help[3] = {19u, 2u, 0u};
     hook(0x00091560u, free_help, 3u);
-    expect("online run next start", rd16(CURSORS + 2u) == 0u && rd16(help_text + 26u) == 't'); /* Free Camera, off as online */
+    expect("online run next start", rd16(CURSORS + 2u) == 0u && strcmp(help_line(help_text),
+        "Press F1 or R3 to fly the camera and take screenshots. (Next launch)") == 0); /* Free Camera, off as online */
     recomp_pc_settings_set_after_online(RECOMP_PC_FREE_CAMERA, true); /* as Live logged on */
     hook(0x00091560u, free_help, 3u);
-    expect("leave online help", rd16(help_text + 26u) == 'w'); /* "Takes effect when you leave ..." */
+    expect("leave online help", strcmp(help_line(help_text),
+        "Press F1 or R3 to fly the camera and take screenshots. (After DOA ONLINE)") == 0);
+    const uint32_t dedication_help[3] = {19u, 5u, 0u}, picks_help[3] = {19u, 6u, 0u};
+    hook(0x00091560u, dedication_help, 3u);
+    expect("dedication help", strcmp(help_line(help_text), "Tomonobu Itagaki memorial card before Story Mode credits.") == 0);
+    hook(0x00091560u, picks_help, 3u);
+    expect("remember picks help", strcmp(help_line(help_text), "Remembers your last fighter and stage selections.") == 0);
     recomp_pc_settings_set_after_online(RECOMP_PC_FREE_CAMERA, false);
     /* Gameplay holds seven rows; Remember Picks is the seventh and starts Off. */
     label_calls = 0u;
@@ -653,7 +681,7 @@ int main(void)
     step_delta = 0;
     hook(0x00091560u, free_help, 3u);
     expect("controller rows do not change", rd16(CURSORS + 2u) == 0u && changed_setting == 99u &&
-        rd16(help_text + 2u) == 'o');
+        strcmp(help_line(help_text), "Shows the controller or keyboard assigned to this player port.") == 0);
     /* Row 4 (Keyboard) steps the keyboard player port live; row 5 (Rebind) opens Button Config and returns to PC Settings. */
     nav_delta = 4;
     hook(0x0011cfc0u, none, 2u);
@@ -697,6 +725,25 @@ int main(void)
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
+    /* Life Bar's help tells its colours; on Custom (left from Default wraps there) it tells where to set one. */
+    const uint32_t life_help[3] = {19u, 0u, 0u};
+    hook(0x00091560u, life_help, 3u);
+    expect("life bar help", strcmp(help_line(help_text), "Life bar colour; red bars switch damage drain to gold.") == 0);
+    step_delta = -1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(0x00091560u, life_help, 3u);
+    expect("life bar custom help", recomp_pc_settings_choice(RECOMP_PC_LIFE_BAR) == 17u &&
+        strcmp(help_line(help_text), "Set lifeBarCustom hex RGB in launcher.json for a custom colour.") == 0);
+    language = 3u;
+    hook(0x00091560u, life_help, 3u);
+    expect("german custom help", strcmp(help_line(help_text), "Eigene Farbe: lifeBarCustom (Hex-RGB) in launcher.json.") == 0);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(0x00091560u, life_help, 3u);
+    expect("german help", strcmp(help_line(help_text), "Farbe der Leiste; bei Rot wird der Schadensverlauf golden.") == 0);
+    language = 1u;
     wr16(CURSORS + 2u, 2u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
@@ -710,6 +757,31 @@ int main(void)
     step_delta = 0;
     expect("frame data row", changed_setting == RECOMP_PC_FRAME_DATA && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_FRAME_DATA) == 1u);
+    /* Frame Data and Hold Feedback step through Off, Sparring and Always. */
+    hook(draw, &context, 1u);
+    expect("frame data sparring", strcmp(value_str[3], "Sparring") == 0);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    hook(draw, &context, 1u);
+    expect("frame data always", recomp_pc_settings_choice(RECOMP_PC_FRAME_DATA) == RECOMP_PC_HUD_ALWAYS &&
+        strcmp(value_str[3], "Always") == 0);
+    hook(0x0011cfc0u, none, 2u);
+    hook(draw, &context, 1u);
+    expect("frame data wraps off", recomp_pc_settings_choice(RECOMP_PC_FRAME_DATA) == RECOMP_PC_HUD_OFF &&
+        strcmp(value_str[3], "Off") == 0);
+    hook(0x0011cfc0u, none, 2u); /* back to Sparring */
+    wr16(CURSORS + 2u, 4u);
+    hook(0x0011cfc0u, none, 2u);
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(draw, &context, 1u);
+    expect("hold feedback always", recomp_pc_settings_choice(RECOMP_PC_HOLD_FEEDBACK) == RECOMP_PC_HUD_ALWAYS &&
+        strcmp(value_str[4], "Always") == 0 && changed_setting == RECOMP_PC_HOLD_FEEDBACK);
+    const uint32_t frame_help[3] = {19u, 3u, 0u}, hold_help[3] = {19u, 4u, 0u};
+    hook(0x00091560u, frame_help, 3u);
+    expect("frame data help", strcmp(help_line(help_text), "Move frames and advantage in Sparring or online rollback.") == 0);
+    hook(0x00091560u, hold_help, 3u);
+    expect("hold feedback help", strcmp(help_line(help_text), "Judges hold timing and height in Sparring or online.") == 0);
     /* and Input Delay, the last row, from Auto to 0 F. */
     wr16(CURSORS + 2u, 5u);
     step_delta = 1;
@@ -1066,6 +1138,8 @@ int main(void)
     recomp_pc_settings_quick_draw();
     expect("right goes in", chosen_plates == 1u && chosen_x > category_x && plates == 6u + 6u && descriptions == 1u);
     expect("values end inside the plate", right_x_max == chosen_x + 0x17c0 - 0x100);
+    expect("quick setting help", strcmp(quick_desc,
+        "Windowed, borderless window or exclusive fullscreen. (Next launch)") == 0); /* Display Mode */
     const unsigned mode = recomp_pc_settings_choice(RECOMP_PC_DISPLAY_MODE);
     changed_setting = 99u;
     quick_press(0x8u);   /* Right again steps the row's value */
@@ -1146,13 +1220,49 @@ int main(void)
         strcmp(quick_right[2], "None") == 0 && strcmp(quick_right[3], "None") == 0 &&
         strcmp(quick_right[4], "P1") == 0);
     expect("quick controller help", strcmp(quick_desc,
-        "Connected controllers, keyboard player port and button rebinding.") == 0);
+        "Shows the controller or keyboard assigned to this player port.") == 0);
     changed_setting = 99u;
     sounds = 0u;
     quick_press(0x8u);   /* stepping a controller row changes nothing */
     quick_press(0x4u);
     expect("quick controller rows only show", changed_setting == 99u && sounds == 0u);
+    quick_press(0x20u);  /* back to the categories */
+    quick_desc[0] = '\0';
+    recomp_pc_settings_quick_draw();
+    expect("quick category help", strcmp(quick_desc,
+        "Connected controllers, keyboard player port and button rebinding.") == 0);
     recomp_pc_settings_quick_close();
+
+    /* Every row's help in every language fits the one-line help bar, even
+       with the longest timing note. */
+    unsigned longest = 0u, empty = 0u;
+    for (unsigned online = 0u; online < 2u; ++online) {
+        for (unsigned setting = 0u; setting < RECOMP_PC_SETTING_COUNT; ++setting) {
+            recomp_pc_settings_set_live(setting, false);
+            recomp_pc_settings_set_after_online(setting, online != 0u);
+        }
+        for (language = 1u; language <= 5u; ++language) {
+            recomp_pc_settings_quick_open();
+            for (unsigned c = 0u; c < 6u; ++c) {
+                quick_press(0x8u);
+                for (unsigned row = 0u; row < 7u; ++row) {
+                    quick_desc[0] = '\0';
+                    recomp_pc_settings_quick_draw();
+                    const unsigned length = (unsigned)strlen(quick_desc);
+                    if (length > longest) longest = length;
+                    empty += length == 0u;
+                    quick_press(0x2u);
+                }
+                quick_press(0x20u);
+                quick_press(0x2u);
+            }
+            recomp_pc_settings_quick_close();
+        }
+    }
+    language = 1u;
+    for (unsigned setting = 0u; setting < RECOMP_PC_SETTING_COUNT; ++setting)
+        recomp_pc_settings_set_after_online(setting, false);
+    expect("help lines fit", longest > 0u && longest <= 82u && empty == 0u);
     return fails == 0 ? 0 : 1;
 }
 

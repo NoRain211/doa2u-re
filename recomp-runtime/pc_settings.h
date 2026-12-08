@@ -40,14 +40,23 @@ enum RecompPcSetting {
     RECOMP_PC_EFFECTS_VOLUME, /* the game's S.E. Volume */
     RECOMP_PC_VOICE_VOLUME,
     RECOMP_PC_NETPLAY_STATS, /* Off, On: a rollback fight's corner readout (netplay_stats.h) */
-    RECOMP_PC_FRAME_DATA,    /* Off, On (combo_hud.h): Sparring's frame data panel */
-    RECOMP_PC_HOLD_FEEDBACK, /* Off, On (hold_feedback.h), Sparring only */
+    RECOMP_PC_FRAME_DATA,    /* Off, Sparring, Always (RecompPcHudScope, frame_data.h) */
+    RECOMP_PC_HOLD_FEEDBACK, /* Off, Sparring, Always (RecompPcHudScope, hold_feedback.h) */
     RECOMP_PC_JUKEBOX_TOAST, /* Off, On: name a Jukebox track as it starts (jukebox_toast.h) */
     RECOMP_PC_NETPLAY_DELAY, /* Auto, 0-8 F: rollback input delay override */
     RECOMP_PC_REMEMBER_PICKS, /* Off, On: start Character and Stage Select on the last picks (select_memory.h) */
     RECOMP_PC_KEYBOARD_PORT, /* P1, P2, P3, P4: which player port the keyboard drives */
     RECOMP_PC_FPS,           /* 60, 120, 180, 240: native frame interpolation (d3d_interp.h) */
     RECOMP_PC_SETTING_COUNT
+};
+
+/* Frame Data and Hold Feedback's choices: Sparring only, or Sparring and a
+   Live fight on rollback. */
+enum RecompPcHudScope {
+    RECOMP_PC_HUD_OFF = 0,
+    RECOMP_PC_HUD_SPARRING = 1,
+    RECOMP_PC_HUD_ALWAYS = 2,
+    RECOMP_PC_HUD_SCOPES = 3
 };
 
 /* The launcher's values behind the Resolution, MSAA, Sharpening, Screen and

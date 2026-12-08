@@ -74,7 +74,7 @@ int main()
         c[RECOMP_PC_SCREEN] == 3u && c[RECOMP_PC_RENDERER] == 1u && c[RECOMP_PC_VRR] == 0u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
-        c[RECOMP_PC_FIGHT_HUD] == 0u && c[RECOMP_PC_FRAME_DATA] == 1u); /* an older file's 32x and comboHud Off */
+        c[RECOMP_PC_FIGHT_HUD] == 0u && c[RECOMP_PC_FRAME_DATA] == RECOMP_PC_HUD_ALWAYS); /* an older file's 32x and comboHud Off */
     expect("32x saves as 8x", recomp_pc_settings_write(path, store, c) &&
         read(path).find("\"msaa\":8") != std::string::npos);
 
@@ -88,7 +88,7 @@ int main()
         saved.find("\"window\":{\"x\":1,\"y\":[2,3]}") != std::string::npos);
     expect("dedication", saved.find("\"dedicationCard\":false") != std::string::npos);
     expect("fight hud", saved.find("\"fightHud\":\"original\"") != std::string::npos);
-    expect("frame data", saved.find("\"frameData\":true") != std::string::npos);
+    expect("frame data", saved.find("\"frameData\":\"always\"") != std::string::npos);
     expect("sharpen saved", saved.find("\"sharpen\":\"medium\"") != std::string::npos);
     expect("occlusion saved", saved.find("\"ambientOcclusion\":true") != std::string::npos);
     expect("lighting saved", saved.find("\"lighting\":\"per-pixel\"") != std::string::npos);
@@ -98,16 +98,39 @@ int main()
     expect("round trip", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_MSAA] == 0u &&
         again[RECOMP_PC_SHARPEN] == 2u && again[RECOMP_PC_AO] == 1u &&
         again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u &&
-        again[RECOMP_PC_FRAME_DATA] == 1u);
+        again[RECOMP_PC_FRAME_DATA] == RECOMP_PC_HUD_ALWAYS);
 
     // Hold Feedback is off unless the launcher's file asked for it.
     expect("hold feedback default", c[RECOMP_PC_HOLD_FEEDBACK] == 0u);
     write(path, "{\"holdFeedback\":true}");
-    expect("hold feedback read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_HOLD_FEEDBACK] == 1u);
+    expect("hold feedback read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_HOLD_FEEDBACK] == RECOMP_PC_HUD_ALWAYS);
     again[RECOMP_PC_HOLD_FEEDBACK] = 0u;
     recomp_pc_settings_write(path, store, again);
-    expect("hold feedback written", read(path).find("\"holdFeedback\":false") != std::string::npos);
+    expect("hold feedback written", read(path).find("\"holdFeedback\":\"off\"") != std::string::npos);
     expect("hold feedback round trip", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_HOLD_FEEDBACK] == 0u);
+
+    // Frame Data and Hold Feedback save a scope; legacy true maps to Always, false to Off.
+    write(path, "{\"frameData\":false,\"holdFeedback\":true}");
+    expect("legacy scopes read", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_FRAME_DATA] == RECOMP_PC_HUD_OFF && again[RECOMP_PC_HOLD_FEEDBACK] == RECOMP_PC_HUD_ALWAYS);
+    write(path, "{\"frameData\":\"always\",\"holdFeedback\":\"sparring\"}");
+    expect("scope names read", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_FRAME_DATA] == RECOMP_PC_HUD_ALWAYS && again[RECOMP_PC_HOLD_FEEDBACK] == RECOMP_PC_HUD_SPARRING);
+    write(path, "{\"frameData\":\"off\",\"holdFeedback\":\"bogus\"}");
+    expect("off and unknown read as off", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_FRAME_DATA] == RECOMP_PC_HUD_OFF && again[RECOMP_PC_HOLD_FEEDBACK] == RECOMP_PC_HUD_OFF);
+    for (std::uint8_t scope = RECOMP_PC_HUD_OFF; scope < RECOMP_PC_HUD_SCOPES; ++scope) {
+        static const char *const NAMES[RECOMP_PC_HUD_SCOPES] = {"off", "sparring", "always"};
+        again[RECOMP_PC_FRAME_DATA] = scope;
+        again[RECOMP_PC_HOLD_FEEDBACK] = static_cast<std::uint8_t>((scope + 1u) % RECOMP_PC_HUD_SCOPES);
+        recomp_pc_settings_write(path, store, again);
+        const std::string text = read(path);
+        expect("scope written", text.find(std::string("\"frameData\":\"") + NAMES[scope] + "\"") != std::string::npos &&
+            text.find(std::string("\"holdFeedback\":\"") + NAMES[(scope + 1u) % RECOMP_PC_HUD_SCOPES] + "\"") != std::string::npos);
+        std::uint8_t back[RECOMP_PC_SETTING_COUNT];
+        expect("scope round trip", recomp_pc_settings_read(path, store, back) &&
+            back[RECOMP_PC_FRAME_DATA] == scope && back[RECOMP_PC_HOLD_FEEDBACK] == (scope + 1u) % RECOMP_PC_HUD_SCOPES);
+    }
 
     // A life bar colour saves by name and reads back.
     c[RECOMP_PC_LIFE_BAR] = 10u;

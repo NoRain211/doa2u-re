@@ -88,19 +88,22 @@ has the short version.
   from the catch rows of your own character for the attack's height and type
   (the game's six hold motions make these four holds). A catch adds the
   game's timing grade: **Late - Hi Counter**, **Late - Counter** or **Early
-  Hold**. PC SETTINGS' **Hold Feedback** row turns it on; it is off by
-  default. An online fight the game keeps on its own lockstep shows none.
+  Hold**. PC SETTINGS' **Hold Feedback** row sets it to **Off** (default),
+  **Sparring** (offline Sparring and Training only) or **Always** (Sparring
+  plus DOA ONLINE rollback fights). An online fight the game keeps on its own
+  lockstep shows none.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
   breaks, as Sparring's bar does. **Fight HUD** picks **Both**, **Damage**,
   **Stun Meter** or **Original** (the base game's HUD), online too; neither
   addition changes the fight's state or timing.
-- **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) shows a
-  DOA6-inspired translucent Skill Info bar along the bottom of the active game
-  picture in Sparring, Training, and DOA ONLINE Live rollback fights (rendered
-  through Dear ImGui at native resolution on Direct3D 11 and SDL_GPU, writing
-  no guest memory). Each side shows its last move's startup, active and
+- **Frame data.** PC SETTINGS' **Frame Data** row (**Off** by default,
+  **Sparring** for offline Sparring and Training only, or **Always** to also
+  show in DOA ONLINE rollback fights) shows a DOA6-inspired translucent Skill
+  Info bar along the bottom of the active game picture (rendered through Dear
+  ImGui at native resolution on Direct3D 11 and SDL_GPU, writing no guest
+  memory). Each side shows its last move's startup, active and
   recovery frames (`S (A) R`), strike priority (`Pri`, 0-9, lower wins
   simultaneous strike clashes, read from static analysis of the hit record),
   move damage and scaling percentage, critical

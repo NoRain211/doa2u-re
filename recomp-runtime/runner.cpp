@@ -204,6 +204,19 @@ static std::string launcherSettings;
 static RecompPcSettingsStore pcStore;
 /* Loopback, synctest and rollback runs: the HUD rows wait for the next start. */
 static bool pcHudLocked;
+static bool onlineApplied;     /* the mode the clocks and hooks are in */
+
+static bool hudScopeEnabled(unsigned scope, bool online)
+{
+    return scope == RECOMP_PC_HUD_ALWAYS || (scope == RECOMP_PC_HUD_SPARRING && !online);
+}
+
+static void applyHudScopes(bool online)
+{
+    if (pcHudLocked) return;
+    recomp_combo_hud_set_frame_data(hudScopeEnabled(recomp_pc_settings_choice(RECOMP_PC_FRAME_DATA), online));
+    recomp_hold_feedback_set_enabled(hudScopeEnabled(recomp_pc_settings_choice(RECOMP_PC_HOLD_FEEDBACK), online));
+}
 
 static void pcSettingChanged(unsigned setting, unsigned choice, void *)
 {
@@ -217,14 +230,18 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
         break;
     case RECOMP_PC_HIT_VOICES: if (!pcHudLocked) recomp_hit_voice_set_choice(choice); break;
     case RECOMP_PC_KO_REPLAY: recomp_ko_replay_set_enabled(choice == 1u); break;
-    case RECOMP_PC_HOLD_FEEDBACK: if (!pcHudLocked) recomp_hold_feedback_set_enabled(choice == 1u); break;
+    case RECOMP_PC_HOLD_FEEDBACK:
+        if (!pcHudLocked) recomp_hold_feedback_set_enabled(hudScopeEnabled(choice, onlineApplied));
+        break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
     case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choice)); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_REMEMBER_PICKS: recomp_select_memory_set_enabled(choice == 1u); break;
     case RECOMP_PC_KEYBOARD_PORT: recomp_input_host_set_keyboard_port(choice); break;
-    case RECOMP_PC_FRAME_DATA: if (!pcHudLocked) recomp_combo_hud_set_frame_data(choice == 1u); break;
+    case RECOMP_PC_FRAME_DATA:
+        if (!pcHudLocked) recomp_combo_hud_set_frame_data(hudScopeEnabled(choice, onlineApplied));
+        break;
     case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_NETPLAY_DELAY: recomp_netplay_session_set_delay_choice(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
@@ -359,12 +376,12 @@ static void installPcSettings(bool online)
     recomp_combo_hud_set_life_bar_colour(choices[RECOMP_PC_LIFE_BAR], recomp_pc_settings_custom_life_bar(launcherSettings));
     recomp_hit_voice_set_choice(choices[RECOMP_PC_HIT_VOICES]);
     recomp_ko_replay_set_enabled(choices[RECOMP_PC_KO_REPLAY] == 1u);
-    recomp_hold_feedback_set_enabled(!online && choices[RECOMP_PC_HOLD_FEEDBACK] == 1u);
+    recomp_hold_feedback_set_enabled(hudScopeEnabled(choices[RECOMP_PC_HOLD_FEEDBACK], online));
     recomp_combo_hud_set_choice(choices[RECOMP_PC_FIGHT_HUD]);
     recomp_jukebox_toast_set_enabled(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u);
     recomp_select_memory_set_enabled(choices[RECOMP_PC_REMEMBER_PICKS] == 1u);
     recomp_input_host_set_keyboard_port(choices[RECOMP_PC_KEYBOARD_PORT]);
-    recomp_combo_hud_set_frame_data(choices[RECOMP_PC_FRAME_DATA] == 1u);
+    recomp_combo_hud_set_frame_data(hudScopeEnabled(choices[RECOMP_PC_FRAME_DATA], online));
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
@@ -573,7 +590,6 @@ static void showCard()
    change. Loopback and synctest runs keep the online mode from boot. */
 static std::atomic<bool> onlineRequested{false};
 static bool liveSwitchable;    /* Live can log on and off in this run */
-static bool onlineApplied;     /* the mode the clocks and hooks are in */
 static bool frameClockWanted;  /* RECOMP_FRAME_CLOCK allows frame-locked time */
 
 static void requestOnline(bool online)
@@ -599,9 +615,10 @@ static void setOnlineMode(bool online)
     recomp_cpu_costume_set_online(online);
     recomp_select_memory_set_online(online);
     recomp_ko_replay_set_online(online);
-    // Frame data and hold feedback move from Sparring to the Live fight on rollback.
+    // Frame data and hold feedback follow the player's Off / Sparring / Always scope.
     recomp_hold_feedback_set_online(online);
     recomp_combo_hud_set_frame_data_online(online);
+    applyHudScopes(online);
     // The Jukebox plays over the game and changes its music: offline only, and off its menu entry online.
     recomp_jukebox_set_online(online);
     recomp_jukebox_toast_set_online(online);

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "pc_settings.h"
+#include "pc_settings_text.h"
 #include "button_config.h"
+#include "combo_hud.h"
 #include "controller_names.h"
 #include "input_model.h"
 #include "kernel_abi.h"
@@ -40,7 +42,7 @@
 enum {
     PC_PAGE = 19,
     PC_ROWS = RECOMP_PC_SETTING_COUNT,
-    CATEGORIES = 6,
+    CATEGORIES = RECOMP_PC_CATEGORIES,
     CONTROLLERS = CATEGORIES - 1,  /* the category of the controller rows */
     PORTS = RECOMP_INPUT_PORT_COUNT,
     PORT_ROW = PC_ROWS,            /* the controller rows stand in the setting list after the settings */
@@ -84,6 +86,7 @@ enum {
     JB_ROWS = RECOMP_JUKEBOX_ROWS,
     JB_TEXT = 64,                  /* UTF-16 units per label or value buffer */
     JB_HELP = 160,
+    PC_HELP = 160,                 /* UTF-16 units of a setting's help line */
 
     SCREEN_WIDTH = 0x008783b8u,    /* u16, the menus' width */
 };
@@ -120,7 +123,7 @@ extern void sub_000978E0(void);
 #define COUNT(list) (sizeof (list) / sizeof (list)[0])
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
     COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
-    101u, 101u, 101u, 2u, 2u, 2u, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES)};
+    101u, 101u, 101u, 2u, RECOMP_PC_HUD_SCOPES, RECOMP_PC_HUD_SCOPES, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES)};
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -149,167 +152,20 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
     {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, RECOMP_PC_KEYBOARD_PORT, REBIND_ROW_PC, -1},
 };
 static bool live[PC_ROWS], after_online[PC_ROWS];
-enum { MAX_CHOICES = 18, HELP_NOW = 0, HELP_NEXT = 1, HELP_LEAVE = 2, HELPS = 3 };
-
-typedef struct Language {
-    const recomp_utf16 *rows[PC_ROWS];
-    const recomp_utf16 *values[PC_ROWS][MAX_CHOICES];
-    const recomp_utf16 *help[HELPS];
-    const recomp_utf16 *categories[CATEGORIES];
-    const recomp_utf16 *category_help[CATEGORIES];
-    const recomp_utf16 *devices[3]; /* what a controller row shows: Keyboard, None, Controller */
-} Language;
-
-/* The labels of RECOMP_PC_HEIGHTS, RECOMP_PC_SAMPLES, RECOMP_PC_SHARPNESS and
-   RECOMP_PC_SCREENS. */
-#define RESOLUTIONS u"480p", u"720p", u"1080p", u"1440p", u"4K"
-#define SAMPLES(off) off, u"2x", u"4x", u"8x"
-#define SHARPEN(off, low, medium, high) off, low, medium, high
-#define SHAPES(wide) u"4:3", u"16:9", u"16:10", wide, u"32:9"
-#define RENDERERS u"Direct3D 11", u"Vulkan", u"Direct3D 12"
-#define NETPLAY_DELAYS(auto_label) auto_label, u"0 F", u"1 F", u"2 F", u"3 F", u"4 F", u"5 F", u"6 F", u"7 F", u"8 F"
-#define PLAYER_PORTS u"P1", u"P2", u"P3", u"P4"
-#define FPS_LABELS u"60 fps", u"120 fps", u"180 fps", u"240 fps"
-
-/* English, French, German, Italian and Spanish; Japanese shows English. */
-static const Language LANGUAGES[5] = {
-    {{u"Resolution", u"MSAA", u"SMAA", u"Sharpening", u"Ambient Occlusion", u"Lighting", u"Screen", u"Renderer", u"VRR", u"Audio Output",
-      u"Intro Movies", u"Unlocks", u"CPU Costumes", u"Free Camera", u"Dedication",
-      u"Life Bar", u"Fight HUD", u"Hit Voices", u"KO Replay", u"Display Mode",
-      u"Music Volume", u"S.E. Volume", u"Voice Volume", u"Netplay Stats", u"Frame Data", u"Hold Feedback", u"Jukebox Toast",
-      u"Input Delay", u"Remember Picks", u"Keyboard", u"Frame Rate"},
-     {{RESOLUTIONS}, {SAMPLES(u"Off")}, {u"Off", u"On"}, {SHARPEN(u"Off", u"Low", u"Medium", u"High")}, {u"Off", u"On"}, {u"Original", u"Per-pixel"},
-      {SHAPES(u"21:9")}, {RENDERERS},
-      {u"Off", u"On"}, {u"Stereo", u"5.1 Surround"}, {u"Play", u"Skip"}, {u"Everything", u"Earn"},
-      {u"Default", u"Random"}, {u"Off", u"On"}, {u"Show", u"Hide"},
-      {u"Default", u"Red", u"Orange", u"Gold", u"Yellow", u"Lime", u"Green", u"Teal", u"Cyan",
-       u"Sky Blue", u"Blue", u"Indigo", u"Purple", u"Magenta", u"Pink", u"White", u"Silver", u"Custom"}, {u"Original", u"Damage", u"Stun Meter", u"Both"}, {u"Off", u"Quiet", u"Normal", u"Loud"}, {u"Original", u"Dynamic"}, {u"Windowed", u"Borderless", u"Fullscreen"},
-      {0}, {0}, {0}, {u"Off", u"On"}, {u"Off", u"On"}, {u"Off", u"On"}, {u"Off", u"On"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"Off", u"On"}, {PLAYER_PORTS}, {FPS_LABELS}},
-     {u"Takes effect immediately.",
-      u"Takes effect the next time the game starts.",
-      u"Takes effect when you leave DOA ONLINE."},
-     {u"Display", u"Graphics", u"Audio", u"Gameplay", u"HUD", u"Controllers"},
-     {u"Display mode, resolution, screen shape, renderer, VRR and frame rate.",
-      u"Anti-aliasing, sharpening, ambient occlusion and lighting.",
-      u"Audio output, volumes, hit voices and the Jukebox toast.",
-      u"Unlocks, CPU costumes, free camera, KO replay, intro, dedication and remembered picks.",
-      u"Life bar colour, fight HUD, netplay stats, frame data, hold feedback and input delay.",
-      u"Connected controllers, keyboard player port and button rebinding."},
-     {u"Keyboard", u"None", u"Controller"}},
-    {{u"R\u00e9solution", u"MSAA", u"SMAA", u"Nettet\u00e9", u"Occlusion ambiante", u"\u00c9clairage", u"\u00c9cran", u"Rendu", u"VRR", u"Sortie audio",
-      u"Vid\u00e9os d'intro", u"D\u00e9blocages", u"Costumes CPU", u"Cam\u00e9ra libre", u"D\u00e9dicace",
-      u"Barre de vie", u"Affichage combat", u"Voix des coups", u"Replay K.O.", u"Mode d'affichage",
-      u"Volume musique", u"Volume effets", u"Volume voix", u"Stats r\u00e9seau", u"Donn\u00e9es d'images", u"Retour des contres", u"Info Jukebox",
-      u"D\u00e9lai d'entr\u00e9e", u"M\u00e9moriser choix", u"Clavier", u"Images par seconde"},
-     {{RESOLUTIONS}, {SAMPLES(u"Non")}, {u"Non", u"Oui"}, {SHARPEN(u"Non", u"Faible", u"Moyenne", u"\u00c9lev\u00e9e")}, {u"Non", u"Oui"}, {u"Original", u"Par pixel"},
-      {SHAPES(u"21:9")}, {RENDERERS},
-      {u"Non", u"Oui"}, {u"St\u00e9r\u00e9o", u"5.1 Surround"}, {u"Lire", u"Passer"},
-      {u"Tout", u"\u00c0 gagner"}, {u"Normaux", u"Al\u00e9atoires"}, {u"Non", u"Oui"}, {u"Afficher", u"Masquer"},
-      {u"Normale", u"Rouge", u"Orange", u"Or", u"Jaune", u"Citron vert", u"Verte", u"Sarcelle", u"Cyan",
-       u"Bleu ciel", u"Bleue", u"Indigo", u"Violette", u"Magenta", u"Rose", u"Blanche", u"Argent", u"Perso."}, {u"Original", u"D\u00e9g\u00e2ts", u"\u00c9tourdissement", u"Les deux"}, {u"Non", u"Faible", u"Normal", u"Fort"}, {u"Original", u"Dynamique"}, {u"Fen\u00eatr\u00e9", u"Sans bordure", u"Plein \u00e9cran"},
-      {0}, {0}, {0}, {u"Non", u"Oui"}, {u"Non", u"Oui"}, {u"Non", u"Oui"}, {u"Non", u"Oui"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"Non", u"Oui"}, {PLAYER_PORTS}, {FPS_LABELS}},
-     {u"Pris en compte imm\u00e9diatement.", u"Pris en compte au prochain lancement du jeu.",
-      u"Pris en compte en quittant DOA ONLINE."},
-     {u"Affichage", u"Graphismes", u"Audio", u"Jeu", u"Interface", u"Manettes"},
-     {u"Mode d'affichage, r\u00e9solution, format, rendu, VRR et images par seconde.",
-      u"Anticr\u00e9nelage, nettet\u00e9, occlusion ambiante et \u00e9clairage.",
-      u"Sortie audio, volumes, voix des coups et info du Jukebox.",
-      u"D\u00e9blocages, costumes CPU, cam\u00e9ra libre, replay K.O., intro, d\u00e9dicace et choix m\u00e9moris\u00e9s.",
-      u"Couleur de la barre de vie, affichage du combat, statistiques r\u00e9seau, donn\u00e9es d'images, retour des contres et d\u00e9lai d'entr\u00e9e.",
-      u"Manettes connect\u00e9es, port du clavier et r\u00e9assignation des boutons."},
-     {u"Clavier", u"Aucune", u"Manette"}},
-    {{u"Aufl\u00f6sung", u"MSAA", u"SMAA", u"Sch\u00e4rfe", u"Umgebungsverdeckung", u"Beleuchtung", u"Bildschirm", u"Renderer", u"VRR", u"Audioausgabe",
-      u"Intro-Videos", u"Freischaltungen", u"CPU-Kost\u00fcme", u"Freie Kamera", u"Widmung",
-      u"Lebensleiste", u"Kampfanzeige", u"Treffer-Stimmen", u"K.O.-Wiederholung", u"Anzeigemodus",
-      u"Musiklautst\u00e4rke", u"Effektlautst\u00e4rke", u"Sprachlautst\u00e4rke", u"Netzwerk-Statistik", u"Frame-Daten", u"Konter-Feedback", u"Jukebox-Hinweis",
-      u"Eingabeverz\u00f6gerung", u"Auswahl merken", u"Tastatur", u"Bildrate"},
-     {{RESOLUTIONS}, {SAMPLES(u"Aus")}, {u"Aus", u"Ein"}, {SHARPEN(u"Aus", u"Niedrig", u"Mittel", u"Hoch")}, {u"Aus", u"Ein"}, {u"Original", u"Pro Pixel"},
-      {SHAPES(u"21:9")}, {RENDERERS},
-      {u"Aus", u"Ein"}, {u"Stereo", u"5.1 Surround"}, {u"Abspielen", u"\u00dcberspringen"},
-      {u"Alles", u"Erspielen"}, {u"Standard", u"Zuf\u00e4llig"}, {u"Aus", u"Ein"}, {u"Anzeigen", u"Ausblenden"},
-      {u"Standard", u"Rot", u"Orange", u"Gold", u"Gelb", u"Hellgr\u00fcn", u"Gr\u00fcn", u"Petrol", u"Cyan",
-       u"Himmelblau", u"Blau", u"Indigo", u"Lila", u"Magenta", u"Rosa", u"Wei\u00df", u"Silber", u"Eigene"}, {u"Original", u"Schaden", u"Bet\u00e4ubung", u"Beides"}, {u"Aus", u"Leise", u"Normal", u"Laut"}, {u"Original", u"Dynamisch"}, {u"Fenster", u"Rahmenlos", u"Vollbild"},
-      {0}, {0}, {0}, {u"Aus", u"Ein"}, {u"Aus", u"Ein"}, {u"Aus", u"Ein"}, {u"Aus", u"Ein"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"Aus", u"Ein"}, {PLAYER_PORTS}, {FPS_LABELS}},
-     {u"Wirkt sofort.", u"Wirkt beim n\u00e4chsten Spielstart.",
-      u"Wirkt beim Verlassen von DOA ONLINE."},
-     {u"Anzeige", u"Grafik", u"Audio", u"Spiel", u"HUD", u"Controller"},
-     {u"Anzeigemodus, Aufl\u00f6sung, Bildformat, Renderer, VRR und Bildrate.",
-      u"Kantengl\u00e4ttung, Sch\u00e4rfe, Umgebungsverdeckung und Beleuchtung.",
-      u"Audioausgabe, Lautst\u00e4rken, Treffer-Stimmen und Jukebox-Hinweis.",
-      u"Freischaltungen, CPU-Kost\u00fcme, freie Kamera, K.O.-Wiederholung, Intro, Widmung und Auswahl merken.",
-      u"Farbe der Lebensleiste, Kampfanzeige, Netzwerk-Statistik, Frame-Daten, Konter-Feedback und Eingabeverz\u00f6gerung.",
-      u"Verbundene Controller, Tastatur-Spielerport und Tastenbelegung."},
-     {u"Tastatur", u"Keine", u"Controller"}},
-    {{u"Risoluzione", u"MSAA", u"SMAA", u"Nitidezza", u"Occlusione ambientale", u"Illuminazione", u"Schermo", u"Renderer", u"VRR", u"Uscita audio",
-      u"Filmati iniziali", u"Sblocchi", u"Costumi CPU", u"Telecamera libera", u"Dedica",
-      u"Barra vita", u"HUD combattimento", u"Voci dei colpi", u"Replay K.O.", u"Modalit\u00e0 schermo",
-      u"Musica", u"Effetti", u"Voci", u"Statistiche rete", u"Dati frame", u"Feedback prese", u"Avviso Jukebox",
-      u"Ritardo input", u"Ricorda scelte", u"Tastiera", u"Frequenza fotogrammi"},
-     {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ec"}, {SHARPEN(u"No", u"Bassa", u"Media", u"Alta")}, {u"No", u"S\u00ec"}, {u"Originale", u"Per pixel"},
-      {SHAPES(u"21:9")}, {RENDERERS},
-      {u"No", u"S\u00ec"}, {u"Stereo", u"5.1 Surround"}, {u"Riproduci", u"Salta"},
-      {u"Tutto", u"Da sbloccare"}, {u"Predefiniti", u"Casuali"}, {u"No", u"S\u00ec"}, {u"Mostra", u"Nascondi"},
-      {u"Predefinita", u"Rossa", u"Arancione", u"Oro", u"Gialla", u"Lime", u"Verde", u"Verde acqua", u"Ciano",
-       u"Azzurra", u"Blu", u"Indaco", u"Viola", u"Magenta", u"Rosa", u"Bianca", u"Argento", u"Personale"}, {u"Originale", u"Danni", u"Stordimento", u"Entrambi"}, {u"No", u"Basso", u"Normale", u"Alto"}, {u"Originale", u"Dinamico"}, {u"Finestra", u"Senza bordi", u"Schermo intero"},
-      {0}, {0}, {0}, {u"No", u"S\u00ec"}, {u"No", u"S\u00ec"}, {u"No", u"S\u00ec"}, {u"No", u"S\u00ec"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"No", u"S\u00ec"}, {PLAYER_PORTS}, {FPS_LABELS}},
-     {u"Effettivo immediatamente.",
-      u"Effettivo al prossimo avvio del gioco.",
-      u"Effettivo all'uscita da DOA ONLINE."},
-     {u"Schermo", u"Grafica", u"Audio", u"Gioco", u"HUD", u"Controller"},
-     {u"Modalit\u00e0 schermo, risoluzione, formato, renderer, VRR e fotogrammi.",
-      u"Antialiasing, nitidezza, occlusione ambientale e illuminazione.",
-      u"Uscita audio, volumi, voci dei colpi e avviso Jukebox.",
-      u"Sblocchi, costumi CPU, telecamera libera, replay K.O., filmati, dedica e scelte ricordate.",
-      u"Colore della barra vita, HUD combattimento, statistiche rete, dati frame, feedback prese e ritardo input.",
-      u"Controller collegati, porta giocatore della tastiera e riassegnazione pulsanti."},
-     {u"Tastiera", u"Nessuno", u"Controller"}},
-    {{u"Resoluci\u00f3n", u"MSAA", u"SMAA", u"Nitidez", u"Oclusi\u00f3n ambiental", u"Iluminaci\u00f3n", u"Pantalla", u"Renderizador", u"VRR", u"Salida de audio",
-      u"V\u00eddeos de inicio", u"Desbloqueos", u"Trajes CPU", u"C\u00e1mara libre", u"Dedicatoria",
-      u"Barra de vida", u"HUD de combate", u"Voces de golpes", u"Repetici\u00f3n K.O.", u"Modo de pantalla",
-      u"Volumen m\u00fasica", u"Volumen E.S.", u"Volumen voz", u"Estad\u00edsticas de red", u"Datos de fotogramas", u"Aviso de agarres", u"Aviso Jukebox",
-      u"Retraso de entrada", u"Recordar selecci\u00f3n", u"Teclado", u"Fotogramas"},
-     {{RESOLUTIONS}, {SAMPLES(u"No")}, {u"No", u"S\u00ed"}, {SHARPEN(u"No", u"Baja", u"Media", u"Alta")}, {u"No", u"S\u00ed"}, {u"Original", u"Por p\u00edxel"},
-      {SHAPES(u"21:9")}, {RENDERERS},
-      {u"No", u"S\u00ed"}, {u"Est\u00e9reo", u"5.1 Surround"}, {u"Reproducir", u"Saltar"},
-      {u"Todo", u"Ganar"}, {u"Normales", u"Aleatorios"}, {u"No", u"S\u00ed"}, {u"Mostrar", u"Ocultar"},
-      {u"Normal", u"Roja", u"Naranja", u"Oro", u"Amarilla", u"Lima", u"Verde", u"Verde azulado", u"Cian",
-       u"Celeste", u"Azul", u"\u00cdndigo", u"Morada", u"Magenta", u"Rosa", u"Blanca", u"Plata", u"Propia"}, {u"Original", u"Da\u00f1o", u"Aturdimiento", u"Ambos"}, {u"No", u"Bajo", u"Normal", u"Alto"}, {u"Original", u"Din\u00e1mica"}, {u"Ventana", u"Sin bordes", u"Pantalla completa"},
-      {0}, {0}, {0}, {u"No", u"S\u00ed"}, {u"No", u"S\u00ed"}, {u"No", u"S\u00ed"}, {u"No", u"S\u00ed"},
-      {NETPLAY_DELAYS(u"Auto")}, {u"No", u"S\u00ed"}, {PLAYER_PORTS}, {FPS_LABELS}},
-     {u"Se aplica de inmediato.",
-      u"Se aplica la pr\u00f3xima vez que inicies el juego.",
-      u"Se aplica al salir de DOA ONLINE."},
-     {u"Pantalla", u"Gr\u00e1ficos", u"Audio", u"Juego", u"HUD", u"Mandos"},
-     {u"Modo de pantalla, resoluci\u00f3n, formato, renderizador, VRR y fotogramas.",
-      u"Antialiasing, nitidez, oclusi\u00f3n ambiental e iluminaci\u00f3n.",
-      u"Salida de audio, vol\u00famenes, voces de golpes y aviso del Jukebox.",
-      u"Desbloqueos, trajes CPU, c\u00e1mara libre, repetici\u00f3n K.O., inicio, dedicatoria y recordar selecci\u00f3n.",
-      u"Color de la barra de vida, HUD de combate, estad\u00edsticas de red, datos de fotogramas, aviso de agarres y retraso de entrada.",
-      u"Mandos conectados, puerto de jugador del teclado y reasignaci\u00f3n de botones."},
-     {u"Teclado", u"Ninguno", u"Mando"}},
-};
-
-/* The game's language (0x212e0): Japanese, English, French, German, Italian, Spanish. */
-static const Language *language_text(unsigned language)
-{
-    return &LANGUAGES[language >= 2u && language <= 5u ? language - 1u : 0u];
-}
 
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
-   one after another, then the help lines, the categories and their help, and
-   what a controller row shows when it has no name. */
+   one after another, then the categories and their help, what a controller
+   row shows when it has no name, and the selected setting's help line, which
+   format_setting_help writes into a guest buffer. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 2 + 2 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES),
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES),
         /* CHOICES' sum, less the game's volumes, which have no messages */
-    MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_HELP = MSG_VALUES + VALUE_COUNT,
-    MSG_CATEGORIES = MSG_HELP + HELPS, MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
-    MSG_DEVICES = MSG_CATEGORY_HELP + CATEGORIES, MSG_COUNT = MSG_DEVICES + 3
+    MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_CATEGORIES = MSG_VALUES + VALUE_COUNT,
+    MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
+    MSG_DEVICES = MSG_CATEGORY_HELP + CATEGORIES, MSG_COUNT = MSG_DEVICES + 3,
+    MSG_SETTING_HELP = MSG_COUNT
 };
-_Static_assert(RECOMP_RUNNER_TEXT_PC + MSG_COUNT <= RECOMP_RUNNER_TEXT_BUTTON_CONFIG, "PC text stays below the next module's");
+_Static_assert(RECOMP_RUNNER_TEXT_PC + MSG_SETTING_HELP < RECOMP_RUNNER_TEXT_BUTTON_CONFIG, "PC text stays below the next module's");
 
 /* Music, S.E. and Voice are the game's own Options > Sound volumes: bytes of
    0 to 100 in the profile (g_profile_data + 0x1a, 0x1b, 0x1c), stepped by 1
@@ -341,15 +197,14 @@ static unsigned value_message(unsigned setting)
     return message;
 }
 
-static const recomp_utf16 *message_text(const Language *text, unsigned message)
+static const recomp_utf16 *message_text(const RecompPcLanguage *text, unsigned message)
 {
     if (message < MSG_VALUES) return text->rows[message - MSG_ROWS];
-    if (message < MSG_HELP) {
+    if (message < MSG_CATEGORIES) {
         unsigned setting = 0u;
         while (setting + 1u < PC_ROWS && message >= value_message(setting + 1u)) ++setting;
         return text->values[setting][message - value_message(setting)];
     }
-    if (message < MSG_CATEGORIES) return text->help[message - MSG_HELP];
     if (message < MSG_CATEGORY_HELP) return text->categories[message - MSG_CATEGORIES];
     if (message < MSG_DEVICES) return text->category_help[message - MSG_CATEGORY_HELP];
     return text->devices[message - MSG_DEVICES];
@@ -380,6 +235,7 @@ static uint32_t jb_values;       /* guest u16 per Jukebox row: its choice */
 static uint32_t jb_layout;       /* guest layout of the Jukebox's rows */
 static uint32_t jb_labels, jb_texts, jb_help; /* guest UTF-16 buffers */
 static uint32_t port_text;       /* guest UTF-16 buffers: PORTS labels, then PORTS values */
+static uint32_t pc_help;         /* guest UTF-16 buffer: the selected setting's help line */
 
 /* ---- Guest helpers -------------------------------------------------- */
 
@@ -446,6 +302,29 @@ static uint32_t value_for(unsigned language, unsigned setting, unsigned choice)
         return put_text(volume_text + 2u * VOLUME_TEXT * (unsigned)which, VOLUME_TEXT, number);
     }
     return text_in(language, value_message(setting) + (choice < CHOICES[setting] ? choice : 0u));
+}
+
+/* A setting's help line, written into pc_help: what it does, then when a
+   change takes effect unless that is at once. A controller row tells what it
+   shows. Returns 0 when setting is not a setting or controller port row. */
+static uint32_t format_setting_help(unsigned language, int setting)
+{
+    if (setting < 0 || setting >= PORT_ROW + PORTS) return 0u;
+    const RecompPcLanguage *text = recomp_pc_settings_language(language);
+    const recomp_utf16 *parts[2] = {NULL, NULL};
+    if (setting >= PORT_ROW) {
+        parts[0] = text->port_help;
+    } else {
+        parts[0] = setting == RECOMP_PC_LIFE_BAR && recomp_pc_settings_choice(RECOMP_PC_LIFE_BAR) == RECOMP_LIFE_BAR_CUSTOM
+            ? text->life_bar_custom_help : text->row_help[setting];
+        if (!live[setting]) parts[1] = text->timing[after_online[setting] ? 1 : 0];
+    }
+    unsigned n = 0u;
+    for (unsigned part = 0u; part < 2u; ++part)
+        for (const recomp_utf16 *c = parts[part]; c != NULL && *c != 0u && n + 1u < PC_HELP; ++c)
+            set_u16(pc_help + 2u * n++, (uint16_t)*c);
+    set_u16(pc_help + 2u * n, 0u);
+    return pc_help;
 }
 
 /* ---- Install -------------------------------------------------------- */
@@ -732,15 +611,9 @@ void recomp_pc_settings_quick_draw(void)
     drawing_pc = false;
     memset(recomp_memory(port_text, 2u * 2u * PORT_TEXT * PORTS), 0, 2u * 2u * PORT_TEXT * PORTS);
 
-    uint32_t help;
-    if (on_categories || setting_at(cursor) >= PC_ROWS) {
-        help = text_in(language, MSG_CATEGORY_HELP + category);
-    } else {
-        const int setting = setting_at(cursor);
-        help = text_in(language, setting >= PC_ROWS ? MSG_CATEGORY_HELP + category
-            : MSG_HELP + (setting < 0 ? HELP_NEXT
-                : live[setting] ? HELP_NOW : after_online[setting] ? HELP_LEAVE : HELP_NEXT));
-    }
+    const int setting = on_categories ? -1 : setting_at(cursor);
+    const uint32_t formatted = format_setting_help(language, setting);
+    const uint32_t help = formatted != 0u ? formatted : text_in(language, MSG_CATEGORY_HELP + category);
     if (help != 0u) host.draw_description(help);
 }
 
@@ -765,6 +638,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     empty_text = recomp_runner_alloc(2u, 2u);
     quick = false;
     port_text = recomp_runner_alloc(2u * 2u * PORT_TEXT * PORTS, 4u);
+    pc_help = recomp_runner_alloc(2u * PC_HELP, 4u);
     for (unsigned row = 0u; row < PC_ROWS; ++row)
         set_u16(values + 2u * row, choices[row] < CHOICES[row] ? choices[row] : 0u);
 
@@ -774,7 +648,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
 
     for (unsigned m = 0u; m < MSG_COUNT; ++m) {
         const recomp_utf16 *text[6];
-        for (unsigned l = 0u; l < 6u; ++l) text[l] = message_text(language_text(l), m);
+        for (unsigned l = 0u; l < 6u; ++l) text[l] = message_text(recomp_pc_settings_language(l), m);
         recomp_runner_text_set(RECOMP_RUNNER_TEXT_PC + m, text);
     }
 
@@ -796,6 +670,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     }
     set_u32(jb_layout + 28u * 2u * JB_ROWS, 0u);
     recomp_runner_text_set_address(RECOMP_RUNNER_TEXT_JUKEBOX_HELP, jb_help);
+    recomp_runner_text_set_address(RECOMP_RUNNER_TEXT_PC + MSG_SETTING_HELP, pc_help);
 
     set_u32(PAGE_RESET_ENTER + 4u * PC_PAGE, PC_RESET);
     set_u32(PAGE_RESET_LEAVE + 4u * PC_PAGE, PC_RESET);
@@ -1078,9 +953,10 @@ static void help(void)
         const int setting = setting_at(row);
         if (!on_categories && setting == REBIND_ROW_PC) {
             message = RECOMP_RUNNER_TEXT_BUTTON_CONFIG + 1u;
+        } else if (!on_categories && format_setting_help(game_language(), setting) != 0u) {
+            message = RECOMP_RUNNER_TEXT_PC + MSG_SETTING_HELP;
         } else {
-            message = RECOMP_RUNNER_TEXT_PC + (on_categories || setting >= PC_ROWS ? MSG_CATEGORY_HELP + category : MSG_HELP +
-                (setting < 0 ? HELP_NEXT : live[setting] ? HELP_NOW : after_online[setting] ? HELP_LEAVE : HELP_NEXT));
+            message = RECOMP_RUNNER_TEXT_PC + MSG_CATEGORY_HELP + category;
         }
     } else {
         message = recomp_button_config_help(page, row, args);
