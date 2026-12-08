@@ -43,6 +43,8 @@ enum {
     STAGE_ROWS = 0x00df5f10u,
     STAGE_CURSOR = 0x00df57c4u, /* the row Left and Right move */
     STAGE_CONFIRMING = 0x00df57ceu, /* u16, set once a row is confirmed */
+    STAGE_SELECTION_RANDOM = 0x00df5812u, /* u8, set when Random is confirmed */
+    ONLINE_RETRY_TIMEOUT_PREVIEW = 0x001331cbu, /* return addr of 0x12f360 in 0x1330e0 */
     GAME_MODE = 0x00878392u,
     STAGE_PAD_PRESSED = 0x0087d268u, /* per pad: pressed edges, 0x30 apart */
     STAGE_TAG_MATCH = 0x0087d49du,
@@ -70,10 +72,11 @@ enum {
 #define AERIAL_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc50u)
 #define OPERA_ENTRY_ADDRESS (XBOX_KERNEL_DATA_BASE + 0xc68u)
 
-/* Confirming on a row, committing a side's stage, playing a sound, and the
-   0x1354a0 grid's stage broadcast to the session's other players. */
+/* Opening the grid, confirming on a row, committing a side's stage, playing a
+   sound, and the 0x1354a0 grid's stage broadcast to the session's other players. */
 extern void sub_000FED70(void);
 extern void sub_0012F360(void);
+extern void sub_001357A0(void);
 extern void sub_001357F0(void);
 extern void sub_00293F00(void);
 extern void sub_00298F70(void);
@@ -118,6 +121,11 @@ static const uint8_t *stage_alt_ids(uint8_t id, unsigned *count)
 }
 
 static uint8_t guest_byte(uint32_t address) { return *recomp_memory(address, 1u); }
+
+static bool stage_confirming(void)
+{
+    return (guest_byte(STAGE_CONFIRMING) | guest_byte(STAGE_CONFIRMING + 1u)) != 0u;
+}
 
 /* frontend_online_select_enabled (0xcfa20). Offline modes also set game mode
    5, so the mode alone does not mark a Live match. */
@@ -191,11 +199,28 @@ static uint32_t stage_effective_list(uint32_t requested)
     return guest_byte(STAGE_TAG_MATCH) != 0u ? STAGE_TAG_LIST : requested;
 }
 
+static uint32_t stage_grid_list(void)
+{
+    return stage_effective_list(guest_byte(GAME_MODE) == 8u ? STAGE_TAG_LIST : STAGE_REGULAR_LIST);
+}
+
+static bool stage_list_has_miyama(uint32_t list)
+{
+    return list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && frontend_online_select_enabled());
+}
+
+static uint8_t stage_random_row(void)
+{
+    const uint32_t list = stage_grid_list();
+    const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
+    return (uint8_t)(count + (stage_list_has_miyama(list) ? 1u : 0u));
+}
+
 /* The only caller of the row builder, stage_select_open_grid (0x1357a0),
    asks for the tag list in a tag match and in game mode 8, else the regular one. */
 uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
 {
-    const uint32_t list = stage_effective_list(guest_byte(GAME_MODE) == 8u ? STAGE_TAG_LIST : STAGE_REGULAR_LIST);
+    const uint32_t list = stage_grid_list();
     const uint8_t first = guest_byte(STAGE_MODES + list * 2u);
     const uint8_t count = guest_byte(STAGE_MODES + list * 2u + 1u);
     for (uint8_t row = 0u; row < count; ++row) {
@@ -209,8 +234,7 @@ uint8_t recomp_stage_select_row_for_stage(uint8_t stage)
         for (unsigned i = 0u; alt != NULL && i < alt_count; ++i)
             if (alt[i] == stage) return row;
     }
-    if (miyama_stage(stage) &&
-        (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && frontend_online_select_enabled())))
+    if (miyama_stage(stage) && stage_list_has_miyama(list))
         return count; /* build_rows puts Miyama after the regular entries */
     return 0xffu;
 }
@@ -231,7 +255,13 @@ void recomp_stage_select_show_stage(uint8_t stage)
     alt[1] = alt[2] = alt[3] = stage;
 }
 
+static RecompStageOpenHook open_hook;
 static RecompStageConfirmHook confirm_hook;
+
+void recomp_stage_select_set_open_hook(RecompStageOpenHook hook)
+{
+    open_hook = hook;
+}
 
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook)
 {
@@ -255,7 +285,7 @@ static void stage_select_build_rows(void)
     uint8_t *rows = recomp_memory(STAGE_ROWS, count + 2u);
     uint8_t row = 0u;
     for (; row < count; ++row) rows[row] = (uint8_t)(first + row);
-    if (list == STAGE_REGULAR_LIST || (list == STAGE_TAG_LIST && online)) {
+    if (stage_list_has_miyama(list)) {
         uint8_t *miyama = recomp_memory(MIYAMA_ENTRY_ADDRESS, STAGE_ENTRY_SIZE);
         const uint8_t selected = miyama[1];
         memcpy(miyama, recomp_memory(STAGE_ENTRIES, STAGE_ENTRY_SIZE), STAGE_ENTRY_SIZE);
@@ -321,6 +351,39 @@ static void stage_select_find_stage(void)
     kernel_return(0u, 0u);
 }
 
+/* stage_select_open_grid (0x1357a0): every mode opens here with row 2. Start
+   on Random unless Remember Picks overrides it offline, and clear any stale
+   Random-confirm flag from an earlier match. */
+static void stage_select_open_grid(void)
+{
+    *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 0u;
+    uint32_t row = stage_random_row();
+    if (open_hook != NULL) row = open_hook((uint8_t)row);
+    kernel_return(0u, kernel_call_lifted(sub_001357A0, &row, 1u));
+}
+
+/* stage_preview_request (0x12f360, cdecl enable, stage, callback, slot): the
+   interactive enters (0x139660, 0x131720, 0x132fd0) and the online retry
+   timeout (0x1330e0) pass stage_select_row_stage directly here. When the row
+   is Random (0xff) and both stage slots are occupied, retail queues 0xff for
+   stage_preview_task (0x12eb70), wedging it on stage_find_slot(0xff). Skip
+   0xff loads, and mark Random confirmed only on the online retry timeout
+   (which unlike 0x1318e0 forgets 0xdf5812). Match its return address, not
+   0xdf57ce: a second player's interactive enter still runs once the first
+   side confirms. */
+static void stage_preview_request(void)
+{
+    const uint32_t from = *recomp_memory_u32(recomp_runtime.registers.esp);
+    const uint32_t enable = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    const uint8_t stage = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
+    if (enable != 0u && stage == 0xffu) {
+        if (from == ONLINE_RETRY_TIMEOUT_PREVIEW) *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 1u;
+        kernel_return(0u, 0u);
+        return;
+    }
+    sub_0012F360();
+}
+
 /* 0x1357f0 (pad slot): on the Miyama row, Up steps the entry to its next
    variant and Down to its previous one, reloading the preview; that is the
    only way to reach the other three, and X does nothing. The Aerial Gardens and
@@ -351,7 +414,7 @@ static void stage_select_confirm_input(void)
     /* X stays the game's own storm pick; A and Start keep the Up/Down choice. */
     const bool white_storm_x = !online && white_storm && (pressed & STAGE_PAD_X) != 0u;
     /* A second player's grid still runs after the first confirms; keep the chosen id. */
-    const bool confirming = (guest_byte(STAGE_CONFIRMING) | guest_byte(STAGE_CONFIRMING + 1u)) != 0u;
+    const bool confirming = stage_confirming();
     const bool up = (pressed & (STAGE_PAD_UP | STAGE_PAD_STICK_UP)) != 0u;
     const bool down = (pressed & (STAGE_PAD_DOWN | STAGE_PAD_STICK_DOWN)) != 0u;
     if ((!online || entry == MIYAMA_ENTRY_ADDRESS) && !confirming && (up || down)) {
@@ -506,10 +569,12 @@ static void stage_pick_next(void)
 RecompFunction recomp_stage_select_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
+    case 0x0012f360u: return stage_preview_request;
     case 0x00135410u: return stage_select_row_entry;
     case 0x001354a0u: return stage_select_build_rows;
     case 0x00135510u: return stage_select_row_stage;
     case 0x00135580u: return stage_select_find_stage;
+    case 0x001357a0u: return stage_select_open_grid;
     case 0x001357f0u: return stage_select_confirm_input;
     case 0x000c4410u: return stage_random_below;
     case 0x000c7c80u: return stage_pick_next;

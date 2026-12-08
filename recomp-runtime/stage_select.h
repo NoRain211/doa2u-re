@@ -20,6 +20,10 @@ uint8_t recomp_stage_select_row_for_stage(uint8_t stage);
    Great Opera variant is what its row shows, which stage_select_build_rows
    keeps (offline, for the alt rows). */
 void recomp_stage_select_show_stage(uint8_t stage);
+/* Called when Stage Select opens (0x1357a0) with the default Random row;
+   returns the row to open on instead. */
+typedef uint8_t (*RecompStageOpenHook)(uint8_t default_row);
+void recomp_stage_select_set_open_hook(RecompStageOpenHook hook);
 /* Called with the stage id a confirmed row commits (not for Random's 0xff). */
 typedef void (*RecompStageConfirmHook)(uint8_t stage);
 void recomp_stage_select_set_confirm_hook(RecompStageConfirmHook hook);
