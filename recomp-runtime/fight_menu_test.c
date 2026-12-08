@@ -546,6 +546,12 @@ int main(void)
     release_all();
     expect("sparring: page input and draw", quick_inputs == inputs_then + 1u && quick_draws == draws_then + 1u &&
         sparring_frames == 1u && quick_opens == opens_then + 1u);
+    const unsigned sparring_draws_then = sparring_draws, texts_then = drawn_texts;
+    plates = 0u;
+    hook(0x002905f0u, &none, 0u);
+    hook(0x0028fc50u, &none, 0u);
+    expect("sparring: rows hidden under quick page",
+        sparring_draws == sparring_draws_then && plates == 0u && drawn_texts == texts_then);
     quick_up = false;
     hook(0x002928c0u, &none, 0u);
     expect("sparring: back on its row", rd8(S_ROW) == 10u && rd8(S_OPEN) == 1u && sparring_frames == 1u);

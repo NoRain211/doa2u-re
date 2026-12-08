@@ -695,6 +695,10 @@ static void sparring_text(uint32_t string, int y)
    y 100, in its plate (0x28ec10) and right-aligned label. */
 static void sparring_draw(void (*game)(void), bool skips_tag_row)
 {
+    if (quick_page_active()) { /* the page draws itself from sparring_frame, as menu_draw skips 0xb9900 */
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
     const int selected = sparring_list() ? sparring_entry(*recomp_memory(SPARRING_ROW, 1u)) : -1;
     const uint8_t prompt = *recomp_memory(SPARRING_PROMPT, 1u);
     if (selected >= 0) set_u8(SPARRING_PROMPT, 2u);
