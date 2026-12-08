@@ -34,6 +34,16 @@ none. Each line counts the accounts, sessions, friends, requests, invites,
 mutes, stats and feedback, then the relayed packets and KiB and the packets
 over a cap since the line before. It holds no addresses or names.
 
+`--log-level` sets per-event Live logging: `none`, `info` (default), or
+`debug`. Every event identifies players only by gamertag and virtual
+`10.x.x.x` address — public IP addresses, ports, cookies, nonces and proofs
+are never logged. `info` logs account logons/logoffs (including timeouts and
+NAT rebinds, without 5 s steady-state heartbeats), session create/update/end,
+member list changes, peer introductions and refusals, first relay activation
+per pair, invites, rejected mutations, and rate-limit cap hits. `debug` also
+logs routine searches, finds, stat reads/writes, leaderboards, presence
+changes, and pair expiry.
+
 The runner's built-in server is a deployed one; [Deploying](#deploying) says
 how it is set up. The relay costs bandwidth: a Live session sends about 60
 packets of about 100 bytes a second each way, which is about 45 MB an hour
@@ -130,10 +140,12 @@ LIVE_RELAY's 1,200-byte body, and every request except LIVE_RELAY carries a
 request id which its answer echoes, so a lost answer is asked for again
 rather than applied twice.
 
-Nothing about a player reaches the log: the status line says only
+The periodic status line holds only counts:
 `live: accounts 3, online 1, sessions 1, connects 0, pushes 0, friends 2,
 requests 1, invites 0, mutes 0, stats 4, feedback 0, relayed 0 (0 KiB), over
-the cap 0`.
+the cap 0`. Per-event `live event:` lines controlled by `--log-level` identify
+players only by gamertag and virtual `10.x.x.x` address, never by public
+endpoint.
 
 ### Live packets
 

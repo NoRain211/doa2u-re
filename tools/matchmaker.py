@@ -94,6 +94,8 @@ HRESULT_OK = 0
 E_FAIL = 0x80004005
 E_INVALIDARG = 0x80070057
 E_ACCESSDENIED = 0x80070005
+LOG_LEVELS = ("none", "info", "debug")
+LOG_NONE, LOG_INFO, LOG_DEBUG = range(len(LOG_LEVELS))
 FRIEND_ONLINE = 0x00000001
 FRIEND_PLAYING = 0x00000002
 FRIEND_JOINABLE = 0x00000010
@@ -438,6 +440,7 @@ class LivePair:
         self.used, self.second, self.counts = now, int(now), {}
         self.connected = set()  # the XUIDs that have CONNECTed; both means they met
         self.met = None  # when the second of them connected, which allows writing each other's stats
+        self.relay_logged = False  # once per pair when LIVE_RELAY actually forwards a packet
 
     def tick(self, xuid, now):
         """Counts one packet from xuid in this second and returns the count."""
@@ -449,13 +452,19 @@ class LivePair:
 
 class Matchmaker:
     def __init__(self, relay_only=False, store=None, random_bytes=os.urandom, secret=None,
-                 clock=time.monotonic, wall=time.time, inline_save=True):
+                 clock=time.monotonic, wall=time.time, inline_save=True, log=None, log_level="info"):
+        if log_level not in LOG_LEVELS:
+            raise ValueError(f"unknown log_level: {log_level!r}")
         self.relay_counts = {}  # RELAYs per address since the last sweep
         self.account_days, self.day = {}, None  # accounts each address registered today
         self.answer_bytes = {}  # Live answer bytes per address since the last sweep
         self.relay_only = relay_only  # players never learn each other's address
         self.secret = secret if secret is not None else os.urandom(32)  # cookie key; a test fixes it
         self.clock, self.wall = clock, wall  # the loop clock the packets count in, and the one the store keeps
+        self.log = log
+        self.log_level = LOG_LEVELS.index(log_level)
+        self.cap_logged = set()  # cap kinds already logged this minute/status window
+        self.online_accounts = set()  # XUIDs currently logged as online, for timeout detection in sweep()
         self.swept = 0.0
         self.relayed = self.relayed_bytes = self.over_cap = 0  # since the last status line
         self.random_bytes = random_bytes
@@ -491,6 +500,36 @@ class Matchmaker:
         self.stored = 0.0
         if store:
             self.load()
+
+    def emit(self, level, message):
+        """Writes one Live event line when logging is enabled at or above level. Never logs public IPs."""
+        if self.log is not None and self.log_level >= level:
+            self.log(f"live event: {message}")
+
+    def label(self, account):
+        """Gamertag and virtual 10.x.x.x address, matching client logs without exposing public endpoints."""
+        tag = printable(account.gamertag).decode("ascii") or f"xuid:{account.xuid:016x}"
+        ina = socket.inet_ntoa(account.ina) if len(account.ina) == 4 else "0.0.0.0"
+        return f"{tag}({ina})"
+
+    def xuid_label(self, xuid):
+        account = self.accounts.get(xuid)
+        return self.label(account) if account is not None else f"xuid:{xuid:016x}"
+
+    def ina_label(self, ina):
+        account = self.by_ina.get(ina)
+        return self.label(account) if account is not None else socket.inet_ntoa(ina)
+
+    def build_short(self, digest):
+        return digest[:8].decode("ascii", "replace")
+
+    def log_cap(self, kind, account=None):
+        """Logs a rate-limit cap once per kind per minute/status window so floods cannot spam the log."""
+        if kind in self.cap_logged:
+            return
+        self.cap_logged.add(kind)
+        who = f" {self.label(account)}" if account is not None else ""
+        self.emit(LOG_INFO, f"rate limit kind={kind}{who}")
 
     def handle(self, data, sender, now):
         """Returns the (packet, endpoint) answers to one packet from sender."""
@@ -546,17 +585,29 @@ class Matchmaker:
         if int(now // 60) != self.minute:
             self.minute = int(now // 60)
             self.account_counts.clear()
+            self.cap_logged.clear()
         if int(now // 86400) != self.day:
             if self.day is not None:  # the first sweep keeps what came before it
                 self.account_days.clear()
             self.day = int(now // 86400)
         for key in [key for key, pair in self.live_pairs.items() if now - pair.used > PAIR_SECONDS]:
             del self.live_pairs[key]
+            self.emit(LOG_DEBUG, f"pair expired {self.xuid_label(key[0])} <-> {self.xuid_label(key[1])}")
         for key in [key for key, when in self.met.items() if now - when > MET_SECONDS]:
             del self.met[key]
         # A session is only joinable while its host is online.
         gone = [kid for kid, session in self.sessions.items() if not online(session.host, now)]
-        self.drop_session_invites([self.del_session(kid) for kid in gone])  # an invite to a session that has ended joins nothing
+        ended = [self.del_session(kid) for kid in gone]
+        for session in ended:
+            self.emit(LOG_INFO, f"session expired kid={session.kid.hex()} host={self.label(session.host)} "
+                                f"members={len(session.members)}")
+        self.drop_session_invites(ended)  # an invite to a session that has ended joins nothing
+        for xuid in list(self.online_accounts):
+            account = self.accounts.get(xuid)
+            if account is None or not online(account, now):
+                self.online_accounts.discard(xuid)
+                if account is not None:
+                    self.emit(LOG_INFO, f"logoff {self.label(account)} reason=timeout")
         expired = [key for key, when in self.requests.items() if now - when > REQUEST_SECONDS]
         for key in expired:
             del self.requests[key]
@@ -590,6 +641,7 @@ class Matchmaker:
             return refused
         if over(self.live_counts, sender[0], LIVE_PER_SECOND):
             self.over_cap += 1
+            self.log_cap("live", self.online_at(sender, now))
             return refresh
         key = (sender, nonce, body[:4], kind)
         cached = self.live_cache.get(key)
@@ -625,6 +677,7 @@ class Matchmaker:
         spent = self.answer_bytes.get(sender[0], 0)
         if spent + size > LIVE_BYTES_PER_SECOND:
             self.over_cap += 1
+            self.log_cap("bytes", self.by_endpoint.get(sender))
             return []
         self.answer_bytes[sender[0]] = spent + size
         return answers
@@ -649,8 +702,12 @@ class Matchmaker:
         # drops do not use up the address's share.
         if pair.tick(me.xuid, now) > RELAY_PER_SECOND or over(self.relay_counts, sender[0], RELAY_PER_ADDRESS):
             self.over_cap += 1
+            self.log_cap("relay", me)
             return refresh
         pair.used = now
+        if not pair.relay_logged:
+            pair.relay_logged = True
+            self.emit(LOG_INFO, f"relay active {self.label(me)} -> {self.label(other)}")
         datagram = datagram[:5] + me.ina + datagram[9:]  # the sender, not whatever the client claimed
         self.relayed += 1
         self.relayed_bytes += 6 + TOKEN + len(datagram)
@@ -694,7 +751,17 @@ class Matchmaker:
         me = self.online_at(sender, now)
         session = self.sessions.get(kid)
         if me is not None and session is not None and session.host is me:
-            session.members = frozenset(struct.unpack_from(f">{count}Q", body, MEMBERS_BODY.size))
+            updated = frozenset(struct.unpack_from(f">{count}Q", body, MEMBERS_BODY.size))
+            if updated != session.members:
+                added = sorted(self.xuid_label(xuid) for xuid in updated - session.members)
+                removed = sorted(self.xuid_label(xuid) for xuid in session.members - updated)
+                parts = [f"session members kid={kid.hex()} host={self.label(me)} count={len(updated)}"]
+                if added:
+                    parts.append("+" + ",".join(added))
+                if removed:
+                    parts.append("-" + ",".join(removed))
+                self.emit(LOG_INFO, " ".join(parts))
+                session.members = updated
         return []
 
     def online_at(self, sender, now):
@@ -763,7 +830,9 @@ class Matchmaker:
         account = min(offline, key=lambda account: (account.xuid in self.boards_of or
                                                     bool(self.friends.get(account.xuid)), account.seen))
         xuid = account.xuid
-        self.end_sessions(account)
+        self.online_accounts.discard(xuid)
+        self.end_sessions(account, reason="evict")
+        self.emit(LOG_INFO, f"account evicted {self.label(account)}")
         self.untag(account)
         del self.accounts[xuid]
         self.by_ina.pop(account.ina, None)
@@ -848,34 +917,45 @@ class Matchmaker:
             return answers
 
         if xuid == 0 or length > 15:
+            self.emit(LOG_INFO, f"logon refused xuid:{xuid:016x} hr=0x{E_INVALIDARG:08x} reason=invalid-arg")
             return logged(E_INVALIDARG)
         asked, issued, expires, first = self.challenges.get(key) or (0, b"", 0.0, None)
         if asked != xuid or expires <= now:
+            self.emit(LOG_INFO, f"logon refused {self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=no-challenge")
             return logged(E_ACCESSDENIED)  # no challenge, as from a client that sends its proof unasked
         if first is not None:
             # A challenge is answered once, whatever came of its LOGON. That LOGON said again, as
             # a client does until it hears, gets the same answer while the nonce lasts; any other
             # is refused, so a captured LOGON is worth nothing from this socket or any other.
-            return first[1] if first[0] == hashlib.sha256(body).digest() else logged(E_ACCESSDENIED)
+            if first[0] == hashlib.sha256(body).digest():
+                return first[1]
+            self.emit(LOG_INFO, f"logon refused {self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=challenge-reused")
+            return logged(E_ACCESSDENIED)
         used = (asked, issued, expires)
         wanted = printable(tag[:length])
         if not wanted or name_banned(wanted):
             wanted = b"PLAYER"
         account = self.accounts.get(xuid)
+        is_new = False
+        old_tag = None
         if account is None:
             # A new XUID answers with its proof, once: the XUID must be the proof's,
             # and the proof's hash becomes the key of every later answer.
             if xuid != xuid_of(answer):
+                self.emit(LOG_INFO, f"logon refused xuid:{xuid:016x} hr=0x{E_ACCESSDENIED:08x} reason=bad-proof")
                 return logged(E_ACCESSDENIED)
             # The minute's cap counts attempts, to slow a flood; the day's counts accounts made,
             # so a refused attempt does not lock an address shared by real players out for the day.
             if (over(self.account_counts, sender[0], ACCOUNTS_PER_ADDRESS) or
                     self.account_days.get(sender[0], 0) >= ACCOUNTS_PER_DAY):
+                self.emit(LOG_INFO, f"logon refused xuid:{xuid:016x} hr=0x{E_FAIL:08x} reason=account-cap")
                 return logged(E_FAIL)
             if len(self.accounts) >= MAX_ACCOUNTS and not self.evict_account(now):
+                self.emit(LOG_INFO, f"logon refused xuid:{xuid:016x} hr=0x{E_FAIL:08x} reason=table-full")
                 return logged(E_FAIL)
             given = self.taken_tag(wanted, xuid)  # a taken gamertag gets a digit
             if given is None:
+                self.emit(LOG_INFO, f"logon refused xuid:{xuid:016x} hr=0x{E_FAIL:08x} reason=no-tag")
                 return logged(E_FAIL)
             account = Account(xuid, hashlib.sha256(answer).digest(), given, title)
             account.ina = self.next_ina()  # the game's XNADDR uses it for both ina and inaOnline
@@ -883,25 +963,46 @@ class Matchmaker:
             self.account_days[sender[0]] = self.account_days.get(sender[0], 0) + 1
             self.registered += 1
             self.dirty = True
+            is_new = True
         elif not hmac.compare_digest(answer, logon_answer(account.key, issued, body)):
+            self.emit(LOG_INFO, f"logon refused {self.label(account)} hr=0x{E_ACCESSDENIED:08x} reason=bad-answer")
             return logged(E_ACCESSDENIED)  # not this account's key: the game shows a logon error
         elif (wanted != b"PLAYER" and FALLBACK_TAG.fullmatch(account.gamertag)) or name_banned(account.gamertag):
             # A player who first logged on without a usable name takes the one they have now.
             given = self.taken_tag(wanted, xuid)
             if given is not None and given != account.gamertag:
+                old_tag = printable(account.gamertag).decode("ascii")
                 self.set_gamertag(account, given)
                 self.dirty = True
+        was_online = account.xuid in self.online_accounts and online(account, now)
+        old_endpoint, old_nonce, old_digest = account.endpoint, account.nonce, account.digest
+        old_state, old_kid = account.state, account.kid
         if account.endpoint is not None and account.nonce != nonce:
             # Another socket nonce is another process at this account: the sessions
             # the old one hosted cannot be reached any more, and without this they
             # would outlive it as long as the new one heartbeats. A new source port
             # with the same nonce is a NAT rebind of the same process, which keeps them.
-            self.end_sessions(account)
+            self.end_sessions(account, reason="relogon")
         if account.endpoint is not None and self.by_endpoint.get(account.endpoint) is account:
             del self.by_endpoint[account.endpoint]
         account.endpoint, account.nonce, account.seen = sender, nonce, now
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
+        self.online_accounts.add(account.xuid)
+        if old_tag is not None:
+            self.emit(LOG_INFO, f"rename {old_tag} -> {self.label(account)}")
+        if is_new:
+            self.emit(LOG_INFO, f"logon {self.label(account)} new=1 build={self.build_short(digest)}")
+        elif not was_online:
+            self.emit(LOG_INFO, f"logon {self.label(account)} build={self.build_short(digest)}")
+        elif old_nonce != nonce:
+            self.emit(LOG_INFO, f"logon {self.label(account)} reason=new-socket build={self.build_short(digest)}")
+        elif old_endpoint != sender:
+            self.emit(LOG_INFO, f"logon {self.label(account)} reason=nat-rebind")
+        elif old_digest != digest:
+            self.emit(LOG_INFO, f"logon {self.label(account)} reason=build-change build={self.build_short(digest)}")
+        elif (old_state, old_kid) != (state, kid):
+            self.emit(LOG_DEBUG, f"presence {self.label(account)} state=0x{state:x} kid={kid.hex()}")
         session = self.sessions.get(kid) if state & PRESENCE_SESSION else None
         if session is not None and account.xuid in session.members:
             pair = self.live_pairs.get(pair_key(account.xuid, session.host.xuid))
@@ -919,10 +1020,12 @@ class Matchmaker:
             return [(header(SESSION_OK) + nonce + SESSION_OK_BODY.pack(req, hresult, given, key), sender)]
 
         if me is None:
+            self.emit(LOG_INFO, f"session put refused hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return ok(E_ACCESSDENIED)
         if kid == bytes(8):
             if (len(self.sessions) >= MAX_SESSIONS or
                     len(self.sessions_by_host.get(me.xuid, ())) >= SESSIONS_PER_ACCOUNT):
+                self.emit(LOG_INFO, f"session put refused host={self.label(me)} hr=0x{E_FAIL:08x} reason=session-cap")
                 return ok(E_FAIL)
             while True:
                 kid = self.random_bytes(8)
@@ -931,11 +1034,27 @@ class Matchmaker:
             key = self.random_bytes(16)
             session = LiveSession(kid, key, me, me.digest, (s0, s1, s2, s3), attributes, now)
             self.add_session(session)
+            self.emit(LOG_INFO, f"session create kid={session.kid.hex()} host={self.label(me)} "
+                                f"slots={s0}/{s1}/{s2}/{s3} build={self.build_short(me.digest)}")
             return ok(HRESULT_OK, session.kid, session.key)
         session = self.sessions.get(kid)
         if session is None or session.host is not me:
+            self.emit(LOG_INFO, f"session put refused host={self.label(me)} kid={kid.hex()} "
+                                f"hr=0x{E_INVALIDARG:08x} reason=not-host")
             return ok(E_INVALIDARG)
-        session.slots, session.attributes, session.updated = [s0, s1, s2, s3], bytes(attributes), now
+        new_slots, new_attrs = [s0, s1, s2, s3], bytes(attributes)
+        slots_changed = session.slots != new_slots
+        attrs_changed = session.attributes != new_attrs
+        session.slots, session.attributes, session.updated = new_slots, new_attrs, now
+        if slots_changed:
+            self.emit(LOG_INFO, f"session update kid={session.kid.hex()} host={self.label(me)} "
+                                f"slots={s0}/{s1}/{s2}/{s3}")
+        elif attrs_changed:
+            self.emit(LOG_DEBUG, f"session update kid={session.kid.hex()} host={self.label(me)} "
+                                 f"slots={s0}/{s1}/{s2}/{s3} attrs=changed")
+        else:
+            self.emit(LOG_DEBUG, f"session update kid={session.kid.hex()} host={self.label(me)} "
+                                 f"slots={s0}/{s1}/{s2}/{s3} unchanged=1")
         return ok(HRESULT_OK, session.kid, session.key)
 
     def live_session_del(self, body, nonce, sender, now):
@@ -943,16 +1062,23 @@ class Matchmaker:
         me = self.online_at(sender, now)
         session = self.sessions.get(kid)
         if me is None:
+            self.emit(LOG_INFO, f"session del refused kid={kid.hex()} hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if kid == bytes(8):
             # A runner that quits logs off: its sessions go, and friends see it offline at once.
-            self.end_sessions(me)
+            self.online_accounts.discard(me.xuid)
+            self.end_sessions(me, reason="logoff")
             del self.by_endpoint[me.endpoint]
             me.endpoint = None
+            self.emit(LOG_INFO, f"logoff {self.label(me)} reason=explicit")
             return self.done(req, HRESULT_OK, sender, nonce)
         if session is None or session.host is not me:
+            self.emit(LOG_INFO, f"session del refused host={self.label(me)} kid={kid.hex()} "
+                                f"hr=0x{E_INVALIDARG:08x} reason=not-host")
             return self.done(req, E_INVALIDARG, sender, nonce)
-        self.drop_session_invites([self.del_session(kid)])
+        ended = self.del_session(kid)
+        self.emit(LOG_INFO, f"session delete kid={ended.kid.hex()} host={self.label(me)} members={len(ended.members)}")
+        self.drop_session_invites([ended])
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def done(self, req, hresult, sender, nonce):
@@ -990,6 +1116,7 @@ class Matchmaker:
                 rows.append(session)
         rows.reverse()
         rows.sort(key=lambda session: session.born, reverse=True)  # sessions born together keep the order they were made in
+        self.emit(LOG_DEBUG, f"search {self.label(me)} proc={procedure} results={len(rows)}")
         return self.result(req, HRESULT_OK, sender, nonce, rows)
 
     def live_find(self, body, nonce, sender, now):
@@ -999,7 +1126,9 @@ class Matchmaker:
         if me is None:
             return self.result(req, E_ACCESSDENIED, sender, nonce)
         if session is None or not self.may_join(me, session):
+            self.emit(LOG_DEBUG, f"find {self.label(me)} kid={kid.hex()} found=0")
             return self.result(req, E_INVALIDARG, sender, nonce)  # an invite-only session stays hidden
+        self.emit(LOG_DEBUG, f"find {self.label(me)} kid={kid.hex()} found=1")
         return self.result(req, HRESULT_OK, sender, nonce, [session])
 
     def may_join(self, me, session):
@@ -1011,9 +1140,12 @@ class Matchmaker:
         invite = self.invites.get((session.host.xuid, me.xuid))
         return invite is not None and invite.kid == session.kid and invite.answer in (None, 1)
 
-    def end_sessions(self, account):
+    def end_sessions(self, account, reason="end"):
         """Deletes the sessions an account hosts, as its logoff or a new socket ends them."""
         ended = [self.del_session(kid) for kid in list(self.sessions_by_host.get(account.xuid, ()))]
+        for session in ended:
+            self.emit(LOG_INFO, f"session end kid={session.kid.hex()} host={self.label(account)} "
+                                f"reason={reason} members={len(session.members)}")
         self.drop_session_invites(ended)
         return {session.kid for session in ended}
 
@@ -1060,11 +1192,26 @@ class Matchmaker:
 
     def live_connect(self, body, nonce, sender, now):
         req, ina = CONNECT_BODY.unpack(body)
+        target_ina = struct.pack(">I", ina)
         me = self.online_at(sender, now)
-        other = self.by_ina.get(struct.pack(">I", ina))
-        if (me is None or other is None or other is me or not online(other, now) or other.digest != me.digest):
+        other = self.by_ina.get(target_ina)
+        if me is None:
+            self.emit(LOG_INFO, f"connect refused from=offline to={self.ina_label(target_ina)} reason=caller-offline")
+            return []
+        if other is None:
+            self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {socket.inet_ntoa(target_ina)} reason=unknown-target")
+            return []
+        if other is me:
+            self.emit(LOG_INFO, f"connect refused {self.label(me)} reason=self")
+            return []
+        if not online(other, now):
+            self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {self.label(other)} reason=target-offline")
+            return []
+        if other.digest != me.digest:
+            self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {self.label(other)} reason=build-mismatch")
             return []
         if over(self.connect_counts, sender[0], CONNECTS_PER_SECOND):
+            self.log_cap("connect", me)
             return []
         key = pair_key(me.xuid, other.xuid)
         pair = self.live_pairs.get(key)
@@ -1075,23 +1222,36 @@ class Matchmaker:
         # or when both are in the same live session.
         sibling = fresh and not hosting and self.session_siblings(me, other, now)
         if fresh and not hosting and not sibling:
+            self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {self.label(other)} reason=not-host-or-sibling")
             return []
         # The session bounds its members' pairs, so players behind one router
         # in one lobby do not use up the address's cap on each other.
         if key not in self.live_pairs and not sibling and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
+            self.log_cap("pair", me)
+            self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {self.label(other)} reason=pair-cap")
             return []
         if fresh:
             pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
         if hosting:
             pair.used = now  # a CONNECT to a player who still hosts keeps the pair; one-sided repeats do not
+        became_met = False
         if pair.met is None:
             pair.connected.add(me.xuid)
             if len(pair.connected) == 2:
                 pair.met = now  # the first time both connected, which a repeat must not push later
+                became_met = True
         if pair.met is not None:
             self.met[frozenset(key)] = pair.met  # fixed per pair, so a repeat cannot push it later, but a rematch can
         self.connects += 1
         relay = 1 if self.relay_only else 0
+        mode = "relay" if relay else "direct"
+        if fresh:
+            reason = "host" if hosting else "sibling"
+            self.emit(LOG_INFO, f"connect {self.label(me)} -> {self.label(other)} mode={mode} reason={reason}")
+        elif became_met:
+            self.emit(LOG_INFO, f"connect {self.label(me)} -> {self.label(other)} mode={mode} reason=met")
+        else:
+            self.emit(LOG_DEBUG, f"connect repeat {self.label(me)} -> {self.label(other)} mode={mode}")
         empty = ("0.0.0.0", 0)
 
         def intro(target, peer_account):
@@ -1160,9 +1320,13 @@ class Matchmaker:
         req, op, xuid, answer, kid = FRIEND_OP_BODY.unpack(body)
         me = self.online_at(sender, now)
         if me is None:
+            self.emit(LOG_INFO, f"friend op refused op={op} target={self.xuid_label(xuid)} "
+                                f"hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         other = self.accounts.get(xuid)
         if xuid == 0 or xuid == me.xuid or other is None:
+            self.emit(LOG_INFO, f"friend op refused {self.label(me)} op={op} target={self.xuid_label(xuid)} "
+                                f"hr=0x{E_INVALIDARG:08x} reason=invalid-target")
             return self.done(req, E_INVALIDARG, sender, nonce)
         pushes = []
         if op == 1:  # request
@@ -1173,17 +1337,23 @@ class Matchmaker:
                 self.add_friend(me.xuid, xuid)
             else:
                 if (me.xuid, xuid) not in self.requests and self.requests.sent_by(me.xuid) >= MAX_FRIENDS:
+                    self.emit(LOG_INFO, f"friend op refused {self.label(me)} op={op} target={self.label(other)} "
+                                        f"hr=0x{E_FAIL:08x} reason=limit")
                     return self.done(req, E_FAIL, sender, nonce)
                 self.requests[(me.xuid, xuid)] = now
             self.dirty = True
+            self.emit(LOG_DEBUG, f"friend op {self.label(me)} op=request target={self.label(other)}")
             pushes = self.push(xuid, 1, me.xuid, bytes(8), now)
         elif op == 2:  # answer a request
             if (xuid, me.xuid) not in self.requests or answer > 2:
+                self.emit(LOG_INFO, f"friend op refused {self.label(me)} op={op} target={self.label(other)} "
+                                    f"hr=0x{E_INVALIDARG:08x} reason=no-request")
                 return self.done(req, E_INVALIDARG, sender, nonce)
             del self.requests[(xuid, me.xuid)]
             if answer == 1:
                 self.add_friend(me.xuid, xuid)
             self.dirty = True
+            self.emit(LOG_DEBUG, f"friend op {self.label(me)} op=answer target={self.label(other)} answer={answer}")
             pushes = self.push(xuid, 1, me.xuid, bytes(8), now)
         elif op == 3:  # remove
             self.drop_friend(me.xuid, xuid)
@@ -1192,31 +1362,46 @@ class Matchmaker:
             self.invites.pop((me.xuid, xuid), None)
             self.invites.pop((xuid, me.xuid), None)
             self.dirty = True
+            self.emit(LOG_DEBUG, f"friend op {self.label(me)} op=remove target={self.label(other)}")
             pushes = self.push(xuid, 1, me.xuid, bytes(8), now)
         elif op == 4:  # game invite
             session = self.sessions.get(kid)
             if session is None or session.host is not me:
+                self.emit(LOG_INFO, f"friend op refused {self.label(me)} op=invite target={self.label(other)} "
+                                    f"kid={kid.hex()} hr=0x{E_INVALIDARG:08x} reason=not-host")
                 return self.done(req, E_INVALIDARG, sender, nonce)
             if (me.xuid, xuid) not in self.invites and self.invites.sent_by(me.xuid) >= MAX_FRIENDS:
+                self.emit(LOG_INFO, f"friend op refused {self.label(me)} op=invite target={self.label(other)} "
+                                    f"hr=0x{E_FAIL:08x} reason=limit")
                 return self.done(req, E_FAIL, sender, nonce)
             self.invites[(me.xuid, xuid)] = Invite(kid, None, now)
             self.dirty = True
+            self.emit(LOG_INFO, f"invite {self.label(me)} -> {self.label(other)} kid={kid.hex()}")
             pushes = self.push(xuid, 2, me.xuid, kid, now)
         elif op == 5:  # revoke an invite
             invite = self.invites.get((me.xuid, xuid))
             if invite is None or invite.answer is not None:
+                self.emit(LOG_INFO, f"friend op refused {self.label(me)} op=revoke target={self.label(other)} "
+                                    f"hr=0x{E_INVALIDARG:08x} reason=no-invite")
                 return self.done(req, E_INVALIDARG, sender, nonce)
             del self.invites[(me.xuid, xuid)]
             self.dirty = True
+            self.emit(LOG_INFO, f"invite revoke {self.label(me)} -> {self.label(other)} kid={invite.kid.hex()}")
             pushes = self.push(xuid, 1, me.xuid, bytes(8), now)
         elif op == 6:  # answer an invite
             invite = self.invites.get((xuid, me.xuid))
             if invite is None or invite.answer is not None or answer > 2 or (kid != bytes(8) and kid != invite.kid):
+                self.emit(LOG_INFO, f"friend op refused {self.label(me)} op=answer-invite target={self.label(other)} "
+                                    f"hr=0x{E_INVALIDARG:08x} reason=no-invite")
                 return self.done(req, E_INVALIDARG, sender, nonce)
             invite.answer, invite.seen = answer, now
             self.dirty = True
+            self.emit(LOG_INFO, f"invite answer {self.label(me)} -> {self.label(other)} "
+                                f"kid={invite.kid.hex()} answer={answer}")
             pushes = self.push(xuid, 3, me.xuid, invite.kid, now)
         else:
+            self.emit(LOG_INFO, f"friend op refused {self.label(me)} op={op} target={self.label(other)} "
+                                f"hr=0x{E_INVALIDARG:08x} reason=unknown-op")
             return self.done(req, E_INVALIDARG, sender, nonce)
         return self.done(req, HRESULT_OK, sender, nonce) + pushes
 
@@ -1252,11 +1437,16 @@ class Matchmaker:
         req, xuid, kind = FEEDBACK_BODY.unpack(body)
         me = self.online_at(sender, now)
         if me is None:
+            self.emit(LOG_INFO, f"feedback refused target={self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if xuid == 0 or xuid not in self.accounts:
+            self.emit(LOG_INFO, f"feedback refused {self.label(me)} target={self.xuid_label(xuid)} "
+                                f"hr=0x{E_INVALIDARG:08x} reason=unknown-target")
             return self.done(req, E_INVALIDARG, sender, nonce)
         kinds = self.feedback_kinds.get(xuid, ())
         if kind not in kinds and len(kinds) >= MAX_FEEDBACK_KINDS:
+            self.emit(LOG_INFO, f"feedback refused {self.label(me)} target={self.xuid_label(xuid)} "
+                                f"hr=0x{E_INVALIDARG:08x} reason=kind-cap")
             return self.done(req, E_INVALIDARG, sender, nonce)  # a new type past the target's cap
         # Senders are kept in the store: a repeat from one sender, or a full set, changes nothing.
         senders = self.feedback.setdefault((xuid, kind), set())
@@ -1264,22 +1454,30 @@ class Matchmaker:
             senders.add(me.xuid)
             self.feedback_kinds.setdefault(xuid, set()).add(kind)
             self.dirty = True
+        self.emit(LOG_DEBUG, f"feedback {self.label(me)} -> {self.xuid_label(xuid)} type={kind}")
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def live_stat_write(self, body, nonce, sender, now):
         req, board, xuid, count = STAT_WRITE_BODY.unpack_from(body)
         me = self.online_at(sender, now)
         if me is None:
+            self.emit(LOG_INFO, f"stat write refused board={board} target={self.xuid_label(xuid)} "
+                                f"hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         target = self.accounts.get(xuid)
         met = self.met.get(frozenset((me.xuid, xuid)))
         if target is None or (xuid != me.xuid and (met is None or now - met > MET_SECONDS)):
+            reason = "unknown-target" if target is None else "not-met"
+            self.emit(LOG_INFO, f"stat write refused {self.label(me)} board={board} target={self.xuid_label(xuid)} "
+                                f"hr=0x{E_ACCESSDENIED:08x} reason={reason}")
             return self.done(req, E_ACCESSDENIED, sender, nonce)  # one's own or a paired player's
         stats = self.stats.get((board, xuid), {})
         incoming = {}
         for index in range(count):
             stat_id, kind, value = STAT_ITEM.unpack_from(body, STAT_WRITE_BODY.size + index * STAT_ITEM.size)
             if kind not in (1, 2, 3) or not sortable_stat((kind, value)):
+                self.emit(LOG_INFO, f"stat write refused {self.label(me)} board={board} target={self.label(target)} "
+                                    f"hr=0x{E_INVALIDARG:08x} reason=bad-stat")
                 return self.done(req, E_INVALIDARG, sender, nonce)
             incoming[stat_id] = (kind, value)
         if not incoming:
@@ -1288,8 +1486,12 @@ class Matchmaker:
             # a row is a record, and a player with none reads as no data.
             return self.done(req, HRESULT_OK, sender, nonce)
         if len(set(stats) | set(incoming)) > MAX_STATS:
+            self.emit(LOG_INFO, f"stat write refused {self.label(me)} board={board} target={self.label(target)} "
+                                f"hr=0x{E_FAIL:08x} reason=stat-cap")
             return self.done(req, E_FAIL, sender, nonce)
         if (board, xuid) not in self.stats and len(self.boards_of.get(xuid, ())) >= MAX_BOARDS:
+            self.emit(LOG_INFO, f"stat write refused {self.label(me)} board={board} target={self.label(target)} "
+                                f"hr=0x{E_INVALIDARG:08x} reason=board-cap")
             return self.done(req, E_INVALIDARG, sender, nonce)  # a new board past the account's cap
         self.stats.setdefault((board, xuid), {}).update(incoming)
         self.stats_by_board.setdefault(board, set()).add(xuid)
@@ -1297,6 +1499,7 @@ class Matchmaker:
         self.rankings.pop(board, None)
         self.summed.pop(board, None)
         self.dirty = True
+        self.emit(LOG_DEBUG, f"stat write {self.label(me)} board={board} target={self.label(target)} count={len(incoming)}")
         return self.done(req, HRESULT_OK, sender, nonce)
 
     def board_ranking(self, board):
@@ -1360,15 +1563,19 @@ class Matchmaker:
     def live_stat_read(self, body, nonce, sender, now):
         req, board, count = STAT_READ_BODY.unpack_from(body)
         xuids = [struct.unpack_from(">Q", body, STAT_READ_BODY.size + index * 8)[0] for index in range(count)]
-        if self.online_at(sender, now) is None:
+        me = self.online_at(sender, now)
+        if me is None:
             return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED)
+        self.emit(LOG_DEBUG, f"stat read {self.label(me)} board={board} count={len(xuids)}")
         return self.stat_rows(req, board, xuids, sender, nonce)
 
     def live_leaders(self, body, nonce, sender, now):
         req, board, pivot, first, count = LEADERS_BODY.unpack(body)
-        if self.online_at(sender, now) is None:
+        me = self.online_at(sender, now)
+        if me is None:
             return self.stat_rows(req, board, [], sender, nonce, E_ACCESSDENIED)
         if board in SUMMED_BOARDS and count:  # no row capacity gets the empty answer
+            self.emit(LOG_DEBUG, f"leaders {self.label(me)} board={board} summed=1")
             return [(header(STATROW) + nonce + self.summed_row(req, board, first), sender)]
         ranking, ranks = self.board_tally(board)
         if count and pivot != 0 and pivot not in ranks and board in RECORD_BOARDS:
@@ -1378,12 +1585,14 @@ class Matchmaker:
             # record is never written; with one it compares a zero score and
             # writes. The row has no stats, which the game reads as no data. The
             # other boards' pages would list it as a player with 0 points.
+            self.emit(LOG_DEBUG, f"leaders {self.label(me)} board={board} rows=1 record-empty=1")
             return [(header(STATROW) + nonce + self.stat_row(req, board, pivot, (ranking, ranks), 0, 1,
                                                             rank=len(ranking) + 1), sender)]
         start = ranks.get(pivot, 0) if pivot != 0 else 0
         if start == 0:
             start = max(first, 1)
         rows = [xuid for _, xuid in ranking[start - 1:start - 1 + min(count, MAX_LEADERS)]]  # rank r is at r - 1
+        self.emit(LOG_DEBUG, f"leaders {self.label(me)} board={board} rows={len(rows)}")
         return self.stat_rows(req, board, rows, sender, nonce)
 
     def summed_row(self, req, board, first):
@@ -1447,6 +1656,7 @@ class Matchmaker:
                 f"stats {len(self.stats)}, feedback {sum(len(senders) for senders in self.feedback.values())}, "
                 f"relayed {self.relayed} ({self.relayed_bytes // 1024} KiB), over the cap {self.over_cap}")
         self.relayed = self.relayed_bytes = self.over_cap = 0
+        self.cap_logged.clear()
         return line
 
 
@@ -1571,13 +1781,14 @@ async def save_loop(matchmaker, lock, stop):
             await save_store(matchmaker, lock, loop.time())
 
 
-async def serve(address, port, relay_only, status_seconds, store=None):
+async def serve(address, port, relay_only, status_seconds, store=None, log_level="info"):
     loop = asyncio.get_running_loop()
-    matchmaker = Matchmaker(relay_only=relay_only, store=store, inline_save=False)
+    log = (lambda line: print(line, flush=True)) if log_level != "none" else None
+    matchmaker = Matchmaker(relay_only=relay_only, store=store, inline_save=False, log=log, log_level=log_level)
     # IPv4 only: endpoint() packs 4-byte addresses, so an IPv6 --address fails here, not on every packet.
     await loop.create_datagram_endpoint(lambda: Server(matchmaker), local_addr=(address, port), family=socket.AF_INET)
     print(f"matchmaker: UDP {address}:{port}{' relay only' if relay_only else ''}"
-          f"{' storing ' + store if store else ''}", flush=True)
+          f"{' storing ' + store if store else ''} log={log_level}", flush=True)
     lock, stop = asyncio.Lock(), asyncio.Event()
     saver = asyncio.create_task(save_loop(matchmaker, lock, stop))
     try:
@@ -1601,9 +1812,11 @@ def main():
                         help="relay every Live pair, so no player learns another's address")
     parser.add_argument("--status", type=float, default=60.0, help="seconds between status lines, 0 for none")
     parser.add_argument("--store", metavar="PATH", help="keep Live accounts, friends and stats in this JSON file")
+    parser.add_argument("--log-level", choices=LOG_LEVELS, default="info",
+                        help="Live event log level: none, info or debug (default info; never logs public IPs)")
     arguments = parser.parse_args()
     asyncio.run(serve(arguments.address, arguments.port, arguments.relay_only, arguments.status,
-                      arguments.store))
+                      arguments.store, arguments.log_level))
 
 
 if __name__ == "__main__":
