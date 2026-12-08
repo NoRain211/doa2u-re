@@ -10,9 +10,10 @@ the camera; press again to give it back. The controls are the DOA3 port's,
 without its swimsuit controls: no control uses **Back**, which the game acts
 on itself.
 
-A synctest, and a logon to DOA ONLINE, turn it off: moving one game's camera
-or freezing its scene would desync the two games. Leaving DOA ONLINE brings
-it back.
+A synctest, a logon to DOA ONLINE, and the title screen / main menu turn it off:
+moving one game's camera or freezing its scene would desync an online match, and
+the title screen and main menu keep their own controls. Leaving DOA ONLINE or
+entering a mode brings it back.
 
 While it flies, the pad and keyboard are the camera's, and the game reads a
 still controller, so it ignores what moves the camera. Taking the camera up
@@ -27,23 +28,27 @@ under the camera.
 | Look | Arrow keys, or drag with the right mouse button | Right stick |
 | Field of view (zoom in / out) | **Z** / **X** | D-pad up / down |
 | Roll | **[** / **]** | Hold the left shoulder, right stick left / right |
-| Faster / slower | **Shift** / **Ctrl** (held) | **A** / **B** (held) |
-| Next camera the game built | **C** | **X** |
-| Back to the view it started from | **R** | **Y** |
-| Freeze / resume the game (P works anywhere, camera on or off) | **P** | **Start** (while flying) |
-| Clean view: hide the panel and the game's 2D overlay | **H** | Left shoulder (hides when let go, if the stick did not roll) |
+| Speed gear (0.25× – 16×) | **-** / **+** (`=`) | Click the left stick (cycles), or hold the left shoulder + D-pad up / down |
+| Boost / slower (held) | **Shift** / **Ctrl** | **A** / **Cross** (boost) |
+| Next camera the game built | **C** | **X** / **Square** |
+| Back to the view it started from | **R** | **Y** / **Triangle** |
+| Freeze / resume the game (P works anywhere, camera on or off) | **P** | **Start** / **Options** (while flying) |
+| Hide / show the camera HUD (and the game's 2D overlay outside photo mode) | **H** | Left shoulder (toggles when let go, if the stick did not roll or step speed) |
 | Advance one frame while frozen; hold to keep stepping | **.** (period) | Right shoulder |
 | Turn to the next fighter | **\\** (backslash) | D-pad left |
-| Screenshot of the game's frame, without the panel | **F12** (works with the camera off too) | D-pad right (while flying) |
+| Screenshot of the game's frame, without the HUD | **F12** (works with the camera off too) | D-pad right (while flying) |
 
-While the camera flies, a panel near the top centre names the camera and whether
-the game is frozen, shows the field of view as a slider and the roll in degrees,
-and a line along the bottom lists the controls: the
-keyboard's after a key was last used, the controller's after a controller was
-(and from the start on a Steam Deck). The camera starts where the game's
+While the camera flies, a compact telemetry bar along the top edge names the mode
+and whether the game is frozen, shows the camera slot, speed gear with step pips,
+a graphical field-of-view slider and the roll in degrees. A controls dock along
+the bottom shows color-coded button badges for the active device — matching the
+driving controller's pad type (PlayStation or Xbox) and any per-controller
+rebindings, or keyboard keycaps after a key was last used (controller from the
+start on a Steam Deck). The camera starts where the game's
 camera was. Its speed scales with how far the game's camera stood from what
-it looked at, and it steps by the time since its last step, so it flies at
-the same speed at any frame rate. Giving the camera back resumes a frozen
+it looked at, multiplied by the chosen speed gear (from **0.25×** for close-ups
+to **16×** for large stages), and it steps by the time since its last step, so it
+flies at the same speed at any frame rate. Giving the camera back resumes a frozen
 game.
 
 ## Photo mode
@@ -118,7 +123,16 @@ game built in the previous frame.
 
 DOA2U's fight cameras stand far back with a narrow lens (about 17 units from
 the target at 19 degrees, a fighter being under 2 units tall), so the camera
-flies at half the DOA3 port's speed.
+flies at half the DOA3 port's speed at **1×**, with discrete gears from **0.25×**
+up to **16×** for exploring large stages.
+
+While flying, the adapter also tightens the game's near clip plane
+(`0x00879C00`, `g_camera_near_plane`) from `0.3` (~30 cm) to `0.03` (~3 cm),
+re-applying it after `camera_setup_view_cone` (`0x00034E10`) resets it, and
+suppresses the stage camera-occlusion fade tests (`0x0014B4D0`, `0x0014B5E0`,
+`0x0014B690`) so fighters, walls and pillars do not clip or fade away when the
+camera approaches or orbits behind them. Leaving the camera restores the game's
+near plane and occlusion tests.
 
 **Turn to the next fighter** faces each fighter's hips in turn. Each fighter
 keeps a bank of 32 bone matrices (64 bytes, row-vector, world space) from

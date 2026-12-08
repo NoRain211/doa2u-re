@@ -57,6 +57,24 @@ bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object,
 void recomp_free_camera_flight_leave(uint32_t *object, bool *started,
     const RecompFreeCameraGameRoll *saved, uint32_t next);
 
+/* The game's near clip plane (g_camera_near_plane, 0x00879C00, default 0.3)
+   saved while the free camera tightens it to 0.03 (~3 cm) for close-ups. */
+typedef struct RecompFreeCameraNearPlane {
+    bool saved;
+    float value;
+} RecompFreeCameraNearPlane;
+
+void recomp_free_camera_near_plane_apply(RecompFreeCameraNearPlane *near_plane);
+void recomp_free_camera_near_plane_restore(RecompFreeCameraNearPlane *near_plane);
+
+/* True on the Press Start title screen (state 1, attract scene 2) or the
+   main/title menu carousel (state 4, frontend scene 0). */
+bool recomp_free_camera_on_title_menu(void);
+
+/* Marks every entry in a stage cylinder-occlusion table (0x0014B690, stride
+   0x20: +0x18 alpha, +0x1c occluded flag) opaque and unoccluded while flying. */
+void recomp_free_camera_clear_cylinders(uint32_t entries, int32_t count);
+
 #ifdef __cplusplus
 }
 #endif

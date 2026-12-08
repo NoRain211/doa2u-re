@@ -71,6 +71,8 @@ const char *recomp_input_host_binding_label(unsigned binding);
 /* True when the pad the menus speak for (port 0's, else the first connected)
    is a PlayStation pad: SDL3's PS3, PS4 or PS5 type. */
 bool recomp_input_host_playstation_pad(void);
+/* True when the pad currently on `port` is a PlayStation pad. */
+bool recomp_input_host_port_playstation_pad(uint32_t port);
 /* Which device's button prompts the game should show: Keyboard when no pad is
    connected or the keyboard was pressed most recently, else PlayStation or
    Xbox for the active pad. */
@@ -148,6 +150,8 @@ typedef enum RecompInputHostKey {
     RECOMP_INPUT_HOST_KEY_F3,
     RECOMP_INPUT_HOST_KEY_LEFT_BRACKET,
     RECOMP_INPUT_HOST_KEY_RIGHT_BRACKET,
+    RECOMP_INPUT_HOST_KEY_MINUS,
+    RECOMP_INPUT_HOST_KEY_EQUALS,
     RECOMP_INPUT_HOST_KEY_COUNT
 } RecompInputHostKey;
 

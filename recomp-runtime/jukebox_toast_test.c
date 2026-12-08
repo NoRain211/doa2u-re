@@ -160,6 +160,12 @@ int main(void)
     registered();
     CHECK(drawn == 2u && drawn_y == BOTTOM_GAP + HINT_LIFT);
     recomp_overlay_clear(&hint);
+    hint.camera.active = true;
+    recomp_overlay_add_control(&hint, 0u, "WASD", '\0', NULL, "Move");
+    recomp_overlay_publish(RECOMP_OVERLAY_FREE_CAMERA, &hint);
+    registered();
+    CHECK(drawn == 3u && drawn_y == BOTTOM_GAP + HINT_LIFT);
+    recomp_overlay_clear(&hint);
     recomp_overlay_publish(RECOMP_OVERLAY_FREE_CAMERA, &hint);
 
     /* A caption wider than the toast's room is cut to fit at a character

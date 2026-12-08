@@ -146,6 +146,7 @@ RecompFunction recomp_free_camera_lookup_manual(uint32_t address)
     (void)address;
     return NULL;
 }
+void recomp_free_camera_apply_near_plane(void) {}
 RecompFunction recomp_select_memory_lookup_manual(uint32_t address)
 {
     (void)address;

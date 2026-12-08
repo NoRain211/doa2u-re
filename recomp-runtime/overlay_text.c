@@ -47,9 +47,23 @@ void recomp_overlay_set_hint(RecompOverlayText *text, const char *hint)
     if (text != NULL) copy_text(text->hint, sizeof text->hint, hint);
 }
 
+bool recomp_overlay_add_control(RecompOverlayText *text, unsigned row,
+    const char *key, char joiner, const char *key2, const char *label)
+{
+    if (text == NULL || text->camera.control_count >= RECOMP_OVERLAY_CONTROLS) return false;
+    RecompOverlayControl *c = &text->camera.controls[text->camera.control_count++];
+    copy_text(c->key, sizeof c->key, key);
+    copy_text(c->key2, sizeof c->key2, key2);
+    c->joiner = key2 != NULL && key2[0] != '\0' ? joiner : '\0';
+    c->row = row;
+    copy_text(c->label, sizeof c->label, label);
+    return true;
+}
+
 bool recomp_overlay_empty(const RecompOverlayText *text)
 {
-    return text == NULL || (text->title[0] == '\0' && text->count == 0u && text->hint[0] == '\0');
+    return text == NULL ||
+        (text->title[0] == '\0' && text->count == 0u && text->hint[0] == '\0' && !text->camera.active);
 }
 
 static RecompOverlayText published[RECOMP_OVERLAY_SOURCES];
