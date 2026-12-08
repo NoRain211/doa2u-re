@@ -729,21 +729,31 @@ typedef struct Lanes {
     float f[4];
 } Lanes;
 
+/* x86 SSE NaN propagation: first NaN operand quieted, else 0xffc00000. */
+static float sse_canon_nan(float a, float b, float r)
+{
+    uint32_t bits;
+    if (!isnan(r)) return r;
+    if (isnan(a)) { memcpy(&bits, &a, 4u); bits |= 0x00400000u; memcpy(&r, &bits, 4u); return r; }
+    if (isnan(b)) { memcpy(&bits, &b, 4u); bits |= 0x00400000u; memcpy(&r, &bits, 4u); return r; }
+    bits = 0xffc00000u; memcpy(&r, &bits, 4u); return r;
+}
+
 static Lanes lanes_mul(Lanes a, Lanes b)
 {
-    for (unsigned i = 0u; i < 4u; ++i) a.f[i] = a.f[i] * b.f[i];
+    for (unsigned i = 0u; i < 4u; ++i) a.f[i] = sse_canon_nan(a.f[i], b.f[i], a.f[i] * b.f[i]);
     return a;
 }
 
 static Lanes lanes_add(Lanes a, Lanes b)
 {
-    for (unsigned i = 0u; i < 4u; ++i) a.f[i] = a.f[i] + b.f[i];
+    for (unsigned i = 0u; i < 4u; ++i) a.f[i] = sse_canon_nan(a.f[i], b.f[i], a.f[i] + b.f[i]);
     return a;
 }
 
 static Lanes lanes_sub(Lanes a, Lanes b)
 {
-    for (unsigned i = 0u; i < 4u; ++i) a.f[i] = a.f[i] - b.f[i];
+    for (unsigned i = 0u; i < 4u; ++i) a.f[i] = sse_canon_nan(a.f[i], b.f[i], a.f[i] - b.f[i]);
     return a;
 }
 
@@ -894,18 +904,18 @@ static void matrix_invert_sse(void)
     x2 = lanes_shuffle(x0, x0, 0x4eu);
     x3 = lanes_add(x2, x0);
     x0 = lanes_shuffle(x3, x3, 0xb1u);
-    x0.f[0] = x0.f[0] + x3.f[0];
+    x0.f[0] = sse_canon_nan(x0.f[0], x3.f[0], x0.f[0] + x3.f[0]);
     slot[kInvSlot20] = x0;
     x2.f[0] = recomp_rcpss(x0.f[0]);
     slot[kInvSlot20].f[0] = x2.f[0];
     x3 = slot[kInvSlot20];
     x2 = x3;
-    x2.f[0] = x3.f[0] * x3.f[0];
-    x0.f[0] = x0.f[0] * x2.f[0];
+    x2.f[0] = sse_canon_nan(x3.f[0], x3.f[0], x3.f[0] * x3.f[0]);
+    x0.f[0] = sse_canon_nan(x0.f[0], x2.f[0], x0.f[0] * x2.f[0]);
     x2 = x0;
     x0 = x3;
-    x0.f[0] = x3.f[0] + x3.f[0];
-    x0.f[0] = x0.f[0] - x2.f[0];
+    x0.f[0] = sse_canon_nan(x3.f[0], x3.f[0], x3.f[0] + x3.f[0]);
+    x0.f[0] = sse_canon_nan(x0.f[0], x2.f[0], x0.f[0] - x2.f[0]);
     x2 = slot[kInvSlotD0];
     x0 = lanes_shuffle(x0, x0, 0x00u);
 
