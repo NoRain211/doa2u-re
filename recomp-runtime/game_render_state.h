@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* C-callable core interfaces for game_render_state.c (0x286790-0x287000).
-   Decompiled callers can invoke these directly without marshaling guest x86
-   registers or stack frames; lifted callers enter through the thin ABI thunks
-   registered in recomp_render_state_lookup_manual(). */
+   Decompiled callers pass arguments as C parameters instead of marshaling a
+   guest x86 frame; lifted callers enter through the thin ABI thunks
+   registered in recomp_render_state_lookup_manual(). The cores still call
+   guest SDK functions, which push their frames below the current guest ESP,
+   and game_render_bind_material clobbers guest ECX/EDX for the register-ABI
+   SetRenderState call. */
 #ifndef RECOMP_GAME_RENDER_STATE_H
 #define RECOMP_GAME_RENDER_STATE_H
 

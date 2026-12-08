@@ -761,6 +761,7 @@ static void test_render_state(void)
     check(game_render_sphere_in_view_cone(kSphere), "core sphere_in_view_cone true");
     write_floats(kSphere, s_side, 4u);
     check(!game_render_sphere_in_view_cone(kSphere), "core sphere_in_view_cone false");
+    write_u32(0x00ea6664u, 2u); /* MESH_BOUND_ID: binding already cached */
     game_render_draw_mesh_chunk(kChunk);
     check(call_count == 1u && call_log[0].address == 0x00348450u, "core draw_mesh_chunk draws");
     check(recomp_runtime.registers.esp == sp0, "core calls leave guest ESP unchanged");
