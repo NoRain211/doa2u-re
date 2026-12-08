@@ -467,7 +467,7 @@ endif()
 add_executable(recomp_mod_loader_test mod_loader.c adx_encoder.c adx_decoder.c mod_loader_test.c)
 add_test(NAME recomp-runtime-mod-loader COMMAND recomp_mod_loader_test)
 add_executable(recomp_jukebox_test jukebox_test.c mod_loader.c adx_encoder.c adx_decoder.c
-    input_host_win32.c input_keyboard_win32.c)
+    input_host_win32.c input_bindings.c input_keyboard_win32.c)
 # jukebox.c asks the input host what this pad calls its A button.
 recomp_use_sdl3(recomp_jukebox_test)
 if(WIN32)
@@ -533,7 +533,7 @@ target_compile_definitions(recomp_input_pulse_source_test PRIVATE RECOMP_INPUT_P
 add_test(NAME recomp-runtime-input-pulses COMMAND recomp_input_pulse_source_test)
 
 add_library(recomp_keyboard STATIC input_keyboard_win32.c)
-add_executable(recomp_input_host_test input_host_win32.c rebind.cpp settings_file.cpp input_host_win32_test.c)
+add_executable(recomp_input_host_test input_host_win32.c input_bindings.c rebind.cpp settings_file.cpp input_host_win32_test.c)
 target_compile_definitions(recomp_input_host_test PRIVATE RECOMP_INPUT_TEST_FOCUSED RECOMP_INPUT_TEST_PAD_TYPE)
 target_link_libraries(recomp_input_host_test PRIVATE recomp_keyboard)
 recomp_use_sdl3(recomp_input_host_test)
@@ -1077,7 +1077,7 @@ if(RECOMP_PROGRAM_DIR)
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
-        input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
+        input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c

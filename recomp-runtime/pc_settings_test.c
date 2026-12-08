@@ -297,6 +297,9 @@ static const char *host_label(unsigned binding, unsigned device)
 static void host_listen(unsigned binding, unsigned device) { ++rebinds; listened = binding; listened_device = device; }
 static bool host_listening(void) { return listening_now; }
 static void host_reset(unsigned device) { reset_device = device; }
+static const char *confirm_label_value = "Cross";
+static const char *host_confirm_label(void) { return confirm_label_value; }
+
 static const char *host_button_pad_name(unsigned port) { return pad_names[port]; }
 static uint32_t kb_port;
 static uint32_t host_keyboard_port(void) { return kb_port; }
@@ -381,7 +384,7 @@ int main(void)
     const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     host.pad_name = host_pad_name;
-    const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_keyboard_port};
+    const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_keyboard_port, host_confirm_label};
     recomp_runner_assets_reset();
     wr32(PROFILE_POINTER, PROFILE);
     /* Slot 0 plays Type A (A=F+P, White=P+K, Black=F+P+K, LT=NOT USED); slot 1 plays Type B (A=FREE). */
@@ -807,6 +810,15 @@ int main(void)
     confirm_pressed = 1u;
     hook(0x0011d480u, &config, 1u);
     expect("all plates", rd16(DEPTH) == 4u && rd16(PAGE) == 0x11u);
+    /* Plate help uses confirm_label ("Cross"), not host_label's rebound "L1", and
+       falls back to plain "A" when confirm_label returns NULL or is unset. */
+    const uint32_t plate_help[3] = {0x11u, 0u, 0u};
+    hook(0x00091560u, plate_help, 3u);
+    expect("plate help keeps menu confirm label", ascii(help_text) == 'C' && rd16(help_text + 2u) == 'r');
+    confirm_label_value = NULL;
+    hook(0x00091560u, plate_help, 3u);
+    expect("plate help falls back to A when confirm_label returns NULL", ascii(help_text) == 'A' && rd16(help_text + 2u) == ':');
+    confirm_label_value = "Cross";
     hook(0x0011d480u, &config, 1u);
     expect("listen on all", rebinds == 1u && listened == RECOMP_INPUT_BIND_A && listened_device == RECOMP_REBIND_ALL);
     text_count = 0u;
@@ -897,6 +909,18 @@ int main(void)
     hook(0x0011b260u, NULL, 0u);
     hook(0x0011d480u, &config, 1u);
     expect("leave saves", rebind_saves == 1u && config_leaves == 1u && config_updates == 1u);
+    /* With confirm_label NULL, plate help keeps plain "A" instead of host_label's "L1". */
+    RecompButtonConfigHost no_confirm = rebind;
+    no_confirm.confirm_label = NULL;
+    recomp_button_config_install(&no_confirm);
+    wr16(DEPTH, 1u); wr16(PAGE, 4u); wr16(CURSORS + 2u, 3u); confirm_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    wr16(DEPTH, 3u); wr16(PAGE, 0x10u); wr16(CURSORS + 6u, 1u);
+    hook(0x0011d480u, &config, 1u);
+    confirm_pressed = 0u;
+    hook(0x00091560u, plate_help, 3u);
+    expect("plate help falls back to A when confirm_label is NULL", ascii(help_text) == 'A' && rd16(help_text + 2u) == ':');
+    recomp_button_config_install(&rebind);
 
     expect("unhooked", recomp_pc_settings_lookup_manual(0x0011c590u) == NULL);
 

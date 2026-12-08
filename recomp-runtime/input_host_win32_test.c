@@ -286,6 +286,9 @@ static int pad_sets(void)
     return 0;
 }
 
+static bool fight_rebind_flag = true;
+static bool fight_rebind_predicate(void) { return fight_rebind_flag; }
+
 static void disable_physical_pads(void)
 {
     /* Only virtual gamepads may be visible to the tests. */
@@ -490,6 +493,61 @@ int main(int argc, char **argv)
     CHECK(recomp_input_host_sample(1u, &pad));
     CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u);
     CHECK(recomp_input_host_bound(RECOMP_INPUT_BIND_A, true) == pad_source("A")); /* the shared set is untouched */
+    /* Menu labels always show the default pad confirm/start button, even when rebound in fights. */
+    set_pad_type("ps4");
+    recomp_input_host_bind(RECOMP_INPUT_BIND_A, true, pad_source("X"));
+    CHECK(strcmp(recomp_input_host_binding_label(RECOMP_INPUT_BIND_A), "Cross") == 0);
+    set_pad_type("xbox");
+    CHECK(strcmp(recomp_input_host_binding_label(RECOMP_INPUT_BIND_A), "A") == 0);
+    recomp_input_host_bind(RECOMP_INPUT_BIND_A, true, -1);
+
+    /* Fight-scoped pad rebind predicate: outside fights both shared and per-model pad
+       rebinds fall back to default 1:1 Xbox buttons, while held rebound buttons are
+       masked across the transition until released so pausing/unpausing never fires a
+       spurious press under the other mapping. Unrebound buttons stay live. */
+    recomp_input_host_set_pad_rebind_predicate(fight_rebind_predicate);
+    fight_rebind_flag = false;
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_WEST, false);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, false);
+    CHECK(recomp_input_host_sample(0u, &pad) && recomp_input_host_sample(1u, &pad));
+    /* Port 1 ("054c:0ce6") has A <- X (and X <- A) in its model set. Outside a fight,
+       West still sends X and South still sends A. */
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, true);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_DPAD_LEFT, true);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    CHECK((pad.buttons & 0x0004u) != 0u);
+    /* Entering a fight while West (rebound) and D-pad Left (unrebound) are held masks
+       West until released, while D-pad Left stays active. */
+    fight_rebind_flag = true;
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u);
+    CHECK((pad.buttons & 0x0004u) != 0u);
+    /* Releasing West unmasks it; pressing West again in the fight sends A (its fight rebind). */
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, false);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, true);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u);
+    /* Leaving the fight (e.g. pause menu) while West is held masks West until released,
+       preventing a spurious X press in menus. */
+    fight_rebind_flag = false;
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0u);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, false);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, true);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_X] == 0xffu && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    /* Restore predicate and buttons for the rest of the test. */
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_DPAD_LEFT, false);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_WEST, true);
+    recomp_input_host_set_pad_rebind_predicate(NULL);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, false);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_WEST, true);
     /* Unplugged and plugged in again, the pad finds its set at once. */
     SDL_CloseJoystick(second);
     CHECK(SDL_DetachVirtualJoystick(second_id));

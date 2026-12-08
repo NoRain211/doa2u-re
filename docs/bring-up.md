@@ -1585,7 +1585,12 @@ when it reports neither. The GUID alone would also carry the driver and bus, so
 a pad that Windows moves from XInput to HID would lose its set. A pad
 looks its set up as each sample is read (`read_pad`), before the sample reaches
 the netplay session or the game, so rollback and SyncTest see the same pad
-state as before; the per-pad lookups live in host memory, and the sets persist
+state as before; the runner scopes pad rebinds to active fights
+(`recomp_input_host_set_pad_rebind_predicate` -> `recomp_game_in_fight()` in
+`game_state.h`, excluding free camera and the quit prompt), masking any held
+rebound button across menu/fight transitions until released so menus keep the
+standard 1:1 pad buttons while keyboard bindings stay global.
+The per-pad lookups live in host memory, and the sets persist
 in the controller file. The Rebind device list is the game's five-row list (a
 pad type other than 4), which is as tall as it gets: its items are the
 keyboard, All Controllers (the shared set) and each connected controller by

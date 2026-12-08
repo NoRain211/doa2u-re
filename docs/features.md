@@ -66,10 +66,11 @@ has the short version.
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
   always match the game's page; the game saves them in its profile, so the
   launchers do not have them. Leaving the page saves the others for the
-  launcher too. **Controllers** only shows which
-  controller is on each player: **P1** is the keyboard until a controller
-  takes it, and the others read **None** until one is plugged in. It follows
-  pads being plugged in and removed.
+  launcher too. **Controllers** shows which controller is on each player
+  (**P1** is the keyboard until a controller takes it, and the others read
+  **None** until one is plugged in), lets you choose the **Keyboard** player
+  port, and has a **Rebind** row that opens the Button Config rebind screen
+  (outside Quick Settings). It follows pads being plugged in and removed.
 - **Last picks.** PC SETTINGS' **Remember Picks** row (under **Gameplay**, off
   by default) makes Character Select start each controller on the character and
   costume it last confirmed, in every offline mode that opens it, and Stage
@@ -272,7 +273,8 @@ the last second; it starts off. F11 or Alt+Enter switches between a window and
 fullscreen, borderless or exclusive as **Display Mode** in the game's **PC
 SETTINGS** page chooses.
 
-To rebind, open **Options**, **Controller**, **Rebind**. This opens the game's
+To rebind, open **Options**, **Controller**, **Rebind** (or **PC SETTINGS**,
+**Controllers**, **Rebind**). This opens the game's
 Button Config screen with **Keyboard**, **All Controllers** and each connected
 controller, by name, in its left list. (With four controllers the six entries
 scroll as the cursor passes the last row.) Choose one, pick a button's plate,
@@ -285,8 +287,10 @@ and **All Controllers** uses the menu's active player slot (verified against
 disassembly and synthetic tests, not yet in a live session). The key or button
 swaps with the Xbox button that had it. Left/Right turns the plates to Up,
 Down, Left, Right, Start and Back (showing only the key or button). **Default** restores
-that device's defaults, B goes back, and leaving the screen saves. A
-controller's buttons belong to its model, so two pads of one model share them,
+that device's defaults, B goes back, and leaving the screen saves. Controller
+rebinds apply during fights, while menus, pause screens, photo mode and the
+quit prompt keep the standard pad buttons; keyboard bindings apply everywhere.
+A controller's buttons belong to its model, so two pads of one model share them,
 they come back when it is plugged in again, and they change at once.
 **All Controllers** edits the shared buttons, which every model you have not
 rebound uses; there, a press on any controller sets the button, and **Default**

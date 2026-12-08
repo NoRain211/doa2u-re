@@ -65,9 +65,14 @@ const char *recomp_input_host_source_name(bool pad, int source);
 const char *recomp_input_host_source_label(bool pad, int source);
 /* The same for the pad on one port, named by that pad's own type. */
 const char *recomp_input_host_port_source_label(uint32_t port, int source);
-/* What presses a binding on the active pad, as the Button Config screen
-   shows it; NULL for a binding with no pad button. */
+/* What presses a binding in menus on the active pad (always the default pad
+   button, since controller rebinds apply only during fights); NULL if invalid. */
 const char *recomp_input_host_binding_label(unsigned binding);
+/* Predicate checked when sampling a controller: while it returns false, host
+   pad bindings fall back to the default 1:1 Xbox pad layout so menus stay
+   navigable; keyboard bindings always apply. NULL enables pad rebinds always. */
+typedef bool (*RecompInputPadRebindPredicate)(void);
+void recomp_input_host_set_pad_rebind_predicate(RecompInputPadRebindPredicate predicate);
 /* True when the pad the menus speak for (port 0's, else the first connected)
    is a PlayStation pad: SDL3's PS3, PS4 or PS5 type. */
 bool recomp_input_host_playstation_pad(void);

@@ -34,6 +34,10 @@ typedef struct RecompButtonConfigHost {
     const char *(*pad_name)(unsigned port);
     /* The 0-based player port the keyboard drives, or NULL to use the active menu slot. */
     uint32_t (*keyboard_port)(void);
+    /* The active menu pad's confirm button ("Cross" on PlayStation, "A" on
+       Xbox), or NULL to keep "A". Menus stay on default pad buttons while
+       controller rebinds apply only in fights. */
+    const char *(*confirm_label)(void);
 } RecompButtonConfigHost;
 
 /* Without it the Rebind row does nothing. */

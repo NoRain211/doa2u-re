@@ -105,27 +105,27 @@ typedef struct RebindText {
 
 /* English, French, German, Italian and Spanish; Japanese shows English. */
 static const RebindText REBIND_LANGUAGES[5] = {
-    {u"Rebind", u"Change the keyboard keys and controller buttons.",
+    {u"Rebind", u"Change keyboard keys and in-fight controller buttons.",
      {u"Keyboard", u"Controller", u"All Controllers"}, {u"Up", u"Down", u"Left", u"Right", u"Start", u"Back"},
      {u"Choose the keyboard or the controllers.", u"A: change. Left/Right: more buttons.",
       u"Press the new key or button. The other device cancels."},
      {u"Press a key", u"Press a button"}},
-    {u"R\u00e9assigner", u"Modifier les touches du clavier et les boutons de la manette.",
+    {u"R\u00e9assigner", u"Modifier les touches du clavier et les boutons de manette en combat.",
      {u"Clavier", u"Manette", u"Toutes les manettes"}, {u"Haut", u"Bas", u"Gauche", u"Droite", u"Start", u"Back"},
      {u"Choisissez le clavier ou les manettes.", u"A : modifier. Gauche/Droite : autres boutons.",
       u"Appuyez sur la nouvelle touche ou le nouveau bouton. L'autre appareil annule."},
      {u"Une touche...", u"Un bouton..."}},
-    {u"Tastenbelegung", u"Tastatur- und Controllerbelegung \u00e4ndern.",
+    {u"Tastenbelegung", u"Tastaturtasten und Controller-Tasten im Kampf \u00e4ndern.",
      {u"Tastatur", u"Controller", u"Alle Controller"}, {u"Hoch", u"Runter", u"Links", u"Rechts", u"Start", u"Back"},
      {u"W\u00e4hle die Tastatur oder die Controller.", u"A: \u00e4ndern. Links/Rechts: weitere Tasten.",
       u"Dr\u00fccke die neue Taste. Das andere Ger\u00e4t bricht ab."},
      {u"Taste...", u"Knopf..."}},
-    {u"Riassegna", u"Cambia i tasti della tastiera e i pulsanti del controller.",
+    {u"Riassegna", u"Cambia i tasti della tastiera e i pulsanti del controller in lotta.",
      {u"Tastiera", u"Controller", u"Tutti i controller"}, {u"Su", u"Gi\u00f9", u"Sinistra", u"Destra", u"Start", u"Back"},
      {u"Scegli la tastiera o i controller.", u"A: cambia. Sinistra/Destra: altri pulsanti.",
       u"Premi il nuovo tasto o pulsante. L'altro dispositivo annulla."},
      {u"Un tasto...", u"Un pulsante..."}},
-    {u"Reasignar", u"Cambia las teclas y los botones del mando.",
+    {u"Reasignar", u"Cambia las teclas y los botones del mando en combate.",
      {u"Teclado", u"Mando", u"Todos los mandos"}, {u"Arriba", u"Abajo", u"Izquierda", u"Derecha", u"Start", u"Back"},
      {u"Elige el teclado o los mandos.", u"A: cambiar. Izquierda/Derecha: m\u00e1s botones.",
       u"Pulsa la nueva tecla o bot\u00f3n. El otro dispositivo cancela."},
@@ -399,8 +399,8 @@ static void update_rebind_help(void)
     unsigned out = 0u;
     bool substituted = false;
     const unsigned device = shown_device();
-    if (device != 0u && device != NO_DEVICE && host.label != NULL) {
-        const char *label = host.label(RECOMP_INPUT_BIND_A, device);
+    if (device != 0u && device != NO_DEVICE && host.confirm_label != NULL) {
+        const char *label = host.confirm_label();
         if (label != NULL) {
             substituted = true;
             for (; *label != '\0' && out + 1u < HELP_CHARS; ++label)
