@@ -95,7 +95,7 @@ def _scan_slice(addrs):
 
 def _translate_slice(payload):
     """Apply finalized discovery state and translate a slice of functions."""
-    (addrs, extra_funcs, owned, recovered_cfg, coalesced, flag_tags,
+    (addrs, extra_funcs, owned, recovered_cfg, coalesced, flag_tags, flag_plan,
      seh_prologs, seh_epilog, setjmp_fn, longjmp_fn) = payload
     ft = _WORKER_FT
     func_db = _WORKER_FUNCS
@@ -105,6 +105,7 @@ def _translate_slice(payload):
     ft._recovered_cfg = recovered_cfg
     ft.coalesced_function_starts = coalesced
     ft._flag_tag_functions = flag_tags
+    ft._flag_plan = flag_plan
     ft.lifter.SEH_PROLOGS = seh_prologs
     ft.lifter.SEH_PROLOG = min(seh_prologs) if seh_prologs else None
     ft.lifter.SEH_EPILOG = seh_epilog
@@ -291,6 +292,11 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
         finally:
             ft.disasm.disassemble_function = orig_disasm
 
+        if not hasattr(ft, "_flag_boundaries"):
+            raise RuntimeError("Pinned lifter lacks _flag_boundaries; "
+                               "update tools/xboxrecomp to the documented pin")
+        flag_plan = ft._flag_boundaries()
+
         t_disc = time.perf_counter()
         print(f"Discovery complete in {t_disc - t0:.1f}s (scan {t_scan - t0:.1f}s, "
               f"resolve {t_disc - t_scan:.1f}s), {len(func_db)} functions", file=sys.stderr)
@@ -318,7 +324,7 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
 
         shared = (
             extra_funcs, ft.owned_function_starts, ft._recovered_cfg,
-            ft.coalesced_function_starts, ft._flag_tag_functions,
+            ft.coalesced_function_starts, ft._flag_tag_functions, flag_plan,
             seh_prologs_fs, found_epilog, setjmp_fn, longjmp_fn,
         )
         payloads = [(bucket, *shared) for bucket in worker_buckets if bucket]
