@@ -524,6 +524,10 @@ add_executable(recomp_input_adapter_test input_adapter.c input_model.c input_ada
     runtime.c stop_report.c kernel_ordinals.c apu_model.c ohci_model.c)
 add_test(NAME recomp-runtime-input-adapter COMMAND recomp_input_adapter_test)
 
+add_executable(recomp_voice_adapter_test input_adapter.c input_model.c
+    xmo_queue.c xvoice_adapter.c dsound_stream_adapter.c voice_adapter_test.c)
+add_test(NAME recomp-runtime-voice-adapter COMMAND recomp_voice_adapter_test)
+
 add_executable(recomp_input_pulse_source_test input_pulse_source.c input_pulse_source_test.c)
 target_compile_definitions(recomp_input_pulse_source_test PRIVATE RECOMP_INPUT_PULSE_SOURCE_STANDALONE)
 add_test(NAME recomp-runtime-input-pulses COMMAND recomp_input_pulse_source_test)
@@ -547,8 +551,9 @@ if(TEST recomp-runtime-input-host-sdl)
 endif()
 if(WIN32)
     add_library(recomp_audio STATIC audio_output_xaudio2.cpp audio_xtalk_xapo.cpp
-        audio_capture_xapo.cpp dsound_hrtf.c)
+        audio_capture_xapo.cpp dsound_hrtf.c voice_capture_sdl.cpp)
     target_include_directories(recomp_audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    recomp_use_sdl3(recomp_audio)
     # mingw-w64 names the Windows 10 XAudio2 import library xaudio2_9.
     set(RECOMP_XAUDIO2 $<IF:$<BOOL:${MINGW}>,xaudio2_9,xaudio2>)
     target_link_libraries(recomp_audio PUBLIC ${RECOMP_XAUDIO2} ole32)
@@ -573,7 +578,7 @@ if(WIN32)
         add_test(NAME recomp-runtime-xaudio2-reverb COMMAND recomp_xaudio2_reverb_test)
     endif()
 else()
-    add_library(recomp_audio STATIC audio_output_sdl.cpp audio_reverb.cpp dsound_hrtf.c)
+    add_library(recomp_audio STATIC audio_output_sdl.cpp audio_reverb.cpp dsound_hrtf.c voice_capture_sdl.cpp)
     target_include_directories(recomp_audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     recomp_use_sdl3(recomp_audio)
     add_executable(recomp_audio_output_test audio_output_sdl_test.cpp)
@@ -1066,6 +1071,7 @@ if(RECOMP_PROGRAM_DIR)
         d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
+        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c

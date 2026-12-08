@@ -120,7 +120,6 @@ static const uint32_t thunk_stat_read_result = 0x00393e4du;
 static const uint32_t thunk_leader = 0x00393e5cu;
 static const uint32_t thunk_leader_results = 0x00393e6bu;
 static const uint32_t thunk_string_verify = 0x00397394u;
-static const uint32_t thunk_create_stream = 0x00366257u;
 static const uint32_t thunk_register_key = 0x00380f89u;
 static const uint32_t thunk_unregister_key = 0x00380f94u;
 static const uint32_t thunk_qos_listen = 0x00380fd8u;
@@ -1480,8 +1479,7 @@ int main(void)
     check("string verify completes", verify_task != 0u && wait_task(verify_task) == TASK_SUCCESS);
     close_task(verify_task);
 
-    /* --- voice, keys, QoS --- */
-    check("no voice streams", call2(thunk_create_stream, 0u, OUT) == E_FAIL && peek32(OUT) == 0u);
+    /* --- keys, QoS --- */
     check("register key", call2(thunk_register_key, KID_OUT, KEY_OUT) == 0u);
     check("unregister key", call1(thunk_unregister_key, KID_OUT) == 0u);
     check("qos listen", call(thunk_qos_listen,

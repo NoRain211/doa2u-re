@@ -54,7 +54,10 @@ void recomp_dsound_buffers_pump(void) { ++pump_count; }
 void recomp_dsound_buffers_reset(void) { ++reset_count; }
 RecompFunction recomp_dsound_buffer_lookup_manual(uint32_t address) { (void)address; return NULL; }
 RecompFunction recomp_dsound_effects_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_dsound_stream_lookup_manual(uint32_t address) { (void)address; return NULL; }
 void recomp_dsound_effects_reset(void) {}
+void recomp_dsound_streams_reset(void) {}
+void recomp_dsound_streams_pump(uint64_t now_ms) { (void)now_ms; }
 int recomp_dsound_buffer_addref_root(uint32_t object, uint32_t *count)
 {
     (void)object; (void)count; return 0;
@@ -148,8 +151,8 @@ int main(void)
     CHECK(recomp_runtime.registers.eax == 0u && recomp_dsound_current_device() != 0u);
     CHECK(recomp_dsound_api_lookup_manual(0u) == NULL &&
         recomp_dsound_api_lookup_manual(UINT32_MAX) == NULL);
-    if (setjmp(stopped) == 0) { call(0x366257u, args, 0u); return 1; }
-    CHECK(strncmp(stop_reason, "dsound:stream-api-unbound", 25u) == 0);
+    if (setjmp(stopped) == 0) { call(0x364955u, args, 0u); return 1; }
+    CHECK(strncmp(stop_reason, "dsound:device-api-unbound", 25u) == 0);
     ready = 0;
     args[0] = recomp_dsound_current_device();
     call(0x363626u, args, 1u);

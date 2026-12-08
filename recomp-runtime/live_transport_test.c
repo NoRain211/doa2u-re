@@ -1019,6 +1019,23 @@ int main(void)
     check("in a session a type-9 datagram is dropped", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     rollback_hidden = true;
     check("and was not logged", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+    /* Voice datagrams (type 7) cross on live frames but stay off the rewind log. */
+    rollback_hidden = false;
+    rollback_frame = 3u;
+    recomp_live_transport_frame_begin();
+    uint8_t voice_msg[14];
+    memset(voice_msg, 0, sizeof voice_msg);
+    voice_msg[0] = 12u;
+    voice_msg[2] = 7u;
+    voice_msg[3] = 1u;
+    size = (int)guest_wire(packet, ina_b, port_1000, voice_msg, sizeof voice_msg);
+    send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+    check("in a session a voice datagram arrives live",
+        guest_read(data, sizeof data, &from_ina, &from_port) == (int)sizeof voice_msg && data[2] == 7u);
+    rollback_hidden = true;
+    recomp_live_transport_frame_begin();
+    check("and a voice datagram is not replayed on rewind",
+        guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     /* A frame run again does not send again, but reports the length. */
     check("a rewind drops the frame's send", recomp_live_transport_guest_send(ina_b, port_1000,
         (const uint8_t *)"again", 5u) == 5);

@@ -718,13 +718,6 @@ static void live_string_verify(void)
     kernel_return(5u, 0u);
 }
 
-static void live_dsound_create_stream(void)
-{
-    /* Voice is out of scope: the voice page finds no device to capture from. */
-    live_xapi_set_u32(kernel_arg(2), 0u);
-    kernel_return(2u, 0x80004005u);
-}
-
 /* XOnlineNotificationSetState(user, state, kid_lo, kid_hi, cbState, pvState).
    The last two arguments are not an out pair: online_presence_set_state 0x2a1340
    passes cbState = 2 and a pointer to the two bytes at 0x7bfdf0 (01 00 in .data),
@@ -1962,8 +1955,6 @@ RecompFunction recomp_live_lookup(uint32_t guest_address)
     case 0x00380fd8u: return live_qos_listen;
     case 0x00380fe7u: return live_qos_lookup;
     case 0x00381003u: return live_qos_release;
-
-    case 0x00366257u: return live_dsound_create_stream; /* voice: no streams */
     default: return NULL;
     }
 }

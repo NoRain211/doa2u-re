@@ -18,6 +18,7 @@
 #include "save_transaction.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
+#include "xvoice_adapter.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -264,6 +265,7 @@ void recomp_reset_runtime_modules(void)
     recomp_kernel_file_reset();
     recomp_mwply_reset(); /* a session can end mid-movie */
     /* Before the memory reset: these free their guest pool allocations. */
+    recomp_xvoice_reset();
     recomp_dsound_api_reset();
     recomp_d3d8_reset_keeping_window();
     recomp_kernel_thread_reset();
