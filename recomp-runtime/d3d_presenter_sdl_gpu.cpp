@@ -2344,6 +2344,8 @@ uint32_t virtualKey(SDL_Scancode code)
     case SDL_SCANCODE_BACKSLASH: return 0xdcu;
     case SDL_SCANCODE_LEFTBRACKET: return 0xdbu;
     case SDL_SCANCODE_RIGHTBRACKET: return 0xddu;
+    case SDL_SCANCODE_MINUS: return 0xbdu;
+    case SDL_SCANCODE_EQUALS: return 0xbbu;
     default: return RECOMP_INPUT_KEY_COUNT;
     }
 }

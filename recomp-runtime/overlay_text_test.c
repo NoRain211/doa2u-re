@@ -37,5 +37,25 @@ int main(void)
     expect_shown("closing the prompt brings the panel back", "Free camera");
     publish(RECOMP_OVERLAY_FREE_CAMERA, "");
     expect_shown("both empty draws nothing", "");
+
+    /* Camera HUD metadata and control chips survive publish/take and clear cleanly. */
+    RecompOverlayText cam, taken;
+    recomp_overlay_clear(&cam);
+    cam.camera.active = true;
+    cam.camera.photo_mode = true;
+    cam.camera.speed_multiplier = 4.0f;
+    recomp_overlay_add_control(&cam, 0u, "L1", '+', "R-Stick", "Roll");
+    recomp_overlay_add_control(&cam, 1u, "Cross", '\0', NULL, "Boost");
+    recomp_overlay_publish(RECOMP_OVERLAY_FREE_CAMERA, &cam);
+    recomp_overlay_take(&taken);
+    if (!taken.camera.active || taken.camera.control_count != 2u ||
+        strcmp(taken.camera.controls[0].key, "L1") != 0 ||
+        taken.camera.controls[0].joiner != '+' ||
+        strcmp(taken.camera.controls[0].key2, "R-Stick") != 0 ||
+        strcmp(taken.camera.controls[1].label, "Boost") != 0) {
+        fprintf(stderr, "FAIL camera HUD publish/take\n");
+        ++failures;
+    }
+    publish(RECOMP_OVERLAY_FREE_CAMERA, "");
     return failures == 0 ? 0 : 1;
 }

@@ -30,17 +30,65 @@ void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed) { *pressed 
 static uint32_t kb_port;
 uint32_t recomp_input_host_keyboard_port(void) { return kb_port; }
 static int b_key = 'X';
-int recomp_input_host_bound(unsigned binding, bool pad) { return binding == RECOMP_INPUT_BIND_B && !pad ? b_key : -1; }
+static const char *pad_src_names[] = {
+    "A", "B", "X", "Y", "Back", "Start", "LB", "RB", "LT", "RT", "LS", "RS",
+    "Up", "Down", "Left", "Right", "Misc", "P1", "P2", "P3", "P4", "Touchpad"
+};
+static const char *ps_src_names[] = {
+    "Cross", "Circle", "Square", "Triangle", "Create", "Options", "L1", "R1", "L2", "R2", "L3", "R3",
+    "Up", "Down", "Left", "Right", "Misc", "P1", "P2", "P3", "P4", "Touchpad"
+};
+static int default_pad_bind[RECOMP_INPUT_BIND_COUNT] = {
+    12, 13, 14, 15, 5, 4, 0, 1, 2, 3, 6, 7, 8, 9
+};
+static bool port_ps[RECOMP_INPUT_PORT_COUNT];
+static char port_ids[RECOMP_INPUT_PORT_COUNT][RECOMP_INPUT_PAD_ID_MAX] = {
+    "045e:02ea", "045e:02ea", "054c:0ce6", ""
+};
+static char custom_pad_id[RECOMP_INPUT_PAD_ID_MAX];
+static int custom_pad_bind[RECOMP_INPUT_BIND_COUNT];
+
+int recomp_input_host_bound(unsigned binding, bool pad)
+{
+    if (!pad) return binding == RECOMP_INPUT_BIND_B ? b_key : -1;
+    return binding < RECOMP_INPUT_BIND_COUNT ? default_pad_bind[binding] : -1;
+}
 const char *recomp_input_host_source_name(bool pad, int source)
 {
+    if (pad) return source >= 0 && source < (int)(sizeof pad_src_names / sizeof pad_src_names[0]) ? pad_src_names[source] : NULL;
     static char name[2];
     name[0] = (char)source;
-    return !pad && source >= 'A' && source <= 'Z' ? name : NULL;
+    return source >= 'A' && source <= 'Z' ? name : NULL;
+}
+const char *recomp_input_host_source_label(bool pad, int source)
+{
+    if (!pad) return recomp_input_host_source_name(false, source);
+    if (source < 0 || source >= (int)(sizeof pad_src_names / sizeof pad_src_names[0])) return NULL;
+    return port_ps[0] ? ps_src_names[source] : pad_src_names[source];
+}
+const char *recomp_input_host_port_source_label(uint32_t port, int source)
+{
+    if (port >= RECOMP_INPUT_PORT_COUNT || source < 0 ||
+        source >= (int)(sizeof pad_src_names / sizeof pad_src_names[0])) return NULL;
+    return port_ps[port] ? ps_src_names[source] : pad_src_names[source];
+}
+bool recomp_input_host_pad_id(uint32_t port, char id[RECOMP_INPUT_PAD_ID_MAX])
+{
+    if (port >= RECOMP_INPUT_PORT_COUNT || port_ids[port][0] == '\0') { id[0] = '\0'; return false; }
+    strcpy(id, port_ids[port]);
+    return true;
+}
+int recomp_input_host_pad_bound(unsigned binding, const char *pad_id)
+{
+    if (binding >= RECOMP_INPUT_BIND_COUNT) return -1;
+    if (pad_id != NULL && custom_pad_id[0] != '\0' && strcmp(pad_id, custom_pad_id) == 0)
+        return custom_pad_bind[binding];
+    return default_pad_bind[binding];
 }
 static bool keys[RECOMP_INPUT_HOST_KEY_COUNT];
 bool recomp_input_host_key(RecompInputHostKey key) { return keys[key]; }
-bool recomp_input_host_playstation_pad(void) { return false; }
-const char *recomp_input_host_binding_label(unsigned binding) { (void)binding; return NULL; }
+bool recomp_input_host_playstation_pad(void) { return port_ps[0]; }
+bool recomp_input_host_port_playstation_pad(uint32_t port) { return port < RECOMP_INPUT_PORT_COUNT && port_ps[port]; }
 static bool connected[RECOMP_INPUT_PORT_COUNT] = {true, true, true, true};
 bool recomp_input_host_pad_connected(uint32_t port) { return connected[port]; }
 bool recomp_input_host_mouse_drag(float *dx, float *dy) { *dx = *dy = 0.0f; return false; }
@@ -57,8 +105,11 @@ void recomp_scene_freeze_set_frame_hook(RecompSceneFreezeFrameHook hook) { (void
 bool recomp_scene_freeze_switch(uint32_t outgoing, uint32_t target) { (void)outgoing; (void)target; return false; }
 static unsigned shots;
 void recomp_screenshot_request(void) { ++shots; }
-static unsigned builds;
+static unsigned builds, blocks_calls, near_calls, cyl_calls;
 void sub_000399D0(void) { ++builds; }
+void sub_0014B4D0(void) { ++blocks_calls; recomp_runtime.registers.esp += 4u; recomp_runtime.registers.eax = 0u; }
+void sub_0014B5E0(void) { ++near_calls; recomp_runtime.registers.esp += 4u; recomp_runtime.registers.eax = 1u; }
+void sub_0014B690(void) { ++cyl_calls; recomp_runtime.registers.esp += 4u; }
 
 static int failures;
 
@@ -98,6 +149,9 @@ static void sample_on(uint32_t port, uint8_t back)
     game_pad.analog_buttons[RECOMP_INPUT_ANALOG_B] = back;
     capture_hook(port, &game_pad, 0u);
 }
+
+static bool has_control(const RecompOverlayText *shown, const char *key, const char *label);
+static bool has_control_pair(const RecompOverlayText *shown, const char *key, const char *key2, const char *label);
 
 /* Photo mode: the pause menu's entry, F1, the right stick's click, Back,
    Escape, the test hook and the camera going away. */
@@ -165,8 +219,8 @@ static void photo_tests(void)
     b_key = 'K';
     check(recomp_free_camera_enter_photo(false, 0u), "enter with B on K");
     recomp_overlay_take(&shown);
-    check(strstr(shown.hint, "Z/X FOV") != NULL && strstr(shown.hint, "K or Esc leaves") != NULL,
-        "the hint names a rebound B key and keeps both FOV keys");
+    check(has_control_pair(&shown, "Z", "X", "FOV") && has_control_pair(&shown, "K", "Esc", "Exit"),
+        "the controls dock names a rebound B key and keeps both FOV keys");
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
     sample(0u, 0u);
     build();
@@ -176,8 +230,8 @@ static void photo_tests(void)
     b_key = 'X';
     check(recomp_free_camera_enter_photo(false, 0u), "enter for the B key");
     recomp_overlay_take(&shown);
-    check(strstr(shown.hint, "Z FOV") != NULL && strstr(shown.hint, "X or Esc leaves") != NULL,
-        "the hint names X, which then no longer changes the FOV");
+    check(has_control_pair(&shown, "Z", "", "FOV") && has_control_pair(&shown, "X", "Esc", "Exit"),
+        "the controls dock names X for Exit and drops X from FOV");
     key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
     sample(0xffu, 0u);
     build();
@@ -282,7 +336,7 @@ static void photo_tests(void)
     capture_hook(0u, &game_pad, 0u);
     recomp_free_camera_enter_photo(false, 0u);
     recomp_overlay_take(&shown);
-    check(strstr(shown.hint, "Sticks fly") != NULL,
+    check(shown.camera.input_style == RECOMP_OVERLAY_INPUT_XBOX && has_control(&shown, "L-Stick", "Move"),
         "port 0 pad X is not stripped by keyboard X when keyboard is on port 1");
     keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
     sample(0u, 0u);
@@ -302,7 +356,7 @@ static void photo_tests(void)
     capture_hook(1u, &game_pad, 0u);
     recomp_free_camera_enter_photo(false, 1u);
     recomp_overlay_take(&shown);
-    check(strstr(shown.hint, "WASD fly") != NULL,
+    check(shown.camera.input_style == RECOMP_OVERLAY_INPUT_KEYBOARD && has_control(&shown, "WASD", "Move"),
         "port 1 strips keyboard X alias when keyboard is on port 1");
     key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_X] = 0u;
     key_buttons.analog_buttons[RECOMP_INPUT_ANALOG_B] = 0xffu;
@@ -341,20 +395,302 @@ static void photo_tests(void)
     recomp_free_camera_set_online(false);
 }
 
-/* The game's five camera objects, at their guest addresses: the test's memory
-   where the runtime keeps the guest's. */
+/* The game's five camera objects, near plane global, and small scratch buffers
+   for stack and stage cylinder occlusion tests. */
 static uint8_t camera_objects[RECOMP_FREE_CAMERA_OBJECT_COUNT * RECOMP_FREE_CAMERA_OBJECT_STRIDE];
+static float mock_near_plane = 0.3f;
+static uint8_t mock_mode_state = 5u; /* match state by default */
+static uint8_t mock_frontend_scene = 0xffu;
+static uint32_t mock_frontend_table = 0u;
+static uint8_t mock_attract_active = 0u;
+static uint8_t mock_attract_scene = 0u;
+static uint8_t mock_stack[64];
+static uint8_t mock_cylinders[0x40];
 
 static uint8_t *object_bytes(uint32_t address, size_t size)
 {
+    if (address == 0x00879C00u && size == sizeof mock_near_plane) {
+        return (uint8_t *)(void *)&mock_near_plane;
+    }
+    if (address == 0x008A56D0u && size == sizeof mock_mode_state) return &mock_mode_state;
+    if (address == 0x00DF5DD8u && size == sizeof mock_frontend_scene) return &mock_frontend_scene;
+    if (address == 0x00DF5E08u && size == sizeof mock_frontend_table) return (uint8_t *)(void *)&mock_frontend_table;
+    if (address == 0x0087F58Cu && size == sizeof mock_attract_active) return &mock_attract_active;
+    if (address == 0x0087F590u && size == sizeof mock_attract_scene) return &mock_attract_scene;
+    if (address >= 0x00001000u && address + size <= 0x00001000u + sizeof mock_stack) {
+        return mock_stack + (address - 0x00001000u);
+    }
+    if (address >= 0x00002000u && address + size <= 0x00002000u + sizeof mock_cylinders) {
+        return mock_cylinders + (address - 0x00002000u);
+    }
     const size_t offset = address >= RECOMP_FREE_CAMERA_OBJECT_FIRST
         ? address - RECOMP_FREE_CAMERA_OBJECT_FIRST : sizeof camera_objects;
     if (offset + size > sizeof camera_objects) {
-        fprintf(stderr, "free camera test failed: a guest access outside the camera objects\n");
+        fprintf(stderr, "free camera test failed: a guest access outside the camera objects (0x%08x)\n", address);
         ++failures;
         return camera_objects;
     }
     return camera_objects + offset;
+}
+
+static bool has_control(const RecompOverlayText *shown, const char *key, const char *label)
+{
+    for (unsigned i = 0u; i < shown->camera.control_count; ++i) {
+        if (strcmp(shown->camera.controls[i].key, key) == 0 &&
+            strcmp(shown->camera.controls[i].label, label) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool has_control_pair(const RecompOverlayText *shown, const char *key, const char *key2, const char *label)
+{
+    for (unsigned i = 0u; i < shown->camera.control_count; ++i) {
+        if (strcmp(shown->camera.controls[i].key, key) == 0 &&
+            strcmp(shown->camera.controls[i].key2, key2) == 0 &&
+            strcmp(shown->camera.controls[i].label, label) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Regression and feature tests: LB hide UI in photo mode, per-controller
+   button badges & custom rebindings, speed stepping, near plane & occlusion. */
+static void hud_speed_clip_tests(void)
+{
+    RecompOverlayText shown;
+    RecompInputGamepad pad;
+
+    /* 1. LB tap hides and restores the photo mode UI while keeping the fight HUD hidden. */
+    check(recomp_free_camera_enter_photo(true, 0u), "enter photo mode for LB hide test");
+    recomp_overlay_take(&shown);
+    check(shown.camera.active && hidden, "photo mode UI starts shown with fight HUD hidden");
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[RECOMP_INPUT_ANALOG_WHITE] = 0xffu;
+    capture_hook(0u, &pad, 0u);
+    recomp_overlay_take(&shown);
+    check(shown.camera.active, "holding LB does not hide UI yet");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    recomp_overlay_take(&shown);
+    check(recomp_overlay_empty(&shown) && hidden,
+        "releasing an LB tap hides the photo mode UI and keeps the fight HUD hidden");
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[RECOMP_INPUT_ANALOG_WHITE] = 0xffu;
+    capture_hook(0u, &pad, 0u);
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    recomp_overlay_take(&shown);
+    check(shown.camera.active && hidden, "a second LB tap brings the photo mode UI back");
+
+    /* Holding LB + right stick roll does NOT hide the UI on release. */
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[RECOMP_INPUT_ANALOG_WHITE] = 0xffu;
+    pad.thumb_rx = 24000;
+    capture_hook(0u, &pad, 0u);
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    recomp_overlay_take(&shown);
+    check(shown.camera.active, "LB + right stick roll does not hide UI on release");
+
+    /* H key toggles photo mode UI visibility too. */
+    keys[RECOMP_INPUT_HOST_KEY_H] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_H] = false;
+    recomp_overlay_take(&shown);
+    check(recomp_overlay_empty(&shown) && hidden, "H hides the photo mode UI");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_H] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_H] = false;
+    recomp_overlay_take(&shown);
+    check(shown.camera.active, "H again shows the photo mode UI");
+
+    /* 2. Speed stepping: L3 cycles, LB + D-pad Up/Down steps without hiding UI, -/+ steps on keyboard. */
+    check(near(shown.camera.speed_multiplier, 1.0f), "speed starts at 1x");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0x0040u); /* L3 press -> 2x */
+    recomp_overlay_take(&shown);
+    check(near(shown.camera.speed_multiplier, 2.0f), "L3 steps speed from 1x to 2x");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    /* LB + D-pad Up -> 4x, and releasing LB keeps UI shown. */
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[RECOMP_INPUT_ANALOG_WHITE] = 0xffu;
+    pad.buttons = 0x0001u; /* D-pad Up */
+    capture_hook(0u, &pad, 0u);
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    recomp_overlay_take(&shown);
+    check(near(shown.camera.speed_multiplier, 4.0f) && shown.camera.active,
+        "LB + D-pad Up steps speed to 4x without hiding UI on release");
+    /* Keyboard + steps up to 8x, 16x, clamps at 16x; - steps back down. */
+    for (int step = 0; step < 3; ++step) {
+        keys[RECOMP_INPUT_HOST_KEY_EQUALS] = true;
+        memset(&pad, 0, sizeof pad);
+        capture_hook(0u, &pad, 0u);
+        keys[RECOMP_INPUT_HOST_KEY_EQUALS] = false;
+        memset(&pad, 0, sizeof pad);
+        capture_hook(0u, &pad, 0u);
+    }
+    recomp_overlay_take(&shown);
+    check(near(shown.camera.speed_multiplier, 16.0f), "+ steps speed up and clamps at 16x");
+    keys[RECOMP_INPUT_HOST_KEY_MINUS] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_MINUS] = false;
+    recomp_overlay_take(&shown);
+    check(near(shown.camera.speed_multiplier, 8.0f), "- steps speed down from 16x to 8x");
+
+    /* Leave and verify speed resets on next entry. */
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    recomp_runtime.registers.esi = 0u;
+    build();
+    check(!recomp_free_camera_photo_active(), "leave after speed test");
+
+    /* 3. Per-controller button prompts & per-model custom rebindings. */
+    port_ps[0] = false;
+    port_ps[2] = true;
+    memcpy(custom_pad_bind, default_pad_bind, sizeof custom_pad_bind);
+    strcpy(custom_pad_id, "054c:0ce6");
+    custom_pad_bind[RECOMP_INPUT_BIND_WHITE] = 17; /* P1 */
+    custom_pad_bind[RECOMP_INPUT_BIND_A] = 18;     /* P2 */
+
+    /* Port 0 (Xbox): standard Xbox badges. */
+    check(recomp_free_camera_enter_photo(true, 0u), "enter on port 0 Xbox");
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[RECOMP_INPUT_ANALOG_A] = 0xffu;
+    capture_hook(0u, &pad, 0u);
+    recomp_free_camera_enter_photo(true, 0u);
+    recomp_overlay_take(&shown);
+    check(shown.camera.input_style == RECOMP_OVERLAY_INPUT_XBOX &&
+        has_control(&shown, "A", "Boost") && has_control(&shown, "LB", "Hide UI") &&
+        has_control(&shown, "LS", "Speed") && has_control(&shown, "B", "Exit"),
+        "port 0 Xbox shows Xbox per-controller badges");
+
+    /* Leave port 0, enter on port 2 (PlayStation with per-model custom bindings). */
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    build();
+    check(recomp_free_camera_enter_photo(true, 2u), "enter on port 2 DualSense from pause menu");
+    recomp_overlay_take(&shown);
+    check(shown.camera.input_style == RECOMP_OVERLAY_INPUT_PLAYSTATION &&
+        has_control(&shown, "P2", "Boost") && has_control(&shown, "P1", "Hide UI") &&
+        has_control(&shown, "L3", "Speed") && has_control(&shown, "Circle", "Exit") &&
+        has_control(&shown, "Options", "Freeze"),
+        "port 2 PlayStation shows PlayStation style and its per-controller rebound buttons");
+
+    /* 4. Close-up geometry fix: near plane lowers to 0.03 while active, stays after
+       camera_setup re-apply, and stage occlusion hooks suppress wall/pillar fade. */
+    const float init_eye[3] = {0.0f, 1.5f, 17.0f};
+    const float init_target[3] = {0.0f, 1.0f, 0.0f};
+    recomp_free_camera_object_store(RECOMP_FREE_CAMERA_OBJECT_FIRST, init_eye, init_target, 0.35f, 0.0f);
+    mock_near_plane = 0.3f;
+    recomp_runtime.registers.esi = RECOMP_FREE_CAMERA_OBJECT_FIRST;
+    build();
+    check(near(mock_near_plane, 0.03f), "camera build lowers near clip plane to 0.03 while flying");
+    mock_near_plane = 0.3f; /* simulate camera_setup_view_cone resetting it */
+    recomp_free_camera_apply_near_plane();
+    check(near(mock_near_plane, 0.03f), "recomp_free_camera_apply_near_plane keeps 0.03 while flying");
+
+    /* Stage occlusion hooks suppress fade while active. */
+    RecompFunction fn_blocks = recomp_free_camera_lookup_manual(0x0014B4D0u);
+    RecompFunction fn_near = recomp_free_camera_lookup_manual(0x0014B5E0u);
+    RecompFunction fn_cyl = recomp_free_camera_lookup_manual(0x0014B690u);
+    check(fn_blocks != NULL && fn_near != NULL && fn_cyl != NULL, "stage occlusion hooks resolve");
+    recomp_runtime.registers.esp = 0x00001000u;
+    fn_blocks();
+    check(recomp_runtime.registers.eax == 1u && recomp_runtime.registers.esp == 0x00001004u,
+        "stage_mesh_blocks_segment reports clear while flying");
+    recomp_runtime.registers.esp = 0x00001000u;
+    fn_near();
+    check(recomp_runtime.registers.eax == 0u && recomp_runtime.registers.esp == 0x00001004u,
+        "stage_mesh_near_point reports clear while flying");
+    float faded = 0.25f;
+    uint32_t occ = 1u;
+    recomp_guest_store(0x00002018u, &faded, sizeof faded);
+    recomp_guest_store(0x0000201cu, &occ, sizeof occ);
+    uint32_t cyl_ptr = 0x00002000u;
+    int32_t cyl_cnt = 1;
+    recomp_guest_store(0x00001004u, &cyl_ptr, sizeof cyl_ptr);
+    recomp_guest_store(0x00001008u, &cyl_cnt, sizeof cyl_cnt);
+    recomp_runtime.registers.esp = 0x00001000u;
+    fn_cyl();
+    recomp_guest_load(&faded, 0x00002018u, sizeof faded);
+    recomp_guest_load(&occ, 0x0000201cu, sizeof occ);
+    check(near(faded, 1.0f) && occ == 0u && recomp_runtime.registers.esp == 0x00001004u,
+        "stage_cylinder_occlusion keeps pillars opaque while flying");
+
+    /* Leave photo mode: near plane restores to 0.3 and occlusion hooks delegate to lifted code. */
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(2u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_ESCAPE] = false;
+    build();
+    check(!recomp_free_camera_photo_active() && near(mock_near_plane, 0.3f),
+        "leaving restores game near clip plane to 0.3");
+    const unsigned b0 = blocks_calls, n0 = near_calls, c0 = cyl_calls;
+    recomp_runtime.registers.esp = 0x00001000u; fn_blocks();
+    recomp_runtime.registers.esp = 0x00001000u; fn_near();
+    recomp_runtime.registers.esp = 0x00001000u; fn_cyl();
+    check(blocks_calls == b0 + 1u && near_calls == n0 + 1u && cyl_calls == c0 + 1u,
+        "stage occlusion hooks pass through to lifted game code when camera is off");
+
+    custom_pad_id[0] = '\0';
+    port_ps[2] = false;
+    recomp_runtime.registers.esi = 0u;
+
+    /* 5. Title screen & main/title menu disable free camera. */
+    mock_mode_state = 4u;
+    mock_frontend_scene = 0u;
+    mock_frontend_table = 0x00442190u;
+    check(!recomp_free_camera_enter_photo(false, 0u), "enter_photo refused on title/main menu");
+    keys[RECOMP_INPUT_HOST_KEY_F1] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_F1] = false;
+    check(!recomp_free_camera_photo_active(), "F1 refused on title/main menu");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0x0080u); /* R3 */
+    check(!recomp_free_camera_photo_active(), "R3 refused on title/main menu");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+
+    /* Press Start title screen (state 1, attract scene 2) also disables free cam. */
+    mock_mode_state = 1u;
+    mock_attract_active = 1u;
+    mock_attract_scene = 2u;
+    check(!recomp_free_camera_enter_photo(false, 0u), "enter_photo refused on Press Start title screen");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0x0080u);
+    check(!recomp_free_camera_photo_active(), "R3 refused on Press Start title screen");
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+
+    /* Attract demo fight (state 1, attract scene 4) still allows free cam. */
+    mock_attract_scene = 4u;
+    check(recomp_free_camera_enter_photo(false, 0u) && recomp_free_camera_photo_active(),
+        "free cam still works in attract demo fights");
+    /* Transitioning onto the title/main menu releases an active free cam. */
+    mock_mode_state = 4u;
+    mock_frontend_scene = 0u;
+    mock_frontend_table = 0x00442190u;
+    build();
+    check(!recomp_free_camera_photo_active() && !frozen,
+        "returning to the title/main menu turns off an active free cam");
+    mock_mode_state = 5u;
+    mock_attract_active = 0u;
+    mock_attract_scene = 0u;
 }
 
 void recomp_guest_store(uint32_t destination, const void *source, size_t size)
@@ -379,6 +715,7 @@ static float object_float(uint32_t address)
 int main(void)
 {
     photo_tests();
+    hud_speed_clip_tests();
     RecompFreeCamera camera;
     RecompFreeCameraControls controls;
     float target[3];
@@ -569,37 +906,57 @@ int main(void)
     check(near(zoom, 0.0f) && near(roll, 0.0f),
         "the d-pad and the field of view and roll keys do nothing while the camera is away");
 
-    /* The left shoulder: a tap hides, a hold that rolled hides nothing, and a
-       hold cut short by leaving the camera hides nothing either. */
+    /* The left shoulder: a tap hides, a hold that ran a chord hides nothing, and
+       a hold cut short by leaving the camera hides nothing either. */
     RecompFreeCameraShoulder shoulder;
     memset(&shoulder, 0, sizeof shoulder);
-    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, false),
         "a shoulder press hides nothing yet");
-    check(recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+    check(recomp_free_camera_shoulder(&shoulder, true, false, false),
         "a shoulder tap hides on release");
-    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, false),
         "the next hold starts level");
-    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.6f),
-        "rolling with the stick hides nothing");
-    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
-        "centring the stick after a roll hides nothing");
-    check(!recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
-        "a shoulder that rolled hides nothing on release");
-    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
-        "a hold after a rolled one starts level");
-    check(recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
-        "the tap after a rolled hold hides again");
-    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f),
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, true),
+        "rolling or stepping with the shoulder hides nothing");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, false),
+        "centring after a chord hides nothing");
+    check(!recomp_free_camera_shoulder(&shoulder, true, false, false),
+        "a shoulder that ran a chord hides nothing on release");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, false),
+        "a hold after a chord starts level");
+    check(recomp_free_camera_shoulder(&shoulder, true, false, false),
+        "the tap after a chord hides again");
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, false),
         "a hold before leaving the camera");
-    check(!recomp_free_camera_shoulder(&shoulder, false, false, 0.0f),
+    check(!recomp_free_camera_shoulder(&shoulder, false, false, false),
         "leaving the camera hides nothing");
-    check(!recomp_free_camera_shoulder(&shoulder, false, true, 0.0f) &&
-        !recomp_free_camera_shoulder(&shoulder, true, true, 0.0f) &&
-        !recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+    check(!recomp_free_camera_shoulder(&shoulder, false, true, false) &&
+        !recomp_free_camera_shoulder(&shoulder, true, true, false) &&
+        !recomp_free_camera_shoulder(&shoulder, true, false, false),
         "a hold begun before the camera took over hides nothing on release");
-    check(!recomp_free_camera_shoulder(&shoulder, true, true, 0.0f) &&
-        recomp_free_camera_shoulder(&shoulder, true, false, 0.0f),
+    check(!recomp_free_camera_shoulder(&shoulder, true, true, false) &&
+        recomp_free_camera_shoulder(&shoulder, true, false, false),
         "the next tap while flying hides again");
+
+    /* Pure speed-gear state machine: wrapping cycle, clamped up/down, stale-hold guard. */
+    RecompFreeCameraSpeed speed;
+    recomp_free_camera_speed_reset(&speed);
+    check(near(recomp_free_camera_speed_multiplier(&speed), 1.0f), "speed starts at 1x");
+    check(!recomp_free_camera_speed_step(&speed, false, true, false, false) &&
+        !recomp_free_camera_speed_step(&speed, true, true, false, false),
+        "a cycle hold begun before flight does not fire on entry");
+    check(!recomp_free_camera_speed_step(&speed, true, false, false, false) &&
+        recomp_free_camera_speed_step(&speed, true, true, false, false) &&
+        near(recomp_free_camera_speed_multiplier(&speed), 2.0f),
+        "fresh cycle press steps 1x -> 2x");
+    for (int i = 0; i < 4; ++i) {
+        recomp_free_camera_speed_step(&speed, true, false, false, false);
+        recomp_free_camera_speed_step(&speed, true, true, false, false);
+    }
+    check(near(recomp_free_camera_speed_multiplier(&speed), 0.25f), "cycling past 16x wraps to 0.25x");
+    check(!recomp_free_camera_speed_step(&speed, true, false, false, true), "down clamps at 0.25x");
+    check(recomp_free_camera_speed_step(&speed, true, false, true, false) &&
+        near(recomp_free_camera_speed_multiplier(&speed), 0.5f), "up steps 0.25x -> 0.5x");
 
     if (failures == 0) printf("free camera test passed\n");
     return failures == 0 ? 0 : 1;

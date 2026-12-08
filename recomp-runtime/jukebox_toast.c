@@ -210,7 +210,8 @@ static void draw_toast(void)
     fit_width(text, sizeof text, &style);
     RecompOverlayText overlay;
     recomp_overlay_take(&overlay);
-    recomp_hud_text_draw(text, RIGHT_GAP, BOTTOM_GAP + (overlay.hint[0] != '\0' ? HINT_LIFT : 0),
+    const bool has_bottom_bar = overlay.hint[0] != '\0' || overlay.camera.control_count != 0u;
+    recomp_hud_text_draw(text, RIGHT_GAP, BOTTOM_GAP + (has_bottom_bar ? HINT_LIFT : 0),
         RECOMP_HUD_TEXT_LABEL, &style);
 }
 

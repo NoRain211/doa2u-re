@@ -161,6 +161,7 @@ static void with_screen_float(uint32_t address, float shaped, bool at_16_9, void
 static void camera_setup(void)
 {
     with_screen_float(0x003c2cecu, 1.0f / recomp_kernel_widescreen_aspect(), false, sub_00034E10);
+    recomp_free_camera_apply_near_plane();
 }
 static void camera_query(void)
 {

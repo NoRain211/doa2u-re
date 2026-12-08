@@ -28,18 +28,38 @@ typedef struct RecompFreeCameraKeys {
 void recomp_free_camera_keys(const RecompFreeCameraKeys *keys,
     float *zoom, float *roll);
 
-/* The left shoulder's hold: while held it rolls with the right stick's X, and
-   it hides the overlay when let go only if that hold did not roll. A hold that
-   began while the camera was away (`stale`) hides nothing. */
+/* The left shoulder's hold: while held it modifies the right stick (roll) or
+   d-pad (speed step), and it hides the overlay when let go only if that hold
+   triggered neither modifier. A hold that began while the camera was away
+   (`stale`) hides nothing. */
 typedef struct RecompFreeCameraShoulder {
-    bool held, rolled, stale;
+    bool held, modified, stale;
 } RecompFreeCameraShoulder;
 
 /* One sample of the shoulder as the pad has it, whether or not the camera
-   flies, and the right stick's X. Returns true when the release hides the
-   overlay. */
+   flies, and whether a shoulder-chord action ran this sample. Returns true
+   when the release hides the overlay. */
 bool recomp_free_camera_shoulder(RecompFreeCameraShoulder *shoulder,
-    bool active, bool held, float roll_stick);
+    bool active, bool held, bool modified);
+
+/* Discrete flight speed gears: 0.25x through 16x (default index 2 = 1x). */
+enum {
+    RECOMP_FREE_CAMERA_SPEED_COUNT = 7u,
+    RECOMP_FREE_CAMERA_SPEED_DEFAULT = 2u,
+};
+
+typedef struct RecompFreeCameraSpeed {
+    unsigned step;
+    bool cycle_held, up_held, down_held;
+} RecompFreeCameraSpeed;
+
+void recomp_free_camera_speed_reset(RecompFreeCameraSpeed *speed);
+float recomp_free_camera_speed_multiplier(const RecompFreeCameraSpeed *speed);
+/* Advances the speed gear on rising edges of cycle (wrapping), up, or down
+   (clamped). Tracks held edges even while inactive so stale holds do not fire
+   on entry. Returns true when `speed->step` changed. */
+bool recomp_free_camera_speed_step(RecompFreeCameraSpeed *speed,
+    bool active, bool cycle, bool up, bool down);
 
 #ifdef __cplusplus
 }
