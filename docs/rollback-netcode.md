@@ -507,9 +507,13 @@ A Live fight hashes only the fight: the match and fighter block, the battle
 state and the game's Mersenne Twister. Everything else, including each side's
 Live layer, profile, HUD, 2D draw state, cloth and stage effects keyed to
 frames since boot, is ignored (`live_fight_rules.c`). Inside the fight block,
-the bytes each player's own pause menu keeps (`0x878390`, `0x87ae02`) and the
+the bytes each player's own pause menu keeps (`0x878390`, `0x87ae02`),
+localized text language (`0x878393`), the XAPI launch/relaunch buffer
+(`0x879cf0`–`0x87a8f0`), and the
 camera, matrices and music track their widescreen and 5.1 choices shape are
-left out too; no fight update reads them. Without that, pausing either side
+left out too; no fight update reads them. Both peers must run a build with
+the same exclusion table, since differing tables produce different check
+hashes. Without that, pausing either side
 failed the next check, which compared the pauser's `0x878390` with the other
 side's. With the whole of guest
 RAM hashed, the first live round failed its first check after the HUD

@@ -278,6 +278,8 @@ static void test_hash_ranges(void)
         {0x00879bf0u, true}, {0x00879bf1u, false}, {0x008783b5u, true}, {0x008783b6u, false},
         {0x0087d40cu, true}, {0x0087d44cu, true}, {0x0087d480u, false},
         {0x008783a9u, true}, {0x008783a8u, false}, {0x0087cfa4u, true}, {0x0087cfa5u, true}, {0x0087cfa6u, false},
+        {0x00878392u, false}, {0x00878393u, true}, {0x00878394u, false}, /* g_language bounds */
+        {0x00879cefu, false}, {0x00879cf0u, true}, {0x0087a8efu, true}, {0x0087a8f0u, false}, /* g_launch_data bounds */
     };
     for (size_t p = 0u; p < sizeof probes / sizeof *probes; ++p) {
         bool skipped = false;
@@ -318,6 +320,8 @@ static void test_hash_kept_matches_ignored(void)
     CHECK(slow == fast);
     /* A byte in an ignored range or outside the fight changes neither; a kept byte changes both. */
     ram[0x00877c24u] ^= 1u;
+    ram[0x00878393u] ^= 1u; /* g_language */
+    ram[0x00879cf0u] ^= 1u; /* g_launch_data */
     ram[0x00900000u] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);
