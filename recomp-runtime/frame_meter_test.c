@@ -242,6 +242,66 @@ int main(void)
         recomp_frame_meter_summary(&s) && s.startup == 4u && s.has_total && s.total == 20u &&
         s.has_advantage && s.advantage == 70);
 
+    /* A combo link: move 1 finishes while P2 is still stunned, then P1 starts
+       a follow-up attack that keeps P2 stunned across the rest of the combo.
+       Move 1 keeps its startup and total, with no bogus advantage. */
+    recomp_frame_meter_reset();
+    for (unsigned f = 1u; f <= 39u; ++f) {
+        const RecompMeterPhase p1 = recomp_frame_meter_move_phase(f, 14u, 2u, 23u);
+        recomp_frame_meter_push(p1, f >= 15u ? RECOMP_METER_HIT_STUN : RECOMP_METER_IDLE);
+    }
+    push_n(2u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    push_n(8u, RECOMP_METER_STARTUP, RECOMP_METER_HIT_STUN);
+    push_n(2u, RECOMP_METER_ACTIVE, RECOMP_METER_HIT_STUN);
+    push_n(14u, RECOMP_METER_RECOVERY, RECOMP_METER_HIT_STUN);
+    push_n(180u, RECOMP_METER_IDLE, RECOMP_METER_KNOCKDOWN);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("combo link suppresses advantage",
+        recomp_frame_meter_summary(&s) && s.attacker == 0u && s.startup == 14u && s.has_total &&
+        s.total == 39u && !s.has_advantage && recomp_frame_meter_text(text, sizeof text, &tone) &&
+        strcmp(text, "P1  Startup 14F / Total 39F") == 0);
+
+    /* A follow-up started on the exact frame P2 leaves stun still keeps move 1's advantage. */
+    recomp_frame_meter_reset();
+    for (unsigned f = 1u; f <= 6u; ++f) {
+        const RecompMeterPhase p1 = recomp_frame_meter_move_phase(f, 2u, 1u, 3u);
+        recomp_frame_meter_push(p1, f >= 3u ? RECOMP_METER_HIT_STUN : RECOMP_METER_IDLE);
+    }
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    recomp_frame_meter_push(RECOMP_METER_STARTUP, RECOMP_METER_IDLE);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("follow-up on defender recovery frame keeps advantage",
+        recomp_frame_meter_summary(&s) && s.startup == 2u && s.has_total && s.total == 6u &&
+        s.has_advantage && s.advantage == 1);
+
+    /* A blockstring link started while P2 is still in guard stun suppresses advantage. */
+    recomp_frame_meter_reset();
+    for (unsigned f = 1u; f <= 6u; ++f) {
+        const RecompMeterPhase p1 = recomp_frame_meter_move_phase(f, 2u, 1u, 3u);
+        recomp_frame_meter_push(p1, f >= 3u ? RECOMP_METER_GUARD_STUN : RECOMP_METER_IDLE);
+    }
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_GUARD_STUN);
+    push_n(3u, RECOMP_METER_STARTUP, RECOMP_METER_GUARD_STUN);
+    push_n(1u, RECOMP_METER_ACTIVE, RECOMP_METER_GUARD_STUN);
+    push_n(4u, RECOMP_METER_RECOVERY, RECOMP_METER_GUARD_STUN);
+    push_n(5u, RECOMP_METER_IDLE, RECOMP_METER_GUARD_STUN);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("blockstring link suppresses advantage",
+        recomp_frame_meter_summary(&s) && s.startup == 2u && s.has_total && s.total == 6u && !s.has_advantage);
+
+    /* A single move transitioning from hit stun directly into knockdown still reports advantage. */
+    recomp_frame_meter_reset();
+    for (unsigned f = 1u; f <= 10u; ++f) {
+        const RecompMeterPhase p1 = recomp_frame_meter_move_phase(f, 4u, 2u, 4u);
+        recomp_frame_meter_push(p1, f >= 5u ? RECOMP_METER_HIT_STUN : RECOMP_METER_IDLE);
+    }
+    push_n(4u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    push_n(16u, RECOMP_METER_IDLE, RECOMP_METER_KNOCKDOWN);
+    recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("single move hit stun into knockdown keeps advantage",
+        recomp_frame_meter_summary(&s) && s.startup == 4u && s.has_total && s.total == 10u &&
+        s.has_advantage && s.advantage == 20);
+
     recomp_frame_meter_reset();
     push_n(RECOMP_FRAME_METER_FRAMES + 20u, RECOMP_METER_RECOVERY, RECOMP_METER_IDLE);
     expect("capped", recomp_frame_meter_length() == RECOMP_FRAME_METER_FRAMES);
