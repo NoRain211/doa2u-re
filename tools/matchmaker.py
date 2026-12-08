@@ -85,8 +85,9 @@ ACCOUNTS_PER_DAY = 16  # and a day, so one address takes 256 days to fill MAX_AC
 MAX_ATTRIBUTES = 0x2a0  # what XOnlineMatchSearchParse writes into a search record
 MAX_FILTERS = 512
 # The seven search slots match these offsets in a session's 27-attribute blob,
-# which the guest packs from DAT_00f24918 and parses with the 27-entry spec at
-# 0x7bfd00: the mode, the create page's first two settings, the rank points pair
+# which the guest packs from g_session_attributes (0xf24918) and parses with
+# the 27-entry spec at g_match_search_attr_specs (0x7bfd00): the mode, the
+# create page's first two settings, the rank points pair
 # (highest, then lowest) and the voice and language settings. Values are the
 # guest's little-endian 8-byte integers. live_join_setup_enter 0x2ab840 feeds
 # the same slots into the create page, and online_search_filter_results 0x2a4740

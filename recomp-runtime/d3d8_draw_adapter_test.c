@@ -601,7 +601,7 @@ static int point_tests(void)
     memcpy(&diffuse, &captured_vertices[3], sizeof diffuse);
     CHECK(!draw->directional.enabled && diffuse == 0x80ffffffu &&
         draw->material_alpha_mode == RECOMP_D3D_MATERIAL_ALPHA_NONE);
-    /* Koku-An's linear table fog (FUN_00286000) reaches the draw on eye depth. */
+    /* Koku-An's linear table fog (stage_fog_apply 0x286000) reaches the draw on eye depth. */
     const float fog_range[3] = {12.3f, 90.5f, 0.0f};
     recomp_guest_store(0x3553d8u, fog_range, sizeof fog_range);
     *recomp_memory_u32(0x3553d0u) = 1u;
@@ -1424,7 +1424,7 @@ static int program_tests(void)
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 32u); return 1; }
     CHECK(submits == 5u && strncmp(stop_reason, "d3d8:vertex-program-stages", 26) == 0);
     *recomp_memory_u32(STAGES + 48u) = 2u;
-    /* The projected shadow (0x7af4d0, FUN_0027a760): position and normal only,
+    /* The projected shadow (0x7af4d0, floor_mirror_project_to_floor 0x27a760): position and normal only,
        stage-0 alpha MODULATE(TEXTURE, TFACTOR). */
     if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected shadow stop: %s\n", stop_reason); return 1; }
     *recomp_memory_u32(PROGRAM + 0xacu) = 2u;
@@ -1435,7 +1435,7 @@ static int program_tests(void)
     *recomp_memory_u32(STAGES + 76u) = 4u;
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 24u); return 1; }
     CHECK(submits == 6u && strncmp(stop_reason, "d3d8:vertex-program-stages", 26) == 0);
-    /* FUN_002718e0's program (0x7ae238): position, color and UV; stage 0
+    /* stage_draw_program8_effect (0x2718e0)'s program (0x7ae238): position, color and UV; stage 0
        MODULATE(TEXTURE, oD0) color, MODULATE(TEXTURE, TFACTOR) alpha, mipped. */
     if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected color-program stop: %s\n", stop_reason); return 1; }
     *recomp_memory_u32(PROGRAM + 0x3cu) = 2u;
@@ -1692,7 +1692,7 @@ static int position_texgen_tests(void)
     return 0;
 }
 
-/* The stage effect's overlay passes, as FUN_0027be10 and FUN_0027c400 set them. */
+/* The stage effect's overlay passes, as distortion_effect_draw_objects (0x27be10) and distortion_effect_draw_quad (0x27c400) set them. */
 static int effect_tests(void)
 {
     if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected stop: %s\n", stop_reason); return 1; }
@@ -1716,7 +1716,7 @@ static int effect_tests(void)
         !draw->stage1_alpha_mask && !draw->directional.enabled && draw->directional.stage_mode);
     CHECK(draw->directional.stage[0] == 1.0f && draw->directional.stage[1] == 0.0f &&
         draw->directional.stage[2] == 1.0f && draw->directional.stage[3] == 1.0f);
-    /* FUN_0027be10 then binds a stage-1 texture (0x27c370) that its ops never
+    /* distortion_effect_draw_objects (0x27be10) then binds a stage-1 texture (0x27c370) that its ops never
        read; it only applies its ALPHAKILL at UV0. */
     *recomp_memory_u32(DEVICE + 0xf8cu) = 0x7000u;
     invoke(0x348240u, 5u, 3u, VERTICES, 24u);
@@ -1750,7 +1750,7 @@ static int effect_tests(void)
     return 0;
 }
 
-/* Leon's Story ending (FUN_001aa820): stage 0 MODULATE(TEXTURE, DIFFUSE), stage 1
+/* Leon's Story ending (stage25_draw_uv_scroll_layers 0x1aa820): stage 0 MODULATE(TEXTURE, DIFFUSE), stage 1
    SELECTARG2(CURRENT) color and MODULATE(TEXTURE, CURRENT) alpha at UV0 through
    TEXTURE1, COUNT2. */
 static int stage1_transform_tests(void)
@@ -1786,7 +1786,7 @@ static int stage1_transform_tests(void)
     return 0;
 }
 
-/* The stage effect's bump pass (FUN_0027ffc0 definition, FUN_002807f0 state). */
+/* The stage effect's bump pass (create_stage_effect_shaders 0x27ffc0 definition, stage_effect_bump_draw 0x2807f0 state). */
 static int bump_tests(void)
 {
     if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected bump stop: %s\n", stop_reason); return 1; }
@@ -1873,7 +1873,7 @@ static int bump_tests(void)
     if (setjmp(stopped) == 0) { invoke(0x348240u, 5u, 3u, VERTICES, 32u); return 1; }
     CHECK(submits == 2u && strncmp(stop_reason, "d3d8:vertex-program-stages:", 27) == 0 &&
         strstr(stop_reason, ":n=1") != NULL);
-    /* The water shader (FUN_0026bd20) reads stages 1 and 3 and needs SPECULARENABLE. */
+    /* The water shader (create_water_shaders 0x26bd20) reads stages 1 and 3 and needs SPECULARENABLE. */
     static const uint32_t water[][2] = {
         {0x00u, 0u}, {0x04u, 0x1d1d1010u}, {0x08u, 0xdddd1010u}, {0x0cu, 0xdddd1010u},
         {0x10u, 0u}, {0x14u, 0u}, {0x18u, 0xdbd41010u}, {0x20u, 0x130c0300u}, {0x24u, 0x1c80u},

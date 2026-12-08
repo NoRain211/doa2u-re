@@ -119,7 +119,7 @@ static const char live_title_name[] = "DEAD OR ALIVE ULTIMATE";
 /* The spec array passed to XOnlineMatchSearchResultsLen (at 0x7bfd00) makes 17
    of the 27 attributes wide strings of 34 bytes; the rest are 8-byte integers
    or the one blob, which the game passes 8 bytes for too. Index order is the
-   game's create/update order (DAT_00f24918), also the parse order. */
+   game's create/update order (g_session_attributes 0xf24918), also the parse order. */
 static const uint8_t live_attribute_bytes[LIVE_ATTRIBUTE_COUNT] = {
     8, 8, 8, 34, 34, 34, 34, 34, 34, 34, 34, 34, 8, 8, 8, 8, 8, 8, 8, 34, 34, 34, 34, 34, 34, 34, 34};
 
@@ -374,7 +374,7 @@ static void live_finish_logon(void)
     if (!backend->local_user(backend->self, &user)) return;
     /* online_logon 0x29f7e0 copies the selected account into the slot chosen
        on the account page (its second argument), and online_update 0x2a5530
-       later indexes the same slot (DAT_00f1cb0c) for the gamertag and the
+       later indexes the same slot (g_online_user_index 0xf1cb0c) for the gamertag and the
        per-user logon result at +0x6c. Write the record where the game put the
        account, not always at slot 0. */
     live_write_user(live_logon_users + live_logon_slot * LIVE_USER_RECORD_BYTES, &user);
@@ -597,8 +597,8 @@ static void live_get_users(void)
 /* XOnlineLogon(users, service ids, count, 0, &task) returns S_OK and hands
    the task to argument 5. The user flags at +8 stay zero: the retail account
    enumerator FUN_0039c80f clears them (param_3[2] = 0) for every record, and
-   the game's two flag tests (0x10000 in FUN_002a1340, 0x80000 in
-   online_query_service_info 0x2a53a0 and FUN_002a12d0) then take the same
+   the game's two flag tests (0x10000 in online_presence_set_state 0x2a1340, 0x80000 in
+   online_query_service_info 0x2a53a0 and online_set_user_toggle 0x2a12d0) then take the same
    branches as they do on a real console. */
 static void live_logon(void)
 {
@@ -706,7 +706,7 @@ static void live_string_verify(void)
        caller's loop (online_verify_strings_all_languages 0x2a1860) stops on
        any non-zero return, so a handle here would skip the other languages.
        The task must finish with 0x1500f0 (XONLINETASK_S_SUCCESS), not 1:
-       FUN_002a1940 0x2a1940 treats 1 as "results ready" and calls
+       online_verify_strings_poll 0x2a1940 treats 1 as "results ready" and calls
        FUN_0039718f 0x39718f, which dereferences the retail task object. */
     LiveTask *task = live_xapi_task_new(LIVE_KIND_OTHER);
     if (task == NULL) {
@@ -726,7 +726,7 @@ static void live_dsound_create_stream(void)
 }
 
 /* XOnlineNotificationSetState(user, state, kid_lo, kid_hi, cbState, pvState).
-   The last two arguments are not an out pair: FUN_002a1340 0x2a1340
+   The last two arguments are not an out pair: online_presence_set_state 0x2a1340
    passes cbState = 2 and a pointer to the two bytes at 0x7bfdf0 (01 00 in .data),
    and the retail function FUN_0039f5e3 0x39f5e3 copies them into its kernel
    notification object (FUN_00385816 0x385816, via FUN_0039032a 0x39032a)
@@ -925,12 +925,12 @@ static void live_friends_enumerate(void)
 }
 
 /* The enumerate task is long lived: the game starts it once per online session
-   (online_friends_poll 0x29f540 keeps it in DAT_00f24908) and closes it only
+   (online_friends_poll 0x29f540 keeps it in g_friends_enumerate_task 0xf24908) and closes it only
    when XOnlineFriendsEnumerateFinish runs at logoff. Online, the game continues
    the task every frame from online_update (0x2a5530) and calls
    XOnlineFriendsGetLatest each time it reads 0x1500f1, copying the records into
    g_friends, which the list and detail pages read afresh each frame
-   (friend_ui_state 0x2a0030, FUN_002a9930). The retail task keeps answering
+   (friend_ui_state 0x2a0030, friend_ui_icon_state 0x2a9930). The retail task keeps answering
    while it is open, so a friend who logs on, enters or leaves a session, or
    sends an invite shows up without reopening the page. It does not here: the
    backend keeps one list and only the server's PUSH re-queries it. A period
@@ -1493,8 +1493,8 @@ static void live_search_parse(void)
 }
 
 /* FUN_00395bb4 0x395bb4 is the retail notification-context constructor that
-   FUN_002a1040 0x2a1040 calls before a friend request or game invite. When it
-   succeeds, DAT_00f1d2a8 becomes a retail object and the game switches to the
+   online_invite_message_context_create 0x2a1040 calls before a friend request or game invite. When it
+   succeeds, g_online_invite_message_context 0xf1d2a8 becomes a retail object and the game switches to the
    library-internal extended paths FUN_00397b64 0x397b64 / FUN_00397b91
    0x397b91. Those create real retail task objects at 0xf1ca64 and later read
    their property bags through FUN_00395b8b 0x395b8b / 9a / a9; the task
@@ -1543,14 +1543,14 @@ static void live_qos_listen(void) { kernel_return(5u, 0u); }
    - online_update 0x2a5530 waits on handle+4 before sorting the search.
    - online_search_filter_results 0x2a4740 stores handle+8+i*0x18 in the
      search record at +0x2f0, so all 25 result slots need an entry.
-   - FUN_002a2420 sorts by entry+0 bit 0 and entry+0x0e (missing = 0xffff).
-   - FUN_002ab0c0 (search result bars) and FUN_002a8850 (session bars) map
-     the RTT through FUN_002946e0; bit 2 means retry / no quality.
-   - FUN_00294660 0x294660 and FUN_002946c0 0x2946c0 read handle+8 and
+   - search_result_compare_qos 0x2a2420 sorts by entry+0 bit 0 and entry+0x0e (missing = 0xffff).
+   - search_result_qos_bars 0x2ab0c0 (search result bars) and session_player_qos_bars 0x2a8850 (session bars) map
+     the RTT through qos_rtt_to_delay_batches 0x2946e0; bit 2 means retry / no quality.
+   - session_player_qos_state 0x294660 and session_player_qos_rtt 0x2946c0 read handle+8 and
      handle+0x16 (entry 0) for the local slot's peer.
-   - FUN_000d1570 0xd1570 and FUN_000d2070 0xd2070 read the peer's RTT,
-     compute (rtt*3+199)/100 (FUN_002946e0 0x2946e0) and set the lockstep
-     delay batches (FUN_00293a60 clamps to 2..7). The transport's measured
+   - online_tag_swap_resync 0xd1570 and online_team_swap_resync 0xd2070 read the peer's RTT,
+     compute (rtt*3+199)/100 (qos_rtt_to_delay_batches 0x2946e0) and set the lockstep
+     delay batches (lockstep_set_requested_delay_batches 0x293a60 clamps to 2..7). The transport's measured
      median puts the shipped 50 ms at 3; 20 ms gives 2, and 167 ms or more
      gives the game's own maximum of 7. No game code reads the probe counters
      or a bandwidth field, so the counters carry the loss and the bandwidth
@@ -1921,7 +1921,7 @@ RecompFunction recomp_live_lookup(uint32_t guest_address)
     case 0x00393da9u: return live_mutelist_get;
     case 0x00393db8u: return live_mutelist_startup;
     case 0x00393ca8u: return live_notification;
-    /* Not an export: the retail notification context FUN_002a1040 starts
+    /* Not an export: the retail notification context online_invite_message_context_create 0x2a1040 starts
        before it hands friend invites/requests to the library internals. */
     case 0x00395bb4u: return live_notification_context;
 

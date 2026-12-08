@@ -15,8 +15,10 @@
 
    Every save of a slot goes through 0x21b50 or 0x21bb0 (cdecl name, slot),
    every load through 0x21d90 or 0x21de0 (the same arguments), and every
-   award through 0xdc840, which raises costume bytes (0xdc640, 0xdc090) and
-   flags (0xdc100) after a fight. New profiles start at 2 costumes, which is
+   award through profile_award_fight_unlocks (0xdc840), which raises costume
+   bytes (profile_award_costume_unlocks 0xdc640, profile_award_next_costume
+   0xdc090) and flags (profile_award_hidden_characters 0xdc100) after a fight.
+   New profiles start at 2 costumes, which is
    never the unlocked set.
 
    The earned values live in guest memory, in the reserved kernel page at

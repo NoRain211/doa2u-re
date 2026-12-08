@@ -77,7 +77,7 @@ bool recomp_game_live_overlay_saves(void);
    (g_frontend_active_pad, 0xdf57bc; 0..3, defaulting to 0 if out of range). */
 uint32_t recomp_game_active_pad(void);
 /* True while this console owns the Live session's host task handle
-   (0xf1c93c, FUN_002a0bf0). */
+   (g_online_host_task 0xf1c93c, online_is_session_host 0x2a0bf0). */
 bool recomp_game_live_is_host(void);
 /* Looks up a session member by virtual address (network order) in
    g_session_player_record_ptrs. Writes its non-zero XUID and whether it holds

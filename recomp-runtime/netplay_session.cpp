@@ -630,7 +630,7 @@ static bool liveSessionEnded()
    all) and the four
    players' copies in g_player_pads (0x87d260). Left set, the latch keeps each
    side's last frontend press, such as the stage chooser's last direction
-   against the other side's A. FUN_000e9c90 fills each
+   against the other side's A. fighter_hit_shape_slot_load (0xe9c90) fills each
    fighter's 16 move slots as moves start, by the slot's type at 0x87d4a0:
    type 1 a vector (0x87a948, 0x10 each) and a float (0x878310), type 3 two
    vectors (0x877f00, 0x20 each) and a float (0x87ad80). The slots the last

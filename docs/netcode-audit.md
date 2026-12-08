@@ -293,7 +293,7 @@ and `tools/matchmaker.py` (3 runs each).
   10-30 us + L2 eviction every 5 s).
 
 ### [x] A11. Quantize analog buttons above threshold in `rollback.c` + RLE pad wire bursts in `netplay.c`
-- **Status**: Lossless RLE pad wire compression implemented (`NETPLAY_VERSION = 2`, 60 identical pads compress to 53 bytes with strict pre-apply validation). **Analog button clamping above threshold was intentionally rejected**: Ghidra verification of `DOA2.xbe` proved `FUN_0001f980` (`0x1f980`) reads full analog button pressure (`0x20..0xff` across all 8 analog buttons via `controller_layout_get`) and `FUN_0003acf0` (`0x3acf0`) reads analog X/LT/RT for camera control, so clamping would alter real game behavior.
+- **Status**: Lossless RLE pad wire compression implemented (`NETPLAY_VERSION = 2`, 60 identical pads compress to 53 bytes with strict pre-apply validation). **Analog button clamping above threshold was intentionally rejected**: Ghidra verification of `DOA2.xbe` proved `pad_action_analog_strength` (`0x1f980`) reads full analog button pressure (`0x20..0xff` across all 8 analog buttons via `controller_layout_get`) and `camera_apply_pad_analog_input` (`0x3acf0`) reads analog X/LT/RT for camera control, so clamping would alter real game behavior.
 - **Location**: `recomp-runtime/rollback.c:25-33`,
   `recomp-runtime/netplay.c:38-62`
 - **Hot path**: Rerun count (triggers/face buttons) & per-packet wire size

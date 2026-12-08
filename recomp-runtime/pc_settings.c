@@ -16,9 +16,10 @@
    Page 0 is the top list: Game Settings, Audio, Language, Controller, Video,
    Warning and Exit, each a sprite of group 3 (spOption) drawn by 0x95a70 at
    x 0xf0, the selected one also as a glow sprite at x 0xf6. 0x11ac90 gives
-   each page's row count. The other pages are drawn from three tables indexed
-   by page (0x67af50 resets a page's layout, 0x67aff0 draws it, 0x67afa0 draws
-   it leaving) through 0x91440 (labels), 0x93270 (values) and 0x90f00
+   each page's row count. The other pages are drawn from per-page tables
+   indexed by page (0x67af00/0x67af50 reset a page's layout on enter/leave,
+   0x67afa0 draws it entering, 0x67aff0 draws it leaving, 0x67b040 draws it
+   shown) through 0x91440 (labels), 0x93270 (values) and 0x90f00
    (cursor), which read the page's layout records (0x90ad0), labels and value
    text (0x910a0 and 0x91370) and row count.
 
@@ -55,11 +56,11 @@ enum {
     MENU_STATE = 0x00df4ad0u,
     DEPTH = 0x00df4ad4u,
     PAGE = 0x00df4ad8u,
-    PAGE_START = 0x0067af00u,      /* the five per-page tables of 0x95a70 */
-    PAGE_ENTER = 0x0067af50u,
-    PAGE_LEAVE = 0x0067afa0u,
-    PAGE_DRAW = 0x0067aff0u,
-    PAGE_IN = 0x0067b040u,
+    PAGE_RESET_ENTER = 0x0067af00u, /* options_draw (0x95a70) enter reset */
+    PAGE_RESET_LEAVE = 0x0067af50u, /* options_draw leave reset (same reset fn) */
+    PAGE_DRAW_ENTER = 0x0067afa0u,  /* options_draw enter draw (flag 0) */
+    PAGE_DRAW_LEAVE = 0x0067aff0u,  /* options_draw leave draw (flag 1) */
+    PAGE_DRAW_SHOWN = 0x0067b040u,  /* options_draw steady shown draw (flag 0) */
     LAYOUT_TEMPLATE = 0x0067a540u, /* page 8's layout */
 
     OPTIONS_INIT = 0x0011afd0u,
@@ -76,9 +77,9 @@ enum {
     TEXT_DRAW = 0x000978e0u,       /* (text, x, y, layer, fade, brightness, align, scale) */
 
     /* Page 19's entries: lookup keys, never read as memory. */
-    PC_ENTER = 0x03fffff0u,
-    PC_DRAW = 0x03fffff4u,
-    PC_LEAVE = 0x03fffff8u,
+    PC_RESET = 0x03fffff0u,
+    PC_DRAW_LEAVE = 0x03fffff4u,
+    PC_DRAW = 0x03fffff8u,
 
     JB_ROWS = RECOMP_JUKEBOX_ROWS,
     JB_TEXT = 64,                  /* UTF-16 units per label or value buffer */
@@ -792,11 +793,11 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     set_u32(jb_layout + 28u * 2u * JB_ROWS, 0u);
     recomp_runner_text_set_address(RECOMP_RUNNER_TEXT_JUKEBOX_HELP, jb_help);
 
-    set_u32(PAGE_START + 4u * PC_PAGE, PC_ENTER);
-    set_u32(PAGE_ENTER + 4u * PC_PAGE, PC_ENTER);
-    set_u32(PAGE_DRAW + 4u * PC_PAGE, PC_DRAW);
-    set_u32(PAGE_LEAVE + 4u * PC_PAGE, PC_LEAVE);
-    set_u32(PAGE_IN + 4u * PC_PAGE, PC_LEAVE);
+    set_u32(PAGE_RESET_ENTER + 4u * PC_PAGE, PC_RESET);
+    set_u32(PAGE_RESET_LEAVE + 4u * PC_PAGE, PC_RESET);
+    set_u32(PAGE_DRAW_ENTER + 4u * PC_PAGE, PC_DRAW);
+    set_u32(PAGE_DRAW_LEAVE + 4u * PC_PAGE, PC_DRAW_LEAVE);
+    set_u32(PAGE_DRAW_SHOWN + 4u * PC_PAGE, PC_DRAW);
 }
 
 /* ---- Input ---------------------------------------------------------- */
@@ -1037,7 +1038,7 @@ static void page_layout(void)
     else sub_00090AD0();
 }
 
-/* 0x90f00 (context, layout, value mask, cursor, rows, visible). */
+/* 0x90f00 (context, layout, value mask, cursor, rows, leaving). */
 static void page_cursor(void)
 {
     const uint32_t own = recomp_button_config_cursor(kernel_arg(2u));
@@ -1103,7 +1104,7 @@ static void value_text(void)
     else sub_00091370();
 }
 
-static void pc_enter(void)
+static void pc_reset(void)
 {
     if (jukebox_mode) {
         reset_jb_layout();
@@ -1117,21 +1118,21 @@ static void pc_enter(void)
 /* As page 8's 0x93df0 and 0x93e90: rows, values, then the cursor. PC
    Settings draws its category list first the same way, without values; the
    list the cursor is not in shows no cursor. */
-static void pc_page_draw(uint32_t visible)
+static void pc_page_draw(uint32_t leaving)
 {
     const uint32_t context = kernel_arg(1u), fade = *recomp_memory_u32(context + 0x10u);
     const uint32_t cursor = u16(CURSORS + 2u);
     static unsigned reported;
     if (reported < 2u) {
-        fprintf(stderr, "recomp pc settings: page draws, visible %u, cursor %u\n", visible, cursor);
+        fprintf(stderr, "recomp pc settings: page draws, leaving %u, cursor %u\n", leaving, cursor);
         ++reported;
     }
     drawing_pc = true;
     if (!jukebox_mode) {
         drawing_categories = true;
-        const uint32_t labels[4] = {PC_PAGE, category, fade, visible};
+        const uint32_t labels[4] = {PC_PAGE, category, fade, leaving};
         kernel_call_lifted(sub_00091440, labels, 4u);
-        const uint32_t mark[6] = {context, category_layout, 0u, on_categories ? category : NO_CURSOR, CATEGORIES, visible};
+        const uint32_t mark[6] = {context, category_layout, 0u, on_categories ? category : NO_CURSOR, CATEGORIES, leaving};
         kernel_call_lifted(sub_00090F00, mark, 6u);
         drawing_categories = false;
         refresh_shown();
@@ -1140,23 +1141,23 @@ static void pc_page_draw(uint32_t visible)
     }
     const unsigned rows_shown = page_rows();
     const uint32_t row_cursor = jukebox_mode || !on_categories ? cursor : NO_CURSOR, mask = (1u << rows_shown) - 1u;
-    const uint32_t rows[4] = {PC_PAGE, row_cursor, fade, visible};
+    const uint32_t rows[4] = {PC_PAGE, row_cursor, fade, leaving};
     kernel_call_lifted(sub_00091440, rows, 4u);
     const int cursor_setting = !jukebox_mode && !on_categories ? setting_at(cursor) : -1;
     const uint32_t value_cursor = !jukebox_mode && category == CONTROLLERS &&
         (cursor_setting < 0 || cursor_setting >= PC_ROWS) ? NO_CURSOR : row_cursor;
-    const uint32_t value_args[6] = {PC_PAGE, value_cursor, fade, mask, jukebox_mode ? jb_values : shown, visible};
+    const uint32_t value_args[6] = {PC_PAGE, value_cursor, fade, mask, jukebox_mode ? jb_values : shown, leaving};
     kernel_call_lifted(sub_00093270, value_args, 6u);
-    /* (context, layout, value mask, cursor, rows, visible): the bars and the
-       cursor slide out from the left while visible and back while not. */
-    const uint32_t mark[6] = {context, jukebox_mode ? jb_layout : layout, mask, row_cursor, rows_shown, visible};
+    /* (context, layout, value mask, cursor, rows, leaving): 0 enters/shows
+       the bars and cursor, 1 fades/slides them out while leaving. */
+    const uint32_t mark[6] = {context, jukebox_mode ? jb_layout : layout, mask, row_cursor, rows_shown, leaving};
     const uint32_t eax = kernel_call_lifted(sub_00090F00, mark, 6u);
     drawing_pc = false;
     memset(recomp_memory(port_text, 2u * 2u * PORT_TEXT * PORTS), 0, 2u * 2u * PORT_TEXT * PORTS);
     kernel_return_caller_cleanup(eax);
 }
-static void pc_draw(void) { pc_page_draw(1u); }
-static void pc_leave(void) { pc_page_draw(0u); }
+static void pc_draw(void) { pc_page_draw(0u); }
+static void pc_draw_leave(void) { pc_page_draw(1u); }
 
 RecompFunction recomp_pc_settings_lookup_manual(uint32_t guest_address)
 {
@@ -1173,9 +1174,9 @@ RecompFunction recomp_pc_settings_lookup_manual(uint32_t guest_address)
     case PAGE_TEXT: return page_text;
     case VALUE_TEXT: return value_text;
     case PAGE_CURSOR: return page_cursor;
-    case PC_ENTER: return pc_enter;
+    case PC_RESET: return pc_reset;
     case PC_DRAW: return pc_draw;
-    case PC_LEAVE: return pc_leave;
+    case PC_DRAW_LEAVE: return pc_draw_leave;
     default: return recomp_button_config_lookup_manual(guest_address);
     }
 }

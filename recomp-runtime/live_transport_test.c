@@ -1438,7 +1438,7 @@ int main(void)
         size = (int)guest_wire(packet, ina_b, port_1000, hostile, sizeof hostile);
         send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     }
-    const uint8_t via[3] = {1u, 0u, 5u}; /* type 5, as FUN_002a2c00 sends it */
+    const uint8_t via[3] = {1u, 0u, 5u}; /* type 5, as online_send_keepalives (0x2a2c00) sends it */
     size = (int)guest_wire(packet, ina_b, port_1000, via, sizeof via);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     memset(recomp_memory(DATA, 8u), 0, 8u);
