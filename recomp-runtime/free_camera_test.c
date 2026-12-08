@@ -21,6 +21,7 @@
    counter and the game's camera build. */
 RecompRuntime recomp_runtime;
 static uint32_t frame;
+static uint8_t mock_mode_state = 5u; /* match state by default */
 uint32_t recomp_d3d8_swap_counter(void) { return frame; }
 void recomp_fiber_set_switch_hook(RecompFiberSwitchHook hook) { (void)hook; }
 static RecompInputCaptureHook capture_hook;
@@ -389,6 +390,46 @@ static void photo_tests(void)
     check(!recomp_free_camera_photo_active() && !frozen && !recomp_free_camera_enter_photo(true, 0u),
         "a Live logon ends photo mode and refuses it");
     recomp_free_camera_set_online(false);
+
+    /* Menus, title screen and non-fight states disable free camera and P freeze;
+       only offline fight modes (g_game_mode_state == 5) allow them. */
+    const uint8_t non_fight_states[] = {0u, 1u, 2u, 4u, 6u};
+    for (unsigned i = 0u; i < sizeof non_fight_states / sizeof non_fight_states[0]; ++i) {
+        mock_mode_state = non_fight_states[i];
+        check(!recomp_free_camera_in_fight_mode(), "non-fight mode_state is not a fight mode");
+        check(!recomp_free_camera_enter_photo(false, 0u), "enter_photo refused outside fight modes");
+        keys[RECOMP_INPUT_HOST_KEY_F1] = true;
+        sample(0u, 0u);
+        keys[RECOMP_INPUT_HOST_KEY_F1] = false;
+        check(!recomp_free_camera_photo_active(), "F1 refused outside fight modes");
+        sample(0u, 0x80u); /* R3 */
+        check(!recomp_free_camera_photo_active(), "R3 refused outside fight modes");
+        sample(0u, 0u);
+        keys[RECOMP_INPUT_HOST_KEY_P] = true;
+        sample(0u, 0u);
+        keys[RECOMP_INPUT_HOST_KEY_P] = false;
+        sample(0u, 0u);
+        check(!frozen, "P freeze refused outside fight modes");
+    }
+
+    /* Offline fight mode (state 5) allows free cam, and leaving for any menu turns it off. */
+    mock_mode_state = 5u;
+    check(recomp_free_camera_in_fight_mode() && recomp_free_camera_enter_photo(false, 0u) &&
+        recomp_free_camera_photo_active(), "free cam works in offline fight modes");
+    mock_mode_state = 4u; /* frontend menu */
+    build();
+    check(!recomp_free_camera_photo_active() && !frozen,
+        "leaving a fight for a menu turns off an active free cam");
+    /* A P-only freeze also thaws on leaving a fight for a menu. */
+    mock_mode_state = 5u;
+    keys[RECOMP_INPUT_HOST_KEY_P] = true;
+    sample(0u, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_P] = false;
+    check(frozen, "P freezes in offline fight mode");
+    mock_mode_state = 4u;
+    sample(0u, 0u);
+    check(!frozen, "leaving a fight for a menu thaws a P freeze");
+    mock_mode_state = 5u;
 }
 
 /* The game's five camera objects, at their guest addresses: the test's memory
@@ -397,6 +438,7 @@ static uint8_t camera_objects[RECOMP_FREE_CAMERA_OBJECT_COUNT * RECOMP_FREE_CAME
 
 static uint8_t *object_bytes(uint32_t address, size_t size)
 {
+    if (address == 0x008A56D0u && size == sizeof mock_mode_state) return &mock_mode_state;
     const size_t offset = address >= RECOMP_FREE_CAMERA_OBJECT_FIRST
         ? address - RECOMP_FREE_CAMERA_OBJECT_FIRST : sizeof camera_objects;
     if (offset + size > sizeof camera_objects) {

@@ -2,6 +2,14 @@
 #include "free_camera_object.h"
 #include "runtime.h"
 
+enum {
+    /* g_game_mode_state: 5 while in a fight mode (game_mode_match_update:
+       Story, Time Attack, Survival, Team Battle, Versus, Sparring, Watch,
+       Replay). Menus, the title screen and the attract loop are outside 5. */
+    GAME_MODE_STATE = 0x008A56D0u,
+    GAME_MODE_STATE_MATCH = 5u,
+};
+
 void recomp_free_camera_object_store(uint32_t object, const float eye[3],
     const float target[3], float fov, float roll)
 {
@@ -43,4 +51,11 @@ void recomp_free_camera_flight_leave(uint32_t *object, bool *started,
     }
     *object = next;
     *started = false;
+}
+
+bool recomp_free_camera_in_fight_mode(void)
+{
+    uint8_t mode_state = 0u;
+    recomp_guest_load(&mode_state, GAME_MODE_STATE, sizeof mode_state);
+    return mode_state == GAME_MODE_STATE_MATCH;
 }

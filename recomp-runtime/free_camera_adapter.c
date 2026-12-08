@@ -253,7 +253,7 @@ bool recomp_free_camera_photo_active(void) { return state.photo; }
 
 bool recomp_free_camera_enter_photo(bool from_pause, uint32_t port)
 {
-    if (!recomp_free_camera_available()) return false;
+    if (!recomp_free_camera_available() || !recomp_free_camera_in_fight_mode()) return false;
     state.port = port < RECOMP_INPUT_PORT_COUNT ? port : 0u;
     state.photo = true;
     state.photo_from_pause = from_pause;
@@ -459,7 +459,15 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     const bool r3_press = r3 && !state.r3_held;
     state.r3_held = r3;
     const bool toggle_keys = KEY(F1) || KEY(GRAVE);
-    if ((toggle_keys && !state.toggle_held) || r3_press) {
+    const bool in_fight = recomp_free_camera_in_fight_mode();
+    if (!in_fight) {
+        if (state.active) set_active(false);
+        else if (recomp_scene_freeze_active()) {
+            recomp_scene_freeze_set(false);
+            recomp_scene_freeze_set_overlay_hidden(false);
+        }
+    }
+    if (in_fight && ((toggle_keys && !state.toggle_held) || r3_press)) {
         if (state.photo || state.active) state.photo_leave = true;
         /* A 2D screen builds no camera: photo mode there would freeze it with
            nothing to fly. A P-paused scene builds none either. */
@@ -488,8 +496,8 @@ static void capture(uint32_t port, RecompInputGamepad *g, uint16_t stick_clicks)
     float zoom, roll;
     recomp_free_camera_keys(&keys, &zoom, &roll);
 
-    /* P pauses anywhere; START only while flying, since the game pauses with it. */
-    const bool freeze = KEY(P) || (state.active && (g->buttons & XBOX_START));
+    /* P pauses only in offline fight modes; START only while flying. */
+    const bool freeze = (in_fight && KEY(P)) || (state.active && (g->buttons & XBOX_START));
     if (freeze && !state.freeze_held) {
         const bool pause = !recomp_scene_freeze_active();
         recomp_scene_freeze_set(pause);
@@ -655,9 +663,15 @@ static void camera_build(void)
         sub_000399D0();
         return;
     }
+    const bool in_fight = recomp_free_camera_in_fight_mode();
+    if (state.active && !in_fight) {
+        set_active(false);
+        sub_000399D0();
+        return;
+    }
     const uint32_t object = recomp_runtime.registers.esi;
     ++state.builds;
-    if (state.take_at && state.builds == state.take_at && !state.active) set_active(true);
+    if (state.take_at && state.builds == state.take_at && !state.active && in_fight) set_active(true);
     if (state.freeze_at && recomp_d3d8_swap_counter() >= state.freeze_at) {
         state.freeze_at = 0;
         fprintf(stderr, "recomp free camera: freezing at build %lu, frame %u\n", state.builds, recomp_d3d8_swap_counter());

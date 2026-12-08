@@ -57,6 +57,10 @@ bool recomp_free_camera_flight_begin(RecompFreeCamera *camera, uint32_t object,
 void recomp_free_camera_flight_leave(uint32_t *object, bool *started,
     const RecompFreeCameraGameRoll *saved, uint32_t next);
 
+/* True while in a fight mode (g_game_mode_state 0x008A56D0 == 5); false on
+   menus, the title screen, attract loop and other non-fight states. */
+bool recomp_free_camera_in_fight_mode(void);
+
 #ifdef __cplusplus
 }
 #endif
