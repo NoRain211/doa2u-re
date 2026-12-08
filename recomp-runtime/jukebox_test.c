@@ -735,6 +735,21 @@ static void test_assignments(const char *base)
         recomp_jukebox_confirm(ROW_IMPORT);
         CHECK(strcmp(recomp_jukebox_value(ROW_IMPORT), "Choose a disc image") == 0);
         CHECK(targets[0].album == find_album("DOA3") && entry_byte(overlay, at) == 'Q');
+        /* Row labels and help say what each row does, in the assigned and original states. */
+        CHECK(strcmp(recomp_jukebox_label(ROW_TARGET), "MUSIC SLOT") == 0);
+        CHECK(strcmp(recomp_jukebox_label(ROW_ASSIGNED), "SLOT PLAYS") == 0);
+        recomp_jukebox_choose(ROW_TARGET, 0u); /* clears the page note */
+        CHECK(strstr(recomp_jukebox_help(ROW_ALBUM), "DOA3/DOA4/DOAX") != NULL);
+        CHECK(strstr(recomp_jukebox_help(ROW_TRACK), "pick a slot below to assign") != NULL);
+        CHECK(strstr(recomp_jukebox_help(ROW_MODE), "Repeat One loops this track") != NULL);
+        CHECK(strstr(recomp_jukebox_help(ROW_TARGET), "to assign this track here") != NULL);
+        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "Custom track set") != NULL);
+        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "restore original music") != NULL);
+        recomp_jukebox_confirm(ROW_ASSIGNED);
+        recomp_jukebox_choose(ROW_TARGET, 0u);
+        CHECK(targets[0].album < 0);
+        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "original music") != NULL);
+        CHECK(strstr(recomp_jukebox_help(ROW_ASSIGNED), "Custom") == NULL);
         /* The next run starts with DOA4 empty again. */
         snprintf(path, sizeof path, "%s/doa4/song.adx", jukebox_root);
         remove(path);

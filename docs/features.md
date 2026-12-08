@@ -185,9 +185,9 @@ has the short version.
   discs. **Album** and **Track** choose a
   track (left and right) and A plays or stops it; **Play Mode** is Repeat
   One, Play All or Shuffle (which move on after two loops, fading out).
-  **Assign To** chooses any of the game's music (a fighter's theme, its
+  **Music Slot** chooses any of the game's music (a fighter's theme, its
   remix, Character Select, the endings and so on) and A gives it the chosen
-  track, from the next time that music starts; **Assigned** shows what it
+  track, from the next time that music starts; **Slot Plays** shows what it
   plays, and A there puts its own track back. Assignments are kept in
   `jukebox\assignments.txt`. The game's own sound is muted while a
   track plays; leaving the page returns to the main menu. Each track that
