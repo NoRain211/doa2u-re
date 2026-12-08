@@ -216,6 +216,11 @@ const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { 
 void recomp_live_client_stop(void) {}
 void recomp_live_backend_set(const RecompLiveBackend *) {}
 void recomp_live_pump(std::uint64_t) {}
+static std::vector<std::uint32_t> xapiRewinds;
+void recomp_live_xapi_rollback_rewind(std::uint32_t first_replayed_frame)
+{
+    xapiRewinds.push_back(first_replayed_frame);
+}
 void recomp_live_transport_pump(std::uint64_t) {}
 static bool relayOn = false;
 bool recomp_live_transport_relay(std::uint32_t) { return relayOn; }
@@ -900,10 +905,12 @@ static void testPlayerOneHiddenRumble()
     CHECK(startSession());
     CHECK(recomp_live_rollback_player() == 1u);
     while (recomp_live_rollback_frame() < 16u) runFrame();
+    xapiRewinds.clear();
     peer.know(60u);
     peer.send();
     runFrames(4u); // frames 12..15 run again, hidden
     CHECK(recomp_live_rollback_hidden());
+    CHECK(xapiRewinds.size() == 1u && xapiRewinds[0] == 13u);
     vibrations.clear();
     recomp_netplay_session_set_vibration(0u, 5u, 6u);
     recomp_netplay_session_set_vibration(1u, 50u, 50u);
