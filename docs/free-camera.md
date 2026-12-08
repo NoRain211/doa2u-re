@@ -29,7 +29,7 @@ under the camera.
 | Field of view (zoom in / out) | **Z** / **X** | D-pad up / down |
 | Roll | **[** / **]** | Hold the left shoulder, right stick left / right |
 | Speed gear (0.25× – 16×) | **-** / **+** (`=`) | Click the left stick (cycles), or hold the left shoulder + D-pad up / down |
-| Boost / slower (held) | **Shift** / **Ctrl** | **A** / **Cross** (boost) |
+| Boost / slower (held) | **Shift** / **Ctrl** | **A** / **Cross** (boost); **B** / **Circle** (slower, outside photo mode) |
 | Next camera the game built | **C** | **X** / **Square** |
 | Back to the view it started from | **R** | **Y** / **Triangle** |
 | Freeze / resume the game (P works anywhere, camera on or off) | **P** | **Start** / **Options** (while flying) |
@@ -132,7 +132,10 @@ re-applying it after `camera_setup_view_cone` (`0x00034E10`) resets it, and
 suppresses the stage camera-occlusion fade tests (`0x0014B4D0`, `0x0014B5E0`,
 `0x0014B690`) so fighters, walls and pillars do not clip or fade away when the
 camera approaches or orbits behind them. Leaving the camera restores the game's
-near plane and occlusion tests.
+near plane and occlusion tests. This is tested only against mocked guest state
+in `free_camera_test.c`; the occlusion tests' return values and the cylinder
+entry layout (alpha at +0x18, flag at +0x1C, 0x20 bytes apart) come from static
+analysis, and the effect has not yet been observed in a run.
 
 **Turn to the next fighter** faces each fighter's hips in turn. Each fighter
 keeps a bank of 32 bone matrices (64 bytes, row-vector, world space) from

@@ -459,9 +459,7 @@ static void hint_panel(void)
     RecompOverlayText text;
     recomp_overlay_clear(&text);
     if (state.active && !state.ui_hidden) {
-        float speed_mult = recomp_free_camera_speed_multiplier(&state.speed);
-        if (state.controls.fast) speed_mult *= (float)RECOMP_FREE_CAMERA_FAST_SCALE;
-        if (state.controls.slow) speed_mult /= (float)RECOMP_FREE_CAMERA_FAST_SCALE;
+        const float speed_mult = recomp_free_camera_speed_multiplier(&state.speed);
 
         text.camera.active = true;
         text.camera.photo_mode = state.photo;
