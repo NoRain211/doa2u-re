@@ -42,7 +42,9 @@ NAT rebinds, without 5 s steady-state heartbeats), session create/update/end,
 member list changes, peer introductions and refusals, first relay activation
 per pair, invites, rejected mutations, and rate-limit cap hits. `debug` also
 logs routine searches, finds, stat reads/writes, leaderboards, presence
-changes, and pair expiry.
+changes, pair expiry, and refusals that a sender without a logon can cause
+(LOGON with no live challenge or bad arguments, requests from an offline
+socket) or that repeat per packet (pair cap).
 
 The runner's built-in server is a deployed one; [Deploying](#deploying) says
 how it is set up. The relay costs bandwidth: a Live session sends about 60

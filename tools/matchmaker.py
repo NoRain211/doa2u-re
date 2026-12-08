@@ -521,7 +521,7 @@ class Matchmaker:
         return self.label(account) if account is not None else socket.inet_ntoa(ina)
 
     def build_short(self, digest):
-        return digest[:8].decode("ascii", "replace")
+        return printable(digest[:8]).decode("ascii") or digest[:8].hex()
 
     def log_cap(self, kind, account=None):
         """Logs a rate-limit cap once per kind per minute/status window so floods cannot spam the log."""
@@ -917,11 +917,11 @@ class Matchmaker:
             return answers
 
         if xuid == 0 or length > 15:
-            self.emit(LOG_INFO, f"logon refused xuid:{xuid:016x} hr=0x{E_INVALIDARG:08x} reason=invalid-arg")
+            self.emit(LOG_DEBUG, f"logon refused xuid:{xuid:016x} hr=0x{E_INVALIDARG:08x} reason=invalid-arg")
             return logged(E_INVALIDARG)
         asked, issued, expires, first = self.challenges.get(key) or (0, b"", 0.0, None)
         if asked != xuid or expires <= now:
-            self.emit(LOG_INFO, f"logon refused {self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=no-challenge")
+            self.emit(LOG_DEBUG, f"logon refused {self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=no-challenge")
             return logged(E_ACCESSDENIED)  # no challenge, as from a client that sends its proof unasked
         if first is not None:
             # A challenge is answered once, whatever came of its LOGON. That LOGON said again, as
@@ -929,7 +929,7 @@ class Matchmaker:
             # is refused, so a captured LOGON is worth nothing from this socket or any other.
             if first[0] == hashlib.sha256(body).digest():
                 return first[1]
-            self.emit(LOG_INFO, f"logon refused {self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=challenge-reused")
+            self.emit(LOG_DEBUG, f"logon refused {self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=challenge-reused")
             return logged(E_ACCESSDENIED)
         used = (asked, issued, expires)
         wanted = printable(tag[:length])
@@ -1020,7 +1020,7 @@ class Matchmaker:
             return [(header(SESSION_OK) + nonce + SESSION_OK_BODY.pack(req, hresult, given, key), sender)]
 
         if me is None:
-            self.emit(LOG_INFO, f"session put refused hr=0x{E_ACCESSDENIED:08x} reason=offline")
+            self.emit(LOG_DEBUG, f"session put refused hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return ok(E_ACCESSDENIED)
         if kid == bytes(8):
             if (len(self.sessions) >= MAX_SESSIONS or
@@ -1062,7 +1062,7 @@ class Matchmaker:
         me = self.online_at(sender, now)
         session = self.sessions.get(kid)
         if me is None:
-            self.emit(LOG_INFO, f"session del refused kid={kid.hex()} hr=0x{E_ACCESSDENIED:08x} reason=offline")
+            self.emit(LOG_DEBUG, f"session del refused kid={kid.hex()} hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if kid == bytes(8):
             # A runner that quits logs off: its sessions go, and friends see it offline at once.
@@ -1196,7 +1196,7 @@ class Matchmaker:
         me = self.online_at(sender, now)
         other = self.by_ina.get(target_ina)
         if me is None:
-            self.emit(LOG_INFO, f"connect refused from=offline to={self.ina_label(target_ina)} reason=caller-offline")
+            self.emit(LOG_DEBUG, f"connect refused from=offline to={self.ina_label(target_ina)} reason=caller-offline")
             return []
         if other is None:
             self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {socket.inet_ntoa(target_ina)} reason=unknown-target")
@@ -1228,7 +1228,7 @@ class Matchmaker:
         # in one lobby do not use up the address's cap on each other.
         if key not in self.live_pairs and not sibling and self.live_pairs_at(sender[0]) >= PAIRS_PER_ADDRESS:
             self.log_cap("pair", me)
-            self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {self.label(other)} reason=pair-cap")
+            self.emit(LOG_DEBUG, f"connect refused {self.label(me)} -> {self.label(other)} reason=pair-cap")
             return []
         if fresh:
             pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
@@ -1320,7 +1320,7 @@ class Matchmaker:
         req, op, xuid, answer, kid = FRIEND_OP_BODY.unpack(body)
         me = self.online_at(sender, now)
         if me is None:
-            self.emit(LOG_INFO, f"friend op refused op={op} target={self.xuid_label(xuid)} "
+            self.emit(LOG_DEBUG, f"friend op refused op={op} target={self.xuid_label(xuid)} "
                                 f"hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         other = self.accounts.get(xuid)
@@ -1437,7 +1437,7 @@ class Matchmaker:
         req, xuid, kind = FEEDBACK_BODY.unpack(body)
         me = self.online_at(sender, now)
         if me is None:
-            self.emit(LOG_INFO, f"feedback refused target={self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=offline")
+            self.emit(LOG_DEBUG, f"feedback refused target={self.xuid_label(xuid)} hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if xuid == 0 or xuid not in self.accounts:
             self.emit(LOG_INFO, f"feedback refused {self.label(me)} target={self.xuid_label(xuid)} "
@@ -1461,7 +1461,7 @@ class Matchmaker:
         req, board, xuid, count = STAT_WRITE_BODY.unpack_from(body)
         me = self.online_at(sender, now)
         if me is None:
-            self.emit(LOG_INFO, f"stat write refused board={board} target={self.xuid_label(xuid)} "
+            self.emit(LOG_DEBUG, f"stat write refused board={board} target={self.xuid_label(xuid)} "
                                 f"hr=0x{E_ACCESSDENIED:08x} reason=offline")
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         target = self.accounts.get(xuid)

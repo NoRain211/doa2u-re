@@ -2313,10 +2313,18 @@ class EventLogTest(unittest.TestCase):
         self.server.sweep(15.0 + mm.LIVE_SECONDS + 1.0)
         self.assertEqual(self.events, ["live event: logoff KASUMI(10.1.0.1) reason=timeout"])
 
+    def test_build_digest_is_logged_without_control_bytes(self):
+        self.assertEqual(self.server.build_short(b"ab\ncd\x1b[\x00tail"), "abcd[")
+        self.assertEqual(self.server.build_short(b"\n" * 8 + b"x"), "0a" * 8)
+
     def test_logon_refusals_are_logged(self):
-        # LOGON without CHALLENGE.
+        # LOGON without CHALLENGE: anyone can send it, so it is logged only at debug.
+        self.send(live(mm.LOGON, logon_body(self.next_request(), A, PROOF)), A_AT, now=0.0)
+        self.assertEqual(self.events, [])
+        self.server.log_level = mm.LOG_DEBUG
         self.send(live(mm.LOGON, logon_body(self.next_request(), A, PROOF)), A_AT, now=0.0)
         self.assertTrue(any("logon refused" in e and "reason=no-challenge" in e for e in self.events), self.events)
+        self.server.log_level = mm.LOG_INFO
         self.events.clear()
 
         # Register A, then attempt logon with wrong HMAC answer.
@@ -2393,7 +2401,8 @@ class EventLogTest(unittest.TestCase):
             self.send(live(mm.SEARCH, search_body(self.next_request())), A_AT, now=2.0)
         cap_lines = [e for e in self.events if "rate limit kind=live" in e]
         self.assertEqual(cap_lines, ["live event: rate limit kind=live KASUMI(10.1.0.1)"])
-        self.assertNotIn(str(ina_a), cap_lines[0])
+        self.assertNotIn(A_AT[0], cap_lines[0])
+        self.assertNotIn(str(A_AT[1]), cap_lines[0])
 
     def test_debug_level_and_privacy_never_leaks_public_endpoints(self):
         self.server = mm.Matchmaker(random_bytes=self.random, log=self.events.append, log_level="debug")
