@@ -65,14 +65,18 @@ void recomp_overlay_hud_draw_netplay(ImDrawList *dl, const RecompOverlayImgui &s
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(17, 21, 28, 214), rounding);
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + hdr_h), IM_COL32(11, 14, 19, 232),
         rounding, ImDrawFlags_RoundCornersTop);
-    const ImU32 border_col = ns.stalled ? IM_COL32(255, 110, 82, 170) : IM_COL32(220, 232, 246, 62);
+    const ImU32 border_col = ns.fallback == 1u ? IM_COL32(255, 88, 76, 185)
+        : (ns.fallback != 0u || ns.stalled) ? IM_COL32(255, 196, 72, 170)
+        : IM_COL32(220, 232, 246, 62);
     dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), border_col, rounding, 0, std::max(1.0f, 1.1f * s));
     recomp_overlay_hud_draw_faded_hline(dl, x0 + 2.0f * s, x1 - 2.0f * s, y0 + hdr_h, std::max(1.0f, 1.0f * s),
         IM_COL32(220, 232, 246, 85), IM_COL32(220, 232, 246, 12), 0.14f);
 
-    /* Header: LED dot + NETPLAY | Route pill + Stall badge + 4-bar signal. */
+    /* Header: LED dot + NETPLAY | Route pill + Stall/Fallback badge + 4-bar signal. */
     const float hdr_mid_y = y0 + hdr_h * 0.5f;
     const ImU32 led_col = ns.loopback ? IM_COL32(118, 178, 255, 255)
+        : ns.fallback == 1u ? IM_COL32(255, 88, 76, 255)
+        : ns.fallback != 0u ? IM_COL32(255, 196, 72, 255)
         : ns.stalled ? IM_COL32(255, 88, 76, 255)
         : IM_COL32(62, 224, 124, 255);
     dl->AddCircleFilled(ImVec2(x0 + pad_x + 3.2f * s, hdr_mid_y), 3.2f * s, led_col);
@@ -111,7 +115,21 @@ void recomp_overlay_hud_draw_netplay(ImDrawList *dl, const RecompOverlayImgui &s
         ImVec2(right_cursor, hdr_mid_y - (pill_sz + 3.2f * s) * 0.5f),
         route.text, s, route.bg, route.bd, route.fg);
 
-    if (ns.stalled) {
+    if (ns.fallback == 1u) {
+        const ImVec2 st_tsz = f_small->CalcTextSizeA(pill_sz, FLT_MAX, 0.0f, "DESYNC");
+        right_cursor -= st_tsz.x + 10.0f * s + 4.5f * s;
+        recomp_overlay_hud_draw_pill(dl, f_small, pill_sz,
+            ImVec2(right_cursor, hdr_mid_y - (pill_sz + 3.2f * s) * 0.5f),
+            "DESYNC", s, IM_COL32(220, 52, 52, 115), IM_COL32(255, 108, 92, 215),
+            IM_COL32(255, 214, 206, 255));
+    } else if (ns.fallback != 0u) {
+        const ImVec2 st_tsz = f_small->CalcTextSizeA(pill_sz, FLT_MAX, 0.0f, "FALLBACK");
+        right_cursor -= st_tsz.x + 10.0f * s + 4.5f * s;
+        recomp_overlay_hud_draw_pill(dl, f_small, pill_sz,
+            ImVec2(right_cursor, hdr_mid_y - (pill_sz + 3.2f * s) * 0.5f),
+            "FALLBACK", s, IM_COL32(215, 148, 36, 92), IM_COL32(255, 196, 72, 200),
+            IM_COL32(255, 224, 148, 255));
+    } else if (ns.stalled) {
         const ImVec2 st_tsz = f_small->CalcTextSizeA(pill_sz, FLT_MAX, 0.0f, "STALL");
         right_cursor -= st_tsz.x + 10.0f * s + 4.5f * s;
         recomp_overlay_hud_draw_pill(dl, f_small, pill_sz,

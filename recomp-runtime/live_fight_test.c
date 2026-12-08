@@ -278,7 +278,21 @@ static void test_hash_ranges(void)
         {0x0087a93cu, true}, {0x0087d360u, true}, {0x0087d39cu, true}, {0x0087f538u, true},
         {0x00878390u, true}, {0x0087ae02u, true}, /* the pause menu's player and open flag */
         {0x00878391u, false}, {0x0087ae03u, false}, /* the bytes after them stay in */
-        {0x00863a8cu, false}, {0x0087f539u, false}, {0x008a3968u, false}, {0x008a5768u, false},
+        {0x00878392u, false}, {0x00878393u, true}, {0x00878394u, false}, /* g_game_mode stays, g_language skips */
+        {0x008783a0u, true}, {0x008783a1u, true}, {0x008783a2u, false}, /* battle_round_end write-only */
+        {0x00877c98u, true}, {0x00877c99u, true}, {0x00877c9au, false}, /* battle_round_end write-only */
+        {0x00877ca8u, true}, {0x00877cabu, true}, {0x00877cacu, false}, /* g_launch_info_result */
+        {0x00877cb5u, true}, {0x00877cb4u, false}, /* offline 1P write-only */
+        {0x00879c58u, true}, {0x00879c59u, false}, /* g_continue_countdown */
+        {0x00879cf0u, true}, {0x0087a8efu, true}, {0x0087a8f0u, false}, /* g_launch_data */
+        {0x0087cfc0u, true}, {0x0087d0c7u, true}, {0x0087d0c8u, false}, /* dynamic allocator/model pointers */
+        {0x0087d22cu, true}, {0x0087d22du, false}, /* g_hud_stage_flash */
+        {0x0087d230u, true}, {0x0087d233u, true}, {0x0087d234u, false}, /* g_launch_data_type */
+        {0x0087d3ecu, true}, {0x0087d3edu, false}, /* g_tag_stage_rotation_index */
+        {0x0087d3f0u, true}, {0x0087d3ffu, true}, {0x0087d400u, false}, /* offline ladder/view-cone/scores */
+        {0x0087d48cu, true}, {0x0087d48du, false}, /* g_team_stage_rotation_index */
+        {0x0087f534u, true}, {0x0087f537u, true}, {0x0087f53bu, true}, {0x0087f530u, false}, /* demo manager */
+        {0x00863a8cu, false}, {0x008a3968u, false}, {0x008a5768u, false},
         {0x00876050u, false}, {0x00877c9cu, false}, {0x0087d498u, false}, {0x0087d49du, false},
         {0x0087d5a4u, false}, {0x0087d63cu, false}, {0x0087f51du, false}, {0x00877ca4u, true}, {0x00877ca6u, false},
         {0x008785f0u, true}, {0x00877c78u, true}, {0x00877cd8u, true}, {0x0087d128u, true}, {0x0087d23au, true},
@@ -330,7 +344,11 @@ static void test_hash_kept_matches_ignored(void)
     /* A byte in an ignored range or outside the fight changes neither; a kept byte changes both. */
     ram[0x00877c24u] ^= 1u;
     ram[0x00878393u] ^= 1u; /* g_language */
+    ram[0x008783a0u] ^= 5u; /* battle_round_end write-only */
     ram[0x00879cf0u] ^= 1u; /* g_launch_data */
+    ram[0x0087cfc0u] ^= 1u; /* dynamic allocator pointer table */
+    ram[0x0087d22cu] ^= 1u; /* g_hud_stage_flash */
+    ram[0x0087f537u] ^= 1u; /* demo scene manager */
     ram[0x00900000u] ^= 1u;
     CHECK(recomp_snapshots_hash_ranges(ram, RECOMP_XBOX_RAM_SIZE, kept, kept_count, own, own_count, &fast) &&
         fast == slow);
@@ -1062,7 +1080,9 @@ static void test_round_start(void)
        fighter's address. */
     static const struct { uint32_t start, stop; } cleared[] = {
         {0x00875c20u, 0x00877c20u}, {0x00877f00u, 0x00878300u}, {0x00878310u, 0x00878390u},
+        {0x00878398u, 0x0087839au},
         {0x00878bf0u, 0x008793f0u}, {0x008797f0u, 0x00879bf0u}, {0x0087a948u, 0x0087ab48u},
+        {0x0087ad3cu, 0x0087ad68u},
         {0x0087ad80u, 0x0087ae00u}, {0x0087ae2cu, 0x0087ae2eu}, {0x0087bfa0u, 0x0087cfa0u},
         {0x0087d0d4u, 0x0087d0d5u}, {0x0087d25cu, 0x0087d260u},
     };
@@ -1075,6 +1095,9 @@ static void test_round_start(void)
     CHECK(round_starts == 1u);
     CHECK(started_opponent == their_ina);
     CHECK(bones_clear_at_start);
+    CHECK(fight_ram[0x0087d492u - FIGHT_BASE] == 0xffu);
+    CHECK(fight_ram[0x0087d491u - FIGHT_BASE] == 0xa5u);
+    CHECK(fight_ram[0x0087d493u - FIGHT_BASE] == 0xa5u);
     size_t zeroed = 0u, cleared_bytes = 0u;
     for (size_t i = 0u; i < sizeof cleared / sizeof *cleared; ++i) {
         CHECK(fight_zero(cleared[i].start, cleared[i].stop));
@@ -1085,12 +1108,23 @@ static void test_round_start(void)
     for (size_t i = 0u; i < sizeof fight_ram; ++i) zeroed += fight_ram[i] == 0u;
     CHECK(zeroed == cleared_bytes);
 
+    /* Team Battle (g_battle_game_mode == 8) keeps g_team_battle_rosters intact. */
+    memset(fight_ram, 0xa5, sizeof fight_ram);
+    fight_ram[0x0087cfa0u - FIGHT_BASE] = 8u;
+    round_start_eax = 0u;
+    round_start();
+    CHECK(original_round_starts == 2u);
+    CHECK(round_starts == 2u);
+    CHECK(fight_ram[0x0087d492u - FIGHT_BASE] == 0xffu);
+    for (uint32_t a = 0x0087ad3cu; a < 0x0087ad68u; ++a)
+        CHECK(fight_ram[a - FIGHT_BASE] == 0xa5u);
+
     /* An aborted handshake starts nothing and leaves the bones. */
     memset(fight_ram, 0xa5, sizeof fight_ram);
     round_start_eax = 1u;
     round_start();
-    CHECK(original_round_starts == 2u);
-    CHECK(round_starts == 1u);
+    CHECK(original_round_starts == 3u);
+    CHECK(round_starts == 2u);
     size_t untouched = 0u;
     for (size_t i = 0u; i < sizeof fight_ram; ++i) untouched += fight_ram[i] == 0xa5u;
     CHECK(untouched == sizeof fight_ram);

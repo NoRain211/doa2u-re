@@ -799,10 +799,16 @@ static void testSaveOnMispredictedFrameHandsBack()
 
     const Frame ended = runFrame();
     CHECK(!ended.ran && stops == 0u);
-    CHECK(!recomp_live_rollback_active() && !stats().active);
+    CHECK(!recomp_live_rollback_active() && !stats().active && stats().fallback == RECOMP_NETPLAY_STATS_FALLBACK);
     CHECK(sessionEnds == endsBefore + 1u);
     CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(!presentSuppressed && !gpuSuppressed && !outputSuppressed);
+    // Starting a new round clears the previous round's fallback HUD state right away,
+    // even if the new round cannot bind a rollback route.
+    bindOk = false;
+    recomp_live_round_started(opponentIna);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    bindOk = true;
     ends();
 }
 
@@ -1148,7 +1154,7 @@ static void testStopBitHandshake()
     const unsigned before = sessionEnds;
     const Frame last = runFrame();
     CHECK(!last.ran);
-    CHECK(!recomp_live_rollback_active() && !stats().active);
+    CHECK(!recomp_live_rollback_active() && !stats().active && stats().fallback == RECOMP_NETPLAY_STATS_NONE);
     CHECK(sessionEnds == before + 1u);
     CHECK(playerLeaves.empty() && goodbyesSent() == 0u && stops == 0u);
     CHECK(lockstepStops == 1u);
@@ -1193,10 +1199,21 @@ static void testDesyncHandsBack()
     const DumpHeader dump = checkOneDump(2u);
     CHECK(dump.reason == RECOMP_LIVE_END_DESYNC && dump.compared == 30u && dump.peerFrame == 30u);
     CHECK(dump.local == mine && dump.peerHash == (mine ^ 1u) && dump.current == 31u);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_DESYNC && stats().window == 0u);
+    {
+        RecompNetplayStatsSample s{};
+        CHECK(recomp_netplay_session_stats(&s) && s.fallback == RECOMP_NETPLAY_STATS_DESYNC);
+    }
     ends();
     // The tail then keeps the route for the other player's last packets.
     CHECK(unbinds == 0u);
     recomp_netplay_session_on_swap();
+    // Leaving the fight clears the fallback indicator permanently, even if another fight starts offline.
+    ram[modeAddress] = 0u;
+    recomp_netplay_session_on_swap();
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    ram[modeAddress] = 5u;
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
 }
 
 // Frame 1's check only reports: the fight goes on to frame 30's, which decides.
@@ -1268,6 +1285,7 @@ static void testPeerLeft()
     CHECK(playerLeaves.empty() && hostNotifies.empty());
     CHECK(goodbyesSent() == 0u);
     CHECK(boundNet != nullptr && boundNet->peer_left);
+    CHECK(stats().fallback == RECOMP_NETPLAY_STATS_NONE);
     ends();
 }
 

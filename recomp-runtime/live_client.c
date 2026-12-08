@@ -1244,7 +1244,9 @@ static void introduce(const RecompLivePeerIntro *intro)
 
 static void handle_lpeer(const uint8_t *body, size_t size)
 {
-    if (size < LIVE_LPEER_BYTES) return;
+    /* Ignore late LPEER packets after logoff: no peer outlives the session, and
+       punching with local_ina == 0 fails and leaves a stale relayed slot behind. */
+    if (!live.logged_on || size < LIVE_LPEER_BYTES) return;
     RecompLivePeerIntro intro;
     memset(&intro, 0, sizeof intro);
     memcpy(&intro.virtual_ina, body, 4u);

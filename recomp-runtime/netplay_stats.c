@@ -58,7 +58,8 @@ static uint32_t sliding_1s_max(const RecompNetplayStatsMeter *meter)
 /* Follows the session in the meter's numbers; false when none runs, which clears it. */
 static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
 {
-    if (!sample->active) {
+    const bool in_fallback = sample->fallback != RECOMP_NETPLAY_STATS_NONE;
+    if (!sample->active && !in_fallback) {
         *meter = (RecompNetplayStatsMeter){0};
         return false;
     }
@@ -66,7 +67,7 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
         *meter = (RecompNetplayStatsMeter){0};
         meter->session = sample->session;
     }
-    const bool frame_stalled = sample->window != 0u && sample->blocked_ms >= RECOMP_NETPLAY_STATS_STALL_MS;
+    const bool frame_stalled = !in_fallback && sample->window != 0u && sample->blocked_ms >= RECOMP_NETPLAY_STATS_STALL_MS;
     /* A stall that closes buckets is drawn in them, not again in the new open bucket. */
     bool closed = false;
     if (meter->history_ms == 0.0) {
@@ -94,16 +95,18 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
             closed = true;
         }
     }
-    if (sample->rewinds != meter->seen) {
-        meter->seen = sample->rewinds;
-        meter->last = sample->rewound;
-        const uint8_t clamped = sample->rewound > 255u ? 255u : (uint8_t)sample->rewound;
-        if (clamped > meter->bucket_rollback) meter->bucket_rollback = clamped;
-    }
-    if (frame_stalled) {
-        meter->stall_ms = now_ms;
-        meter->stall_seen = true;
-        if (!closed) meter->bucket_stalled = 1u;
+    if (!in_fallback) {
+        if (sample->rewinds != meter->seen) {
+            meter->seen = sample->rewinds;
+            meter->last = sample->rewound;
+            const uint8_t clamped = sample->rewound > 255u ? 255u : (uint8_t)sample->rewound;
+            if (clamped > meter->bucket_rollback) meter->bucket_rollback = clamped;
+        }
+        if (frame_stalled) {
+            meter->stall_ms = now_ms;
+            meter->stall_seen = true;
+            if (!closed) meter->bucket_stalled = 1u;
+        }
     }
     meter->most = sliding_1s_max(meter);
     return true;
@@ -111,24 +114,40 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
 
 static void format_lines(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
 {
+    const bool in_fallback = sample->fallback != RECOMP_NETPLAY_STATS_NONE;
     if (!sample->ping_known || sample->loopback)
         snprintf(meter->line[0], sizeof meter->line[0], "PING -- MS");
     else if (sample->jitter_ms > 0u)
         snprintf(meter->line[0], sizeof meter->line[0], "PING %3u+-%u MS", sample->ping_ms, sample->jitter_ms);
     else
         snprintf(meter->line[0], sizeof meter->line[0], "PING %3u MS", sample->ping_ms);
-    if (sample->window != 0u)
+    if (!in_fallback && sample->window != 0u)
         snprintf(meter->line[1], sizeof meter->line[1], "DELAY %u F WIN %u F", sample->delay, sample->window);
     else
         snprintf(meter->line[1], sizeof meter->line[1], "LOCKSTEP");
-    snprintf(meter->line[2], sizeof meter->line[2], "ROLLBACK %u/%u", meter->last, meter->most);
-    const bool stalled = meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
-    if (sample->loopback)
-        snprintf(meter->line[3], sizeof meter->line[3], "NET TEST");
-    else if (stalled)
-        snprintf(meter->line[3], sizeof meter->line[3], "%s", sample->relay ? "NET STALL RELAY" : "NET STALL P2P");
+    if (in_fallback)
+        snprintf(meter->line[2], sizeof meter->line[2], "ROLLBACK OFF");
     else
-        snprintf(meter->line[3], sizeof meter->line[3], "%s", sample->relay ? "NET OK RELAY" : "NET OK P2P");
+        snprintf(meter->line[2], sizeof meter->line[2], "ROLLBACK %u/%u", meter->last, meter->most);
+    const bool stalled = meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
+    if (sample->loopback) {
+        snprintf(meter->line[3], sizeof meter->line[3], "NET TEST");
+        meter->status_colour = 0xffa8b8d8u;
+    } else {
+        const char *state = "OK";
+        meter->status_colour = 0xff88e088u;
+        if (sample->fallback == RECOMP_NETPLAY_STATS_DESYNC) {
+            state = "DESYNC";
+            meter->status_colour = 0xffff6868u;
+        } else if (sample->fallback == RECOMP_NETPLAY_STATS_FALLBACK) {
+            state = "FALLBACK";
+            meter->status_colour = 0xffffd24au;
+        } else if (stalled) {
+            state = "STALL";
+            meter->status_colour = 0xffffd24au;
+        }
+        snprintf(meter->line[3], sizeof meter->line[3], "NET %s %s", state, sample->relay ? "RELAY" : "P2P");
+    }
     meter->count = RECOMP_NETPLAY_STATS_LINES;
 }
 
@@ -145,16 +164,18 @@ void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
 {
     if (out == NULL) return;
     memset(out, 0, sizeof *out);
-    if (meter == NULL || sample == NULL || !sample->active) return;
+    const bool in_fallback = sample != NULL && sample->fallback != RECOMP_NETPLAY_STATS_NONE;
+    if (meter == NULL || sample == NULL || (!sample->active && !in_fallback)) return;
     out->visible = true;
     out->loopback = sample->loopback;
     out->ping_known = sample->ping_known && !sample->loopback;
     out->relay = sample->relay;
-    out->stalled = !sample->loopback && meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
+    out->fallback = (uint8_t)sample->fallback;
+    out->stalled = !sample->loopback && !in_fallback && meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
     out->ping_ms = out->ping_known ? sample->ping_ms : 0u;
     out->jitter_ms = out->ping_known ? sample->jitter_ms : 0u;
     out->delay = sample->delay;
-    out->window = sample->window;
+    out->window = in_fallback ? 0u : sample->window;
     out->rollback_last = meter->last;
     out->rollback_max_1s = meter->most;
     const unsigned count = meter->history_count > RECOMP_OVERLAY_NETPLAY_HISTORY

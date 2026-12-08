@@ -126,6 +126,7 @@ typedef struct RecompOverlayNetplayStats {
     bool ping_known;
     bool relay;
     bool stalled;
+    uint8_t fallback;       /* RecompNetplayStatsFallback: 0 none, 1 desync, 2 fallback */
     uint32_t ping_ms;
     uint32_t jitter_ms;
     uint32_t delay;

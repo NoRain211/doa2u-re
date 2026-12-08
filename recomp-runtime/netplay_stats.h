@@ -20,6 +20,14 @@ extern "C" {
    the presenter's ImGui HUD (overlay_hud.h): no guest memory, no input and no
    network traffic. PC SETTINGS' Netplay Stats row turns it on. */
 
+/* Why a Live fight left rollback and returned to the game's own lockstep while
+   both players remained in the match (netplay_session.cpp). */
+typedef enum RecompNetplayStatsFallback {
+    RECOMP_NETPLAY_STATS_NONE = 0,
+    RECOMP_NETPLAY_STATS_FALLBACK = 1, /* rewind, save or peer-ended handback */
+    RECOMP_NETPLAY_STATS_DESYNC = 2,   /* desync check mismatch */
+} RecompNetplayStatsFallback;
+
 /* One shown frame of a session, as netplay_session.cpp reports it. */
 typedef struct RecompNetplayStatsSample {
     bool active;         /* a rollback session runs */
@@ -35,6 +43,7 @@ typedef struct RecompNetplayStatsSample {
     uint32_t jitter_ms;  /* smoothed pad round-trip jitter in ms; 0 when unknown or steady */
     uint32_t delay;      /* active local input delay in frames */
     bool relay;          /* routed through the matchmaker relay, not direct P2P */
+    RecompNetplayStatsFallback fallback; /* non-zero while lockstep carries the fight after handback */
 } RecompNetplayStatsSample;
 
 /* A wait of this long in a rollback window means the other player is more
@@ -58,7 +67,8 @@ typedef struct RecompNetplayStatsMeter {
     uint8_t history_head;    /* next write slot in history[] */
     RecompOverlayNetplayPoint history[RECOMP_OVERLAY_NETPLAY_HISTORY];
     char line[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
-    unsigned count;      /* lines to draw; 0 hides the readout */
+    uint32_t status_colour; /* ARGB for the final status line */
+    unsigned count;         /* lines to draw; 0 hides the readout */
 } RecompNetplayStatsMeter;
 
 /* Fills the meter's lines for one shown frame at now_ms, a monotonic clock

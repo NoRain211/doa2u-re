@@ -12,7 +12,7 @@ static RecompNetplayStatsSample sample;
 bool recomp_netplay_session_stats(RecompNetplayStatsSample *out)
 {
     *out = sample;
-    return sample_valid && sample.active;
+    return sample_valid && (sample.active || sample.fallback != RECOMP_NETPLAY_STATS_NONE);
 }
 
 static int failures;
@@ -288,8 +288,46 @@ int main(void)
     snap = take_netplay();
     expect("disabling clears published snapshot immediately", !snap.visible);
 
+    /* Lockstep fallback after desync or other mid-fight handback keeps the readout visible. */
+    s.active = false;
+    s.fallback = RECOMP_NETPLAY_STATS_DESYNC;
+    s.ping_known = true;
+    s.ping_ms = 42u;
+    s.jitter_ms = 3u;
+    s.window = 0u;
+    s.relay = false;
+    expect("desync fallback draws four lines", recomp_netplay_stats_frame(&meter, &s, 2960.0) == 4u);
+    const char *const desync_p2p[4] = {"PING  42+-3 MS", "LOCKSTEP", "ROLLBACK OFF", "NET DESYNC P2P"};
+    lines_are(&meter, desync_p2p);
+    s.relay = true;
+    recomp_netplay_stats_frame(&meter, &s, 2970.0);
+    expect("desync fallback on relay names the route", strcmp(meter.line[3], "NET DESYNC RELAY") == 0);
+    s.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
+    recomp_netplay_stats_frame(&meter, &s, 2980.0);
+    const char *const fallback_relay[4] = {"PING  42+-3 MS", "LOCKSTEP", "ROLLBACK OFF", "NET FALLBACK RELAY"};
+    lines_are(&meter, fallback_relay);
+    s.relay = false;
+    recomp_netplay_stats_frame(&meter, &s, 2990.0);
+    expect("non-desync fallback on P2P", strcmp(meter.line[3], "NET FALLBACK P2P") == 0);
+
+    /* Overlay publishes DESYNC and FALLBACK snapshots while active is false. */
+    sample = s;
+    sample.fallback = RECOMP_NETPLAY_STATS_DESYNC;
+    sample_valid = true;
+    recomp_netplay_stats_set_enabled(true);
+    recomp_netplay_stats_overlay(NULL);
+    snap = take_netplay();
+    expect("desync fallback publishes visible snapshot", snap.visible &&
+        snap.fallback == RECOMP_NETPLAY_STATS_DESYNC && snap.window == 0u);
+    sample.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
+    recomp_netplay_stats_overlay(NULL);
+    snap = take_netplay();
+    expect("non-desync fallback publishes visible snapshot", snap.visible &&
+        snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK && snap.window == 0u);
+
     /* The end of a session clears the readout for the next one. */
     s.active = false;
+    s.fallback = RECOMP_NETPLAY_STATS_NONE;
     expect("hidden after the session", recomp_netplay_stats_frame(&meter, &s, 3000.0) == 0u);
     expect("meter cleared", meter.last == 0u && meter.most == 0u && meter.count == 0u);
     return failures == 0 ? 0 : 1;
