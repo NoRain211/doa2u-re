@@ -1322,8 +1322,10 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
     /* A relay the peer fell back to stays until a direct path replaces it; a
        switch into or out of --relay-only is a change. */
     if (known && !moved && peer->relay_forced == intro->relay && (!intro->relay || peer->relay)) {
-        const uint64_t now = netplay_now_ms();
-        if (peer->relay && now > peer->punch_start + LIVE_UPGRADE_WINDOW_MS) peer_arm_upgrade(peer, now, true);
+        if (peer->relay) {
+            const uint64_t now = netplay_now_ms();
+            if (now > peer->punch_start + LIVE_UPGRADE_WINDOW_MS) peer_arm_upgrade(peer, now, true);
+        }
         return;
     }
     const uint64_t now = netplay_now_ms();
@@ -1372,16 +1374,14 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
 void recomp_live_transport_forget(uint32_t virtual_ina)
 {
     if (virtual_ina == 0u) {
-        /* Drain datagrams already queued on the socket (e.g. stale LPEERs from
-           before logoff, which live_client.c and local_ina == 0 now drop) so
-           they cannot survive into an immediate relogon. */
-        if (live.open) receive_all();
         unsigned forgot = 0u;
         for (unsigned i = 0u; i < LIVE_PEERS; ++i)
             if (live.peers[i].state != PEER_FREE) {
                 peer_clear(&live.peers[i]);
                 ++forgot;
             }
+        live.guest_head = 0u;
+        live.guest_count = 0u;
         live.rollback_head = 0u;
         live.rollback_count = 0u;
         if (forgot != 0u) fprintf(stderr, "recomp live: forgot all %u players\n", forgot);

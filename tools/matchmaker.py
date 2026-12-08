@@ -1058,6 +1058,8 @@ class Matchmaker:
         if session is None or not {first.xuid, second.xuid} <= session.members:
             return False
         for member in (first, second):
+            if member is session.host:
+                continue
             pair = self.live_pairs.get(pair_key(member.xuid, session.host.xuid))
             if pair is None or now - pair.used > PAIR_SECONDS:
                 return False
@@ -1078,7 +1080,7 @@ class Matchmaker:
         # An address is the other player's to learn only when they host a Live
         # session, when they connected here first (a joiner may connect back),
         # or when both are in the same live session.
-        sibling = fresh and not hosting and self.session_siblings(me, other, now)
+        sibling = not hosting and self.session_siblings(me, other, now)
         if fresh and not hosting and not sibling:
             return []
         # The session bounds its members' pairs, so players behind one router
@@ -1087,7 +1089,7 @@ class Matchmaker:
             return []
         if fresh:
             pair = self.live_pairs[key] = LivePair(now, self.random_bytes(8), None if sibling else sender[0])
-        if hosting or (not fresh and self.session_siblings(me, other, now)):
+        elif hosting or sibling:
             pair.used = now  # a CONNECT to a host or current session sibling keeps the pair alive
         if pair.met is None:
             pair.connected.add(me.xuid)

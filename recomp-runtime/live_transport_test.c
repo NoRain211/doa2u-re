@@ -1624,8 +1624,15 @@ int main(void)
         recomp_live_transport_pump(netplay_now_ms());
         check("slow probe answer upgrades back to direct P2P",
             recomp_live_transport_reachable(slow_ina) && !recomp_live_transport_relay(slow_ina));
+        /* A logoff forget(0) also discards already-queued guest datagrams so they cannot
+           leak into a subsequent logon. */
+        size = (int)guest_wire(packet, slow_ina, port_1000, "stale", 5u);
+        send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
         recomp_live_transport_unbind_rollback();
-        recomp_live_transport_forget(slow_ina);
+        recomp_live_transport_forget(0u);
+        check("logoff forget discards queued guest datagrams",
+            guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     }
 
     recomp_live_transport_close();
