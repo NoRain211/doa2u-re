@@ -3541,6 +3541,197 @@ def ask_cookie(family, server):
     return None
 
 
+class EventLogTest(unittest.TestCase):
+    """Per-event Live logging: lifecycle coverage, deduplication, levels and no public IP leaks."""
+
+    def setUp(self):
+        self.serial = 0
+        self.request = 0
+        self.events = []
+        self.server = mm.Matchmaker(random_bytes=self.random, log=self.events.append, log_level="info")
+
+    def random(self, count):
+        self.serial += 1
+        return bytes((self.serial * 37 + i) & 0xff for i in range(count))
+
+    def next_request(self):
+        self.request += 1
+        return self.request
+
+    def send(self, data, sender, now, sock_nonce=None):
+        sock_nonce = nonce(sender) if sock_nonce is None else sock_nonce
+        cookie = self.server.cookie(sender, int(now // mm.COOKIE_SECONDS))
+        packet = data[:6] + sock_nonce + cookie + data[mm.ASKED:]
+        return self.server.handle(packet, sender, now)
+
+    def logon(self, sender=A_AT, xuid=A, tag=b"KASUMI", now=0.0, state=0, kid=NO_KID,
+              digest=BUILD, sock_nonce=None):
+        req = self.next_request()
+        ans = self.send(live(mm.CHALLENGE, challenge_body(req, xuid)), sender, now, sock_nonce)
+        _, known, issued = mm.NONCE_BODY.unpack(ans[0][0][mm.ASKED - mm.TOKEN:])
+        ans = self.send(live(mm.LOGON, logon_body(req, xuid, PROOFS[xuid], digest, TITLE, state, kid, tag,
+                                                  issued if known else None)), sender, now, sock_nonce)
+        return mm.LOGGED_BODY.unpack(ans[0][0][mm.ASKED - mm.TOKEN:])
+
+    def put(self, sender=A_AT, now=0.0, kid=NO_KID, slots=(1, 7, 0, 0), attrs=b"\x01\x02"):
+        req = self.next_request()
+        ans = self.send(live(mm.SESSION_PUT, put_body(req, kid, slots, attrs)), sender, now)
+        return mm.SESSION_OK_BODY.unpack(ans[0][0][mm.ASKED - mm.TOKEN:])
+
+    def test_invalid_log_level_is_rejected(self):
+        with self.assertRaises(ValueError):
+            mm.Matchmaker(log=self.events.append, log_level="verbose")
+
+    def test_log_level_none_emits_nothing(self):
+        self.server = mm.Matchmaker(random_bytes=self.random, log=self.events.append, log_level="none")
+        self.logon(A_AT, A, b"KASUMI", now=0.0)
+        self.put(A_AT, now=1.0)
+        self.assertEqual(self.events, [])
+
+    def test_logon_heartbeat_rebind_and_logoff_lifecycle(self):
+        self.logon(A_AT, A, b"KASUMI", now=0.0)
+        self.assertEqual(self.events, [f"live event: logon KASUMI(10.1.0.1) new=1 build={BUILD[:8].decode()}"])
+        self.events.clear()
+
+        # Steady-state 5 s heartbeat produces no info event.
+        self.logon(A_AT, A, b"KASUMI", now=5.0)
+        self.assertEqual(self.events, [])
+
+        # Same socket nonce from a new public port logs NAT rebind, never the public IP or port.
+        moved = (A_AT[0], 55555)
+        self.logon(moved, A, b"KASUMI", now=10.0, sock_nonce=nonce(A_AT))
+        self.assertEqual(self.events, ["live event: logon KASUMI(10.1.0.1) reason=nat-rebind"])
+        self.events.clear()
+
+        # Explicit logoff logs reason=explicit.
+        self.send(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), NO_KID)),
+                  moved, now=12.0, sock_nonce=nonce(A_AT))
+        self.assertEqual(self.events, ["live event: logoff KASUMI(10.1.0.1) reason=explicit"])
+        self.events.clear()
+
+        # Returning logon, then timeout in sweep().
+        self.logon(A_AT, A, b"KASUMI", now=15.0)
+        self.assertEqual(self.events, [f"live event: logon KASUMI(10.1.0.1) build={BUILD[:8].decode()}"])
+        self.events.clear()
+        self.server.sweep(15.0 + mm.LIVE_SECONDS + 1.0)
+        self.assertEqual(self.events, ["live event: logoff KASUMI(10.1.0.1) reason=timeout"])
+
+    def test_build_digest_is_logged_without_control_bytes(self):
+        self.assertEqual(self.server.build_short(b"ab\ncd\x1b[\x00tail"), "abcd[")
+        self.assertEqual(self.server.build_short(b"\n" * 8 + b"x"), "0a" * 8)
+
+    def test_logon_refusals_are_logged(self):
+        # LOGON without CHALLENGE: anyone can send it, so it is logged only at debug.
+        self.send(live(mm.LOGON, logon_body(self.next_request(), A, PROOF)), A_AT, now=0.0)
+        self.assertEqual(self.events, [])
+        self.server.log_level = mm.LOG_DEBUG
+        self.send(live(mm.LOGON, logon_body(self.next_request(), A, PROOF)), A_AT, now=0.0)
+        self.assertTrue(any("logon refused" in e and "reason=no-challenge" in e for e in self.events), self.events)
+        self.server.log_level = mm.LOG_INFO
+        self.events.clear()
+
+        # Register A, then attempt logon with wrong HMAC answer.
+        self.logon(A_AT, A, b"KASUMI", now=1.0)
+        self.events.clear()
+        req = self.next_request()
+        self.send(live(mm.CHALLENGE, challenge_body(req, A)), A_AT, now=2.0)
+        self.send(live(mm.LOGON, logon_body(req, A, OTHER_PROOF, nonce=bytes(16))), A_AT, now=2.0)
+        self.assertEqual(self.events, ["live event: logon refused KASUMI(10.1.0.1) hr=0x80070005 reason=bad-answer"])
+
+    def test_session_members_connect_and_single_relay_event(self):
+        ina_a = self.logon(A_AT, A, b"KASUMI", now=0.0)[2]
+        ina_b = self.logon(B_AT, B, b"AYANE", now=0.0)[2]
+        self.events.clear()
+
+        _, _, kid, _ = self.put(A_AT, now=1.0, slots=(1, 7, 0, 0), attrs=b"\x01\x02")
+        # Identical update is silent at info; slot change is logged.
+        self.put(A_AT, now=2.0, kid=kid, slots=(1, 7, 0, 0), attrs=b"\x01\x02")
+        self.put(A_AT, now=3.0, kid=kid, slots=(2, 6, 0, 0), attrs=b"\x01\x02")
+
+        # Members diff logs joins and leaves, and ignores unchanged repeats.
+        body = mm.MEMBERS_BODY.pack(self.next_request(), kid, 2) + struct.pack(">2Q", A, B)
+        self.send(live(mm.MEMBERS, body), A_AT, now=4.0)
+        body_repeat = mm.MEMBERS_BODY.pack(self.next_request(), kid, 2) + struct.pack(">2Q", A, B)
+        self.send(live(mm.MEMBERS, body_repeat), A_AT, now=5.0)
+        body_left = mm.MEMBERS_BODY.pack(self.next_request(), kid, 1) + struct.pack(">Q", A)
+        self.send(live(mm.MEMBERS, body_left), A_AT, now=6.0)
+
+        # B connects to host A, then A connects back (met), then repeat is silent at info.
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, now=7.0)
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_b)), A_AT, now=8.0)
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_b)), A_AT, now=9.0)
+
+        # Multiple relayed packets emit relay active only once for the pair.
+        for step in range(3):
+            self.send(live_relaying(ina_b, ina=ina_a, payload=b"pads"), A_AT, now=10.0 + step * 0.1)
+
+        # Host deletes the session.
+        self.send(live(mm.SESSION_DEL, mm.SESSION_DEL_BODY.pack(self.next_request(), kid)), A_AT, now=11.0)
+
+        self.assertEqual(self.events, [
+            f"live event: session create kid={kid.hex()} host=KASUMI(10.1.0.1) slots=1/7/0/0 build={BUILD[:8].decode()}",
+            f"live event: session update kid={kid.hex()} host=KASUMI(10.1.0.1) slots=2/6/0/0",
+            f"live event: session members kid={kid.hex()} host=KASUMI(10.1.0.1) count=2 +AYANE(10.1.0.2),KASUMI(10.1.0.1)",
+            f"live event: session members kid={kid.hex()} host=KASUMI(10.1.0.1) count=1 -AYANE(10.1.0.2)",
+            "live event: connect AYANE(10.1.0.2) -> KASUMI(10.1.0.1) mode=direct reason=host",
+            "live event: connect KASUMI(10.1.0.1) -> AYANE(10.1.0.2) mode=direct reason=met",
+            "live event: relay active KASUMI(10.1.0.1) -> AYANE(10.1.0.2)",
+            f"live event: session delete kid={kid.hex()} host=KASUMI(10.1.0.1) members=1",
+        ])
+
+    def test_connect_refusals_and_rate_limit_deduplication(self):
+        ina_a = self.logon(A_AT, A, b"KASUMI", now=0.0)[2]
+        ina_b = self.logon(B_AT, B, b"AYANE", now=0.0)[2]
+        self.logon(C_AT, C, b"HAYATE", now=0.0, digest=OTHER_BUILD)
+        ina_c = mm.ina_bytes(self.server.accounts[C].ina)
+        self.events.clear()
+
+        # B is neither host nor sibling.
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_b)), A_AT, now=1.0)
+        # C is on another build.
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_c)), A_AT, now=1.0)
+        # Unknown virtual INA.
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), 0x0a010099)), A_AT, now=1.0)
+        self.assertEqual(self.events, [
+            "live event: connect refused KASUMI(10.1.0.1) -> AYANE(10.1.0.2) reason=not-host-or-sibling",
+            "live event: connect refused KASUMI(10.1.0.1) -> HAYATE(10.1.0.3) reason=build-mismatch",
+            "live event: connect refused KASUMI(10.1.0.1) -> 10.1.0.153 reason=unknown-target",
+        ])
+        self.events.clear()
+
+        # Exceeding LIVE_PER_SECOND many times logs only one rate-limit line in the window.
+        for _ in range(mm.LIVE_PER_SECOND + 10):
+            self.send(live(mm.SEARCH, search_body(self.next_request())), A_AT, now=2.0)
+        cap_lines = [e for e in self.events if "rate limit kind=live" in e]
+        self.assertEqual(cap_lines, ["live event: rate limit kind=live KASUMI(10.1.0.1)"])
+        self.assertNotIn(A_AT[0], cap_lines[0])
+        self.assertNotIn(str(A_AT[1]), cap_lines[0])
+
+    def test_debug_level_and_privacy_never_leaks_public_endpoints(self):
+        self.server = mm.Matchmaker(random_bytes=self.random, log=self.events.append, log_level="debug")
+        ina_a = self.logon(A_AT, A, b"KASUMI", now=0.0)[2]
+        ina_b = self.logon(B_AT, B, b"AYANE", now=0.0)[2]
+        _, _, kid, _ = self.put(A_AT, now=1.0, slots=(1, 7, 0, 0), attrs=b"\x01\x02")
+        self.send(live(mm.SEARCH, search_body(self.next_request())), B_AT, now=2.0)
+        self.send(live(mm.FIND, find_body(self.next_request(), kid)), B_AT, now=2.0)
+        self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A)), A_AT, now=2.0)
+        self.send(live(mm.STAT_READ, read_body(self.next_request(), 1, (A,))), A_AT, now=2.0)
+        self.send(live(mm.LEADERS, leaders_body(self.next_request(), 1)), A_AT, now=2.0)
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, now=3.0)
+        self.send(live(mm.CONNECT, connect_body(self.next_request(), ina_a)), B_AT, now=3.5)
+        self.send(live_relaying(ina_a, ina=ina_b, payload=b"pads"), B_AT, now=4.0)
+        self.server.sweep(4.0 + mm.PAIR_SECONDS + 1.0)
+
+        joined = "\n".join(self.events)
+        for expected in ("search AYANE(10.1.0.2)", "find AYANE(10.1.0.2)", "stat write KASUMI(10.1.0.1)",
+                         "stat read KASUMI(10.1.0.1)", "leaders KASUMI(10.1.0.1)",
+                         "connect repeat AYANE(10.1.0.2)", "pair expired"):
+            self.assertIn(expected, joined)
+        for secret in (A_AT[0], B_AT[0], C_AT[0], str(A_AT[1]), str(B_AT[1]), str(C_AT[1]),
+                       PROOF.hex(), OTHER_PROOF.hex()):
+            self.assertNotIn(secret, joined)
+
+
 class ServeTest(unittest.TestCase):
     def serving(self, address, check):
         """Runs check(port) in a thread against serve(address) on a free port."""
