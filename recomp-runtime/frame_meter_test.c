@@ -256,10 +256,14 @@ int main(void)
     push_n(14u, RECOMP_METER_RECOVERY, RECOMP_METER_HIT_STUN);
     push_n(180u, RECOMP_METER_IDLE, RECOMP_METER_KNOCKDOWN);
     recomp_frame_meter_push(RECOMP_METER_IDLE, RECOMP_METER_IDLE);
-    expect("combo link suppresses advantage",
-        recomp_frame_meter_summary(&s) && s.attacker == 0u && s.startup == 14u && s.has_total &&
-        s.total == 39u && !s.has_advantage && recomp_frame_meter_text(text, sizeof text, &tone) &&
-        strcmp(text, "P1  Startup 14F / Total 39F") == 0);
+    {
+        RecompOverlayFrameMeter meter;
+        recomp_frame_meter_snapshot(&meter);
+        expect("combo link suppresses advantage",
+            recomp_frame_meter_summary(&s) && s.attacker == 0u && s.startup == 14u && s.has_total &&
+            s.total == 39u && !s.has_advantage && meter.summary_valid && meter.attacker == 0u &&
+            meter.startup == 14u && meter.has_total && meter.total == 39u && !meter.has_advantage);
+    }
 
     /* A follow-up started on the exact frame P2 leaves stun still keeps move 1's advantage. */
     recomp_frame_meter_reset();
