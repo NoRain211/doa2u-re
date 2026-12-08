@@ -44,6 +44,15 @@ std::string text(const Entries &entries, const char *key, const std::string &fal
     return v != nullptr && recomp_settings_string(*v, &out) ? out : fallback;
 }
 
+// A HUD panel's scope; legacy true maps to Always so upgrading keeps online display.
+std::uint8_t scope(const Entries &entries, const char *key)
+{
+    const std::string *v = find(entries, key);
+    if (v != nullptr && *v == "true") return RECOMP_PC_HUD_ALWAYS;
+    const std::string value = text(entries, key, "off");
+    return value == "always" ? RECOMP_PC_HUD_ALWAYS : value == "sparring" ? RECOMP_PC_HUD_SPARRING : RECOMP_PC_HUD_OFF;
+}
+
 std::uint8_t nearest(int height)
 {
     std::uint8_t best = 0u;
@@ -98,8 +107,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_NETPLAY_STATS] = boolean(entries, "netplayStats", false) ? 1u : 0u;
     // The game's profile holds the volumes, not launcher.json; pc_settings.c reads them before showing them.
     choices[RECOMP_PC_MUSIC_VOLUME] = choices[RECOMP_PC_EFFECTS_VOLUME] = choices[RECOMP_PC_VOICE_VOLUME] = 0u;
-    choices[RECOMP_PC_FRAME_DATA] = boolean(entries, "frameData", false) ? 1u : 0u;
-    choices[RECOMP_PC_HOLD_FEEDBACK] = boolean(entries, "holdFeedback", false) ? 1u : 0u;
+    choices[RECOMP_PC_FRAME_DATA] = scope(entries, "frameData");
+    choices[RECOMP_PC_HOLD_FEEDBACK] = scope(entries, "holdFeedback");
     choices[RECOMP_PC_JUKEBOX_TOAST] = boolean(entries, "jukeboxToast", true) ? 1u : 0u;
     // Auto is choice 0; a delay of N frames is choice N + 1.
     const int delay = integer(entries, "netplayDelay", -1);
@@ -196,8 +205,12 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "displayMode", std::string("\"") +
         DISPLAY_MODES[choices[RECOMP_PC_DISPLAY_MODE] % 3u] + "\"");
     put(&entries, "netplayStats", flag(choices[RECOMP_PC_NETPLAY_STATS] == 1u));
-    put(&entries, "frameData", flag(choices[RECOMP_PC_FRAME_DATA] == 1u));
-    put(&entries, "holdFeedback", flag(choices[RECOMP_PC_HOLD_FEEDBACK] == 1u));
+    const auto scopeText = [](std::uint8_t choice) {
+        static const char *const SCOPES[RECOMP_PC_HUD_SCOPES] = {"off", "sparring", "always"};
+        return std::string("\"") + SCOPES[choice % RECOMP_PC_HUD_SCOPES] + "\"";
+    };
+    put(&entries, "frameData", scopeText(choices[RECOMP_PC_FRAME_DATA]));
+    put(&entries, "holdFeedback", scopeText(choices[RECOMP_PC_HOLD_FEEDBACK]));
     put(&entries, "jukeboxToast", flag(choices[RECOMP_PC_JUKEBOX_TOAST] == 1u));
     if (choices[RECOMP_PC_NETPLAY_DELAY] >= 1u && choices[RECOMP_PC_NETPLAY_DELAY] <= 9u)
         put(&entries, "netplayDelay", std::to_string(choices[RECOMP_PC_NETPLAY_DELAY] - 1u));

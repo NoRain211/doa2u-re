@@ -151,7 +151,7 @@ final class LauncherView: NSView {
                           displayModes.firstIndex(of: stringSetting("displayMode", "borderless")) ?? 1, defaultIndex: 1)
     let screen = Row("Aspect Ratio", "Widescreen widens the game's camera; 16:9 menus keep their original proportions", screens,
                      screens.firstIndex(of: screenSetting()) ?? 3, defaultIndex: 1)
-    let fps = Row("Frame Rate", "Presenter frame interpolation; 60 keeps original pacing, netplay-safe",
+    let fps = Row("Frame Rate", "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe",
                   fpsValues.map { "\($0) fps" }, fpsValues.firstIndex(of: intSetting("fps", 60)) ?? 0, defaultIndex: 0)
     let msaa = Row("MSAA", "Smooths polygon edges; falls back to the GPU's highest supported sample count",
                    samples.map { $0 == 1 ? "Off" : "\($0)x" }, samples.lastIndex(where: { $0 <= intSetting("msaa", 8) }) ?? 0,
@@ -162,7 +162,7 @@ final class LauncherView: NSView {
                       ["Off", "Low", "Medium", "High"], sharpens.firstIndex(of: stringSetting("sharpen", "off")) ?? 0, defaultIndex: 0)
     let ao = Row("Ambient Occlusion", "Darkens creases and contact areas; Off leaves the picture as originally rendered",
                  ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
-    let lighting = Row("Lighting", "Lights characters and stages per pixel; changes the original Xbox look",
+    let lighting = Row("Lighting", "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting",
                        ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0, defaultIndex: 0)
     let surround = Row("Output", "5.1 plays the game's native surround mix", ["Stereo", "5.1"],
                        boolSetting("surround", false) ? 1 : 0, defaultIndex: 0, section: "Sound")
@@ -170,7 +170,7 @@ final class LauncherView: NSView {
         let on = boolSetting("hitVoices", true)
         let vol = stringSetting("hitVoiceVolume", "normal")
         let idx = !on ? 0 : vol == "quiet" ? 1 : vol == "loud" ? 3 : 2
-        return Row("Hit Voices", "Imported DOA4 hit grunts and KO voices; offline only",
+        return Row("Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights",
                    ["Off", "Quiet", "Normal", "Loud"], idx, defaultIndex: 2, section: "DOA4 Hit Voices")
     }()
     let intro = Row("Intro Movies", "Skip jumps straight to the title screen at boot", ["Play", "Skip"],
@@ -184,11 +184,11 @@ final class LauncherView: NSView {
                            boolSetting("checkUpdates", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let unlock = Row("Unlocks", "Earn offers only profile-earned items; Everything never overwrites your save",
                      ["Everything", "Earn"], boolSetting("unlockAll", true) ? 0 : 1, defaultIndex: 0)
-    let freeCamera = Row("Free Camera", "In game, press F1 or click the right stick to fly the camera", ["Off", "On"],
+    let freeCamera = Row("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", ["Off", "On"],
                          boolSetting("freeCamera", false) ? 1 : 0, defaultIndex: 0, isToggle: true, section: "Tools")
     let cpuCostumes = Row("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", ["Default", "Random"],
                           boolSetting("randomCpuCostumes", false) ? 1 : 0, defaultIndex: 0)
-    let dedication = Row("Dedication Card", "Shows a memorial card before the staff roll", ["Show", "Hide"],
+    let dedication = Row("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", ["Show", "Hide"],
                          boolSetting("dedicationCard", true) ? 0 : 1, defaultIndex: 0)
     let textureDump = Row("Texture Dump", "Writes each texture once to textures/dumps for editing; may stutter while writing",
                           ["Off", "PNG", "DDS"], dumps.firstIndex(of: stringSetting("textureDump", "off")) ?? 0, defaultIndex: 0)

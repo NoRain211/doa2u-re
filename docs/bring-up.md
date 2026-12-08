@@ -1290,9 +1290,10 @@ under 4 frames 1 (late, 1.5x damage), over 10 frames 3 (early, 1x), else 2
 offline, the local side online; not presents, so frame
 generation and a high refresh rate do not shorten it; a throw frame skips the
 resolver), ends when Sparring or the Live fight does, is off by default, and
-is PC SETTINGS' Hold Feedback row. Logged on to DOA ONLINE it shows only while
-a Live fight runs on rollback (`recomp_live_rollback_active`); a fight the
-game keeps on its own lockstep shows none. A rollback runs frames again, so
+is PC SETTINGS' Hold Feedback row (`Off`, `Sparring`, or `Always`). Logged on
+to DOA ONLINE it shows only when set to `Always` and a Live fight runs on
+rollback (`recomp_live_rollback_active`); a fight the game keeps on its own
+lockstep shows none. A rollback runs frames again, so
 the message's state is a rollback ring module (`synctest_modules.c`, beside
 the frame data's): a rewind puts it back with the fight, so frames run again
 after a rewind do not judge the same attack twice. It is drawn with the HUD text module below,
@@ -1466,11 +1467,12 @@ each boot. It also owns their sprites, a group past the game's `0x1a5`
 (`0xaa970` rectangle, `0xaa9b0` texture and palette), and their message text
 (`0x6a3e0`).
 
-The Frame Data panel (`frame_data.c`, forwarded from `combo_hud.c`, PC SETTINGS)
-is a client of the HUD text module (`game_hud_text.c`) and has no host overlay
-of its own: while it is on, it registers a draw callback, so an off panel leaves
-the flush alone. Logged on to DOA ONLINE, where Sparring cannot start, it
-follows and draws only an active Live fight on rollback, with its tracking state
+The Frame Data panel (`frame_data.c`, forwarded from `combo_hud.c`, PC SETTINGS
+`Off` / `Sparring` / `Always`) is a client of the HUD text module
+(`game_hud_text.c`) and has no host overlay of its own: while it is on, it
+registers a draw callback, so an off panel leaves the flush alone. Logged on to
+DOA ONLINE, where Sparring cannot start, it follows and draws only when set to
+`Always` during an active Live fight on rollback, with its tracking state
 in the rollback ring (`synctest_modules.c`) so a rewind's frames count once, and
 resets at each such fight's start and end (seen at a hit pass or at a present,
 so no hit pass is needed between fights). There it draws from y 392, under the

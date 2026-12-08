@@ -84,17 +84,21 @@ has the short version.
   from the catch rows of your own character for the attack's height and type
   (the game's six hold motions make these four holds). A catch adds the
   game's timing grade: **Late - Hi Counter**, **Late - Counter** or **Early
-  Hold**. PC SETTINGS' **Hold Feedback** row turns it on; it is off by
-  default. An online fight the game keeps on its own lockstep shows none.
+  Hold**. PC SETTINGS' **Hold Feedback** row sets it to **Off** (default),
+  **Sparring** (offline Sparring and Training only) or **Always** (Sparring
+  plus DOA ONLINE rollback fights). An online fight the game keeps on its own
+  lockstep shows none.
 - **Combo damage and critical stun.** Outside Sparring, the combo's damage
   shows under the game's own hit counter, and while a fighter is in a
   critical stun their life bar darkens the damage left before the stun
   breaks, as Sparring's bar does. **Fight HUD** picks **Both**, **Damage**,
   **Stun Meter** or **Original** (the base game's HUD), online too; neither
   addition changes the fight's state or timing.
-- **Frame data.** PC SETTINGS' **Frame Data** row (Off by default) adds a
-  panel in Sparring and Training, lettered like its info bar but a little
-  smaller, with each side's last move: its startup, active and recovery frames
+- **Frame data.** PC SETTINGS' **Frame Data** row (**Off** by default,
+  **Sparring** for offline Sparring and Training only, or **Always** to also
+  show in DOA ONLINE rollback fights) adds a panel in Sparring and Training,
+  lettered like its info bar but a little smaller, with each side's last move:
+  its startup, active and recovery frames
   (**Str**, **Act**, **Rcv**), taken from the game's own per-move frame record,
   and the frame advantage on hit or on guard (blue for plus, red for minus),
   followed from the live fighter state (including the engine's stun-end
