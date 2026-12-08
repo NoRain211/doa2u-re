@@ -2,7 +2,8 @@
 /* Unit tests for the pose constraint handlers and stage heights:
    game_fighter_pose.c (0x2ece0, 0x4bfe0), game_pose_shapes.c (0x4c140,
    0x4c290, 0x4c450, 0x4c4d0, 0x4c610, 0x4c770, 0x4c8b0, 0x4c9a0) and
-   game_stage_height.c (0x146920, 0x146e90). The stage subcalls are mocked;
+   game_stage_height.c (0x146920, 0x146e90), plus the limb axis builders
+   0x4b8a0 and 0x4b920. The stage and matrix subcalls are mocked;
    every other guest call runs the bound function and is logged. Handlers
    take (float *point, const float *params) with the point at PT and the
    parameter block at PRM. */
@@ -18,6 +19,9 @@ static uint32_t mock_stage_hit;
 static uint32_t mock_stage_table;
 static float mock_stage_x;
 static float mock_stage_z;
+/* Matrix callees and 0x4b8a0: address, ESP, ECX and the top stack words. */
+static struct { uint32_t address, sp, ecx, stack[7]; } mock_matrix[80];
+static uint32_t mock_matrix_count;
 
 void recomp_dispatch_indirect_site(
     uint32_t address, uint32_t saved_esp, const char *member, int line)
@@ -28,6 +32,26 @@ void recomp_dispatch_indirect_site(
     (void)saved_esp, (void)member, (void)line;
     if (mock_call_count < 32u) mock_calls[mock_call_count++] = address;
     switch (address) {
+    case 0x00283ea0u: /* GAME_FN_MATRIX_LOAD */
+    case 0x00283ed0u: /* GAME_FN_MATRIX_STORE */
+    case 0x002840d0u: /* GAME_FN_MATRIX_PUSH */
+    case 0x00284140u: /* GAME_FN_MATRIX_POP */
+    case 0x00284e10u: /* GAME_FN_MATRIX_INVERT_SSE */
+    case 0x002852c0u: /* GAME_FN_MATRIX_ROTATE_X */
+    case 0x002853e0u: /* GAME_FN_MATRIX_ROTATE_Y */
+    case 0x00285500u: /* GAME_FN_MATRIX_ROTATE_Z */
+    case 0x0004b8a0u: /* limb_axis_matrix_build runs for real below */
+        if (mock_matrix_count < 80u) {
+            mock_matrix[mock_matrix_count].address = address;
+            mock_matrix[mock_matrix_count].sp = sp;
+            mock_matrix[mock_matrix_count].ecx = recomp_runtime.registers.ecx;
+            for (unsigned i = 0u; i < 7u; ++i)
+                mock_matrix[mock_matrix_count].stack[i] = test_read_u32(sp + 4u * i);
+            ++mock_matrix_count;
+        }
+        if (address == 0x0004b8a0u) break;
+        recomp_runtime.registers.esp = sp + 4u; /* cdecl ret */
+        return;
     case 0x00149e20u:
     case 0x00146890u:
     case 0x00146bf0u:
@@ -904,6 +928,124 @@ static int test_stage_floor_height_at(void)
     return 1;
 }
 
+/* One logged matrix call: address, ESP, ECX (checked unless `ecx` is ~0) and
+   the first `count` stack words from the return address up. */
+static bool matrix_call_is(unsigned i, uint32_t address, uint32_t sp,
+    uint32_t ecx, const uint32_t *stack, unsigned count)
+{
+    if (i >= mock_matrix_count || mock_matrix[i].address != address ||
+        mock_matrix[i].sp != sp || (ecx != ~0u && mock_matrix[i].ecx != ecx))
+        goto fail;
+    for (unsigned k = 0u; k < count; ++k)
+        if (mock_matrix[i].stack[k] != stack[k]) goto fail;
+    return true;
+fail:
+    fprintf(stderr, "FAIL matrix call %u: want 0x%08x sp 0x%08x ecx 0x%08x\n",
+        i, address, sp, ecx);
+    return false;
+}
+
+/* The seven logged callees of one 0x4b8a0 run whose return address sits at
+   `sp`, starting with its matrix load at log entry `i`. Pushed ESI/EDI are the caller's. */
+static bool limb_axis_calls_are(unsigned i, uint32_t sp, uint32_t fighter,
+    uint32_t bone, uint32_t slot, const uint32_t angle[3], uint32_t esi,
+    uint32_t edi)
+{
+    const uint32_t forward = 0x0084a0c0u + ((slot - 0x80u) << 6);
+    const uint32_t inverse = 0x00849e40u + ((slot - 0x80u) << 6);
+    const uint32_t load[] = {0x0004b8c7u, edi, esi};
+    const uint32_t rx[] = {0x0004b8d3u, 0u - angle[0]};
+    const uint32_t ry[] = {0x0004b8dfu, 0u - angle[1], 0u - angle[0]};
+    const uint32_t rz[] = {0x0004b8ebu, 0u - angle[2], 0u - angle[1], 0u - angle[0]};
+    const uint32_t store[] = {0x0004b8feu};
+    const uint32_t invert[] = {0x0004b905u};
+
+    return matrix_call_is(i, 0x00283ea0u, sp - 12u,
+               ((((fighter << 5) + bone) << 6) + 0x00875c20u), load, 3u) &&
+        matrix_call_is(i + 1u, 0x002852c0u, sp - 16u, ~0u, rx, 2u) &&
+        matrix_call_is(i + 2u, 0x002853e0u, sp - 20u, ~0u, ry, 3u) &&
+        matrix_call_is(i + 3u, 0x00285500u, sp - 24u, ~0u, rz, 4u) &&
+        matrix_call_is(i + 4u, 0x00283ed0u, sp - 12u, forward, store, 1u) &&
+        matrix_call_is(i + 5u, 0x00284e10u, sp - 12u, forward, invert, 1u) &&
+        /* Tail jump: the store returns straight to 0x4b8a0's caller. */
+        matrix_call_is(i + 6u, 0x00283ed0u, sp, inverse, NULL, 0u);
+}
+
+static int test_limb_axis_matrix_build(void)
+{
+    RecompFunction fn = pose_fn(0x0004b8a0u);
+    const uint32_t angle[3] = {0x1000u, 0xffffc000u, 0x8000u};
+
+    if (fn == NULL) return 0;
+    test_reset_regs(0x037fu);
+    mock_matrix_count = 0u;
+    test_write_u32(TEST_FIX_ESP, 0x00123456u);
+    test_write_u32(TEST_FIX_ESP + 4u, 1u);
+    test_write_u32(TEST_FIX_ESP + 8u, 5u);
+    test_write_u32(TEST_FIX_ESP + 12u, 0x86u);
+    test_write_u32(TEST_FIX_ESP + 16u, angle[0]);
+    test_write_u32(TEST_FIX_ESP + 20u, angle[1]);
+    test_write_u32(TEST_FIX_ESP + 24u, angle[2]);
+    fn();
+    if (mock_matrix_count != 7u ||
+        !limb_axis_calls_are(0u, TEST_FIX_ESP, 1u, 5u, 0x86u, angle,
+            TEST_FIX_ESI, TEST_FIX_EDI) ||
+        mock_matrix[6].stack[0] != 0x00123456u ||
+        !test_regs_are(0u - angle[0], 0x00849e40u + (6u << 6), 0u - angle[2])) {
+        fprintf(stderr, "FAIL limb_axis_matrix_build (%u calls)\n", mock_matrix_count);
+        return 0;
+    }
+    return 1;
+}
+
+static int test_fighter_limb_axis_matrices_build(void)
+{
+    RecompFunction fn = pose_fn(0x0004b920u);
+    static const uint32_t axes[8][6] = {
+        {0x08u, 0x84u, 0x0000u, 0xffffc000u, 0x0000u, 0x0004b943u},
+        {0x04u, 0x85u, 0x0000u, 0x00004000u, 0x0000u, 0x0004b959u},
+        {0x06u, 0x82u, 0xffffc000u, 0x0000u, 0xffffc000u, 0x0004b972u},
+        {0x07u, 0x83u, 0xffffc000u, 0x8000u, 0x00004000u, 0x0004b991u},
+        {0x0eu, 0x88u, 0x0000u, 0x00004000u, 0x0000u, 0x0004b9a7u},
+        {0x0au, 0x89u, 0x0000u, 0xffffc000u, 0x0000u, 0x0004b9bdu},
+        {0x0cu, 0x86u, 0xffffc000u, 0x0000u, 0x00004000u, 0x0004b9d9u},
+        {0x0du, 0x87u, 0xffffc000u, 0x8000u, 0xffffc000u, 0x0004b9f5u},
+    };
+    const uint32_t push[] = {0x0004b928u, TEST_FIX_ESI};
+    const uint32_t pop[] = {0x00123456u};
+    const uint32_t frame = TEST_FIX_ESP - 4u; /* below the saved ESI */
+
+    if (fn == NULL) return 0;
+    test_reset_regs(0x037fu);
+    mock_matrix_count = 0u;
+    test_write_u32(TEST_FIX_ESP, 0x00123456u);
+    test_write_u32(TEST_FIX_ESP + 4u, 0x0102u); /* fighter is read as a byte */
+    fn();
+    if (mock_matrix_count != 66u ||
+        !matrix_call_is(0u, 0x002840d0u, TEST_FIX_ESP - 8u, 0u, push, 2u))
+        goto fail;
+    for (unsigned i = 0u; i < 8u; ++i) {
+        /* Arguments are cleaned after calls 2, 5 and 7, so each batch
+           lands 0x18 lower per call. */
+        const uint32_t sp = frame - 0x18u * (i % 3u + 1u) - 4u;
+        const uint32_t call[] = {axes[i][5], 2u, axes[i][0], axes[i][1],
+            axes[i][2], axes[i][3], axes[i][4]};
+
+        if (!matrix_call_is(1u + 8u * i, 0x0004b8a0u, sp, ~0u, call, 7u) ||
+            !limb_axis_calls_are(2u + 8u * i, sp, 2u, axes[i][0], axes[i][1],
+                &axes[i][2], 2u, TEST_FIX_EDI) ||
+            mock_matrix[8u * i + 8u].stack[0] != axes[i][5])
+            goto fail;
+    }
+    if (!matrix_call_is(65u, 0x00284140u, TEST_FIX_ESP, 1u, pop, 1u) ||
+        !test_regs_are(0x4000u, 1u, 0x4000u))
+        goto fail;
+    return 1;
+fail:
+    fprintf(stderr, "FAIL fighter_limb_axis_matrices_build (%u calls)\n", mock_matrix_count);
+    return 0;
+}
+
 static int run_suite(void)
 {
     return test_approach_with_deadzone() &&
@@ -916,7 +1058,9 @@ static int run_suite(void)
         test_pose_ellipsoid_push_out() &&
         test_pose_constraints_dispatch() &&
         test_stage_ground_height() &&
-        test_stage_floor_height_at();
+        test_stage_floor_height_at() &&
+        test_limb_axis_matrix_build() &&
+        test_fighter_limb_axis_matrices_build();
 }
 
 int main(void)
