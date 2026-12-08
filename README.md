@@ -75,14 +75,6 @@ Press **F11** for fullscreen. Offline, hold **Back** for two seconds to quit.
 **Keyboard (player 1):** arrows move, Z/X are A/B, A/S are X/Y, Q/W are
 White/Black, E/R are the triggers, Enter is Start, Backspace is Back.
 
-## Status
-
-> [!WARNING]
-> **This is an alpha.** Story, Watch and the attract demo play on every
-> stage, but many modes and characters have not been played through yet. If
-> the game hits something it cannot draw yet, it stops with a message in the
-> log. See [the detailed status](docs/features.md#status).
-
 ## Reporting bugs
 
 [Open an issue](https://github.com/NoRain211/doa2u-re/issues) saying what you
