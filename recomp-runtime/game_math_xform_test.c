@@ -799,8 +799,7 @@ static int test_matrix_invert_sse(void)
         ok = test_regs_are(0x00ea60b0u, 0x00ea60b8u, 0x00ea60a8u) &&
             test_read_u32(TEST_FIX_ESP - 4u) == TEST_FIX_EBP &&
             test_read_u32(base - 4u) == 0xa5a5a5a5u;
-        /* x86 default qNaN is 0xffc00000; ARM64 clears the sign bit (0x7fc00000). */
-        for (unsigned i = 0u; ok && i < 16u; ++i) ok = (test_read_u32(CUR + 4u * i) & 0x7fffffffu) == 0x7fc00000u;
+        for (unsigned i = 0u; ok && i < 16u; ++i) ok = test_read_u32(CUR + 4u * i) == 0xffc00000u;
         for (unsigned i = 0u; ok && i < 64u; ++i) ok = test_read_u8(0x00ea5f70u + i) == 0x5au;
         for (unsigned i = 0u; ok && i < 14u * 4u; ++i) {
             ok = test_read_u32(base + 4u * i) == slots[i / 4u][i % 4u];
