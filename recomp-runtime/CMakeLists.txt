@@ -303,6 +303,35 @@ if(WIN32 OR SDL3_FOUND)
     endif()
 endif()
 
+# Live voice chat encodes 48 kHz Opus (live_voice.c) with libopus 1.6.1
+# (BSD-3-Clause; recomp-runtime/licenses/Opus.txt), a static library built
+# from the release tarball. Set FETCHCONTENT_SOURCE_DIR_OPUS to configure offline.
+set(_opus_archive "${CMAKE_CURRENT_BINARY_DIR}/opus-1.6.1.tar.gz")
+if(NOT FETCHCONTENT_SOURCE_DIR_OPUS AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
+    file(DOWNLOAD
+        https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+        "${_opus_archive}"
+        EXPECTED_HASH SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1)
+endif()
+FetchContent_Declare(opus
+    URL "${_opus_archive}"
+    URL_HASH SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1)
+foreach(_opus_off OPUS_BUILD_SHARED_LIBRARY OPUS_BUILD_TESTING OPUS_BUILD_PROGRAMS
+        OPUS_INSTALL_PKG_CONFIG_MODULE OPUS_INSTALL_CMAKE_CONFIG_MODULE
+        # The DLL CRT, matching this project's default (/MD, /MDd in Debug).
+        OPUS_STATIC_RUNTIME)
+    set(${_opus_off} OFF CACHE BOOL "" FORCE)
+endforeach()
+if(MINGW)
+    # Both would link libssp into the otherwise self-contained runner.
+    set(OPUS_STACK_PROTECTOR OFF CACHE BOOL "" FORCE)
+    set(OPUS_FORTIFY_SOURCE OFF CACHE BOOL "" FORCE)
+endif()
+# Its own test suites follow CTest's BUILD_TESTING, not OPUS_BUILD_TESTING.
+set(BUILD_TESTING OFF)
+FetchContent_MakeAvailable(opus)
+unset(BUILD_TESTING)
+
 # POSIX fibers switch stacks in assembly (native_fiber.c).
 if(NOT WIN32)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
@@ -527,6 +556,21 @@ add_test(NAME recomp-runtime-input-adapter COMMAND recomp_input_adapter_test)
 add_executable(recomp_voice_adapter_test input_adapter.c input_model.c
     xmo_queue.c xvoice_adapter.c dsound_stream_adapter.c voice_adapter_test.c)
 add_test(NAME recomp-runtime-voice-adapter COMMAND recomp_voice_adapter_test)
+
+# The Voice Mask vocoder, and the Opus voice engine against a scripted guest,
+# transport and microphone. The second run is RECOMP_VOICE_CODEC=xhv.
+add_executable(recomp_voice_mask_test voice_mask_dsp.c voice_mask_test.c)
+add_test(NAME recomp-runtime-voice-mask COMMAND recomp_voice_mask_test)
+add_executable(recomp_live_voice_test live_voice.c voice_mask_dsp.c live_voice_test.c)
+target_link_libraries(recomp_live_voice_test PRIVATE opus)
+add_test(NAME recomp-runtime-live-voice COMMAND recomp_live_voice_test)
+set_tests_properties(recomp-runtime-live-voice PROPERTIES ENVIRONMENT "RECOMP_VOICE_VOLUME=50")
+add_test(NAME recomp-runtime-live-voice-xhv COMMAND recomp_live_voice_test xhv)
+set_tests_properties(recomp-runtime-live-voice-xhv PROPERTIES ENVIRONMENT "RECOMP_VOICE_CODEC=xhv")
+if(NOT MSVC)
+    target_link_libraries(recomp_voice_mask_test PRIVATE m)
+    target_link_libraries(recomp_live_voice_test PRIVATE m)
+endif()
 
 add_executable(recomp_input_pulse_source_test input_pulse_source.c input_pulse_source_test.c)
 target_compile_definitions(recomp_input_pulse_source_test PRIVATE RECOMP_INPUT_PULSE_SOURCE_STANDALONE)
@@ -1067,7 +1111,7 @@ if(RECOMP_PROGRAM_DIR)
         d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
         dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
         dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
-        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c
+        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_pulse_source.c
         synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c
@@ -1135,7 +1179,7 @@ if(RECOMP_PROGRAM_DIR)
             $<$<CONFIG:Release>:-O2>
             $<$<CONFIG:Release>:-fno-inline-functions>)
     endif()
-    set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math)
+    set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
     if(WIN32)
         list(APPEND _runner_libraries dbghelp user32 winmm ws2_32)
     endif()

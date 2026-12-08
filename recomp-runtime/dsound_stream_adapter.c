@@ -6,6 +6,7 @@
 #include "dsound_buffer_adapter.h"
 #include "kernel_abi.h"
 #include "live_session.h"
+#include "live_voice.h"
 #include "xmo_queue.h"
 
 #include <stdbool.h>
@@ -280,7 +281,8 @@ static void stream_process(void)
             s->hidden_reset = false;
             reset_voice_slot(audio_slot(s));
         }
-        if (vol > DSSTREAM_VOL_MIN) {
+        /* The voice settings preview plays the host's Opus copy instead (live_voice.c). */
+        if (vol > DSSTREAM_VOL_MIN && !recomp_live_voice_preview_active()) {
             const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
             recomp_dsound_output_lock();
             recomp_audio_output_submit(audio_slot(s), pcm, pkt.max_size,

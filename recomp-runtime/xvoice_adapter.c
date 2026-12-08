@@ -6,6 +6,7 @@
 #include "input_adapter.h"
 #include "kernel_abi.h"
 #include "live_session.h"
+#include "live_voice.h"
 #include "voice_capture.h"
 #include "xmo_queue.h"
 
@@ -210,7 +211,9 @@ static void xvoice_process(void)
     }
     RecompXmoPacket pkt;
     const uint32_t hr = recomp_xmo_enqueue(&obj->queue, pkt_addr, &pkt);
-    if (hr == RECOMP_XMO_S_OK && !obj->is_mic && !recomp_live_rollback_hidden()) {
+    /* The voice settings preview plays the host's Opus copy instead (live_voice.c). */
+    if (hr == RECOMP_XMO_S_OK && !obj->is_mic && !recomp_live_rollback_hidden() &&
+        !recomp_live_voice_preview_active()) {
         const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
         recomp_dsound_output_lock();
         recomp_audio_output_submit(headphone_slot(obj), pcm, pkt.max_size,

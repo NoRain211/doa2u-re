@@ -21,6 +21,7 @@
 #include "mwply_adapter.h"
 #include "live_fight.h"
 #include "live_xapi.h"
+#include "live_voice.h"
 #include "xvoice_adapter.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
@@ -203,6 +204,25 @@ static void movie_scene_tick(void)
     recomp_runtime.registers.esp += 4u;
 }
 
+extern void sub_002A6BD0(void);
+
+/* voice_is_talking (0x2a6bd0, cdecl XUID low and high words, ret 0) lights a
+   player's talk icon in the lobby and match setup. A remote talker whose
+   runner sends Opus voice never reaches the game's XHV engine, so the host
+   answers for it (live_voice.c); everyone else keeps the game's answer. */
+static void voice_is_talking(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint64_t xuid = *recomp_memory_u32(esp + 4u) | (uint64_t)*recomp_memory_u32(esp + 8u) << 32;
+    uint32_t talking = 0u;
+    if (!recomp_live_voice_talking(xuid, &talking)) {
+        sub_002A6BD0();
+        return;
+    }
+    recomp_runtime.registers.eax = talking;
+    recomp_runtime.registers.esp += 4u;
+}
+
 static void launch_new_image(void)
 {
     /* XLaunchNewImageA(path, launch data) never returns. 0xda4d0 relaunches
@@ -245,6 +265,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (recomp_skip_intro && guest_address == 0x000d9300u) return skip_startup_logo;
     if (recomp_skip_intro && guest_address == 0x00069180u) return movie_scene_tick;
     if (guest_address == 0x002bab9du) return launch_new_image;
+    if (guest_address == 0x002a6bd0u) return voice_is_talking;
     if (guest_address == 0x00336dfeu) return crt_fmod_intrinsic;
     if (guest_address == 0x002bd531u) return host_kernel_init_segment;
     if (guest_address == 0x002b8a24u) return get_tick_count;

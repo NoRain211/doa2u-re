@@ -25,6 +25,17 @@ void recomp_voice_capture_close(void);
 uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes);
 /* Discards buffered capture audio while no mic packets are pending. */
 void recomp_voice_capture_trim(void);
+/* The host's Opus voice (live_voice.c) captures 48 kHz mono 16-bit PCM on a
+   second stream from the same device, beside the guest's XVoice mic. Read
+   copies exactly `samples` samples when that many are buffered and returns
+   samples, else 0 (also while muted or closed). RECOMP_VOICE_MIC picks the
+   device for both streams by name (exact, else a substring, ignoring case);
+   unset or unmatched uses the default recording device. */
+enum { RECOMP_VOICE_CAPTURE_HOST_RATE = 48000 };
+bool recomp_voice_capture_host_open(void);
+void recomp_voice_capture_host_close(void);
+uint32_t recomp_voice_capture_host_read(int16_t *out, uint32_t samples);
+/* Mutes both streams (F7). */
 void recomp_voice_capture_set_muted(bool muted);
 bool recomp_voice_capture_muted(void);
 /* Test hook: replaces the SDL3 capture stream with a synthetic PCM source. */

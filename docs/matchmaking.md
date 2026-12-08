@@ -169,7 +169,8 @@ one row whose total is 0, so a reader always has a total.
 
 A guest datagram is `D2GD`, a kind, the sender's four-byte virtual address,
 its two-byte port and a body: kind 1 carries the game's payload, kind 2 is a
-punch whose body is the pair's token. LIVE_RELAY names its receiver, so
+punch whose body is the pair's token, kind 3 a QoS probe and kind 4 the
+runners' Opus voice (see [Xbox Live](xbox-live.md)). LIVE_RELAY names its receiver, so
 the server forwards it as RELAY and fills in the sender's virtual
 address; a datagram to anyone but a pair's other player is dropped. These
 packets use the relay's per-pair and per-address caps instead of the Live

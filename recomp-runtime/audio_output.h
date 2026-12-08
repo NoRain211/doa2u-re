@@ -9,8 +9,10 @@ extern "C" {
 
 /* DirectSound buffers use slots 0..255; native movie audio plays on 256,
    the fighters' hit voices (hit_voice.c) on 257 and 258, the Jukebox
-   (jukebox.c) on 259, DirectSoundStream voice channels on 260..271, and
-   XVoice communicator headphones (ports 0..3) on 272..275. */
+   (jukebox.c) on 259, DirectSoundStream voice channels on 260..271,
+   XVoice communicator headphones (ports 0..3) on 272..275, and the host's
+   Opus voice chat (live_voice.c: its preview, then one per remote talker)
+   on 276..283. */
 enum {
     RECOMP_AUDIO_OUTPUT_MOVIE_SLOT = 256,
     RECOMP_AUDIO_OUTPUT_HIT_VOICE_SLOT = 257,
@@ -20,7 +22,9 @@ enum {
     RECOMP_AUDIO_OUTPUT_VOICE_HEADPHONE_SLOTS = 4,
     RECOMP_AUDIO_OUTPUT_VOICE_SLOTS =
         RECOMP_AUDIO_OUTPUT_VOICE_STREAM_SLOTS + RECOMP_AUDIO_OUTPUT_VOICE_HEADPHONE_SLOTS,
-    RECOMP_AUDIO_OUTPUT_SLOTS = RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + RECOMP_AUDIO_OUTPUT_VOICE_SLOTS
+    RECOMP_AUDIO_OUTPUT_HOST_VOICE_SLOT_BASE = RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + RECOMP_AUDIO_OUTPUT_VOICE_SLOTS,
+    RECOMP_AUDIO_OUTPUT_HOST_VOICE_SLOTS = 8,
+    RECOMP_AUDIO_OUTPUT_SLOTS = RECOMP_AUDIO_OUTPUT_HOST_VOICE_SLOT_BASE + RECOMP_AUDIO_OUTPUT_HOST_VOICE_SLOTS
 };
 
 /* 6 when RECOMP_AUDIO_SURROUND is set and not "0", otherwise 2. Valid before

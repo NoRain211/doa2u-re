@@ -37,6 +37,11 @@
     "status": "decompiled"
   },
   {
+    "start": "0x00023900",
+    "name": "voice_apply_custom_mask_from_profile",
+    "tag": "GAME"
+  },
+  {
     "start": "0x00026230",
     "name": "std_error_construct_string",
     "tag": "GAME",
@@ -1688,6 +1693,11 @@
     "tag": "GAME"
   },
   {
+    "start": "0x002A0FF0",
+    "name": "mutelist_contains_xuid",
+    "tag": "GAME"
+  },
+  {
     "start": "0x002A1AD0",
     "name": "online_match_session_poll",
     "tag": "GAME"
@@ -1738,14 +1748,52 @@
     "tag": "GAME"
   },
   {
+    "start": "0x002A65C0",
+    "name": "remote_talker_apply_routing",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A6760",
+    "name": "voice_set_remote_muted",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A6880",
+    "name": "voice_unregister_remote",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A6910",
+    "name": "voice_receive_msg07",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A69D0",
+    "name": "voice_send_batch",
+    "tag": "GAME"
+  },
+  {
     "start": "0x002A6A50",
     "name": "voicemail_set_speaker",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A6A90",
+    "name": "voice_set_custom_mask",
     "tag": "GAME"
   },
   {
     "start": "0x002A6B60",
     "name": "voicemail_set_effect",
     "tag": "GAME"
+  },
+  {
+    "start": "0x002A6BD0",
+    "name": "voice_is_talking",
+    "tag": "GAME",
+    "status": "bound",
+    "source": "recomp-runtime/program_manual.c",
+    "symbol": "voice_is_talking"
   },
   {
     "start": "0x002A6C90",
@@ -1760,6 +1808,36 @@
   {
     "start": "0x002A6DB0",
     "name": "voicemail_stop",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A6E40",
+    "name": "xhv_local_chat_data_ready",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A6FA0",
+    "name": "remote_talker_register",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A7120",
+    "name": "voice_reset_talkers",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A7320",
+    "name": "voice_tick",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A74A0",
+    "name": "voice_register_remote",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A7520",
+    "name": "voice_register_session_players",
     "tag": "GAME"
   },
   {
@@ -1780,6 +1858,11 @@
   {
     "start": "0x002A8460",
     "name": "match_lobby_reset",
+    "tag": "GAME"
+  },
+  {
+    "start": "0x002A8C50",
+    "name": "lobby_update_talk_icons",
     "tag": "GAME"
   },
   {
@@ -2233,7 +2316,7 @@
   },
   {
     "start": "0x002B2170",
-    "name": "live_volume_settings_update",
+    "name": "live_custom_voice_mask_update",
     "status": "decompiled"
   },
   {

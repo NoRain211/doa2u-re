@@ -14,7 +14,8 @@
    to both endpoints the matchmaker gave, carries the pair token the LPEER
    handed both players so only a peer in this pairing sets the path, the first
    checked answer becomes it, and after 1.5 s the packets go through the
-   server's relay (kind 34, naming one addressee).
+   server's relay (kind 34, naming one addressee). Host Opus voice rides the
+   same routes as guest kind 4 (live_voice.c).
    A bound rollback session reaches its opponent through the same route (see
    netplay_wire.h), so a fight and its guest datagrams share one path.
 
@@ -100,6 +101,12 @@ enum {
        slot for the rest) and says them this often. */
     LIVE_LOG_TYPES = 23,
     LIVE_LOG_MS = 10000u,
+    /* Host voice (GUEST_VOICE): the HELLO's repeat until the peer answers in
+       kind, and the received packets waiting for live_voice.c. An Opus frame
+       is under 200 bytes at the voice bitrate. */
+    LIVE_VOICE_HELLO_MS = 2000u,
+    LIVE_VOICE_QUEUE = 32,
+    LIVE_VOICE_BYTES = 512,
 };
 
 /* The guest's datagram: magic, kind, the sender's virtual address and port
@@ -111,6 +118,11 @@ enum {
     GUEST_VERSION = 1u, /* a game datagram */
     GUEST_PUNCH = 2u,
     GUEST_QOS = 3u,     /* a QoS probe or its answer; never reaches the game */
+    /* Host Opus voice, [u8 version 1][u16 BE sequence][Opus frame]; never
+       reaches the game. A body of only the first three bytes is the HELLO
+       that tells the other runner this one plays Opus voice. */
+    GUEST_VOICE = 4u,
+    GUEST_VOICE_HEAD = 3u,
     GUEST_HEADER = 4u + 1u + 4u + 2u,
     /* The largest guest datagram the relay can carry: the server allows a
        whole request of LIVE_MATCH_BYTES, and the addressee and this header
@@ -146,6 +158,12 @@ typedef struct LiveLogEntry {
     uint16_t port;
     uint16_t size; /* 0: no datagram */
 } LiveLogEntry;
+
+typedef struct LiveVoicePacket {
+    uint32_t virtual_ina;
+    uint16_t size;
+    uint8_t data[LIVE_VOICE_BYTES];
+} LiveVoicePacket;
 
 typedef struct LiveRollbackPacket {
     uint32_t virtual_ina;
@@ -219,6 +237,8 @@ typedef struct LivePeer {
     uint32_t sent_types[LIVE_LOG_TYPES]; /* game datagrams since the last log line */
     uint32_t got_types[LIVE_LOG_TYPES];
     bool quiet_said; /* the log said it went quiet, and nothing came since */
+    bool opus;        /* it sent GUEST_VOICE: its game voice (type 7) is not ours to carry */
+    uint64_t hello_ms; /* the next HELLO while it has not answered */
     uint16_t queue_head;
     uint16_t queue_count;
     LiveQueued queue[LIVE_PEER_QUEUE];
@@ -282,6 +302,11 @@ static struct {
     uint16_t qos_tag;
     LiveQosRequest qos[RECOMP_LIVE_QOS_SLOTS];
     uint64_t log_ms; /* the last per-peer datagram line */
+    /* Host voice: on when live_voice.c plays Opus, and what it has not read. */
+    bool voice_opus;
+    uint16_t voice_head;
+    uint16_t voice_count;
+    LiveVoicePacket voice[LIVE_VOICE_QUEUE];
 } live;
 
 /* A virtual address for the log. The peer table holds it as the matchmaker's
@@ -349,11 +374,31 @@ static void drop_rollback_from(uint32_t virtual_ina)
     live.rollback_count = kept;
 }
 
+static void drop_voice_from(uint32_t virtual_ina)
+{
+    uint16_t kept = 0u;
+    for (uint16_t i = 0u; i < live.voice_count; ++i) {
+        const LiveVoicePacket *slot = &live.voice[(live.voice_head + i) % LIVE_VOICE_QUEUE];
+        if (slot->virtual_ina == virtual_ina) continue;
+        if (kept != i) live.voice[(live.voice_head + kept) % LIVE_VOICE_QUEUE] = *slot;
+        ++kept;
+    }
+    live.voice_count = kept;
+}
+
 static void peer_clear(LivePeer *peer)
 {
     const uint32_t virtual_ina = peer->virtual_ina;
     memset(peer, 0, sizeof *peer);
     drop_rollback_from(virtual_ina);
+    drop_voice_from(virtual_ina);
+}
+
+/* Whether the game's own voice (type 7) to or from this peer gives way to the
+   host's Opus voice, which both runners then carry instead. */
+static bool peer_voice_replaced(const LivePeer *peer, const uint8_t *data, size_t size)
+{
+    return live.voice_opus && peer != NULL && peer->opus && size >= 3u && data[2] == 7u;
 }
 
 /* A slot for one player, or NULL when every slot holds a peer that must stay
@@ -483,7 +528,8 @@ static void send_relay(uint32_t destination_ina, uint16_t guest_port, uint8_t ki
 static void peer_send_kind(LivePeer *peer, uint16_t port, uint8_t kind, const uint8_t *data, size_t size)
 {
     if (peer == NULL || peer->state != PEER_INTRODUCED) return;
-    peer->last_ms = netplay_now_ms();
+    /* Host voice is not activity: HELLOs to a runner without Opus never stop. */
+    if (kind != GUEST_VOICE) peer->last_ms = netplay_now_ms();
     if (peer->relay) {
         send_relay(peer->virtual_ina, port, kind, data, size);
         return;
@@ -674,6 +720,13 @@ static bool direct_stale(const LivePeer *peer)
     return !peer->connected || peer->last_ms > peer->last_direct_ms + LIVE_DIRECT_GRACE_MS;
 }
 
+/* Whether a direct packet came from the path a checked punch made. */
+static bool on_path(const LivePeer *peer, const struct sockaddr_in *from)
+{
+    return from != NULL && peer->connected && peer->address_now == from->sin_addr.s_addr &&
+        peer->port_now == from->sin_port;
+}
+
 /* One guest datagram, from a direct source when from is set, or unwrapped from
    the server's relay when relayed. The header names the sender, but only a
    LPEER introduction grants it a slot: a datagram for an unknown address is
@@ -688,7 +741,7 @@ static bool direct_stale(const LivePeer *peer)
 static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_in *from, bool relayed)
 {
     if (size < GUEST_HEADER || memcmp(raw, GUEST_MAGIC, sizeof GUEST_MAGIC) != 0 ||
-        (raw[4] != GUEST_VERSION && raw[4] != GUEST_PUNCH && raw[4] != GUEST_QOS))
+        (raw[4] != GUEST_VERSION && raw[4] != GUEST_PUNCH && raw[4] != GUEST_QOS && raw[4] != GUEST_VOICE))
         return;
     uint32_t virtual_ina;
     memcpy(&virtual_ina, raw + 5u, 4u);
@@ -699,6 +752,25 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
     if (peer == NULL || peer->state != PEER_INTRODUCED) return;
     const uint8_t *payload = raw + GUEST_HEADER;
     const size_t payload_size = size - GUEST_HEADER;
+    if (raw[4] == GUEST_VOICE) {
+        /* Host audio only: it needs the path or the relay like a game
+           datagram, but proves nothing about the route and keeps no peer alive. */
+        if (!live.voice_opus || payload_size < GUEST_VOICE_HEAD || payload_size > LIVE_VOICE_BYTES ||
+            payload[0] != 1u || (!relayed && !on_path(peer, from)))
+            return;
+        peer->opus = true;
+        if (payload_size == GUEST_VOICE_HEAD) return; /* a HELLO */
+        if (live.voice_count == LIVE_VOICE_QUEUE) {
+            live.voice_head = (uint16_t)((live.voice_head + 1u) % LIVE_VOICE_QUEUE);
+            --live.voice_count;
+        }
+        LiveVoicePacket *slot = &live.voice[(live.voice_head + live.voice_count) % LIVE_VOICE_QUEUE];
+        slot->virtual_ina = virtual_ina;
+        slot->size = (uint16_t)payload_size;
+        memcpy(slot->data, payload, payload_size);
+        ++live.voice_count;
+        return;
+    }
     if (raw[4] == GUEST_QOS) {
         /* A probe needs the path a punch made, or the server's relay; like a
            game datagram, it must not come from anywhere else. */
@@ -776,6 +848,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
             queue_rollback(virtual_ina, port, payload, payload_size);
         return;
     }
+    if (peer_voice_replaced(peer, payload, payload_size)) return; /* its Opus voice plays instead */
     queue_guest(virtual_ina, port, payload, payload_size);
 }
 
@@ -857,6 +930,13 @@ static void peer_tick(LivePeer *peer, uint64_t now)
         now > peer->asked_ms + LIVE_SILENT_MS)
         peer_ask(peer, now);
     if (peer->state != PEER_INTRODUCED) return;
+    /* Until the other runner answers in kind it may be one without Opus voice,
+       and the game's own voice keeps going to it. */
+    if (live.voice_opus && !peer->opus && (peer->relay || peer->connected) && now >= peer->hello_ms) {
+        static const uint8_t hello[GUEST_VOICE_HEAD] = {1u, 0u, 0u};
+        peer->hello_ms = now + LIVE_VOICE_HELLO_MS;
+        peer_send_kind(peer, live.guest_port, GUEST_VOICE, hello, sizeof hello);
+    }
     if (peer->connected && !peer->relay) {
         peer_flush(peer);
         return;
@@ -1091,9 +1171,11 @@ bool recomp_live_transport_open(const char *server_host, uint16_t server_port)
        it opens, so opening keeps them. */
     const RecompLiveServerHandler handler = live.handler;
     const uint32_t local_ina = live.local_ina;
+    const bool voice_opus = live.voice_opus;
     recomp_live_transport_close();
     live.handler = handler;
     live.local_ina = local_ina;
+    live.voice_opus = voice_opus;
     if (server_host == NULL || server_port == 0u || strlen(server_host) >= sizeof live.server_host) return false;
     memcpy(live.server_host, server_host, strlen(server_host) + 1u);
     live.server_port = server_port;
@@ -1305,6 +1387,8 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         peer->address_now = 0u;
         peer->port_now = 0u;
         peer->last_direct_ms = 0u;
+        peer->opus = false; /* perhaps another runner: it must say so again */
+        peer->hello_ms = 0u;
     }
     if (moved || !known) {
         peer->punch_start = now;
@@ -1342,6 +1426,8 @@ void recomp_live_transport_forget(uint32_t virtual_ina)
             }
         live.rollback_head = 0u;
         live.rollback_count = 0u;
+        live.voice_head = 0u;
+        live.voice_count = 0u;
         if (forgot != 0u) fprintf(stderr, "recomp live: forgot all %u players\n", forgot);
         return;
     }
@@ -1377,6 +1463,41 @@ void recomp_live_transport_set_local(uint32_t virtual_ina)
     live.local_ina = virtual_ina;
 }
 
+void recomp_live_transport_set_voice_opus(bool enabled)
+{
+    live.voice_opus = enabled;
+}
+
+bool recomp_live_transport_peer_opus(uint32_t virtual_ina)
+{
+    const LivePeer *peer = peer_find(virtual_ina);
+    return live.voice_opus && peer != NULL && peer->state == PEER_INTRODUCED && peer->opus;
+}
+
+bool recomp_live_transport_voice_send(uint32_t virtual_ina, const uint8_t *data, size_t size)
+{
+    if (!live.open || !live.voice_opus || recomp_live_rollback_hidden() || data == NULL ||
+        size <= GUEST_VOICE_HEAD || size > LIVE_VOICE_BYTES)
+        return false;
+    LivePeer *peer = peer_find(virtual_ina);
+    if (peer == NULL || peer->state != PEER_INTRODUCED || !(peer->relay || peer->connected)) return false;
+    if (peer->relay && size > LIVE_RELAY_BYTES) return false;
+    peer_send_kind(peer, live.guest_port, GUEST_VOICE, data, size);
+    return true;
+}
+
+int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, size_t capacity)
+{
+    if (live.voice_count == 0u || data == NULL) return -1;
+    const LiveVoicePacket *slot = &live.voice[live.voice_head];
+    const size_t copied = slot->size < capacity ? slot->size : capacity;
+    memcpy(data, slot->data, copied);
+    if (virtual_ina != NULL) *virtual_ina = slot->virtual_ina;
+    live.voice_head = (uint16_t)((live.voice_head + 1u) % LIVE_VOICE_QUEUE);
+    --live.voice_count;
+    return (int)copied;
+}
+
 int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const uint8_t *data, size_t size)
 {
     if (!live.open || virtual_ina == 0u) return -1;
@@ -1384,6 +1505,8 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
     /* The frame ran once and sent this already; its effects were rewound with
        the rest of guest RAM, so say it went out. */
     if (session_frame() != UINT32_MAX && replaying()) return (int)size;
+    /* The other runner hears this player through Opus; the game's copy would play twice. */
+    if (peer_voice_replaced(peer_find(virtual_ina), data, size)) return (int)size;
     LivePeer *peer = peer_for_send(virtual_ina);
     if (peer == NULL) return -1;
     if (!peer->relay || size <= LIVE_RELAY_BYTES) ++peer->sent_types[log_type(data, size)];

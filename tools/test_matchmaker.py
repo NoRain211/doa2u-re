@@ -924,7 +924,7 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.send(live_relaying(ina[A]), B_AT, 1.0, cookie=bytes(mm.TOKEN)),
                          [(mm.header(mm.COOKIE) + nonce(B_AT) + self.server.cookie(B_AT, 0), B_AT)])
         # Bad magic, an unknown kind and a body too short for a datagram are dropped.
-        for datagram in (guest(magic=b"XXXX"), guest(version=0), guest(version=4), guest()[:10]):
+        for datagram in (guest(magic=b"XXXX"), guest(version=0), guest(version=5), guest()[:10]):
             self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", ina[A]) + datagram), B_AT, 1.0), [])
         # A pair's own direction cap drops, and a repeated cookie still answers.
         forwarded = sum(len(self.send(live_relaying(ina[A]), B_AT, 1.5))
@@ -940,6 +940,12 @@ class LiveTest(unittest.TestCase):
         for sender, to, claimed in ((B_AT, A_AT, ina[A]), (A_AT, B_AT, ina[B])):
             expected = probe[:5] + self.server.accounts[B if sender == B_AT else A].ina + probe[9:]
             self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", claimed) + probe), sender, 3.6),
+                             [(mm.header(mm.RELAY) + nonce(to) + expected, to)])
+        # Host Opus voice (kind 4) crosses too, so relayed players hear each other.
+        voice = guest(version=4, payload=bytes((1, 0, 1)) + b"opus")
+        for sender, to, claimed in ((B_AT, A_AT, ina[A]), (A_AT, B_AT, ina[B])):
+            expected = voice[:5] + self.server.accounts[B if sender == B_AT else A].ina + voice[9:]
+            self.assertEqual(self.send(live(mm.LIVE_RELAY, struct.pack(">I", claimed) + voice), sender, 4.6),
                              [(mm.header(mm.RELAY) + nonce(to) + expected, to)])
 
     def test_the_cached_cookie_follows_the_epoch_and_the_endpoint(self):

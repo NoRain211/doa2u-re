@@ -10,6 +10,7 @@
 #include "host_time.h"
 #include "input_keyboard_win32.h"
 #include "xvoice_adapter.h"
+#include "live_voice.h"
 #include "guest_snapshot.h"
 #include "fiber_adapter.h"
 #include "free_camera_adapter.h"
@@ -616,6 +617,7 @@ static void onSwap(std::uint32_t frame)
     const std::uint64_t voice_now = recomp_host_monotonic_ms_u64();
     recomp_xvoice_pump(voice_now);
     recomp_dsound_streams_pump(voice_now);
+    recomp_live_voice_pump(voice_now);
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_sampled(0x76u), recomp_input_keyboard_text_wanted());
     if (!cardPending) return;
     cardPending = false;
@@ -948,6 +950,7 @@ static void bootGuest()
     std::atexit(recomp_input_host_stop_vibration);
     std::atexit(recomp_d3d8_shutdown);
     std::atexit(recomp_xvoice_reset);
+    std::atexit(recomp_live_voice_reset);
     std::atexit(recomp_dsound_api_shutdown);
     recomp_watchdog_start();
     recomp_runtime.registers.esp = XBOX_STARTUP_STACK_TOP;
