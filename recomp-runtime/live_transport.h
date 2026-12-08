@@ -76,6 +76,20 @@ void recomp_live_transport_set_local(uint32_t virtual_ina);
 int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const uint8_t *data, size_t size);
 int recomp_live_transport_guest_receive(uint8_t *data, size_t capacity, uint32_t *virtual_ina, uint16_t *port);
 
+/* Host Opus voice (live_voice.c), as "D2GD" kind 4 datagrams that never reach
+   the game: [u8 version 1][u16 BE sequence][Opus frame]. While enabled, the
+   transport sends each peer with a path a bodiless HELLO ([1][0][0]) every
+   2 s until a kind-4 datagram comes back; from then on that peer is an Opus
+   peer, and the game's own voice (type 7) to and from it is dropped, so a
+   runner without Opus voice keeps the game's voice. Send drops a frame on a
+   hidden rollback frame, to a peer without a path, or one too big for the
+   relay; neither call counts as game traffic or keeps a peer alive. Receive
+   returns the size, or -1 when none is queued. */
+void recomp_live_transport_set_voice_opus(bool enabled);
+bool recomp_live_transport_peer_opus(uint32_t virtual_ina);
+bool recomp_live_transport_voice_send(uint32_t virtual_ina, const uint8_t *data, size_t size);
+int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, size_t capacity);
+
 /* QoS: the game's XNetQosLookup on the same socket. live_xapi.c starts one
    request per guest handle (slot 0..RECOMP_LIVE_QOS_SLOTS-1); the transport
    probes each address's peer on the route its game datagrams use, so a

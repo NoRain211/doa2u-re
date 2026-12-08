@@ -249,6 +249,16 @@ RecompFunction recomp_runner_assets_lookup_manual(uint32_t address)
 uint32_t recomp_kernel_video_flags(void) { return video_flags; }
 float recomp_kernel_widescreen_aspect(void) { return screen_aspect; }
 void sub_00034280(void) {}
+static unsigned guest_talk_calls;
+static uint64_t asked_xuid;
+static bool host_answers;
+void sub_002A6BD0(void) { ++guest_talk_calls; }
+bool recomp_live_voice_talking(uint64_t xuid, uint32_t *talking)
+{
+    asked_xuid = xuid;
+    if (host_answers) *talking = 1u;
+    return host_answers;
+}
 void sub_00034E10(void) { seen_shape = nine_sixteenths; }
 void sub_00036490(void) { seen_shape = nine_sixteenths; }
 void sub_0026C2E0(void) { seen_reflection = back_buffer_shape; }
@@ -284,6 +294,25 @@ static int test_culling_shape(void)
     video_flags = 0u;
     screen_aspect = 16.0f / 9.0f;
     return 1;
+}
+
+/* voice_is_talking: the game answers unless the host speaks for an Opus peer. */
+static int test_voice_is_talking(void)
+{
+    RecompFunction function = recomp_lookup_manual(0x002a6bd0u);
+    if (function == NULL) return 0;
+    *recomp_memory_u32(0x1004u) = 0x89abcdefu;
+    *recomp_memory_u32(0x1008u) = 0x01234567u;
+    recomp_runtime.registers.esp = 0x1000u;
+    recomp_runtime.registers.eax = 7u;
+    host_answers = false;
+    function();
+    if (guest_talk_calls != 1u || asked_xuid != UINT64_C(0x0123456789abcdef) ||
+        recomp_runtime.registers.esp != 0x1000u || recomp_runtime.registers.eax != 7u)
+        return 0;
+    host_answers = true;
+    function();
+    return guest_talk_calls == 1u && recomp_runtime.registers.esp == 0x1004u && recomp_runtime.registers.eax == 1u;
 }
 
 static int test_fmod(void)
@@ -429,7 +458,8 @@ int main(void)
     if (recomp_lookup_manual(0x000d9300u) != NULL || recomp_lookup_manual(0x00069180u) != NULL) return 1;
     recomp_skip_intro = true;
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
-        !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape()) return 1;
+        !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
+        !test_voice_is_talking()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

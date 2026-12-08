@@ -59,6 +59,27 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   unmute the microphone. During rollback fights, voice datagrams (msg type 7)
   arrive on live frames and stay off the rewind log, and voice completion
   pumps skip hidden rollback reruns.
+- **Opus voice.** Between two runners of this build, voice is 48 kHz Opus
+  instead of the game's 8 kHz XHV codec (`live_voice.c`). The game still
+  decides who talks and who hears: the runner reads its talker tables, mute
+  list and voice privilege, and never writes guest memory. A second SDL3
+  stream captures the microphone at 48 kHz, the game's Voice Mask (preset
+  or CUSTOM, from `0xf24b44`) is applied by a host vocoder
+  (`voice_mask_dsp.c`), and libopus encodes 20 ms frames (VOIP, 24 kb/s,
+  DTX, in-band FEC; silent frames are not sent). The frames travel as `D2GD`
+  kind 4 on the peer's route or the matchmaker's relay. Each runner offers
+  Opus with a bodiless HELLO every 2 s until the peer answers in kind; from
+  then on the game's type 7 voice to and from that peer is dropped, so a
+  runner without Opus (or one started with `RECOMP_VOICE_CODEC=xhv`) keeps
+  the game's own voice. Received frames pass a 40-60 ms jitter buffer, lost
+  frames are concealed for up to 60 ms, and each talker plays on a host
+  voice slot (`276..283`); the talk icons follow the decoded voice. On the
+  voice settings pages the runner plays its own encoded and masked voice
+  back instead of the game's loopback. `RECOMP_VOICE_MIC` picks the
+  microphone by name (exact, else a substring, ignoring case; the default
+  device otherwise) and `RECOMP_VOICE_VOLUME` sets the voice playback
+  volume in percent (0 to 200, default 100). `RECOMP_VOICE=0` turns all
+  voice off.
 - **Session text chat.** Press **T** in a Live session (lobby, fight or
   spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
   cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
@@ -214,7 +235,9 @@ game's own lockstep works.
 ## Limits
 
 - Voice chat has only run in unit tests so far; live two-machine audio and
-  voice-mask sessions have not been tested yet. Remote voicemail
+  voice-mask sessions have not been tested yet, for the game's XHV voice and
+  for Opus voice. The host Voice Mask is a semantic replacement for the XHV
+  effect, not a bit-exact copy. Remote voicemail
   upload/download (`XOnline` attachment transfer) is not wired to the
   matchmaker (local voicemail record/playback and live voice masks use the
   voice stream path).

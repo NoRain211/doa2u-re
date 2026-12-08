@@ -57,6 +57,8 @@ void recomp_kernel_free_pool(uint32_t address) { (void)address; }
 void recomp_dsound_output_lock(void) {}
 void recomp_dsound_output_unlock(void) {}
 bool recomp_live_rollback_hidden(void) { return rollback_hidden; }
+static bool preview_active;
+bool recomp_live_voice_preview_active(void) { return preview_active; }
 void recomp_stop(int code, const char *format, ...) { (void)code; (void)format; abort(); }
 RecompFunction recomp_kernel_thread(uint32_t ordinal) { (void)ordinal; abort(); }
 
@@ -316,6 +318,10 @@ int main(void)
         submit_count == 1u &&
         last_slot == RECOMP_AUDIO_OUTPUT_VOICE_SLOT_BASE + RECOMP_AUDIO_OUTPUT_VOICE_STREAM_SLOTS &&
         last_bytes == 0x280u && last_rate == 16000u && last_pcm[0] == 0x77u);
+    preview_active = true;
+    check("headphone Process stays quiet during the Opus voice preview",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), hp_proc, 3u) == 0u && submit_count == 1u);
+    preview_active = false;
     const uint32_t rel_hp[1] = {hp_obj};
     check("headphone Release resets slot",
         call_fn(recomp_xvoice_lookup_manual(0x003c13d7u), rel_hp, 1u) == 0u);
@@ -381,6 +387,12 @@ int main(void)
     const uint32_t fl_args[4] = {stream, 0u, 0u, 1u};
     check("FlushEx drains headroom test packets",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u && cb_count == 2u);
+    preview_active = true;
+    check("stream Process stays quiet during the Opus voice preview",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u && submit_count == 2u);
+    preview_active = false;
+    check("FlushEx drains the preview packet",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u);
 
     /* Muting all mixbins silences subsequent packets. */
     *recomp_memory_u32(pairs + 12u) = (uint32_t)-10000;

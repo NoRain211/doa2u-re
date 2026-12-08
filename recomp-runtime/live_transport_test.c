@@ -431,7 +431,7 @@ static bool parse_guest(const uint8_t *packet, size_t size, uint32_t *virtual_in
     const uint8_t **payload, size_t *payload_size)
 {
     if (size < GUEST_HEADER || memcmp(packet, "D2GD", 4u) != 0 ||
-        (packet[4] != 1u && packet[4] != 2u && packet[4] != 3u))
+        (packet[4] != 1u && packet[4] != 2u && packet[4] != 3u && packet[4] != 4u))
         return false;
     parsed_kind = packet[4];
     memcpy(virtual_ina, packet + 5u, 4u);
@@ -860,6 +860,96 @@ int main(void)
             qos[0].state == RECOMP_LIVE_QOS_ANSWERED && qos_done && qos[0].probes_sent == 5u &&
             qos[0].probes_received == 5u && qos[0].rtt_min_ms == 50u && qos[0].rtt_med_ms == 50u);
         recomp_live_transport_qos_stop(0u);
+    }
+
+    /* --- host Opus voice (kind 4) beside the game's own (type 7) --- */
+    {
+        const uint8_t game_voice[6] = {0x01u, 0x00u, 7u, 0xaau, 0xbbu, 0xccu};
+        const uint8_t game_other[4] = {0x01u, 0x00u, 3u, 0x00u};
+        const uint8_t hello[3] = {1u, 0u, 0u};
+        const uint8_t frame[7] = {1u, 0u, 1u, 'o', 'p', 'u', 's'};
+        uint8_t voice[64];
+        uint32_t voice_ina = 0u;
+        const uint64_t t0 = netplay_now_ms() + 5000u;
+        while (read_socket(peer_socket, packet, sizeof packet, &source, 50u) > 0) {
+        }
+        /* Off (no Opus engine): a kind 4 is dropped and the game's voice crosses. */
+        size = (int)guest_wire(packet, ina_b, port_1000, frame, sizeof frame);
+        packet[4] = 4u;
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(t0);
+        check("voice off: a peer's Opus frame is dropped", !recomp_live_transport_peer_opus(ina_b) &&
+            recomp_live_transport_voice_receive(&voice_ina, voice, sizeof voice) < 0);
+        check("voice off: nothing sends Opus", !recomp_live_transport_voice_send(ina_b, frame, sizeof frame));
+        check("voice off: the game's voice goes out", recomp_live_transport_guest_send(ina_b, port_1000, game_voice,
+            sizeof game_voice) == (int)sizeof game_voice && (size = read_socket(peer_socket, packet, sizeof packet,
+            &source, 1000u)) > 0 && parse_guest(packet, (size_t)size, &from_ina, &from_port, &payload, &payload_size) &&
+            parsed_kind == 1u && payload[2] == 7u);
+
+        /* On: the next pump offers Opus with a bodiless HELLO, every 2 s until answered. */
+        recomp_live_transport_set_voice_opus(true);
+        recomp_live_transport_pump(t0 + 10u);
+        size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
+        check("a HELLO offers Opus to the peer", size == (int)(GUEST_HEADER + 3u) && packet[4] == 4u &&
+            memcmp(packet + GUEST_HEADER, hello, sizeof hello) == 0);
+        recomp_live_transport_pump(t0 + 1000u);
+        check("the HELLO waits 2 s", read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        recomp_live_transport_pump(t0 + 2010u);
+        size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
+        check("an unanswered HELLO repeats", size == (int)(GUEST_HEADER + 3u) && packet[4] == 4u);
+        check("before an answer the game's voice still goes out", recomp_live_transport_guest_send(ina_b, port_1000,
+            game_voice, sizeof game_voice) == (int)sizeof game_voice &&
+            read_socket(peer_socket, packet, sizeof packet, &source, 1000u) > 0 && packet[4] == 1u);
+
+        /* A kind 4 from anywhere but the peer's path proves nothing. */
+        size = (int)guest_wire(packet, ina_b, port_1000, hello, sizeof hello);
+        packet[4] = 4u;
+        send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(t0 + 2020u);
+        check("an off-path HELLO is ignored", !recomp_live_transport_peer_opus(ina_b));
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(t0 + 2030u);
+        check("the peer's HELLO makes it an Opus peer", recomp_live_transport_peer_opus(ina_b) &&
+            recomp_live_transport_voice_receive(&voice_ina, voice, sizeof voice) < 0);
+        recomp_live_transport_pump(t0 + 4100u);
+        check("an answered peer gets no more HELLOs",
+            read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+
+        /* Its frames queue for the voice engine, never the game. */
+        size = (int)guest_wire(packet, ina_b, port_1000, frame, sizeof frame);
+        packet[4] = 4u;
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(t0 + 4110u);
+        check("an Opus frame reaches the voice engine", recomp_live_transport_voice_receive(&voice_ina, voice,
+            sizeof voice) == (int)sizeof frame && voice_ina == ina_b && memcmp(voice, frame, sizeof frame) == 0);
+        check("and not the game", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+        check("the voice engine's frame goes out as kind 4", recomp_live_transport_voice_send(ina_b, frame,
+            sizeof frame) && (size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u)) ==
+            (int)(GUEST_HEADER + sizeof frame) && packet[4] == 4u &&
+            memcmp(packet + GUEST_HEADER, frame, sizeof frame) == 0);
+        check("a HELLO-sized frame is refused", !recomp_live_transport_voice_send(ina_b, hello, sizeof hello));
+        rollback_hidden = true;
+        check("a hidden rollback frame sends no voice", !recomp_live_transport_voice_send(ina_b, frame, sizeof frame));
+        rollback_hidden = false;
+
+        /* The game's voice gives way to Opus both ways; its other datagrams do not. */
+        check("the game's voice to an Opus peer is taken but not sent", recomp_live_transport_guest_send(ina_b,
+            port_1000, game_voice, sizeof game_voice) == (int)sizeof game_voice &&
+            read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        check("other game datagrams still go out", recomp_live_transport_guest_send(ina_b, port_1000, game_other,
+            sizeof game_other) == (int)sizeof game_other &&
+            read_socket(peer_socket, packet, sizeof packet, &source, 1000u) > 0 && packet[GUEST_HEADER + 2u] == 3u);
+        size = (int)guest_wire(packet, ina_b, port_1000, game_voice, sizeof game_voice);
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        check("the game's voice from an Opus peer is dropped", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
+
+        /* Voice off again restores the game's voice to the same peer. */
+        recomp_live_transport_set_voice_opus(false);
+        check("voice off: no Opus peer", !recomp_live_transport_peer_opus(ina_b));
+        size = (int)guest_wire(packet, ina_b, port_1000, game_voice, sizeof game_voice);
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        check("voice off: the game's voice is heard again", guest_read(data, sizeof data, &from_ina, &from_port) ==
+            (int)sizeof game_voice && data[2] == 7u);
     }
 
     /* An address never paired (a search result) is probed through the
