@@ -450,10 +450,6 @@ static void photo_tests(void)
 static uint8_t camera_objects[RECOMP_FREE_CAMERA_OBJECT_COUNT * RECOMP_FREE_CAMERA_OBJECT_STRIDE];
 static float mock_near_plane = 0.3f;
 static uint8_t mock_mode_state = 5u; /* match state by default */
-static uint8_t mock_frontend_scene = 0xffu;
-static uint32_t mock_frontend_table = 0u;
-static uint8_t mock_attract_active = 0u;
-static uint8_t mock_attract_scene = 0u;
 static uint8_t mock_stack[64];
 static uint8_t mock_cylinders[0x40];
 
@@ -463,10 +459,6 @@ static uint8_t *object_bytes(uint32_t address, size_t size)
         return (uint8_t *)(void *)&mock_near_plane;
     }
     if (address == 0x008A56D0u && size == sizeof mock_mode_state) return &mock_mode_state;
-    if (address == 0x00DF5DD8u && size == sizeof mock_frontend_scene) return &mock_frontend_scene;
-    if (address == 0x00DF5E08u && size == sizeof mock_frontend_table) return (uint8_t *)(void *)&mock_frontend_table;
-    if (address == 0x0087F58Cu && size == sizeof mock_attract_active) return &mock_attract_active;
-    if (address == 0x0087F590u && size == sizeof mock_attract_scene) return &mock_attract_scene;
     if (address >= 0x00001000u && address + size <= 0x00001000u + sizeof mock_stack) {
         return mock_stack + (address - 0x00001000u);
     }
@@ -700,47 +692,52 @@ static void hud_speed_clip_tests(void)
     port_ps[2] = false;
     recomp_runtime.registers.esi = 0u;
 
-    /* 5. Title screen & main/title menu disable free camera. */
-    mock_mode_state = 4u;
-    mock_frontend_scene = 0u;
-    mock_frontend_table = 0x00442190u;
-    check(!recomp_free_camera_enter_photo(false, 0u), "enter_photo refused on title/main menu");
-    keys[RECOMP_INPUT_HOST_KEY_F1] = true;
-    memset(&pad, 0, sizeof pad);
-    capture_hook(0u, &pad, 0u);
-    keys[RECOMP_INPUT_HOST_KEY_F1] = false;
-    check(!recomp_free_camera_photo_active(), "F1 refused on title/main menu");
-    memset(&pad, 0, sizeof pad);
-    capture_hook(0u, &pad, 0x0080u); /* R3 */
-    check(!recomp_free_camera_photo_active(), "R3 refused on title/main menu");
-    memset(&pad, 0, sizeof pad);
-    capture_hook(0u, &pad, 0u);
+    /* 5. Menus, title screen and non-fight states disable free camera and P freeze;
+       only offline fight modes (g_game_mode_state == 5) allow them. */
+    const uint8_t non_fight_states[] = {0u, 1u, 2u, 4u, 6u};
+    for (unsigned i = 0u; i < sizeof non_fight_states / sizeof non_fight_states[0]; ++i) {
+        mock_mode_state = non_fight_states[i];
+        check(!recomp_free_camera_in_fight_mode(), "non-fight mode_state is not a fight mode");
+        check(!recomp_free_camera_enter_photo(false, 0u), "enter_photo refused outside fight modes");
+        keys[RECOMP_INPUT_HOST_KEY_F1] = true;
+        memset(&pad, 0, sizeof pad);
+        capture_hook(0u, &pad, 0u);
+        keys[RECOMP_INPUT_HOST_KEY_F1] = false;
+        check(!recomp_free_camera_photo_active(), "F1 refused outside fight modes");
+        memset(&pad, 0, sizeof pad);
+        capture_hook(0u, &pad, 0x0080u); /* R3 */
+        check(!recomp_free_camera_photo_active(), "R3 refused outside fight modes");
+        memset(&pad, 0, sizeof pad);
+        capture_hook(0u, &pad, 0u);
+        keys[RECOMP_INPUT_HOST_KEY_P] = true;
+        memset(&pad, 0, sizeof pad);
+        capture_hook(0u, &pad, 0u);
+        keys[RECOMP_INPUT_HOST_KEY_P] = false;
+        memset(&pad, 0, sizeof pad);
+        capture_hook(0u, &pad, 0u);
+        check(!frozen, "P freeze refused outside fight modes");
+    }
 
-    /* Press Start title screen (state 1, attract scene 2) also disables free cam. */
-    mock_mode_state = 1u;
-    mock_attract_active = 1u;
-    mock_attract_scene = 2u;
-    check(!recomp_free_camera_enter_photo(false, 0u), "enter_photo refused on Press Start title screen");
-    memset(&pad, 0, sizeof pad);
-    capture_hook(0u, &pad, 0x0080u);
-    check(!recomp_free_camera_photo_active(), "R3 refused on Press Start title screen");
-    memset(&pad, 0, sizeof pad);
-    capture_hook(0u, &pad, 0u);
-
-    /* Attract demo fight (state 1, attract scene 4) still allows free cam. */
-    mock_attract_scene = 4u;
-    check(recomp_free_camera_enter_photo(false, 0u) && recomp_free_camera_photo_active(),
-        "free cam still works in attract demo fights");
-    /* Transitioning onto the title/main menu releases an active free cam. */
-    mock_mode_state = 4u;
-    mock_frontend_scene = 0u;
-    mock_frontend_table = 0x00442190u;
+    /* Offline fight mode (state 5) allows free cam, and leaving for any menu turns it off. */
+    mock_mode_state = 5u;
+    check(recomp_free_camera_in_fight_mode() && recomp_free_camera_enter_photo(false, 0u) &&
+        recomp_free_camera_photo_active(), "free cam works in offline fight modes");
+    mock_mode_state = 4u; /* frontend menu */
     build();
     check(!recomp_free_camera_photo_active() && !frozen,
-        "returning to the title/main menu turns off an active free cam");
+        "leaving a fight for a menu turns off an active free cam");
+    /* A P-only freeze also thaws on leaving a fight for a menu. */
     mock_mode_state = 5u;
-    mock_attract_active = 0u;
-    mock_attract_scene = 0u;
+    keys[RECOMP_INPUT_HOST_KEY_P] = true;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    keys[RECOMP_INPUT_HOST_KEY_P] = false;
+    check(frozen, "P freezes in offline fight mode");
+    mock_mode_state = 4u;
+    memset(&pad, 0, sizeof pad);
+    capture_hook(0u, &pad, 0u);
+    check(!frozen, "leaving a fight for a menu thaws a P freeze");
+    mock_mode_state = 5u;
 }
 
 void recomp_guest_store(uint32_t destination, const void *source, size_t size)

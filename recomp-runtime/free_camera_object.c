@@ -8,18 +8,11 @@ enum {
     /* g_camera_near_plane: game default 0.3 (~30 cm) clips close-ups and feeds
        view-cone sphere culling. */
     CAMERA_NEAR_PLANE = 0x00879C00u,
-    /* Title screen (state 1, attract scene 2) and main/title menu (state 4,
-       frontend scene 0 in g_frontend_scene_table 0x00442190). */
+    /* g_game_mode_state: 5 while in a fight mode (game_mode_match_update:
+       Story, Time Attack, Survival, Team Battle, Versus, Sparring, Watch,
+       Replay). Menus, the title screen and the attract loop are outside 5. */
     GAME_MODE_STATE = 0x008A56D0u,
-    GAME_MODE_STATE_TITLE_ATTRACT = 1u,
-    GAME_MODE_STATE_FRONTEND = 4u,
-    FRONTEND_SCENE_CURRENT = 0x00DF5DD8u,
-    FRONTEND_SCENE_TABLE_PTR = 0x00DF5E08u,
-    FRONTEND_SCENE_TABLE_MAIN = 0x00442190u,
-    FRONTEND_SCENE_MAIN_MENU = 0u,
-    ATTRACT_ACTIVE = 0x0087F58Cu,
-    ATTRACT_SCENE = 0x0087F590u,
-    ATTRACT_SCENE_TITLE = 2u,
+    GAME_MODE_STATE_MATCH = 5u,
     /* Stage cylinder occlusion entry layout (0x0014B690). */
     CYLINDER_STRIDE = 0x20u,
     CYLINDER_ALPHA = 0x18u,
@@ -92,24 +85,11 @@ void recomp_free_camera_near_plane_restore(RecompFreeCameraNearPlane *near_plane
     near_plane->saved = false;
 }
 
-bool recomp_free_camera_on_title_menu(void)
+bool recomp_free_camera_in_fight_mode(void)
 {
     uint8_t mode_state = 0u;
     recomp_guest_load(&mode_state, GAME_MODE_STATE, sizeof mode_state);
-    if (mode_state == GAME_MODE_STATE_FRONTEND) {
-        uint8_t scene = 0xffu;
-        uint32_t table = 0u;
-        recomp_guest_load(&scene, FRONTEND_SCENE_CURRENT, sizeof scene);
-        recomp_guest_load(&table, FRONTEND_SCENE_TABLE_PTR, sizeof table);
-        return scene == FRONTEND_SCENE_MAIN_MENU && table == FRONTEND_SCENE_TABLE_MAIN;
-    }
-    if (mode_state == GAME_MODE_STATE_TITLE_ATTRACT) {
-        uint8_t active = 0u, scene = 0u;
-        recomp_guest_load(&active, ATTRACT_ACTIVE, sizeof active);
-        recomp_guest_load(&scene, ATTRACT_SCENE, sizeof scene);
-        return active != 0u && scene == ATTRACT_SCENE_TITLE;
-    }
-    return false;
+    return mode_state == GAME_MODE_STATE_MATCH;
 }
 
 void recomp_free_camera_clear_cylinders(uint32_t entries, int32_t count)

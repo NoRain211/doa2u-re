@@ -67,9 +67,9 @@ typedef struct RecompFreeCameraNearPlane {
 void recomp_free_camera_near_plane_apply(RecompFreeCameraNearPlane *near_plane);
 void recomp_free_camera_near_plane_restore(RecompFreeCameraNearPlane *near_plane);
 
-/* True on the Press Start title screen (state 1, attract scene 2) or the
-   main/title menu carousel (state 4, frontend scene 0). */
-bool recomp_free_camera_on_title_menu(void);
+/* True while in a fight mode (g_game_mode_state 0x008A56D0 == 5); false on
+   menus, the title screen, attract loop and other non-fight states. */
+bool recomp_free_camera_in_fight_mode(void);
 
 /* Marks every entry in a stage cylinder-occlusion table (0x0014B690, stride
    0x20: +0x18 alpha, +0x1c occluded flag) opaque and unoccluded while flying. */
