@@ -22,6 +22,9 @@ from extract_iso import sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 SUBMODULE = "tools/xboxrecomp"
+# Netplay pairs builds whose trees match (recomp-runtime/CMakeLists.txt reads NETPLAY), so a hotfix
+# to anything else, such as tools or launchers, keeps pairing with the release before it.
+NETPLAY_TREES = ("recomp-runtime", "xbe", SUBMODULE)
 # A release holds what building and playing need; developer and agent material stays in the repository.
 DEV_FILES = {"AGENTS.md", "CONTEXT.md", "README.md", ".gitattributes", ".gitignore", ".gitmodules",
              "private/README.md", "tools/package_test.py", "tools/public_export.py",
@@ -268,6 +271,13 @@ def bundle_file(package, prefix, url, digest, top, member):
         package.writestr(prefix + member.rsplit("/", 1)[-1], source.read(top + member))
 
 
+def write_identity(package, name, version):
+    """VERSION, which tools/update.py compares with the newest release, and NETPLAY, the tree IDs netplay pairs on."""
+    package.writestr(f"{name}/VERSION", version)
+    trees = git("rev-parse", *(f"HEAD:{tree}" for tree in NETPLAY_TREES)).decode().split()
+    package.writestr(f"{name}/NETPLAY", " ".join(trees))
+
+
 def shipped(path, platform):
     """Whether a repository file belongs in the platform's release."""
     # Players' texture packs and dumps sit beside the launcher; a release never carries them.
@@ -389,7 +399,7 @@ def main():
         if not windows:
             package.write(ICON_PNG, f"{name}/private/launcher-icon.png")
         package.write(ROOT / readme, f"{name}/README.txt")
-        package.writestr(f"{name}/VERSION", args.version)  # tools/update.py compares it with the newest release
+        write_identity(package, name, args.version)
     partial.rename(out)
     # Upload beside the ZIP: tools/update.py checks it against GitHub's digest, then trusts its digests and modes
     # over the ranged ZIP's directory.

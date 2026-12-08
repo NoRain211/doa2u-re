@@ -170,6 +170,16 @@ The Windows ZIP adds extract-xiso and its license
 with [test-release.md](test-release.md) as `README.txt`; the macOS and
 Linux ZIPs use [test-release-macos.md](test-release-macos.md) and
 [test-release-linux.md](test-release-linux.md).
+Each ZIP carries `VERSION`, which the updater compares, and `NETPLAY`, the
+Git object IDs of `recomp-runtime`, `xbe` and the pinned `tools/xboxrecomp`
+revision (`NETPLAY_TREES`). The runner's base build digest
+(`RECOMP_NETPLAY_BUILD`) hashes `NETPLAY` (or, in a checkout, the same IDs
+from Git) with the program manifest and executable, and startup folds loaded
+mods into the digest sent to netplay and the matchmaker. Once both builds
+use `NETPLAY`, a hotfix that changes only launchers, docs or packaging/update
+tools (without changing the generated program manifest) keeps pairing with the
+release before it; a change to the runtime, the executable reader, the lifter
+pin, the generated program manifest or loaded mods splits them.
 Each ZIP gets a `<zip>.sha256.json` beside it listing every file's SHA-256;
 upload it with the ZIP. The updater checks it against GitHub's digest so it can
 fetch only changed files; without it, updates download the whole ZIP.
