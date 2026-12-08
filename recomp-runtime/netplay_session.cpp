@@ -1055,6 +1055,7 @@ static void onRollbackFrame(std::uint32_t swap)
                 failSession(RECOMP_LIVE_END_REWIND);
                 if (liveSessionEnded()) return;
             }
+            if (rollback.mode == RollbackMode::Live) recomp_live_xapi_rollback_rewind(target + 1u);
             const auto loaded = std::chrono::steady_clock::now();
             rollback.cur.loadMs += std::chrono::duration<double, std::milli>(loaded - rollback.cur.rerunFrom).count();
             rollback.cur.rerunSimFrom = loaded;

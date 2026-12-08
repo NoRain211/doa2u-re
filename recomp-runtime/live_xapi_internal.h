@@ -79,6 +79,12 @@ typedef struct LiveTask {
     bool complete;
     bool keep; /* the request still holds a result the guest reads */
     bool delivered; /* friends enumerate: a list was handed over at least once */
+    bool rollback_created; /* created while a rollback session was active */
+    bool orphaned;         /* rolled back past created_frame; reclaimable on hidden replay */
+    bool closed;           /* XOnlineTaskClose deferred while rollback may rewind past it */
+    uint32_t created_frame;
+    uint32_t closed_frame;
+    uint64_t payload_hash; /* session update: hash of (kid, slots, attributes) for replay match */
 } LiveTask;
 
 /* --- guest memory --- */

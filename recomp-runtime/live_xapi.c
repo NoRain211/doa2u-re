@@ -6,6 +6,7 @@
 #include "live_transport.h"
 #include "kernel_abi.h"
 #include "platform_random.h"
+#include "rollback.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -156,6 +157,12 @@ static struct {
     uint32_t count;
     bool started;   /* the transport is probing */
     bool done;      /* every entry has settled; no more writes */
+    bool rollback_created;
+    bool orphaned;
+    bool closed;
+    uint32_t created_frame;
+    uint32_t closed_frame;
+    uint32_t inas[LIVE_QOS_ENTRIES];
 } live_qos_slots[LIVE_QOS_HANDLES];
 static uint32_t live_notification_state;
 static uint8_t live_notification_kid[8];
@@ -307,11 +314,74 @@ void live_xapi_task_log(const LiveTask *task, const char *what, uint32_t result)
     else fprintf(stderr, "recomp live: %s%s %s\n", name, board, what);
 }
 
+static void live_qos_slot_release(unsigned slot)
+{
+    if (live_qos_slots[slot].started) recomp_live_transport_qos_stop(slot);
+    memset(&live_qos_slots[slot], 0, sizeof live_qos_slots[slot]);
+}
+
+/* Reap deferred closes and unclaimed speculative allocations once rollback can
+   no longer rewind to them: immediately when rollback ends, or on visible
+   frontier frames once past RECOMP_ROLLBACK_WINDOW (and for orphaned slots
+   that the full hidden replay did not reclaim). */
+static void live_rollback_reap(void)
+{
+    if (!recomp_live_rollback_active()) {
+        for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
+            if (live_tasks[i].handle == 0u) continue;
+            if (live_tasks[i].closed || live_tasks[i].orphaned) {
+                live_xapi_task_release(&live_tasks[i]);
+            } else {
+                live_tasks[i].rollback_created = false;
+                live_tasks[i].created_frame = 0u;
+            }
+        }
+        for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i) {
+            if (live_qos_slots[i].guest == 0u) continue;
+            if (live_qos_slots[i].closed || live_qos_slots[i].orphaned) {
+                live_qos_slot_release(i);
+            } else {
+                live_qos_slots[i].rollback_created = false;
+                live_qos_slots[i].created_frame = 0u;
+            }
+        }
+        return;
+    }
+    if (recomp_live_rollback_hidden()) return;
+    const uint32_t frame = recomp_live_rollback_frame();
+    for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
+        if (live_tasks[i].handle == 0u) continue;
+        if (live_tasks[i].orphaned ||
+            (live_tasks[i].closed && frame > live_tasks[i].closed_frame &&
+                frame - live_tasks[i].closed_frame > RECOMP_ROLLBACK_WINDOW))
+            live_xapi_task_release(&live_tasks[i]);
+    }
+    for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i) {
+        if (live_qos_slots[i].guest == 0u) continue;
+        if (live_qos_slots[i].orphaned ||
+            (live_qos_slots[i].closed && frame > live_qos_slots[i].closed_frame &&
+                frame - live_qos_slots[i].closed_frame > RECOMP_ROLLBACK_WINDOW))
+            live_qos_slot_release(i);
+    }
+}
+
+/* Eviction when every slot is taken still prefers the oldest close; one that
+   rollback could still rewind to is logged, since that rewind's handle is then stale. */
+static void live_warn_in_window_eviction(const char *what, uint32_t handle, uint32_t closed_frame)
+{
+    if (!recomp_live_rollback_active()) return;
+    const uint32_t frame = recomp_live_rollback_frame();
+    if (frame <= closed_frame || frame - closed_frame <= RECOMP_ROLLBACK_WINDOW)
+        fprintf(stderr, "recomp live: evicting closed %s 0x%08x still inside the rollback window\n",
+            what, handle);
+}
+
 LiveTask *live_xapi_task_find(uint32_t handle)
 {
     if (handle == 0u) return NULL;
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i)
-        if (live_tasks[i].handle == handle) return &live_tasks[i];
+        if (live_tasks[i].handle == handle && !live_tasks[i].closed && !live_tasks[i].orphaned)
+            return &live_tasks[i];
     return NULL;
 }
 
@@ -333,16 +403,33 @@ void live_xapi_task_release(LiveTask *task)
 
 LiveTask *live_xapi_task_new(uint32_t kind)
 {
+    live_rollback_reap();
+    LiveTask *slot = NULL;
+    LiveTask *oldest_closed = NULL;
     for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
-        if (live_tasks[i].handle != 0u) continue;
-        LiveTask *task = &live_tasks[i];
-        memset(task, 0, sizeof *task);
-        task->handle = live_next_handle++;
-        if (task->handle == 0u) task->handle = live_next_handle++;
-        task->kind = kind;
-        return task;
+        if (live_tasks[i].handle == 0u) {
+            slot = &live_tasks[i];
+            break;
+        }
+        if (live_tasks[i].closed &&
+            (oldest_closed == NULL || live_tasks[i].closed_frame < oldest_closed->closed_frame))
+            oldest_closed = &live_tasks[i];
     }
-    return NULL;
+    if (slot == NULL && oldest_closed != NULL) {
+        live_warn_in_window_eviction("task", oldest_closed->handle, oldest_closed->closed_frame);
+        live_xapi_task_release(oldest_closed);
+        slot = oldest_closed;
+    }
+    if (slot == NULL) return NULL;
+    memset(slot, 0, sizeof *slot);
+    slot->handle = live_next_handle++;
+    if (slot->handle == 0u) slot->handle = live_next_handle++;
+    slot->kind = kind;
+    if (recomp_live_rollback_active()) {
+        slot->rollback_created = true;
+        slot->created_frame = recomp_live_rollback_frame();
+    }
+    return slot;
 }
 
 bool live_xapi_task_add(LiveTask *task, RecompLiveRequest request)
@@ -666,14 +753,17 @@ static void report_members(const RecompLiveBackend *backend, uint32_t state, con
 
 static void live_task_continue(void)
 {
+    live_rollback_reap();
     live_pump_detached();
     /* The game sets its presence (0x2a1340) only on logon and its own joins, so a
        host's table fills after its last call; this per-frame poll reports joiners. */
     const RecompLiveBackend *backend = live_xapi_backend();
     if (live_notification_valid && backend != NULL && backend->members != NULL)
         report_members(backend, live_notification_state, live_notification_kid);
-    LiveTask *task = live_xapi_task_find(kernel_arg(1));
+    const uint32_t handle = kernel_arg(1);
+    LiveTask *task = live_xapi_task_find(handle);
     if (task == NULL) {
+        if (handle != 0u) fprintf(stderr, "recomp live: unknown task handle 0x%08x\n", handle);
         kernel_return(1u, LIVE_E_INVALIDARG);
         return;
     }
@@ -682,6 +772,7 @@ static void live_task_continue(void)
 
 static void live_task_close(void)
 {
+    live_rollback_reap();
     LiveTask *task = live_xapi_task_find(kernel_arg(1));
     if (task != NULL) {
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
@@ -690,11 +781,21 @@ static void live_task_close(void)
             live_logoff_backend();
             live_online_changed(false);
             fprintf(stderr, "recomp live: logoff\n");
-        } else if (!task->complete && !(task->kind == LIVE_KIND_FRIENDS_ENUMERATE && task->delivered)) {
-            /* A friends enumerate that delivered keeps refreshing until the game closes it. */
-            live_xapi_task_log(task, "closed before it finished", 0u);
+            live_xapi_task_release(task);
+        } else {
+            if (!task->complete && !(task->kind == LIVE_KIND_FRIENDS_ENUMERATE && task->delivered)) {
+                /* A friends enumerate that delivered keeps refreshing until the game closes it. */
+                live_xapi_task_log(task, "closed before it finished", 0u);
+            }
+            /* While rollback is active a rewind can restore this handle in guest RAM,
+               so defer freeing the slot until rollback passes its window or ends. */
+            if (recomp_live_rollback_active()) {
+                task->closed = true;
+                task->closed_frame = recomp_live_rollback_frame();
+            } else {
+                live_xapi_task_release(task);
+            }
         }
-        live_xapi_task_release(task);
     }
     kernel_return(1u, 0u);
 }
@@ -1237,6 +1338,32 @@ static void live_session_create(void)
     kernel_return(8u, 0u);
 }
 
+static uint64_t live_session_update_hash(const uint8_t kid[8],
+    const uint32_t slots[RECOMP_LIVE_SESSION_SLOTS], const uint8_t *attributes, uint32_t size)
+{
+    uint64_t hash = 14695981039346656037ull;
+    for (unsigned i = 0u; i < 8u; ++i) hash = (hash ^ kid[i]) * 1099511628211ull;
+    for (unsigned i = 0u; i < RECOMP_LIVE_SESSION_SLOTS; ++i) hash = (hash ^ slots[i]) * 1099511628211ull;
+    for (uint32_t i = 0u; i < size; ++i) hash = (hash ^ attributes[i]) * 1099511628211ull;
+    return hash;
+}
+
+static LiveTask *live_xapi_task_reclaim(uint32_t kind, uint64_t payload_hash)
+{
+    if (!live_hidden_rerun()) return NULL;
+    const uint32_t frame = recomp_live_rollback_frame();
+    for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
+        LiveTask *task = &live_tasks[i];
+        if (task->handle != 0u && task->orphaned && task->kind == kind &&
+            task->created_frame == frame && task->payload_hash == payload_hash) {
+            task->orphaned = false;
+            task->closed = false;
+            return task;
+        }
+    }
+    return NULL;
+}
+
 static void live_session_update(void)
 {
     const RecompLiveBackend *backend = live_xapi_backend();
@@ -1252,11 +1379,22 @@ static void live_session_update(void)
     uint32_t slots[RECOMP_LIVE_SESSION_SLOTS];
     live_session_slots(3u, slots);
     const uint32_t size = live_pack_attributes(array, false);
+    const uint64_t hash = live_session_update_hash(kid, slots, live_attributes, size);
+    /* Replaying a speculative frame that already sent this identical update
+       reclaims the in-flight task instead of leaking it and resending; a
+       changed payload still sends a fresh request. */
+    LiveTask *reclaimed = live_xapi_task_reclaim(LIVE_KIND_SESSION_UPDATE, hash);
+    if (reclaimed != NULL) {
+        live_xapi_set_u32(task_out, reclaimed->handle);
+        kernel_return(10u, 0u);
+        return;
+    }
     LiveTask *task = live_xapi_task_new(LIVE_KIND_SESSION_UPDATE);
     if (!live_xapi_task_start(task, backend->session_update(backend->self, kid, slots, live_attributes, size), task_out)) {
         kernel_return(10u, LIVE_E_FAIL);
         return;
     }
+    task->payload_hash = hash;
     kernel_return(10u, 0u);
 }
 
@@ -1635,11 +1773,34 @@ static void live_qos_refresh(unsigned slot)
     live_qos_slots[slot].done = done && pending == 0u;
 }
 
+static void live_qos_init_guest_buffer(unsigned slot)
+{
+    const uint32_t qos = live_qos_slots[slot].guest;
+    const uint32_t queried = live_qos_slots[slot].count;
+    const bool started = live_qos_slots[slot].started;
+    uint8_t buffer[LIVE_QOS_BYTES];
+    memset(buffer, 0, sizeof buffer);
+    memcpy(buffer, &queried, sizeof queried);
+    const uint32_t pending = started ? queried : 0u;
+    memcpy(buffer + 4u, &pending, sizeof pending);
+    live_xapi_store(qos, buffer, sizeof buffer);
+    if (started) {
+        live_qos_refresh(slot);
+    } else {
+        /* No transport (or no addresses): the shipped figure, as before. */
+        RecompLiveQosEntry fallback;
+        memset(&fallback, 0, sizeof fallback);
+        fallback.state = RECOMP_LIVE_QOS_FALLBACK;
+        for (uint32_t i = 0u; i < queried; ++i) live_qos_write_entry(qos, i, &fallback);
+    }
+}
+
 /* XNetQosLookup(cxna, apxna, ...). The arrays after the count are not read:
    the transport only needs each address's virtual ina, and the session key a
    console would sign probes with has no place in this port's peer route. */
 static void live_qos_lookup(void)
 {
+    live_rollback_reap();
     const uint32_t handle_out = kernel_arg(12);
     if (handle_out == 0u) {
         kernel_return(12u, LIVE_E_INVALIDARG);
@@ -1647,16 +1808,6 @@ static void live_qos_lookup(void)
     }
     if (live_qos_pool == 0u)
         live_qos_pool = recomp_kernel_allocate_pool(LIVE_QOS_HANDLES * LIVE_QOS_BYTES);
-    unsigned slot = LIVE_QOS_HANDLES;
-    for (unsigned i = 0u; live_qos_pool != 0u && i < LIVE_QOS_HANDLES; ++i)
-        if (live_qos_slots[i].guest == 0u) {
-            slot = i;
-            break;
-        }
-    if (slot == LIVE_QOS_HANDLES) {
-        kernel_return(12u, LIVE_E_FAIL);
-        return;
-    }
     uint32_t queried = kernel_arg(1);
     if (queried > LIVE_QOS_ENTRIES) queried = LIVE_QOS_ENTRIES;
     uint32_t virtual_inas[LIVE_QOS_ENTRIES];
@@ -1669,27 +1820,56 @@ static void live_qos_lookup(void)
         if (ina == 0u) ina = live_xapi_u32(xnaddr); /* the same value here */
         virtual_inas[i] = ina;
     }
+    if (live_hidden_rerun()) {
+        const uint32_t frame = recomp_live_rollback_frame();
+        for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i) {
+            if (live_qos_slots[i].guest != 0u && live_qos_slots[i].orphaned &&
+                live_qos_slots[i].created_frame == frame && live_qos_slots[i].count == queried &&
+                (queried == 0u || memcmp(live_qos_slots[i].inas, virtual_inas, queried * sizeof virtual_inas[0]) == 0)) {
+                live_qos_slots[i].orphaned = false;
+                live_qos_slots[i].closed = false;
+                live_qos_init_guest_buffer(i);
+                live_xapi_set_u32(handle_out, live_qos_slots[i].guest);
+                kernel_return(12u, 0u);
+                return;
+            }
+        }
+    }
+    unsigned slot = LIVE_QOS_HANDLES;
+    unsigned oldest_closed = LIVE_QOS_HANDLES;
+    for (unsigned i = 0u; live_qos_pool != 0u && i < LIVE_QOS_HANDLES; ++i) {
+        if (live_qos_slots[i].guest == 0u) {
+            slot = i;
+            break;
+        }
+        if (live_qos_slots[i].closed &&
+            (oldest_closed == LIVE_QOS_HANDLES ||
+                live_qos_slots[i].closed_frame < live_qos_slots[oldest_closed].closed_frame))
+            oldest_closed = i;
+    }
+    if (slot == LIVE_QOS_HANDLES && oldest_closed != LIVE_QOS_HANDLES) {
+        live_warn_in_window_eviction("QoS handle", live_qos_slots[oldest_closed].guest,
+            live_qos_slots[oldest_closed].closed_frame);
+        live_qos_slot_release(oldest_closed);
+        slot = oldest_closed;
+    }
+    if (slot == LIVE_QOS_HANDLES) {
+        kernel_return(12u, LIVE_E_FAIL);
+        return;
+    }
     const bool started = queried != 0u && recomp_live_transport_qos_start(slot, virtual_inas, queried);
     const uint32_t qos = live_qos_handle(slot);
-    uint8_t buffer[LIVE_QOS_BYTES];
-    memset(buffer, 0, sizeof buffer);
-    memcpy(buffer, &queried, sizeof queried);
-    const uint32_t pending = started ? queried : 0u;
-    memcpy(buffer + 4u, &pending, sizeof pending);
-    live_xapi_store(qos, buffer, sizeof buffer);
+    memset(&live_qos_slots[slot], 0, sizeof live_qos_slots[slot]);
     live_qos_slots[slot].guest = qos;
     live_qos_slots[slot].count = queried;
     live_qos_slots[slot].started = started;
     live_qos_slots[slot].done = !started;
-    if (started) {
-        live_qos_refresh(slot);
-    } else {
-        /* No transport (or no addresses): the shipped figure, as before. */
-        RecompLiveQosEntry fallback;
-        memset(&fallback, 0, sizeof fallback);
-        fallback.state = RECOMP_LIVE_QOS_FALLBACK;
-        for (uint32_t i = 0u; i < queried; ++i) live_qos_write_entry(qos, i, &fallback);
+    if (queried != 0u) memcpy(live_qos_slots[slot].inas, virtual_inas, queried * sizeof virtual_inas[0]);
+    if (recomp_live_rollback_active()) {
+        live_qos_slots[slot].rollback_created = true;
+        live_qos_slots[slot].created_frame = recomp_live_rollback_frame();
     }
+    live_qos_init_guest_buffer(slot);
     live_xapi_set_u32(handle_out, qos);
     kernel_return(12u, 0u);
 }
@@ -1700,14 +1880,20 @@ static void live_qos_lookup(void)
    peer's result (a single shared buffer aliases every session player). */
 static void live_qos_release(void)
 {
+    live_rollback_reap();
     const uint32_t qos = kernel_arg(1);
     const int slot = live_qos_slot(qos);
-    if (slot >= 0) {
-        recomp_live_transport_qos_stop((unsigned)slot);
+    if (slot >= 0 && live_qos_slots[slot].guest != 0u &&
+        !live_qos_slots[slot].closed && !live_qos_slots[slot].orphaned) {
         uint8_t zero[LIVE_QOS_BYTES];
         memset(zero, 0, sizeof zero);
         live_xapi_store(qos, zero, sizeof zero);
-        memset(&live_qos_slots[slot], 0, sizeof live_qos_slots[slot]);
+        if (recomp_live_rollback_active()) {
+            live_qos_slots[slot].closed = true;
+            live_qos_slots[slot].closed_frame = recomp_live_rollback_frame();
+        } else {
+            live_qos_slot_release((unsigned)slot);
+        }
     }
     kernel_return(1u, 0u);
 }
@@ -1719,7 +1905,7 @@ static void live_qos_release(void)
 static void live_qos_pump(void)
 {
     for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i) {
-        if (live_qos_slots[i].guest == 0u) continue;
+        if (live_qos_slots[i].guest == 0u || live_qos_slots[i].closed || live_qos_slots[i].orphaned) continue;
         if (live_qos_slots[i].done && live_xapi_u32(live_qos_slots[i].guest + 4u) == 0u) continue;
         live_qos_refresh(i);
     }
@@ -1759,9 +1945,28 @@ void recomp_live_pump(uint64_t now_ms)
     const RecompLiveBackend *backend = live_xapi_backend();
     live_now_ms = now_ms;
     if (backend == NULL) return;
+    live_rollback_reap();
     live_pump_detached();
     if (backend->tick != NULL) backend->tick(backend->self, now_ms);
     live_qos_pump();
+}
+
+void recomp_live_xapi_rollback_rewind(uint32_t first_replayed_frame)
+{
+    for (unsigned i = 0u; i < LIVE_TASK_SLOTS; ++i) {
+        if (live_tasks[i].handle == 0u) continue;
+        if (live_tasks[i].closed && live_tasks[i].closed_frame >= first_replayed_frame)
+            live_tasks[i].closed = false;
+        if (live_tasks[i].rollback_created && live_tasks[i].created_frame >= first_replayed_frame)
+            live_tasks[i].orphaned = true;
+    }
+    for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i) {
+        if (live_qos_slots[i].guest == 0u) continue;
+        if (live_qos_slots[i].closed && live_qos_slots[i].closed_frame >= first_replayed_frame)
+            live_qos_slots[i].closed = false;
+        if (live_qos_slots[i].rollback_created && live_qos_slots[i].created_frame >= first_replayed_frame)
+            live_qos_slots[i].orphaned = true;
+    }
 }
 
 /* The transport work package's live_transport.c defines the real lookup. Until
@@ -1861,15 +2066,19 @@ __attribute__((weak)) void recomp_live_transport_qos_stop(unsigned slot) { (void
 #if defined(_M_IX86)
 #pragma comment(linker, "/alternatename:_recomp_live_rollback_active=_recomp_live_rollback_active_unbound")
 #pragma comment(linker, "/alternatename:_recomp_live_rollback_hidden=_recomp_live_rollback_hidden_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_rollback_frame=_recomp_live_rollback_frame_unbound")
 #else
 #pragma comment(linker, "/alternatename:recomp_live_rollback_active=recomp_live_rollback_active_unbound")
 #pragma comment(linker, "/alternatename:recomp_live_rollback_hidden=recomp_live_rollback_hidden_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_rollback_frame=recomp_live_rollback_frame_unbound")
 #endif
 bool recomp_live_rollback_active_unbound(void) { return false; }
 bool recomp_live_rollback_hidden_unbound(void) { return false; }
+uint32_t recomp_live_rollback_frame_unbound(void) { return 0u; }
 #else
 __attribute__((weak)) bool recomp_live_rollback_active(void) { return false; }
 __attribute__((weak)) bool recomp_live_rollback_hidden(void) { return false; }
+__attribute__((weak)) uint32_t recomp_live_rollback_frame(void) { return 0u; }
 #endif
 
 RecompFunction recomp_live_lookup(uint32_t guest_address)

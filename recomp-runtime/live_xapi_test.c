@@ -204,12 +204,23 @@ void recomp_live_transport_forget(uint32_t virtual_ina)
     forget_ina = virtual_ina;
 }
 
-/* Rollback session state for testing hidden-rerun suppression of detached mutations. */
+/* Rollback session state for testing hidden-rerun suppression and rollback-safe handles. */
 static bool stub_rollback_active;
 static bool stub_rollback_hidden;
+static uint32_t stub_rollback_frame;
 
 bool recomp_live_rollback_active(void) { return stub_rollback_active; }
 bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
+uint32_t recomp_live_rollback_frame(void) { return stub_rollback_frame; }
+
+static unsigned session_update_calls;
+static const RecompLiveBackend *session_update_inner;
+static RecompLiveRequest counting_session_update(void *self, const uint8_t kid[8],
+    const uint32_t slots[RECOMP_LIVE_SESSION_SLOTS], const uint8_t *attributes, uint32_t attributes_size)
+{
+    ++session_update_calls;
+    return session_update_inner->session_update(self, kid, slots, attributes, attributes_size);
+}
 
 static unsigned detached_mutations;
 static RecompLiveRequest counting_friend_request(void *self, uint64_t xuid)
@@ -845,7 +856,107 @@ int main(void)
     check("session update returns S_OK", call(thunk_session_update, update_args, 10u) == 0u);
     const uint32_t update_task = peek32(TASK_OUT);
     check("session update completes", wait_task(update_task) == TASK_SUCCESS);
+
+    /* Rollback safety for task handles (the mid-fight 3rd-player join bug):
+       a host keeps its completed session-update handle open across the fight
+       (g_online_host_task). When a joiner triggers online_session_update_settings
+       on a speculative rollback frame, the game closes the old handle and starts
+       a new update. A rewind restores the old handle in guest RAM, so the old
+       handle must stay pollable and the hidden replay must reclaim the
+       speculative update instead of leaking it and sending a duplicate request. */
+    session_update_inner = presence_inner;
+    RecompLiveBackend rb_backend = *presence_inner;
+    rb_backend.session_update = counting_session_update;
+    recomp_live_backend_set(&rb_backend);
+    session_update_calls = 0u;
+
+    stub_rollback_active = true;
+    stub_rollback_hidden = false;
+    stub_rollback_frame = 2149u; /* frame 2148 executing */
     close_task(update_task);
+    check("speculative session update starts", call(thunk_session_update, update_args, 10u) == 0u);
+    const uint32_t spec_update = peek32(TASK_OUT);
+    check("speculative session update hits backend once", spec_update != 0u && spec_update != update_task &&
+        session_update_calls == 1u);
+
+    /* Rollback rewinds to frame 2145 (first replayed guest frame sees 2146):
+       guest RAM restores update_task and forgets spec_update. */
+    recomp_live_xapi_rollback_rewind(2146u);
+    stub_rollback_hidden = true;
+    stub_rollback_frame = 2146u;
+    check("rewound host task stays valid after speculative close",
+        call1(thunk_task_continue, update_task) == TASK_SUCCESS);
+    check("orphaned speculative task is hidden before its frame replays",
+        call1(thunk_task_continue, spec_update) == E_INVALIDARG);
+
+    /* Hidden replay reaches frame 2148 (frame 2149): closes update_task again
+       and reclaims spec_update without sending a second backend request. */
+    stub_rollback_frame = 2149u;
+    close_task(update_task);
+    poke32(TASK_OUT, 0u);
+    check("hidden replay session update returns S_OK", call(thunk_session_update, update_args, 10u) == 0u);
+    check("hidden replay reclaims speculative handle without duplicate request",
+        peek32(TASK_OUT) == spec_update && session_update_calls == 1u);
+
+    /* A 1-frame rewind back to frame 2148 (same frame number 2149): must also
+       resurrect update_task and let replay reclaim spec_update. */
+    recomp_live_xapi_rollback_rewind(2149u);
+    check("1-frame rewind resurrects host task",
+        call1(thunk_task_continue, update_task) == TASK_SUCCESS);
+    close_task(update_task);
+    poke32(TASK_OUT, 0u);
+    check("1-frame rewind replay reclaims speculative handle",
+        call(thunk_session_update, update_args, 10u) == 0u && peek32(TASK_OUT) == spec_update &&
+        session_update_calls == 1u);
+
+    /* If hidden replay carries a changed payload (different slot counts), do
+       not reuse the stale speculative task: send a fresh update instead, and
+       reap the unclaimed speculative handle when the frontier advances. */
+    recomp_live_xapi_rollback_rewind(2149u);
+    const uint32_t changed_update_args[10] = {peek32(KID_OUT), peek32(KID_OUT + 4u), 3u, 1u, 0u, 0u,
+        27u, ATTRIBUTES, 0u, TASK_OUT};
+    close_task(update_task);
+    poke32(TASK_OUT, 0u);
+    check("changed-payload replay sends fresh session update",
+        call(thunk_session_update, changed_update_args, 10u) == 0u &&
+        peek32(TASK_OUT) != 0u && peek32(TASK_OUT) != spec_update && session_update_calls == 2u);
+    const uint32_t changed_update = peek32(TASK_OUT);
+
+    /* Divergent replay: rewind before frame 2148, then advance to frontier
+       frame 2149 (frame 2150, visible) without re-triggering the update.
+       update_task stays alive and both unclaimed speculative tasks are reaped. */
+    recomp_live_xapi_rollback_rewind(2146u);
+    stub_rollback_hidden = false;
+    stub_rollback_frame = 2150u;
+    recomp_live_pump(0u);
+    check("divergent replay keeps original host task alive",
+        call1(thunk_task_continue, update_task) == TASK_SUCCESS);
+    check("divergent replay reaps unclaimed speculative tasks",
+        call1(thunk_task_continue, spec_update) == E_INVALIDARG &&
+        call1(thunk_task_continue, changed_update) == E_INVALIDARG);
+
+    /* Now close update_task and start a real update on frame 2150, then run
+       past RECOMP_ROLLBACK_WINDOW and end rollback: deferred closes must be
+       reaped without exhausting the 16-slot task table across >16 updates. */
+    uint32_t rolling_task = update_task;
+    for (uint32_t step = 0u; step < 20u; ++step) {
+        stub_rollback_frame = 2151u + step;
+        stub_rollback_hidden = false;
+        close_task(rolling_task);
+        check("rolling mid-fight update succeeds", call(thunk_session_update, update_args, 10u) == 0u);
+        rolling_task = peek32(TASK_OUT);
+        check("rolling mid-fight update completes", wait_task(rolling_task) == TASK_SUCCESS);
+        recomp_live_pump(0u);
+    }
+    close_task(rolling_task);
+    stub_rollback_active = false;
+    stub_rollback_hidden = false;
+    stub_rollback_frame = 0u;
+    recomp_live_pump(0u);
+    check("deferred close is reaped once rollback ends",
+        call1(thunk_task_continue, rolling_task) == E_INVALIDARG);
+    recomp_live_backend_set(&presence_backend);
+
     const uint32_t delete_args[4] = {peek32(KID_OUT), peek32(KID_OUT + 4u), 0u, TASK_OUT};
     check("session delete returns S_OK", call(thunk_session_delete, delete_args, 4u) == 0u);
     const uint32_t delete_task = peek32(TASK_OUT);
@@ -1571,6 +1682,58 @@ int main(void)
     const unsigned qos_stops_before = qos_stops;
     check("qos measured handle releases", call1(thunk_qos_release, qos_measured) == 0u &&
         qos_stops == qos_stops_before + 1u);
+
+    /* Rollback safety for QoS handles: releasing a peer's QoS handle on a
+       speculative frame must survive a rewind, and a hidden replay of a
+       speculative lookup must reclaim the slot without restarting probes. */
+    qos_stub_pending_start = true;
+    memset(qos_stub_entries, 0, sizeof qos_stub_entries);
+    qos_stub_entries[0].state = RECOMP_LIVE_QOS_PENDING;
+    qos_args[0] = 1u;
+    qos_args[1] = QOS_XNADDRS;
+    check("qos pre-rollback lookup", call(thunk_qos_lookup, qos_args, 12u) == 0u);
+    const uint32_t qos_prev = peek32(OUT + 0x100u);
+    stub_rollback_active = true;
+    stub_rollback_hidden = false;
+    stub_rollback_frame = 101u;
+    const unsigned qos_stops_rb = qos_stops;
+    const unsigned qos_starts_rb = qos_starts;
+    check("qos speculative release defers transport stop",
+        call1(thunk_qos_release, qos_prev) == 0u && qos_stops == qos_stops_rb);
+    check("qos speculative lookup allocates new slot", call(thunk_qos_lookup, qos_args, 12u) == 0u);
+    const uint32_t qos_spec = peek32(OUT + 0x100u);
+    check("qos speculative lookup is distinct and started once",
+        qos_spec != 0u && qos_spec != qos_prev && qos_starts == qos_starts_rb + 1u);
+    /* Rewind before frame 100: restore qos_prev's pending header as guest RAM
+       snapshot load would, and verify pump still refreshes qos_prev. */
+    recomp_live_xapi_rollback_rewind(99u);
+    stub_rollback_hidden = true;
+    stub_rollback_frame = 99u;
+    poke32(qos_prev, 1u);
+    poke32(qos_prev + 4u, 1u);
+    qos_stub_entries[0].state = RECOMP_LIVE_QOS_ANSWERED;
+    qos_stub_entries[0].rtt_min_ms = 22u;
+    qos_stub_entries[0].rtt_med_ms = 31u;
+    recomp_live_pump(1032u);
+    check("rewound qos handle still refreshes after deferred release",
+        peek32(qos_prev + 4u) == 0u && peek16(qos_prev + 8u + 0x0eu) == 31u);
+    /* Hidden replay of frame 100: release qos_prev and reclaim qos_spec without
+       starting a duplicate transport probe. */
+    stub_rollback_frame = 101u;
+    check("qos hidden replay release succeeds", call1(thunk_qos_release, qos_prev) == 0u);
+    poke32(OUT + 0x100u, 0u);
+    check("qos hidden replay reclaims speculative slot",
+        call(thunk_qos_lookup, qos_args, 12u) == 0u && peek32(OUT + 0x100u) == qos_spec &&
+        qos_starts == qos_starts_rb + 1u);
+    /* End rollback: deferred release of qos_prev stops transport probe; qos_spec
+       stays alive until explicitly released. */
+    stub_rollback_active = false;
+    stub_rollback_hidden = false;
+    stub_rollback_frame = 0u;
+    recomp_live_pump(1048u);
+    check("deferred qos release stops transport after rollback ends", qos_stops == qos_stops_rb + 1u);
+    check("reclaimed qos handle releases cleanly after rollback",
+        call1(thunk_qos_release, qos_spec) == 0u && qos_stops == qos_stops_rb + 2u);
 
     /* --- XNet identity, link and startup --- */
     check("link up", call0(thunk_link_status) == 0x0bu);

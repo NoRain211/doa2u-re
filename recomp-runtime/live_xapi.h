@@ -43,6 +43,12 @@ void recomp_live_pump(uint64_t now_ms);
    frees those pools, so call it from the same reset. */
 void recomp_live_xapi_reset(void);
 
+/* Rollback rewound guest RAM to a snapshot before the frame whose guest code
+   will observe recomp_live_rollback_frame() == first_replayed_frame. Undoes
+   deferred closes recorded at or after that frame and marks tasks/QoS slots
+   created at or after it as orphaned until the hidden replay reclaims them. */
+void recomp_live_xapi_rollback_rewind(uint32_t first_replayed_frame);
+
 #ifdef __cplusplus
 }
 #endif
