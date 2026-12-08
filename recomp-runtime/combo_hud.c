@@ -38,7 +38,9 @@
    1/16 px) at width record + 0x14 = pixels / 8, mirrored for side 0
    (0x8a09a0 = 1, side 1 0xff). 259 px are full life (0x87d498 + 2 d).
    record + 0x10 is 1 for the active fighter's bar and 2 for the inactive Tag
-   partner's bar. */
+   partner's bar. After the active fighter's fill comes the drain bar for the
+   damage still landing, sprite 0x1001d (page 3 of group 1, red, its own image),
+   at width damage * 259 / full life / 8, record + 0x10 also 2. */
 enum {
     BATTLE_MODE = 0x0087cfa0u,
     HUD_Y = 0x008a2f4cu,
@@ -75,6 +77,9 @@ enum {
     LIFE_SPRITE = 0x1001cu,
     LIFE_PAGE_GROUP = 1u,
     LIFE_PAGE = 2u,
+    DRAIN_SPRITE = 0x1001du,
+    DRAIN_PAGE = 3u,
+    DRAIN_CONTRAST = 0xffc21eu,      /* PC Settings' gold */
     LIFE_PIXELS = 259u,
     DIGIT_STEP = 19u,
     LINE = 22u,                      /* the damage line's height */
@@ -353,10 +358,14 @@ static void popups_last(void)
    which other HUD pages may share, so a coloured bar gets a palette of its
    own in the runner's guest memory, the game's colours recoloured; Default
    puts the game's palette back. */
-static uint32_t life_entry;          /* the page entry */
-static uint32_t game_palette;        /* the palette the game gave the page */
-static uint32_t own_palette, own_colours;
-static uint32_t own_rgb = 0xffffffffu;
+typedef struct PageColour {
+    uint32_t entry;                  /* the page entry */
+    uint32_t game_palette;           /* the palette the game gave the page */
+    uint32_t own_palette, own_colours;
+    uint32_t own_rgb;
+    bool reported;
+} PageColour;
+static PageColour life_page, drain_page;
 
 static unsigned brightness(const uint8_t *bgra)
 {
@@ -364,41 +373,43 @@ static unsigned brightness(const uint8_t *bgra)
     return bg > bgra[2] ? bg : bgra[2];
 }
 
-static void colour_life_texture(void)
+/* rgb 0 puts the game's palette back. */
+static void colour_page(PageColour *page, unsigned index, const char *name, uint32_t rgb)
 {
     const uint32_t pages = *recomp_memory_u32(TEXTURE_PAGES + 4u * LIFE_PAGE_GROUP);
     if (pages == 0u) return;
-    const uint32_t entry = pages + 8u * LIFE_PAGE;
+    const uint32_t entry = pages + 8u * index;
     const uint32_t bound = *recomp_memory_u32(entry + 4u);
     if (bound == 0u) {
-        static bool reported;
-        if (!reported) {
-            reported = true;
-            fprintf(stderr, "recomp combo hud: life texture has no palette; colour unchanged\n");
+        if (!page->reported) {
+            page->reported = true;
+            fprintf(stderr, "recomp combo hud: %s texture has no palette; colour unchanged\n", name);
         }
         return;
     }
     /* A new page or a reloaded group: what is bound is the game's. */
-    if (entry != life_entry || (bound != own_palette && bound != game_palette) || own_palette == 0u) {
-        if (entry != life_entry || bound != own_palette) game_palette = bound;
-        life_entry = entry;
-        own_rgb = 0xffffffffu;
+    if (entry != page->entry || (bound != page->own_palette && bound != page->game_palette) ||
+        page->own_palette == 0u) {
+        if (entry != page->entry || bound != page->own_palette) page->game_palette = bound;
+        page->entry = entry;
+        page->own_rgb = 0xffffffffu;
     }
-    if (life_rgb == 0u) {
-        if (bound != game_palette) *recomp_memory_u32(entry + 4u) = game_palette;
+    if (rgb == 0u) {
+        if (bound != page->game_palette) *recomp_memory_u32(entry + 4u) = page->game_palette;
         return;
     }
-    if (own_palette == 0u) own_palette = recomp_runner_palette(&own_colours);
-    if (own_palette == 0u) return;
-    if (own_rgb != life_rgb || bound != own_palette) {
+    if (page->own_palette == 0u) page->own_palette = recomp_runner_palette(&page->own_colours);
+    if (page->own_palette == 0u) return;
+    if (page->own_rgb != rgb || bound != page->own_palette) {
         uint32_t game_colours;
-        if (!recomp_d3d_texture_resolve_cpu_address(*recomp_memory_u32(game_palette + 4u), &game_colours)) return;
+        if (!recomp_d3d_texture_resolve_cpu_address(*recomp_memory_u32(page->game_palette + 4u), &game_colours))
+            return;
         const uint8_t *from = recomp_memory(game_colours, 1024u);
-        uint8_t *to = recomp_memory(own_colours, 1024u);
+        uint8_t *to = recomp_memory(page->own_colours, 1024u);
         unsigned brightest = 1u;
         for (unsigned i = 0u; i < 1024u; i += 4u)
             if (from[i + 3u] != 0u && brightness(from + i) > brightest) brightest = brightness(from + i);
-        const unsigned r = life_rgb >> 16 & 255u, g = life_rgb >> 8 & 255u, b = life_rgb & 255u;
+        const unsigned r = rgb >> 16 & 255u, g = rgb >> 8 & 255u, b = rgb & 255u;
         for (unsigned i = 0u; i < 1024u; i += 4u) {
             const unsigned v = brightness(from + i);
             const unsigned scaled = v > brightest ? brightest : v;
@@ -407,12 +418,20 @@ static void colour_life_texture(void)
             to[i + 2u] = (uint8_t)(r * scaled / brightest);
             to[i + 3u] = from[i + 3u];
         }
-        own_rgb = life_rgb;
+        page->own_rgb = rgb;
         /* A rollback to before the palette was made zeroed its header in guest RAM. */
-        *recomp_memory_u32(own_palette) = 0x00830001u;
-        *recomp_memory_u32(own_palette + 4u) = own_colours;
-        *recomp_memory_u32(entry + 4u) = own_palette;
+        *recomp_memory_u32(page->own_palette) = 0x00830001u;
+        *recomp_memory_u32(page->own_palette + 4u) = page->own_colours;
+        *recomp_memory_u32(entry + 4u) = page->own_palette;
     }
+}
+
+/* The red drain bar vanishes against a reddish fill, so it turns gold there;
+   against any other fill, and Default, it keeps the game's red. */
+static uint32_t drain_rgb(void)
+{
+    const unsigned r = life_rgb >> 16 & 255u, g = life_rgb >> 8 & 255u, b = life_rgb & 255u;
+    return r >= 0x60u && 2u * g < r && 2u * b < r ? DRAIN_CONTRAST : 0u;
 }
 
 void recomp_combo_hud_set_life_bar_colour(unsigned colour, uint32_t custom_rgb)
@@ -454,8 +473,10 @@ static void critical_segment(uint32_t record)
 static void sprite_draw(void)
 {
     const uint32_t record = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
-    const bool life = record != 0u && *recomp_memory_u32(record + 4u) == LIFE_SPRITE;
-    if (life) colour_life_texture();
+    const uint32_t id = record != 0u ? *recomp_memory_u32(record + 4u) : 0u;
+    const bool life = id == LIFE_SPRITE;
+    if (life) colour_page(&life_page, LIFE_PAGE, "life", life_rgb);
+    else if (id == DRAIN_SPRITE) colour_page(&drain_page, DRAIN_PAGE, "drain", drain_rgb());
     sub_000B11E0();
     if (life && stun_on()) {
         const uint32_t result = recomp_runtime.registers.eax;
@@ -484,8 +505,9 @@ void recomp_combo_hud_install(void)
     memset(single_frames, 0, sizeof single_frames);
     memset(single_open, 0, sizeof single_open);
     memset(attack_damage, 0, sizeof attack_damage);
-    life_entry = game_palette = own_palette = own_colours = 0u;
-    own_rgb = 0xffffffffu;
+    memset(&life_page, 0, sizeof life_page);
+    memset(&drain_page, 0, sizeof drain_page);
+    life_page.own_rgb = drain_page.own_rgb = 0xffffffffu;
     recomp_frame_data_install();
     damage_label_install();   /* the runner calls this after its asset area is reset */
     recomp_frame_meter_reset();

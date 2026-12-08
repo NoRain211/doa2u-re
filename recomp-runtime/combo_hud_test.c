@@ -36,6 +36,8 @@ enum {
     TEXTURE_PAGES = 0x0067ce78u,
     DIGIT_SPRITE = 0x100a7u,
     LIFE_SPRITE = 0x1001cu,
+    DRAIN_SPRITE = 0x1001du,
+    PAGES = 0x00600000u,             /* life bar page entries, palettes and colours */
     LINE = 22u,
     ROW = 0x58u,
     STACK = 0x00100000u,
@@ -94,6 +96,7 @@ static uint8_t critical_allows[4]; /* 0xdf3c70: critical stun damage allowed */
 static uint8_t facing_away[4];     /* 0xdf38b0: back-turned flag per side */
 static uint8_t sparring_info[0x30]; /* 0x8a61c0: move damage (+0xc) and revision scale (+0x10), 0x14 stride */
 static uint8_t stack[0x200];
+static uint8_t pages[0x2000];
 static uint8_t sections[0x210];  /* 0x8a3cf8: 4 character banks x 0x21 x 4 */
 static uint8_t moves[0x3000];    /* 0x500000: bank 0 move records */
 static uint8_t moves_p2[0x3000]; /* 0x510000: bank 1 move records */
@@ -118,6 +121,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return sparring_ui + (address - 0x00eb8670u);
     if (address >= 0x00415994u && address + width <= 0x00415994u + sizeof scale)
         return scale + (address - 0x00415994u);
+    if (address >= PAGES && address + width <= PAGES + sizeof pages) return pages + (address - PAGES);
     if (address >= TEXTURE_PAGES && address + width <= TEXTURE_PAGES + sizeof textures)
         return textures + (address - TEXTURE_PAGES);
     if (address >= FRAME_SECTIONS && address + width <= FRAME_SECTIONS + sizeof sections)
@@ -154,6 +158,8 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 {
     return (uint32_t *)(void *)recomp_memory(address, 4u);
 }
+
+static void put_u32_early(uint32_t address, uint32_t value) { memcpy(recomp_memory(address, 4u), &value, 4u); }
 
 /* ---- Guest routines the HUD calls ------------------------------------- */
 
@@ -213,8 +219,14 @@ uint8_t recomp_game_sprite_index(const RecompGameSprite *sprite, int x, int y)
     return 0u;
 }
 static bool runner_area; /* the frame meter's bars need one; the DAMAGE label tests do not have it */
+static unsigned page_palettes; /* life bar test: palettes made in pages */
 uint32_t recomp_runner_palette(uint32_t *colours)
 {
+    if (page_palettes > 0u && page_palettes < 3u) {
+        const uint32_t header = PAGES + 0x800u * ++page_palettes;
+        *colours = header + 0x400u;
+        return header;
+    }
     if (!runner_area) return 0u; /* no runner asset area: the DAMAGE label is never made */
     *colours = MOVE_TABLE + 0x300u;
     return 1u;
@@ -242,9 +254,37 @@ void recomp_runner_sprite_pixels(unsigned slot, const uint8_t *pixels)
 }
 bool recomp_d3d_texture_resolve_cpu_address(uint32_t locked_address, uint32_t *cpu_address)
 {
-    (void)locked_address;
-    (void)cpu_address;
-    return false;
+    if (locked_address < PAGES || locked_address >= PAGES + sizeof pages) return false;
+    *cpu_address = locked_address;
+    return true;
+}
+
+/* Group 1's pages at PAGES: the life fill (page 2) and the drain bar (page 3)
+   bound to one game palette whose colours are pure red. */
+static void life_pages(void)
+{
+    memset(pages, 0, sizeof pages);
+    put_u32_early(TEXTURE_PAGES + 4u, PAGES);
+    put_u32_early(PAGES + 8u * 2u + 4u, PAGES + 0x100u);
+    put_u32_early(PAGES + 8u * 3u + 4u, PAGES + 0x100u);
+    put_u32_early(PAGES + 0x100u, 0x00830001u);
+    put_u32_early(PAGES + 0x104u, PAGES + 0x400u);
+    for (unsigned i = 0u; i < 256u; ++i) put_u32_early(PAGES + 0x400u + 4u * i, 0xff000000u | (i << 16));
+    page_palettes = 1u;
+}
+
+/* The colour index 255 of the palette a page of group 1 binds, as 0xRRGGBB. */
+static uint32_t page_colour(unsigned page)
+{
+    const uint32_t palette = *recomp_memory_u32(PAGES + 8u * page + 4u);
+    return *recomp_memory_u32(*recomp_memory_u32(palette + 4u) + 4u * 255u) & 0xffffffu;
+}
+
+static void draw_bar(uint32_t record, uint32_t sprite)
+{
+    put_u32_early(record + 4u, sprite);
+    put_u32_early(recomp_runtime.registers.esp + 4u, record);
+    recomp_combo_hud_lookup_manual(SPRITE_DRAW)();
 }
 
 /* The frame data panel publishes a structured DOA6 Skill Info + Frame Meter
@@ -589,6 +629,46 @@ int main(void)
     life_draw_count = 0u;
     recomp_combo_hud_lookup_manual(SPRITE_DRAW)();
     expect("non-stunned side draws no critical stun segment", life_draw_count == 1u);
+
+    /* The drain bar (0x1001d, page 3) keeps the game's red under Default and
+       non-reddish colours, and turns gold under a reddish fill. */
+    life_pages();
+    recomp_combo_hud_set_life_bar_colour(RECOMP_LIFE_BAR_DEFAULT, 0u);
+    draw_bar(bar_record, LIFE_SPRITE);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("default keeps the game's fill and drain", page_colour(2u) == 0xff0000u && page_colour(3u) == 0xff0000u);
+    recomp_combo_hud_set_life_bar_colour(10u, 0u); /* blue */
+    draw_bar(bar_record, LIFE_SPRITE);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("blue colours the fill, keeps the red drain", page_colour(2u) == 0x2e62ffu && page_colour(3u) == 0xff0000u);
+    recomp_combo_hud_set_life_bar_colour(6u, 0u); /* green */
+    draw_bar(bar_record, LIFE_SPRITE);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("green keeps the red drain", page_colour(2u) == 0x2ee05au && page_colour(3u) == 0xff0000u);
+    recomp_combo_hud_set_life_bar_colour(1u, 0u); /* red */
+    draw_bar(bar_record, LIFE_SPRITE);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("red turns the drain gold", page_colour(2u) == 0xff2a2au && page_colour(3u) == 0xffc21eu);
+    recomp_combo_hud_set_life_bar_colour(RECOMP_LIFE_BAR_CUSTOM, 0x901010u);
+    draw_bar(bar_record, LIFE_SPRITE);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("a reddish custom colour turns the drain gold", page_colour(2u) == 0x901010u &&
+        page_colour(3u) == 0xffc21eu);
+    recomp_combo_hud_set_life_bar_colour(RECOMP_LIFE_BAR_CUSTOM, 0xff8a1eu);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("an orange custom colour puts the red drain back", page_colour(3u) == 0xff0000u);
+    recomp_combo_hud_set_life_bar_colour(1u, 0u);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    put_u32_early(PAGES + 8u * 3u + 4u, PAGES + 0x100u); /* a rollback restores the game's palette */
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("a rollback gets the gold drain back", page_colour(3u) == 0xffc21eu);
+    recomp_combo_hud_set_life_bar_colour(RECOMP_LIFE_BAR_DEFAULT, 0u);
+    draw_bar(bar_record, LIFE_SPRITE);
+    draw_bar(bar_record, DRAIN_SPRITE);
+    expect("default puts both game palettes back", *recomp_memory_u32(PAGES + 8u * 2u + 4u) == PAGES + 0x100u &&
+        *recomp_memory_u32(PAGES + 8u * 3u + 4u) == PAGES + 0x100u);
+    page_palettes = 0u;
+    memset(textures, 0, sizeof textures);
 
     /* Frame data: the move's frames are the game's own per-move record, and
        the advantage comes from the live actionable/free frames on the same
