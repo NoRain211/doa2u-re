@@ -44,6 +44,7 @@ enum {
     STAGE_CURSOR = 0x00df57c4u, /* the row Left and Right move */
     STAGE_CONFIRMING = 0x00df57ceu, /* u16, set once a row is confirmed */
     STAGE_SELECTION_RANDOM = 0x00df5812u, /* u8, set when Random is confirmed */
+    ONLINE_RETRY_TIMEOUT_PREVIEW = 0x001331cbu, /* return addr of 0x12f360 in 0x1330e0 */
     GAME_MODE = 0x00878392u,
     STAGE_PAD_PRESSED = 0x0087d268u, /* per pad: pressed edges, 0x30 apart */
     STAGE_TAG_MATCH = 0x0087d49du,
@@ -366,14 +367,17 @@ static void stage_select_open_grid(void)
    timeout (0x1330e0) pass stage_select_row_stage directly here. When the row
    is Random (0xff) and both stage slots are occupied, retail queues 0xff for
    stage_preview_task (0x12eb70), wedging it on stage_find_slot(0xff). Skip
-   0xff loads; if already confirming (0x1330e0 sets 0xdf57ce before calling
-   here, and unlike 0x1318e0 forgets 0xdf5812), mark Random confirmed. */
+   0xff loads, and mark Random confirmed only on the online retry timeout
+   (which unlike 0x1318e0 forgets 0xdf5812). Match its return address, not
+   0xdf57ce: a second player's interactive enter still runs once the first
+   side confirms. */
 static void stage_preview_request(void)
 {
+    const uint32_t from = *recomp_memory_u32(recomp_runtime.registers.esp);
     const uint32_t enable = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     const uint8_t stage = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
     if (enable != 0u && stage == 0xffu) {
-        if (stage_confirming()) *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 1u;
+        if (from == ONLINE_RETRY_TIMEOUT_PREVIEW) *recomp_memory(STAGE_SELECTION_RANDOM, 1u) = 1u;
         kernel_return(0u, 0u);
         return;
     }

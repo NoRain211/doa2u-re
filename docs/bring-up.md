@@ -1103,9 +1103,9 @@ becomes the variant that row shows); it also clears `g_frontend_selection_invali
 current row's stage straight into `stage_preview_request` (`0x12f360`), which
 would queue `0xff` for `stage_preview_task` (`0x12eb70`) and wedge it once both
 stage slots hold stages, `stage_select.c` skips `0xff` preview requests and sets
-`0xdf5812` when `g_frontend_selection_committed` (`0xdf57ce`) is already set
-(the online retry timeout), while `stage_select_confirm_input` records the
-confirmed stage. The Random default and `0xff` preview skip have so far been
+`0xdf5812` only on the online retry timeout (return address `0x1331cb`; a
+second player's interactive enter still runs after `0xdf57ce` is set), while
+`stage_select_confirm_input` records the confirmed stage. The Random default and `0xff` preview skip have so far been
 exercised only by the `recomp-runtime-stage-select` unit test and have not yet
 been played through in a live game build (offline or online). The picks live in
 `private/last-picks.json`, not `launcher.json`, because the launchers rewrite
