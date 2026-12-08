@@ -64,6 +64,10 @@ ED_PER_SECOND = 10  # Ed25519 signs and checks per IPv4 or IPv6 /48 between swee
 ED_GLOBAL_PER_SECOND = 40  # Ed25519 signs and checks across the whole server per second
 ED_NONCE_LABEL = b"doa2u-nonce"  # what an ED_NONCE's signature covers first
 ED_XUID_PREFIX = b"doa2u-ed25519-xuid"  # domain separator for Ed25519 XUIDs vs HMAC proofs
+CHAT, CHAT_MSG = 46, 47  # session text chat request (client -> server) and broadcast (server -> session members)
+MAX_CHAT = 180  # max UTF-8/ASCII bytes of one chat message
+CHAT_PER_WINDOW = 5  # max chat messages per account in CHAT_WINDOW_SECONDS
+CHAT_WINDOW_SECONDS = 5.0
 MAX_PACKET = 1200  # every Live packet, both ways, except a LIVE_RELAY's larger body
 XUID_TYPE = 0x0009  # the XUID's type field; the rest is the first six bytes of the proof's hash
 LIVE_SECONDS = 20.0  # LOGON is the heartbeat every 5 s; this long silent is offline
@@ -170,6 +174,8 @@ FIND_BODY = struct.Struct(">I8s")
 CONNECT_BODY = struct.Struct(">II")  # request, the other player's virtual address
 LAN_ENDPOINT_BODY = struct.Struct(">I4sH")  # request, LAN IPv4 address, port
 MEMBERS_BODY = struct.Struct(">I8sB")  # request, session id, count, then that many XUIDs
+CHAT_BODY = struct.Struct(">I8sB")  # request, session id, length, then text bytes
+CHAT_MSG_BODY = struct.Struct(">8sQ16sB")  # session id, sender XUID, sender gamertag, length, then text bytes
 MAX_MEMBERS = 8  # g_session_players' slots
 MEMBERS_XUIDS = tuple(struct.Struct(f">{count}Q") for count in range(MAX_MEMBERS + 1))
 LPEER_BODY = struct.Struct(">I6s6s8sB")  # virtual address, public endpoint, LAN endpoint, pair token, relay
@@ -478,6 +484,34 @@ def name_banned(name):
     return False
 
 
+def run_length(text, at):
+    end = at
+    while end < len(text) and text[end] == text[at]:
+        end += 1
+    return end - at
+
+
+def runs_at(text, at, term):
+    """Where term ends in text when its letter runs start at text[at], each at least as long, or None."""
+    t = 0
+    while t < len(term):
+        if at >= len(text) or text[at] != term[t]:
+            return None
+        want, have = run_length(term, t), run_length(text, at)
+        if have < want:
+            return None
+        t, at = t + want, at + have
+    return at
+
+
+def word_banned(word):
+    for term in NAMES_WHOLE:
+        end = runs_at(word, 0, term)
+        if end is not None and (end == len(word) or (word[end] == "s" and end + run_length(word, end) == len(word))):
+            return True
+    return False
+
+
 def tag_replaceable(gamertag):
     """True for a gamertag a later logon's own name may replace: one the server made, or a banned one."""
     return bool(FALLBACK_TAG.fullmatch(gamertag)) or name_banned(gamertag)
@@ -487,6 +521,60 @@ def clean_tag(tag, length):
     """A logon's requested gamertag scrubbed to printable ASCII, or PLAYER when empty or banned."""
     wanted = printable(tag[:length])
     return b"PLAYER" if not wanted or name_banned(wanted) else wanted
+
+
+def chat_banned(message):
+    """recomp_netplay_chat_banned for a chat message as bytes."""
+    text = message.decode("latin-1")
+    if len(text) > MAX_NAME:
+        return True
+    alnum = "".join(c.lower() if c.isascii() and c.isalnum() else " " for c in text).split()
+    for i, tok in enumerate(alnum):
+        if any(term in tok for term in NAMES_CODES):
+            return True
+        joined = tok
+        for nxt in alnum[i + 1:i + 4]:
+            if len(joined) + len(nxt) > 16:
+                break
+            joined += nxt
+            if joined in NAMES_CODES:
+                return True
+    for leet in (False, True):
+        mapped = text.translate(NAME_LEET) if leet else text
+        words = "".join(c.lower() if c.isascii() and c.isalpha() else " " for c in mapped).split()
+        for i, word in enumerate(words):
+            if word_banned(word):
+                return True
+            at = 0
+            while at < len(word):
+                if any(runs_at(word, at, term) is not None for term in NAMES_ANYWHERE):
+                    return True
+                at += run_length(word, at)
+            joined, end_pos = "", []
+            for j in range(i, min(len(words), i + 16)):
+                if len(joined) + len(words[j]) > 32:
+                    break
+                joined += words[j]
+                end_pos.append(len(joined))
+                if j > i and j - i < 4 and word_banned(joined):
+                    return True
+            if len(end_pos) < 2:
+                continue
+            for term in NAMES_ANYWHERE:
+                max_at = len(word) if len(term) >= 5 else 1
+                at = 0
+                while at < max_at:
+                    end = runs_at(joined, at, term)
+                    if end is not None:
+                        for pos in end_pos:
+                            if end == pos:
+                                return True
+                            if end < pos and joined[end] == "s" and end + run_length(joined, end) == pos:
+                                return True
+                            if len(term) >= 10 and end < pos and pos - end <= 2:
+                                return True
+                    at += run_length(joined, at)
+    return False
 
 
 def ina_bytes(ina):
@@ -732,6 +820,7 @@ class Matchmaker:
         self.ed_counts = {}  # Ed25519 signs and checks per IPv4 or IPv6 /48 since the last sweep
         self.ed_global_count = 0  # Ed25519 signs and checks across all sources since the last sweep
         self.ed_nonce_cache = {}  # challenge key -> (xuid, issued, known, signature), so resends never re-sign
+        self.chat_times = {}  # XUID -> recent chat timestamps for per-account flood cap
         self.account_counts, self.minute = {}, None  # new accounts each IPv4 or IPv6 /48 registered this minute
         # (endpoint, socket nonce, request) -> (XUID, nonce, expires, its LOGON's hash and answer once it has one)
         self.challenges = {}  # oldest first
@@ -811,6 +900,8 @@ class Matchmaker:
                        self.connect_counts, self.qos_counts, self.ed_counts):
             counts.clear()
         self.ed_global_count = 0
+        for xuid in [x for x, times in self.chat_times.items() if all(now - t >= CHAT_WINDOW_SECONDS for t in times)]:
+            del self.chat_times[xuid]
         # Entries expire in insertion order, so each walk stops at the first live one.
         expire_prefix(self.qos_pending, lambda expires: expires <= now, self._drop_qos_pending)
         expire_prefix(self.challenges, lambda pending: pending[2] <= now, self.take_challenge)
@@ -875,7 +966,10 @@ class Matchmaker:
         if not answers or kind in (CONNECT, CHALLENGE, LOGON, ED_CHALLENGE, ED_LOGON, ED_UPGRADE, HEARTBEAT):
             return self.budgeted(answers, sender, src) + refresh
         sent = self.budgeted(answers, sender, src)
-        size = sum(len(packet) for packet, _ in answers)
+        # CHAT answers carry DONE to the sender first and CHAT_MSG broadcasts after: cache only
+        # the sender's DONE so a UDP retry does not rebroadcast the message to the lobby.
+        cached_answers = answers[:1] if kind == CHAT else answers
+        size = sum(len(packet) for packet, _ in cached_answers)
         # A dropped read changed nothing, so its retry may as well be answered afresh.
         if (not sent and kind in READ_ONLY_KINDS) or size > MAX_CACHE_BYTES:
             return sent + refresh
@@ -891,7 +985,7 @@ class Matchmaker:
         if not self.live_cache:
             self.cache_bytes = 0  # nothing left to count, even if a test replaced the cache
         self.cache_keys.setdefault(src, {})[key] = None
-        self.live_cache[key] = (answers, now + CACHE_SECONDS)
+        self.live_cache[key] = (cached_answers, now + CACHE_SECONDS)
         self.cache_sizes[key] = size
         self.cache_bytes += size
         return sent + refresh
@@ -994,6 +1088,43 @@ class Matchmaker:
 
     def live_request(self, kind, body, nonce, sender, now):
         return LIVE_HANDLERS[kind](self, body, nonce, sender, now)
+
+    def session_member(self, session, account):
+        """True when account hosts session or is present in it as a listed member or paired joiner."""
+        if session.host is account:
+            return True
+        return (account.kid == session.kid and (account.state & PRESENCE_SESSION) != 0 and
+                (account.xuid in session.members or pair_key(account.xuid, session.host.xuid) in self.live_pairs))
+
+    def live_chat(self, body, nonce, sender, now):
+        """Sanitizes, slur-checks and broadcasts one text chat message to a session's members and spectators."""
+        req, kid, length = CHAT_BODY.unpack_from(body)
+        raw = body[CHAT_BODY.size:CHAT_BODY.size + length]
+        me = self.online_at(sender, now)
+        if me is None:
+            return self.done(req, E_ACCESSDENIED, sender, nonce)
+        session = self.sessions.get(kid)
+        if session is None or not self.session_member(session, me):
+            return self.done(req, E_INVALIDARG, sender, nonce)
+        times = [t for t in self.chat_times.get(me.xuid, ()) if now - t < CHAT_WINDOW_SECONDS]
+        if len(times) >= CHAT_PER_WINDOW:
+            self.chat_times[me.xuid] = times
+            return self.done(req, E_FAIL, sender, nonce)
+        # Count every attempt before filtering so rejected spam still hits the flood cap.
+        times.append(now)
+        self.chat_times[me.xuid] = times
+        clean = bytes(c for c in raw if 0x20 <= c <= 0x7e).strip()
+        if not clean or chat_banned(clean):
+            return self.done(req, E_INVALIDARG, sender, nonce)
+        payload = CHAT_MSG_BODY.pack(kid, me.xuid, padded(me.gamertag, 16), len(clean)) + clean
+        answers = self.done(req, HRESULT_OK, sender, nonce)
+        for account in self.by_endpoint.values():
+            if not online(account, now) or not self.session_member(session, account):
+                continue
+            if account is not me and me.xuid in self.mutes.get(account.xuid, ()):
+                continue
+            answers.append((header(CHAT_MSG) + account.nonce + payload, account.endpoint))
+        return answers
 
     def live_members(self, body, nonce, sender, now):
         """A host's session players, from the game's own table (g_session_players): the
@@ -1109,6 +1240,7 @@ class Matchmaker:
             if not self.mutes[owner]:
                 del self.mutes[owner]
         self.feedback_kinds.pop(xuid, None)
+        self.chat_times.pop(xuid, None)
         for (target, kind), senders in list(self.feedback.items()):
             if target == xuid:
                 del self.feedback[(target, kind)]  # its rows go with it as the target
@@ -1994,6 +2126,13 @@ def _u8_items(head_size, maximum, item_size):
 live_members_ok = _u8_items(MEMBERS_BODY.size, MAX_MEMBERS, 8)
 live_stat_read_ok = _u8_items(STAT_READ_BODY.size, MAX_READ_STATS, 8)
 
+def live_chat_ok(body):
+    if len(body) < CHAT_BODY.size:
+        return False
+    length = body[CHAT_BODY.size - 1]
+    return 1 <= length <= MAX_CHAT and len(body) == CHAT_BODY.size + length
+
+
 LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_logon,
                  SESSION_PUT: Matchmaker.live_session_put, SESSION_DEL: Matchmaker.live_session_del,
                  SEARCH: Matchmaker.live_search, FIND: Matchmaker.live_find, CONNECT: Matchmaker.live_connect,
@@ -2002,7 +2141,8 @@ LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_lo
                  STAT_READ: Matchmaker.live_stat_read, LEADERS: Matchmaker.live_leaders,
                  MEMBERS: Matchmaker.live_members, LAN_ENDPOINT: Matchmaker.live_lan_endpoint,
                  ED_CHALLENGE: Matchmaker.live_ed_challenge, ED_LOGON: Matchmaker.live_ed_logon,
-                 HEARTBEAT: Matchmaker.live_heartbeat, ED_UPGRADE: Matchmaker.live_ed_upgrade}
+                 HEARTBEAT: Matchmaker.live_heartbeat, ED_UPGRADE: Matchmaker.live_ed_upgrade,
+                 CHAT: Matchmaker.live_chat}
 # STAT_WRITE at MAX_STAT_WRITE (64) is 721 body bytes (743 on the wire), inside MAX_PACKET.
 LIVE_CHECKS = {CHALLENGE: _fixed_body(CHALLENGE_BODY.size),
                LOGON: _bounded_body(LOGON_BODY.size, LOGON_BODY.size - 16, 15),
@@ -2023,7 +2163,8 @@ LIVE_CHECKS = {CHALLENGE: _fixed_body(CHALLENGE_BODY.size),
                ED_CHALLENGE: _fixed_body(ED_CHALLENGE_BODY.size),
                ED_LOGON: _bounded_body(ED_LOGON_BODY.size, ED_LOGON_BODY.size - 16, 15),
                HEARTBEAT: _fixed_body(HEARTBEAT_BODY.size),
-               ED_UPGRADE: _bounded_body(ED_UPGRADE_BODY.size, ED_UPGRADE_BODY.size - 16, 15)}
+               ED_UPGRADE: _bounded_body(ED_UPGRADE_BODY.size, ED_UPGRADE_BODY.size - 16, 15),
+               CHAT: live_chat_ok}
 
 
 class Server(asyncio.DatagramProtocol):

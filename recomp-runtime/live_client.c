@@ -46,6 +46,7 @@ enum {
     LIVE_STAT_READ_BYTES = MATCH_ASKED + 4u + 4u + 1u,
     LIVE_LEADERS_BYTES = MATCH_ASKED + 4u + 4u + 8u + 4u + 1u,
     LIVE_MEMBERS_BYTES = MATCH_ASKED + 4u + 8u + 1u, /* then 8 bytes per XUID */
+    LIVE_CHAT_BYTES = MATCH_ASKED + 4u + 8u + 1u,    /* then text bytes */
     LIVE_MAX_MEMBERS = 8u,                           /* g_session_players' slots */
     LIVE_LAN_ENDPOINT_BYTES = MATCH_ASKED + 4u + 4u + 2u,
     LIVE_GROUP_BYTES = LIVE_FRIEND_OP_BYTES,
@@ -60,6 +61,7 @@ enum {
     LIVE_FRIEND_BYTES = 4u + 1u + 1u + 8u + 16u + 4u + 4u + 8u,
     LIVE_DONE_BYTES = 4u + 4u,
     LIVE_PUSH_BYTES = 1u + 8u + 8u,
+    LIVE_CHAT_MSG_BYTES = 8u + 8u + 16u + 1u, /* kid, xuid, gamertag, length, then text */
     LIVE_MUTELIST_BYTES = 4u + 4u + 1u,
     LIVE_STATROW_BYTES = 4u + 4u + 1u + 1u + 4u + 8u + 16u + 4u + 1u,
     LIVE_STAT_BYTES = 11u, /* a stat in an answer: id, type, value */
@@ -215,6 +217,7 @@ typedef struct LiveClient {
 
 /* One player per process: Live runs with the game, not beside it. */
 static LiveClient live;
+static RecompLiveChatHandler live_chat_handler;
 
 static void put16be(uint8_t *out, uint16_t value)
 {
@@ -1276,6 +1279,8 @@ static void sign_out(void)
     live.logged_on = false;
     live.lan_sent = false;
     live.virtual_ina = 0u;
+    live.presence = 0u;
+    memset(live.presence_kid, 0, sizeof live.presence_kid);
     fill_address(&live.user);
     recomp_live_transport_set_local(0u);
     /* No peer or route outlives the account that introduced it. */
@@ -1318,6 +1323,21 @@ static void handle_heartbeat(const LiveRequestState *slot, const uint8_t *body)
     fprintf(stderr, "recomp live: the matchmaker moved this player to a new address\n");
 }
 
+static void handle_chat_msg(const uint8_t *body, size_t size)
+{
+    if (live_chat_handler == NULL || size < LIVE_CHAT_MSG_BYTES) return;
+    const uint8_t *kid = body;
+    const uint64_t xuid = get64be(body + 8u);
+    char gamertag[RECOMP_LIVE_GAMERTAG_BYTES];
+    copy_tag(gamertag, body + 16u);
+    const size_t length = body[32];
+    if (length == 0u || length > RECOMP_LIVE_CHAT_MAX_BYTES || size != LIVE_CHAT_MSG_BYTES + length) return;
+    char text[RECOMP_LIVE_CHAT_MAX_BYTES + 1u];
+    memcpy(text, body + LIVE_CHAT_MSG_BYTES, length);
+    text[length] = '\0';
+    live_chat_handler(kid, xuid, gamertag, text);
+}
+
 static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
 {
     if (kind == LIVE_PUSH) {
@@ -1330,6 +1350,10 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     }
     if (kind == LIVE_LPEER6) {
         handle_lpeer6(body, size);
+        return;
+    }
+    if (kind == LIVE_CHAT_MSG) {
+        handle_chat_msg(body, size);
         return;
     }
     if (size < 4u) return;
@@ -1773,6 +1797,39 @@ bool recomp_live_client_attached(void)
     return live.attached;
 }
 
+void recomp_live_client_set_chat_handler(RecompLiveChatHandler handler)
+{
+    live_chat_handler = handler;
+}
+
+bool recomp_live_client_session_kid(uint8_t kid[8])
+{
+    if (!live.attached || !live.logged_on || (live.presence & 0x10u) == 0u) return false;
+    bool nonzero = false;
+    for (unsigned i = 0u; i < 8u; ++i)
+        if (live.presence_kid[i] != 0u) nonzero = true;
+    if (!nonzero) return false;
+    if (kid != NULL) memcpy(kid, live.presence_kid, 8u);
+    return true;
+}
+
+bool recomp_live_client_send_chat(const uint8_t kid[8], const char *text)
+{
+    if (!live.attached || !live.logged_on || kid == NULL || text == NULL) return false;
+    const size_t length = strlen(text);
+    if (length == 0u || length > RECOMP_LIVE_CHAT_MAX_BYTES) return false;
+    uint8_t packet[LIVE_CHAT_BYTES + RECOMP_LIVE_CHAT_MAX_BYTES];
+    const size_t total = LIVE_CHAT_BYTES + length;
+    uint8_t *at = NULL;
+    LiveRequestState *slot = start_request(LIVE_CHAT, packet, sizeof packet, total, &at);
+    if (slot == NULL) return false;
+    memcpy(at, kid, 8u);
+    at[8] = (uint8_t)length;
+    memcpy(at + 9u, text, length);
+    slot->owned = true;
+    return send_started(slot, packet, total) != 0u;
+}
+
 const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *identity, const char *gamertag,
     const char *digest, const char *server)
 {
@@ -1855,5 +1912,6 @@ void recomp_live_client_detach(void)
         (void)build_session_del(packet, sizeof packet, logoff);
     }
     recomp_live_transport_set_server_handler(NULL);
+    live_chat_handler = NULL;
     memset(&live, 0, sizeof live);
 }

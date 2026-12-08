@@ -502,6 +502,7 @@ static bool sample_keyboard(void)
     keyboard_last_focused = true;
     keyboard_snapshot_generation = recomp_input_keyboard_generation();
     recomp_input_keyboard_sample(keyboard);
+    if (recomp_input_keyboard_text_wanted()) return true;
     recomp_input_bindings_apply_keyboard(pressed, &keyboard_buttons);
     if (pad_has_input(&keyboard_buttons)) last_input_keyboard = true;
     return true;

@@ -26,10 +26,11 @@ struct RecompOverlayImgui {
     double last_ms = 0.0;
 };
 
+bool recomp_overlay_imgui_has_content(const RecompOverlayText *text);
 bool recomp_overlay_imgui_start(RecompOverlayImgui &state, uint32_t height,
     bool (*init_backend)(void *), void *user);
 ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t width, uint32_t height,
-    float display_aspect, const RecompOverlayText &text,
+    float display_aspect, const RecompOverlayText *text,
     void (*invalidate_fonts)(void *), void (*new_frame)(void *), void *user);
 void recomp_overlay_imgui_shutdown(RecompOverlayImgui &state, void (*shutdown_backend)(void *),
     void *user);

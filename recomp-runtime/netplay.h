@@ -133,6 +133,10 @@ void recomp_netplay_reset_session(RecompNetplay *net);
 /* True for a profile name that is not allowed online, or one too long to
    check. Takes UTF-8. */
 bool recomp_netplay_name_banned(const char *name);
+/* Word-aware check for multi-word chat messages: blocks the same slurs and
+   codes (including spaced-out evasions) without flagging normal phrases whose
+   adjacent words happen to join into a banned substring. */
+bool recomp_netplay_chat_banned(const char *message);
 void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage);
 /* Tells the peer this runner is quitting or timed out on it (leaving), or

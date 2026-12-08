@@ -9,6 +9,7 @@
 #include "dsound_stream_adapter.h"
 #include "host_time.h"
 #include "input_keyboard_win32.h"
+#include "live_client.h"
 #include "xvoice_adapter.h"
 #include "guest_snapshot.h"
 #include "fiber_adapter.h"
@@ -635,6 +636,7 @@ static void onSwap(std::uint32_t frame)
     recomp_xvoice_pump(voice_now);
     recomp_dsound_streams_pump(voice_now);
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_sampled(0x76u), recomp_input_keyboard_text_wanted());
+    recomp_live_chat_frame();
     if (!cardPending) return;
     cardPending = false;
     showCard();

@@ -7,8 +7,8 @@ Match, met in the game's lobby and played three Team Battle matches without
 a desync. The matchmaker pairs lobby members with each other, which the
 game's own spectating needs: a spectator subscribes to one fighter's state
 stream, and a match whose two fighters both joined a host who is not
-fighting needs the same path. Friends, invites, rankings, voice chat and two
-machines across the internet have only run in unit tests.
+fighting needs the same path. Friends, invites, rankings, voice chat, text chat
+and two machines across the internet have only run in unit tests.
 
 ## Turning it on
 
@@ -59,6 +59,12 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   unmute the microphone. During rollback fights, voice datagrams (msg type 7)
   arrive on live frames and stay off the rewind log, and voice completion
   pumps skip hidden rollback reruns.
+- **Session text chat.** Press **T** in a Live session (lobby, fight or
+  spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
+  cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
+  `overlay_imgui_panel.cpp`). Chat lives in host memory only so it cannot
+  desync rollback, and both the matchmaker and client apply a word-aware slur
+  filter (`recomp_netplay_chat_banned` / `chat_banned`).
 
 ## Online and offline
 
@@ -212,6 +218,8 @@ game's own lockstep works.
   upload/download (`XOnline` attachment transfer) is not wired to the
   matchmaker (local voicemail record/playback and live voice masks use the
   voice stream path).
+- Session text chat has only run in unit tests so far; live two-machine
+  matchmaker chat sessions have not been tested yet.
 - Lobby spectating ran on one machine only: three and then four runners
   against a local matchmaker, with the session-membership rule. With three,
   the third watched the other two's match with the live stage, both fighters

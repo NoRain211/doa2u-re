@@ -25,6 +25,7 @@
 #include "d3d_vblank.h"
 #include "input_keyboard_win32.h"
 #include "overlay_hud.h"
+#include "overlay_imgui_panel.h"
 #include "overlay_sdl_gpu.h"
 #include "screenshot.h"
 #include "playstation_buttons.h"
@@ -2624,7 +2625,7 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
         if (apply_output_pass) shown = applyGamma(presenter, commands, shown);
         const SDL_GPUBlitRegion source = presentSource(presenter, commands, shown,
             static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-        if (hdrActive(presenter) && recomp_overlay_empty(&overlay) && !recomp_overlay_hud_any_visible()) {
+        if (hdrActive(presenter) && !recomp_overlay_imgui_has_content(&overlay)) {
             releaseHdrImage(presenter);
             // Fast path: decode sRGB and scale to scRGB directly from the game picture.
             hdrPresent(presenter, commands, source.texture, presenter->filter_sampler, source.mip_level,

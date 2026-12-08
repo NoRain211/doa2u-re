@@ -36,6 +36,7 @@ enum {
     MATCH_SEARCH_QOS = 39u,  /* a QoS probe to a listed host, or its answer, through the server */
     LIVE_LPEER6 = 40u,       /* LPEER with IPv6 endpoints; an all-IPv4 pair still gets LPEER */
     LIVE_ED_CHALLENGE = 41u, LIVE_ED_NONCE, LIVE_ED_LOGON, LIVE_HEARTBEAT, LIVE_ED_UPGRADE,
+    LIVE_CHAT = 46u, LIVE_CHAT_MSG, /* session text chat send and broadcast */
     MATCH_HEADER = 6u,
     MATCH_BODY = MATCH_HEADER + RECOMP_NETPLAY_TOKEN_BYTES, /* after the nonce */
     MATCH_ASKED = MATCH_BODY + RECOMP_NETPLAY_TOKEN_BYTES,  /* after the cookie */

@@ -4,6 +4,9 @@
    live_client.c stays plain C, which its test links without the runner. */
 #include "live_client.h"
 
+#include "host_time.h"
+#include "input_keyboard_win32.h"
+#include "live_chat.h"
 #include "live_transport.h"
 #include "netplay.h"
 #include "netplay_profile.h"
@@ -127,11 +130,22 @@ static const RecompLiveBackend *startClient(const char *storage, const char *dig
     return backend;
 }
 
+static void onLiveChatMessage(const uint8_t kid[8], uint64_t xuid, const char *gamertag, const char *text)
+{
+    recomp_live_chat_receive(kid, xuid, gamertag, text, recomp_host_monotonic_ms_u64());
+}
+
 /* std::string and std::filesystem can throw; that must not unwind into C callers. */
 const RecompLiveBackend *recomp_live_client_start(const char *storage, const char *digest)
 {
     try {
-        return startClient(storage, digest);
+        const RecompLiveBackend *backend = startClient(storage, digest);
+        if (backend != nullptr) {
+            recomp_live_chat_reset();
+            recomp_live_chat_set_sender(recomp_live_client_send_chat);
+            recomp_live_client_set_chat_handler(onLiveChatMessage);
+        }
+        return backend;
     } catch (...) {
         std::fprintf(stderr, "recomp live: start-up failed\n");
         return nullptr;
@@ -140,6 +154,18 @@ const RecompLiveBackend *recomp_live_client_start(const char *storage, const cha
 
 void recomp_live_client_stop(void)
 {
+    recomp_live_client_set_chat_handler(nullptr);
+    recomp_live_chat_reset();
     recomp_live_client_detach();
     recomp_live_transport_close();
+}
+
+void recomp_live_chat_frame(void)
+{
+    uint8_t kid[8];
+    const bool in_session = recomp_live_client_session_kid(kid);
+    recomp_live_chat_set_session(in_session, in_session ? kid : nullptr);
+    /* 'T' = 0x54 opens chat, VK_F8 = 0x77 toggles visibility. */
+    recomp_live_chat_tick(recomp_host_monotonic_ms_u64(),
+        recomp_input_keyboard_sampled('T'), recomp_input_keyboard_sampled(0x77u));
 }

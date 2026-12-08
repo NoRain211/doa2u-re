@@ -38,13 +38,12 @@ void recomp_overlay_d3d11_draw(ID3D11Device *device, ID3D11DeviceContext *contex
     const RecompOverlayText *text)
 {
     if (device == nullptr || context == nullptr || target == nullptr ||
-        width == 0u || height == 0u || text == nullptr ||
-        (recomp_overlay_empty(text) && !recomp_overlay_hud_any_visible())) {
+        width == 0u || height == 0u || !recomp_overlay_imgui_has_content(text)) {
         return;
     }
     D3D11Init init{device, context};
     if (!recomp_overlay_imgui_start(overlay, height, initBackend, &init)) return;
-    ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, display_aspect, *text,
+    ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, display_aspect, text,
         invalidateFonts, newFrame, nullptr);
     if (draw_data == nullptr) return;
 

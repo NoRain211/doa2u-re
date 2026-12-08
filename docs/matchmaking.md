@@ -193,6 +193,8 @@ relayed 0 (0 KiB), over the cap 0, bad cookies 0`.
 | 43 ED_LOGON | player, after ED_NONCE status 0 or 1 | the ED_CHALLENGE's request, XUID, 32-byte public key, 64-byte signature, then LOGON's digest, title id, presence state, presence session id, gamertag length and 15 bytes | 13 LOGGED |
 | 44 HEARTBEAT | player logged on with ED_LOGON or ED_UPGRADE, every 5 s | request, XUID, presence state, presence session id | 13 LOGGED; access denied unless the account is online from this socket |
 | 45 ED_UPGRADE | player, after ED_NONCE status 2 | the ED_CHALLENGE's request, legacy XUID, 32-byte public key, 64-byte Ed25519 signature, 32-byte HMAC under the old account key, then LOGON's digest, title id, presence state, presence session id, gamertag length and 15 bytes | 13 LOGGED; replaces the stored HMAC key with the public key in place |
+| 46 CHAT | player or spectator in a session | request, session id, text length (1..180) and text bytes (server keeps printable ASCII) | 25 DONE to sender; 47 CHAT_MSG broadcast to unmuted session members |
+| 47 CHAT_MSG | server | session id, sender XUID, 16-byte zero-padded gamertag, text length (1..180) and printable-ASCII text | — |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the
