@@ -712,10 +712,11 @@ static void hud_speed_clip_tests(void)
         keys[RECOMP_INPUT_HOST_KEY_P] = true;
         memset(&pad, 0, sizeof pad);
         capture_hook(0u, &pad, 0u);
+        check(!frozen, "P freeze refused outside fight modes");
         keys[RECOMP_INPUT_HOST_KEY_P] = false;
         memset(&pad, 0, sizeof pad);
         capture_hook(0u, &pad, 0u);
-        check(!frozen, "P freeze refused outside fight modes");
+        check(!frozen, "P freeze stays off outside fight modes");
     }
 
     /* Offline fight mode (state 5) allows free cam, and leaving for any menu turns it off. */

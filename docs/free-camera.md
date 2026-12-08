@@ -15,7 +15,9 @@ Menus (title screen, main menu, character/stage select, options, gallery, etc.),
 the attract loop, a synctest, and a logon to DOA ONLINE keep it off: moving one
 game's camera or freezing its scene would desync an online match, and menus keep
 their own controls. Leaving DOA ONLINE and entering an offline fight mode brings
-it back.
+it back. (The fight-mode gate reads `g_game_mode_state == 5` from disassembly of
+`game_mode_match_update` and has not yet been confirmed in a live run across
+every mode, especially the attract loop and Watch mode.)
 
 While it flies, the pad and keyboard are the camera's, and the game reads a
 still controller, so it ignores what moves the camera. Taking the camera up
