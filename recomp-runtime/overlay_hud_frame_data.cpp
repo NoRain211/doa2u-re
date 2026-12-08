@@ -173,9 +173,9 @@ void drawSkillInfoBar(ImDrawList *dl, const RecompOverlayImgui &state,
     ImFont *f_body = state.font_body;
     ImFont *f_header = state.font_header;
     ImFont *f_small = state.font_small;
-    const float body_sz = std::max(9.0f, 15.5f * fs);
-    const float header_sz = std::max(11.0f, 19.5f * fs);
-    const float small_sz = std::max(8.5f, 12.0f * fs);
+    const float body_sz = std::max(8.5f, 13.0f * fs);
+    const float header_sz = std::max(10.0f, 16.0f * fs);
+    const float small_sz = std::max(7.5f, 10.2f * fs);
 
     const float x0 = layout.skill.x0;
     const float x1 = layout.skill.x1;
@@ -183,8 +183,8 @@ void drawSkillInfoBar(ImDrawList *dl, const RecompOverlayImgui &state,
     const float skill_y1 = layout.skill.y1;
     const float panel_w = layout.skill.width();
     const float skill_h = layout.skill.height();
-    const float header_h = skill_h * 0.215f;
-    const float body_pad_y = skill_h * 0.035f;
+    const float header_h = skill_h * 0.22f;
+    const float body_pad_y = skill_h * 0.025f;
     const float row_h = (skill_h - header_h - body_pad_y * 2.0f) / 5.0f;
 
     /* Translucent DOA6 charcoal glass backdrop (square corners matching DOA6). */
@@ -203,23 +203,23 @@ void drawSkillInfoBar(ImDrawList *dl, const RecompOverlayImgui &state,
     /* Header: Left lock prompt | Center oblique title | Right page counter. */
     const float hdr_mid_y = skill_y0 + header_h * 0.5f;
     const ImU32 lock_col = fd.locked ? kColAmber : IM_COL32(228, 234, 242, 235);
-    drawLockIcon(dl, ImVec2(x0 + 15.0f * fs, hdr_mid_y), fs, fd.locked, lock_col);
+    drawLockIcon(dl, ImVec2(x0 + 13.0f * fs, hdr_mid_y), 0.84f * fs, fd.locked, lock_col);
     float badge_w = 0.0f;
     const float key_sz = small_sz * 0.88f;
     recomp_overlay_hud_draw_pill(dl, f_small, key_sz,
-        ImVec2(x0 + 25.0f * fs, hdr_mid_y - (key_sz + 2.8f * fs) * 0.5f),
+        ImVec2(x0 + 22.0f * fs, hdr_mid_y - (key_sz + 2.4f * fs) * 0.5f),
         "F5", fs, kColKeyBg,
         fd.locked ? IM_COL32(255, 200, 68, 175) : IM_COL32(215, 224, 236, 115),
-        lock_col, 4.0f, 1.4f, 2.0f, &badge_w);
+        lock_col, 3.4f, 1.2f, 2.0f, &badge_w);
 
     const char *title = fd.page == RECOMP_FRAME_DATA_PAGE_RIGHT ? "SKILL INFO (RIGHT SIDE)"
         : fd.page == RECOMP_FRAME_DATA_PAGE_BOTH ? "SKILL INFO (BOTH SIDES)"
         : "SKILL INFO (LEFT SIDE)";
     const ImVec2 title_sz = f_header->CalcTextSizeA(header_sz, FLT_MAX, 0.0f, title);
     const float title_x = x0 + (panel_w - title_sz.x) * 0.5f;
-    const float lock_text_x = x0 + 30.0f * fs + badge_w;
-    const float lock_avail = title_x - lock_text_x - 10.0f * fs;
-    if (lock_avail > 20.0f * fs) {
+    const float lock_text_x = x0 + 27.0f * fs + badge_w;
+    const float lock_avail = title_x - lock_text_x - 8.0f * fs;
+    if (lock_avail > 18.0f * fs) {
         recomp_overlay_hud_draw_fitted_text(dl, f_small, small_sz, hdr_mid_y, lock_text_x, lock_avail,
             lock_col, fd.locked ? "DISPLAY FIXED" : "FIX/RELEASE DISPLAY", fs);
     }
@@ -231,16 +231,16 @@ void drawSkillInfoBar(ImDrawList *dl, const RecompOverlayImgui &state,
     std::snprintf(page_buf, sizeof page_buf, "%u / %u",
         static_cast<unsigned>(fd.page) + 1u, static_cast<unsigned>(RECOMP_FRAME_DATA_PAGES));
     const ImVec2 page_sz = f_header->CalcTextSizeA(header_sz * 0.92f, FLT_MAX, 0.0f, page_buf);
-    const float page_x = x1 - 14.0f * fs - page_sz.x;
+    const float page_x = x1 - 12.0f * fs - page_sz.x;
     recomp_overlay_hud_draw_italic_text(dl, f_header, header_sz * 0.92f,
         ImVec2(page_x, hdr_mid_y - page_sz.y * 0.50f), IM_COL32(242, 246, 252, 250), page_buf, fs);
     const ImVec2 f4_sz = f_small->CalcTextSizeA(key_sz, FLT_MAX, 0.0f, "F4");
-    const float f4_x = page_x - f4_sz.x - 16.0f * fs;
+    const float f4_x = page_x - f4_sz.x - 13.0f * fs;
     if (f4_x > title_x + title_sz.x + 8.0f * fs) {
         recomp_overlay_hud_draw_pill(dl, f_small, key_sz,
-            ImVec2(f4_x, hdr_mid_y - (key_sz + 2.8f * fs) * 0.5f),
+            ImVec2(f4_x, hdr_mid_y - (key_sz + 2.4f * fs) * 0.5f),
             "F4", fs, kColKeyBg, IM_COL32(215, 224, 236, 115), IM_COL32(215, 224, 236, 215),
-            4.0f, 1.4f, 2.0f);
+            3.4f, 1.2f, 2.0f);
     }
 
     /* Body: 2-column DOA6 table. */
@@ -356,16 +356,16 @@ void drawFrameMeter(ImDrawList *dl, const RecompOverlayImgui &state,
     const float s = layout.scale;
     const float fs = layout.font_scale;
     ImFont *f_small = state.font_small;
-    const float small_sz = std::max(8.5f, 12.0f * fs);
+    const float small_sz = std::max(7.5f, 10.2f * fs);
 
     const float mx0 = layout.meter.x0;
     const float mx1 = layout.meter.x1;
     const float my0 = layout.meter.y0;
     const float my1 = layout.meter.y1;
     const float meter_h = layout.meter.height();
-    const float meter_pad_x = 10.0f * fs;
-    const float meter_pad_y = meter_h * 0.12f;
-    const float cell_h = meter_h * 0.18f;
+    const float meter_pad_x = 8.0f * fs;
+    const float meter_pad_y = meter_h * 0.10f;
+    const float cell_h = meter_h * 0.21f;
     const float row_gap = meter_h * 0.06f;
 
     fillVGrad(dl, mx0, my0, mx1, my1, IM_COL32(14, 18, 24, 210), IM_COL32(20, 24, 32, 218));

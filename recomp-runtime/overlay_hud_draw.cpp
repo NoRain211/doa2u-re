@@ -56,28 +56,29 @@ RecompOverlayHudLayout recomp_overlay_hud_compute_layout(
     const float s = pic_h / 720.0f;
     out.scale = s;
 
-    /* DOA6 Skill Info bar (~90% of HUD width, square corners):
-       - Offline Sparring/Training: bottom at 420/480 so Sparring's bottom input
+    /* DOA6 Skill Info bar (~78% of HUD width, compact ~62..70/480 height, square corners):
+       - Offline Sparring/Training: bottom at 422/480 so Sparring's bottom input
          display (426..468/480) stays uncovered and lifted Hold Feedback (286..320/480)
          stays cleanly above it.
-       - Online Live rollback: bottom at 466/480 (no Sparring input display). */
-    const float skill_w = safeClamp(hud_w * 0.90f, std::min(280.0f * s, hud_w - 8.0f),
+       - Online Live rollback: bottom at 468/480 (no Sparring input display). */
+    const float skill_w = safeClamp(hud_w * 0.78f, std::min(260.0f * s, hud_w - 8.0f),
         std::max(1.0f, hud_w - 12.0f * s));
-    out.font_scale = std::min(s, skill_w / 1040.0f);
+    out.font_scale = std::min(s, skill_w / 920.0f);
 
     if (frame_visible) {
         const float skill_x0 = std::floor(hud_x0 + (hud_w - skill_w) * 0.5f);
-        const float skill_h = std::min(pic_h * (94.0f / 480.0f), pic_h * 0.28f);
-        const float bottom_frac = frame_online ? (466.0f / 480.0f) : (420.0f / 480.0f);
+        const float skill_h = std::min(pic_h * (70.0f / 480.0f),
+            std::max(pic_h * (62.0f / 480.0f), 108.0f * out.font_scale));
+        const float bottom_frac = frame_online ? (468.0f / 480.0f) : (422.0f / 480.0f);
         const float skill_y1 = std::min(pic_y0 + pic_h - 4.0f * s, pic_y0 + pic_h * bottom_frac);
         const float skill_y0 = std::max(pic_y0 + 4.0f * s, skill_y1 - skill_h);
         out.skill = {true, skill_x0, skill_y0, skill_x0 + skill_w, skill_y1};
 
         if (!frame_online && meter_visible) {
-            /* Top-docked offline Frame Meter right below Sparring's info bar (ends ~74/480). */
-            const float meter_y0 = pic_y0 + pic_h * (78.0f / 480.0f);
-            const float meter_h = std::min(pic_h * (36.0f / 480.0f),
-                std::max(16.0f, skill_y0 - meter_y0 - 8.0f * s));
+            /* Compact top-docked offline Frame Meter right below Sparring's info bar (~74/480). */
+            const float meter_y0 = pic_y0 + pic_h * (76.0f / 480.0f);
+            const float meter_h = std::min(pic_h * (26.0f / 480.0f),
+                std::max(14.0f, skill_y0 - meter_y0 - 8.0f * s));
             if (meter_y0 + meter_h <= skill_y0 - 4.0f * s) {
                 out.meter = {true, skill_x0, meter_y0, skill_x0 + skill_w, meter_y0 + meter_h};
             }
@@ -85,11 +86,11 @@ RecompOverlayHudLayout recomp_overlay_hud_compute_layout(
     }
 
     if (netplay_visible) {
-        const float margin = 14.0f * s;
+        const float margin = 12.0f * s;
         const float max_card_w = std::max(1.0f, pic_w - margin * 2.0f);
-        const float card_w = safeClamp(276.0f * s, std::min(180.0f, max_card_w),
-            std::min(max_card_w, pic_w * 0.46f));
-        const float card_h = safeClamp(card_w * 0.375f, 64.0f, std::max(1.0f, pic_h - margin * 2.0f));
+        const float card_w = safeClamp(220.0f * s, std::min(152.0f, max_card_w),
+            std::min(max_card_w, pic_w * 0.36f));
+        const float card_h = safeClamp(card_w * 0.37f, 54.0f, std::max(1.0f, pic_h - margin * 2.0f));
 
         float nx1 = out.picture.x1 - margin;
         float nx0 = nx1 - card_w;

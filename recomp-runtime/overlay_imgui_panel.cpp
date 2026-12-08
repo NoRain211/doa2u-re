@@ -27,9 +27,9 @@ void applyStyle(RecompOverlayImgui &state, float target_height)
        never magnified. Re-baking per layout would churn the atlas on resize. */
     const float hud_scale = target_height / 720.0f;
     const float panel_px = std::clamp(kFontPixels * scale, 12.0f, 60.0f);
-    const float body_px = std::clamp(16.0f * hud_scale, 10.5f, 52.0f);
-    const float header_px = std::clamp(20.0f * hud_scale, 12.5f, 64.0f);
-    const float small_px = std::clamp(12.5f * hud_scale, 9.0f, 40.0f);
+    const float body_px = std::clamp(13.5f * hud_scale, 9.5f, 44.0f);
+    const float header_px = std::clamp(16.5f * hud_scale, 11.0f, 54.0f);
+    const float small_px = std::clamp(10.5f * hud_scale, 8.0f, 34.0f);
 
 #ifdef RECOMP_HAS_ROBOTO_FONT
     auto addRoboto = [&](float px) -> ImFont * {

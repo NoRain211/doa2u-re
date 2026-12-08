@@ -52,8 +52,8 @@ void recomp_overlay_hud_draw_netplay(ImDrawList *dl, const RecompOverlayImgui &s
 
     ImFont *f_body = state.font_body;
     ImFont *f_small = state.font_small;
-    const float body_sz = std::max(9.5f, 15.5f * s);
-    const float small_sz = std::max(8.0f, 11.5f * s);
+    const float body_sz = std::max(8.5f, 15.5f * s);
+    const float small_sz = std::max(7.0f, 11.5f * s);
 
     const float hdr_h = card_h * 0.23f;
     const float metrics_h = card_h * 0.43f;
