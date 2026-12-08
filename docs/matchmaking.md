@@ -502,10 +502,14 @@ a fighter's state stream, and the host may not be fighting. The presence
 finds the session (the in-session bit and XNKID that
 `XOnlineNotificationSetState` gets from `0x2a1340`, set by
 `online_session_join` on every join, which LOGON's heartbeat carries): both
-must name the same session that SESSION_PUT still holds, and both must have a
-live pair with its host when both are non-host members. The presence is only the client's word, though, and
-the server never sees a join, so membership is the host's: both must be in
-the last MEMBERS the session's host sent. The host's runner reads its game's
+must name the same session that SESSION_PUT still holds. The presence is only
+the client's word, though, and the server never sees a join, so membership is
+the host's: both must also be in the last MEMBERS the session's host sent.
+No prior CONNECT pair with the host is required — after a server restart or
+host change, members that already have a direct UDP path to the host do not
+re-CONNECT to it — while requiring both players' own presence and the host's
+MEMBERS list ensures a stranger cannot name the XNKID, and a host cannot list
+a bystander, to learn an address. The host's runner reads its game's
 own session table for it (`g_session_players`, `0xf096f8`, 8 slots of `0x5e`
 bytes with the XUID at `+0x24`, and `g_session_player_count`, `0xf099ec`),
 where `session_players_start` (`0x29ea90`) puts the host,

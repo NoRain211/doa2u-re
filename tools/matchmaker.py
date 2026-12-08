@@ -1659,7 +1659,7 @@ class Matchmaker:
         return logged(HRESULT_OK, account.ina, account.gamertag) + pushes
 
     def keep_pair(self, account, now):
-        """A member's heartbeat keeps its pair with the host, which membership needs."""
+        """A member's heartbeat keeps its host and sibling pairs alive for relay fallback."""
         session = self.sessions.get(account.kid) if account.state & PRESENCE_SESSION else None
         if session is not None and account.xuid in session.members:
             # A member's heartbeat keeps its existing pairs with the host and current
@@ -1854,32 +1854,17 @@ class Matchmaker:
         """The Live pairs address opened; pairs others opened with its players do not count."""
         return self.live_pairs.by_opener.get(address, 0)
 
-    def session_siblings(self, first, second, now):
-        """True when both accounts are in one live session and each has a live pair with its host.
+    def session_siblings(self, first, second):
+        """True when both accounts are in one live session that its host lists them in.
 
-        The game's presence names the session it is in: XOnlineNotificationSetState's
-        in-session bit and XNKID (0x2a1340, on logon and on each join), the key
-        online_session_join sets on every join, which the client's heartbeat carries.
-        A lobby's members then send to each other directly: the two fighters exchange
-        lockstep and input, and a spectator subscribes to a fighter's state stream,
-        and the host may not be fighting. Pairing with a host is not membership, so
-        a stranger who only CONNECTed the host, or a member of the host's other
-        session, does not qualify. The presence only finds the session: the server
-        never sees a join, so both must be in the players the host's own game lists
-        (MEMBERS), which a stranger naming the XNKID is not.
+        Checks each player's own PRESENCE_SESSION + XNKID heartbeat and the
+        host's MEMBERS list (see docs/matchmaking.md); no prior host pair is
+        required, so members still pair after a restart or host change.
         """
         if not first.state & second.state & PRESENCE_SESSION or first.kid != second.kid:
             return False
         session = self.sessions.get(first.kid)
-        if session is None or not {first.xuid, second.xuid} <= session.members:
-            return False
-        for member in (first, second):
-            if member is session.host:
-                continue
-            pair = self.live_pairs.get(pair_key(member.xuid, session.host.xuid))
-            if pair is None or now - pair.used > PAIR_SECONDS:
-                return False
-        return True
+        return session is not None and {first.xuid, second.xuid} <= session.members
 
     def live_connect(self, body, nonce, sender, now):
         req, ina = CONNECT_BODY.unpack(body)
@@ -1911,7 +1896,7 @@ class Matchmaker:
         # An address is the other player's to learn only when they host a Live
         # session, when they connected here first (a joiner may connect back),
         # or when both are in the same live session.
-        sibling = not hosting and self.session_siblings(me, other, now)
+        sibling = not hosting and self.session_siblings(me, other)
         if fresh and not hosting and not sibling:
             self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {self.label(other)} reason=not-host-or-sibling")
             return []

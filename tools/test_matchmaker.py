@@ -838,7 +838,7 @@ class LiveTest(unittest.TestCase):
         self.assertIn(frozenset((B, C)), self.server.met)
 
         # A lobby idle past PAIR_SECONDS: the members' heartbeats keep their host
-        # pairs, so a fresh pair between them still finds the membership.
+        # pairs alive for relay fallback, and a fresh sibling pair still succeeds.
         del self.server.live_pairs[mm.pair_key(B, C)]
         later = 0.6
         while later < mm.PAIR_SECONDS + 20.0:
@@ -846,6 +846,8 @@ class LiveTest(unittest.TestCase):
             for sender, xuid in ((A_AT, A), (B_AT, B), (C_AT, C)):
                 self.join(sender, xuid, kid, later)
             self.server.sweep(later)
+        self.assertIn(mm.pair_key(B, A), self.server.live_pairs)
+        self.assertIn(mm.pair_key(C, A), self.server.live_pairs)
         self.assertEqual(len(add(B_AT, C, later)), 2)
 
         # The host ending the session ends the membership: a fresh pair needs it again.
@@ -901,16 +903,27 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(len(add(B_AT, C, later + 10.0)), 2)
         self.assertEqual(bc_pair.used, later + 10.0)
 
-    def test_a_session_member_needs_a_pair_with_its_host(self):
+    def test_listed_members_pair_without_a_host_pair(self):
         self.online()
+        fourth = proof_for(bytes((4,)) * 32)
+        d = xuid_for(fourth)
+        d_at = ("198.51.100.40", 4000)
+        self.logon(d_at, d, proof=fourth, now=0.0)
         kid = self.put(now=0.0)[2]
-        add = self.connector((A, B, C))
+        add = self.connector((A, B, C, d))
+        # B has no live_pairs entry with host A (e.g. after a server restart or host
+        # change); C connects A, and A lists all three in MEMBERS.
+        self.join(A_AT, A, kid, 0.0)
         self.join(B_AT, B, kid, 0.0)
-        self.assertEqual(len(add(B_AT, A, 0.0)), 2)
-        # C is in the host's list but never CONNECTed its host.
         self.join(C_AT, C, kid, 0.1)
+        self.assertEqual(len(add(C_AT, A, 0.1)), 2)
         self.members(kid, [A, B, C], 0.1)
-        self.assertEqual(add(C_AT, B, 0.2), [])
+        self.assertEqual(len(add(C_AT, B, 0.2)), 2)
+        self.assertEqual(len(add(B_AT, C, 0.25)), 2)
+        # Listing a bystander who does not report presence in kid cannot force a pair.
+        self.members(kid, [A, B, C, d], 0.25)
+        self.assertEqual(add(B_AT, d, 0.3), [])
+        self.assertEqual(add(A_AT, d, 0.3), [])
 
     def test_members_of_a_hosts_two_sessions_are_not_siblings(self):
         self.online()
