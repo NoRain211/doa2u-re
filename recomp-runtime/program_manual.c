@@ -28,6 +28,7 @@
 #include "xbox_memory_layout.h"
 #include "stop_report.h"
 #include "stage_select.h"
+#include "spectator_stage.h"
 #include "select_memory.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
@@ -292,6 +293,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_hit_voice_lookup_manual(guest_address);
     /* The Dynamic KO replay's last pass (ko_replay.c). */
     if (function == NULL) function = recomp_ko_replay_lookup_manual(guest_address);
+    /* An online spectator's stale fighter triggers (spectator_stage.c). */
+    if (function == NULL) function = recomp_spectator_stage_lookup_manual(guest_address);
     /* Unlock Everything keeps saves and awards to what was earned. */
     if (function == NULL) function = recomp_unlock_profile_lookup_manual(guest_address);
     /* PC SETTINGS, a page of the game's Options menu. */
