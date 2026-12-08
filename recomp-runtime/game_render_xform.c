@@ -564,9 +564,9 @@ static void write_invert_frame(
 
     /* The build pass walked the output rows to the end, so the cursor sits one
        past the last row and every countdown has run out. */
-    words[kInvertFrameRowsLeft] = GAME_GUEST_MATRIX_STACK_TOP;
-    words[kInvertFrameOutputBack] = 0u - GAME_GUEST_MATRIX_STACK_TOP;
-    words[kInvertFrameWriteCursor] = GAME_GUEST_MATRIX_STACK_TOP;
+    words[kInvertFrameRowsLeft] = RECOMP_GAME_MATRIX_CURRENT + 0x40u;
+    words[kInvertFrameOutputBack] = 0u - (RECOMP_GAME_MATRIX_CURRENT + 0x40u);
+    words[kInvertFrameWriteCursor] = RECOMP_GAME_MATRIX_CURRENT + 0x40u;
     words[kInvertFrameLastColumn] = (uint32_t)perm[0];
     words[kInvertFrameColumn] = 4u;
     words[kInvertFramePivot] = 4u;
