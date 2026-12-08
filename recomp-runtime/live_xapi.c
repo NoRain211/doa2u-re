@@ -365,6 +365,17 @@ static void live_rollback_reap(void)
     }
 }
 
+/* Eviction when every slot is taken still prefers the oldest close; one that
+   rollback could still rewind to is logged, since that rewind's handle is then stale. */
+static void live_warn_in_window_eviction(const char *what, uint32_t handle, uint32_t closed_frame)
+{
+    if (!recomp_live_rollback_active()) return;
+    const uint32_t frame = recomp_live_rollback_frame();
+    if (frame <= closed_frame || frame - closed_frame <= RECOMP_ROLLBACK_WINDOW)
+        fprintf(stderr, "recomp live: evicting closed %s 0x%08x still inside the rollback window\n",
+            what, handle);
+}
+
 LiveTask *live_xapi_task_find(uint32_t handle)
 {
     if (handle == 0u) return NULL;
@@ -405,6 +416,7 @@ LiveTask *live_xapi_task_new(uint32_t kind)
             oldest_closed = &live_tasks[i];
     }
     if (slot == NULL && oldest_closed != NULL) {
+        live_warn_in_window_eviction("task", oldest_closed->handle, oldest_closed->closed_frame);
         live_xapi_task_release(oldest_closed);
         slot = oldest_closed;
     }
@@ -1843,6 +1855,8 @@ static void live_qos_lookup(void)
             oldest_closed = i;
     }
     if (slot == LIVE_QOS_HANDLES && oldest_closed != LIVE_QOS_HANDLES) {
+        live_warn_in_window_eviction("QoS handle", live_qos_slots[oldest_closed].guest,
+            live_qos_slots[oldest_closed].closed_frame);
         live_qos_slot_release(oldest_closed);
         slot = oldest_closed;
     }
