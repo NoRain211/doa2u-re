@@ -407,9 +407,10 @@ static void photo_tests(void)
         sample(0u, 0u);
         keys[RECOMP_INPUT_HOST_KEY_P] = true;
         sample(0u, 0u);
+        check(!frozen, "P freeze refused outside fight modes");
         keys[RECOMP_INPUT_HOST_KEY_P] = false;
         sample(0u, 0u);
-        check(!frozen, "P freeze refused outside fight modes");
+        check(!frozen, "P freeze stays off outside fight modes");
     }
 
     /* Offline fight mode (state 5) allows free cam, and leaving for any menu turns it off. */
