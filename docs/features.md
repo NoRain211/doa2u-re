@@ -97,7 +97,8 @@ has the short version.
   smaller, with each side's last move: its startup, active and recovery frames
   (**Str**, **Act**, **Rcv**), taken from the game's own per-move frame record,
   its strike priority (**Pri**, 0-9, lower wins simultaneous strike clashes,
-  shown for strikes from the game's hit record), and the frame advantage on hit
+  shown for strikes from the game's hit record; read from static analysis
+  and not yet checked in a live Sparring run), and the frame advantage on hit
   or on guard (blue for plus, red for minus),
   followed from the live fighter state (including the engine's stun-end
   actionable flag so visual recovery tails do not inflate advantage) rather

@@ -1317,18 +1317,24 @@ int main(void)
         recomp_combo_hud_frame_data(0u)->startup == 16u && recomp_combo_hud_frame_data(0u)->active == 2u &&
         recomp_combo_hud_frame_data(0u)->recovery == 23u &&
         recomp_combo_hud_frame_data(0u)->has_priority && recomp_combo_hud_frame_data(0u)->priority == 3u);
-    /* Non-strike classes (hold 5, down attack 14, throw 16) skip section 2 reads. */
+    /* Non-strike classes (hold 5, down attack 14, throw 16) skip priority even
+       with section 2 mapped (slot 4 has priority 6). */
     *recomp_memory(FRAME_PAIRED, 1u) = 0u;
-    put_u32(FRAME_SECTIONS + 0x02u * 4u, 0xdeadbeefu);
     put_u16(FRAME_MOVE_ID, 5u);
-    *recomp_memory(FRAME_CLASS, 1u) = 16u; /* throw attempt */
-    recomp_combo_hud_lookup_manual(MOVE_START)();
-    recomp_combo_hud_lookup_manual(HIT_PASS)();
-    recomp_combo_hud_frame_data_text(0u, &text);
-    expect("frame data hook omits priority for throws", recomp_combo_hud_frame_data(0u)->valid &&
-        !recomp_combo_hud_frame_data(0u)->has_priority &&
-        strcmp(text.frames, "P1  Str 11  Act 3  Rcv 17") == 0);
+    {
+        static const uint8_t non_strikes[] = { 5u, 14u, 16u };
+        for (size_t i = 0; i < sizeof(non_strikes); ++i) {
+            *recomp_memory(FRAME_CLASS, 1u) = non_strikes[i];
+            recomp_combo_hud_lookup_manual(MOVE_START)();
+            recomp_combo_hud_lookup_manual(HIT_PASS)();
+            recomp_combo_hud_frame_data_text(0u, &text);
+            expect("frame data hook omits priority for non-strikes", recomp_combo_hud_frame_data(0u)->valid &&
+                !recomp_combo_hud_frame_data(0u)->has_priority &&
+                strcmp(text.frames, "P1  Str 11  Act 3  Rcv 17") == 0);
+        }
+    }
     /* Out-of-RAM section 2 or 0xff hit slot safely omits priority without aborting. */
+    put_u32(FRAME_SECTIONS + 0x02u * 4u, 0xdeadbeefu);
     *recomp_memory(FRAME_CLASS, 1u) = 2u; /* moving strike */
     recomp_combo_hud_lookup_manual(MOVE_START)();
     recomp_combo_hud_lookup_manual(HIT_PASS)();

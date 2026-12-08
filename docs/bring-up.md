@@ -1495,7 +1495,8 @@ that `fighter_hit_reaction_select` (`0x112be0`) sets as it picks the reaction
 plain). Each row has the move's frames (`Str`, `Act`, `Rcv`), plus strike
 priority (`Pri`, 0-9, lower wins simultaneous strike clashes) for strikes
 (classes 2 and 3, read from the hit slot in section 0 indexing side's section 2
-at `+0x1e`, matching `fighter_strike_priority_compare` `0x109830`), in the
+at `+0x1e`, matching `fighter_strike_priority_compare` `0x109830`; from
+static analysis, not yet checked in a live Sparring run), in the
 bar's lettering at scale 0.75 (the bar's is 0.9), then a result column starting a
 fixed distance along, so it does not move as a result comes and goes: the label
 ("On Hit", "On Guard") then, one space on, the number or KND or CR, then CH or
