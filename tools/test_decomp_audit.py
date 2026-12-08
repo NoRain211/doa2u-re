@@ -132,6 +132,14 @@ class DecompAuditTests(unittest.TestCase):
         self.assertEqual(report["issues"]["untested_groups"], [])
         self.assertFalse(report["issues"]["readme_out_of_sync"])
 
+    def test_export_rejects_empty_group_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fixture(root)
+            self.assertTrue(decomp_audit.export_manual_functions(root, None))
+            with self.assertRaises(ValueError):
+                decomp_audit.export_manual_functions(root, [])
+
 
 if __name__ == "__main__":
     unittest.main()

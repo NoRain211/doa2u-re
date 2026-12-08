@@ -438,7 +438,9 @@ def export_manual_functions(root=ROOT, group_names=None):
     """Return sorted hex addresses for the selected RECOMP_DECOMP groups."""
     groups = parse_group_bindings(root)
     available = {g["group"]: g for g in groups}
-    if group_names:
+    if group_names is not None:
+        if not group_names:
+            raise ValueError("--groups selected no RECOMP_DECOMP group names")
         unknown = [name for name in group_names if name not in available]
         if unknown:
             raise ValueError(
@@ -481,7 +483,7 @@ def main(argv=None):
     if args.export_manual:
         selected = (
             [g.strip() for g in args.groups.split(",") if g.strip()]
-            if args.groups
+            if args.groups is not None
             else None
         )
         try:
