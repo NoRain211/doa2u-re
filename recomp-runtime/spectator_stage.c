@@ -62,6 +62,10 @@ static void side_reset(void)
     restore(saved);
 }
 
+/* 0xff930 (spectator_stream_active) and 0xff990 (spectator_stream_frame, via
+   0x294c20/0x295630/0x295660) are pure read-only peeks into the current frame's
+   stream state, and 0x1d28a0 never yields or pumps networking, so re-querying
+   after sub_001D28A0 observes the same gap state the body saw. */
 static void stage51_exchange(void)
 {
     sub_001D28A0();
