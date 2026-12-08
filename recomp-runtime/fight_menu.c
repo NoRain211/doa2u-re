@@ -25,7 +25,16 @@
    pauses, so the list is left exactly as the game built it.
 
    The page's update only runs while g_pause_menu_open is 1; the draw runs
-   with the fight's other draws through the pause menu's task. */
+   with the fight's other draws through the pause menu's task.
+
+   Sparring (battle modes 9 and 10) has its own menu instead: pause_menu_open
+   returns before pause_menu_begin, and the pause frame calls
+   sparring_menu_frame (0x2928c0) in place of the page update. Its rows 0 to 8
+   (CONTINUE first, CHARACTER SELECT and QUIT last) are hardcoded in its
+   navigation (0x292730), input (0x292050) and both draws (0x2905f0 actions,
+   0x28fc50 rows), so the runner's rows go below QUIT, as rows 9 and 10, and
+   the frame wrapper drives them itself. The frame's answer closes the pause:
+   1 continue, 2 character select, 3 quit. */
 enum {
     PAUSE_BEGIN = 0xdb2f0u,
     PAUSE_UPDATE = 0xdb400u,
@@ -54,6 +63,21 @@ enum {
 
     SCREEN_WIDTH = 0x008783b8u,    /* u16 */
 
+    SPARRING_FRAME = 0x002928c0u,
+    SPARRING_ACTIONS = 0x002905f0u,
+    SPARRING_ROWS = 0x0028fc50u,
+    BATTLE_MODE = 0x0087cfa0u,     /* u8: 9 and 10 are Sparring */
+    TAG_MATCH = 0x0087d49du,       /* u8: the actions draw leaves out row 4 */
+    SPARRING_PAD = 0x00eb8656u,    /* u8: the one pad its menu reads */
+    SPARRING_ROW = 0x00eb865cu,
+    SPARRING_CLOSING = 0x00eb865au, /* set: the toggle starts closing */
+    SPARRING_POPUP = 0x00eb866au,  /* depth of a row's open popup, 0 in the list */
+    SPARRING_PROMPT = 0x00eb866bu, /* 0: its draws add the row's help line */
+    SPARRING_OPEN = 0x00eb8672u,
+    SPARRING_COMMANDS = 0x00eb8673u, /* the command list drawn in its place */
+    HUD_TEXT_SCALE = 0x003c2d6cu,  /* 0.9 */
+    SPARRING_LAST = 8u,            /* QUIT */
+
     PHOTO_ID = 0x0du,
     QUICK_ID = 0x0eu,
     LIST_MAX = 14u,
@@ -71,7 +95,15 @@ enum {
     BAR_FLAGS = 0x10000004u,
     TITLE_BAR_FLAGS = 0x10000005u,
     TITLE_BAR_FLAGS_ALT = 0x10500005u,
+    BTN_UP = 0x10001u,             /* d-pad or stick up */
+    BTN_DOWN = 0x20002u,           /* d-pad or stick down */
+    BTN_CONFIRM = 0x100u,          /* A */
+    BTN_CONFIRM_ANY = 0x110u,      /* A or Start */
+    BTN_BACK = 0x220u,             /* B or Back */
+    BTN_CLOSE = 0x230u,            /* Start, B or Back */
+    SOUND_MOVE = 0x23,
     SOUND_CONFIRM = 0x24,
+    SOUND_BACK = 0x29,
 };
 
 /* The pause menu's two text and sprite descriptors, as its draw builds them.
@@ -114,6 +146,14 @@ extern void sub_000B20B0(void);
 extern void sub_000B1060(void);
 extern void sub_00134550(void);
 extern void sub_000212E0(void);
+extern void sub_002928C0(void);
+extern void sub_00291CB0(void);
+extern void sub_002905F0(void);
+extern void sub_0028FC50(void);
+extern void sub_0028EC10(void);
+extern void sub_000AB4E0(void);
+extern void sub_000AB460(void);
+extern void sub_000A0AE0(void);
 
 /* The labels per game language (Japanese reads English). */
 static const recomp_utf16 *const PHOTO_LABEL[6] = {
@@ -171,15 +211,28 @@ void recomp_fight_menu_sound(unsigned id)
     kernel_call_lifted(sub_000FE450, arguments, 2u);
 }
 
+static bool sparring(void)
+{
+    const uint8_t mode = *recomp_memory(BATTLE_MODE, 1u);
+    return mode == 9u || mode == 10u;
+}
+
+/* The one pad the menu reads: whoever paused, or Sparring's own. */
+static unsigned menu_pad(void)
+{
+    if (sparring()) return *recomp_memory(SPARRING_PAD, 1u);
+    return *recomp_memory(PLAYER_PAD + *recomp_memory(PAUSE_PLAYER, 1u), 1u);
+}
+
 /* The buttons pressed this frame on the pad of whoever paused, which is the
-   only pad pause_menu_page_update reads. The game's list takes fresh presses
+   only pad pause_menu_page_update reads (in Sparring, its menu's pad). The game's list takes fresh presses
    (0xa94a78); this takes the pad's repeat word (0xa94a80), which holds those
    same presses and, for a held direction, a repeat, so a page can step a value
    by holding. As the game does, it drops the stick's bits 16 to 19 unless the
    stick is held (0xa94a70 bits 16 to 19), and then drops the d-pad's 0 to 3. */
 uint32_t recomp_fight_menu_buttons(void)
 {
-    const unsigned pad = *recomp_memory(PLAYER_PAD + *recomp_memory(PAUSE_PLAYER, 1u), 1u);
+    const unsigned pad = menu_pad();
     if (pad > 3u) return 0u;
     const uint32_t pressed = *recomp_memory_u32(PAD_REPEAT + PAD_STRIDE * pad);
     return (*recomp_memory_u32(PAD_STATE + PAD_STRIDE * pad) & 0xf0000u) == 0u ? pressed & 0xfff0ffffu
@@ -288,24 +341,32 @@ static int entry_at(unsigned position)
     return -1;
 }
 
+/* Acts on PHOTO MODE or QUICK SETTINGS; returns true when PHOTO MODE was chosen. */
+static bool choose_entry(int entry)
+{
+    if (entry == PHOTO_ID) {
+        recomp_fight_menu_sound(SOUND_CONFIRM);
+        photo_pending = true;
+        photo_port = menu_pad();
+        fprintf(stderr, "recomp fight menu: PHOTO MODE\n");
+        return true;
+    }
+    if (host.quick_open()) {
+        recomp_fight_menu_sound(SOUND_CONFIRM);
+        fprintf(stderr, "recomp fight menu: QUICK SETTINGS\n");
+    }
+    return false;
+}
+
 static void act_on_confirm(void)
 {
     if (*recomp_memory(PAUSE_STATE, 1u) != 0u) return;
     const unsigned position = *recomp_memory(PAUSE_POSITION, 1u);
     const int entry = entry_at(position);
     if (entry < 0) return;
-    if ((recomp_fight_menu_buttons() & 0x110u) == 0u) return;
-    if (entry == PHOTO_ID) {
-        recomp_fight_menu_sound(SOUND_CONFIRM);
-        photo_pending = true;
-        photo_port = *recomp_memory(PLAYER_PAD + *recomp_memory(PAUSE_PLAYER, 1u), 1u);
-        /* As CONTINUE: the next update returns it and the menu closes. */
-        set_u32(PAUSE_CONTINUE, 1u);
-        fprintf(stderr, "recomp fight menu: PHOTO MODE\n");
-    } else if (host.quick_open()) {
-        recomp_fight_menu_sound(SOUND_CONFIRM);
-        fprintf(stderr, "recomp fight menu: QUICK SETTINGS\n");
-    }
+    if ((recomp_fight_menu_buttons() & BTN_CONFIRM_ANY) == 0u) return;
+    if (choose_entry(entry))
+        set_u32(PAUSE_CONTINUE, 1u); /* as CONTINUE: the next update returns it and the menu closes */
 }
 
 /* The page is up and owns the pause menu's update and draw. */
@@ -379,8 +440,7 @@ static void plate(int x, int y, int width, uint32_t first, uint32_t second, uint
 /* The pause menu's row plate: the player's colours on the selected row. */
 void recomp_fight_menu_plate(int x, int y, int width, bool selected)
 {
-    const unsigned player = *recomp_memory(PAUSE_PLAYER, 1u);
-    const unsigned pad = *recomp_memory(PLAYER_PAD + player, 1u);
+    const unsigned pad = menu_pad();
     uint32_t first, second;
     if (selected) {
         first = (*recomp_memory_u32(PLAYER_COLOURS + 4u * pad) & 0xffffffu) | 0xff000000u;
@@ -392,12 +452,9 @@ void recomp_fight_menu_plate(int x, int y, int width, bool selected)
     plate(x, y, width, first, second, BAR_FLAGS, BAR_FLAGS);
 }
 
-/* A row of the pause menu's text, centred at x, starting at x, or ending at
-   x: ui_draw_text (0xb20b0) aligns by the flags' bits 0-1, 1 centre and 2
-   right, and squeezes text wider than TEXT_WIDTH to fit. */
-void recomp_fight_menu_text(uint32_t string, int x, int y, bool bright, unsigned align)
+static void draw_text(uint32_t string, int x, int y, uint32_t colour, uint32_t flags, uint16_t width,
+                      uint8_t indent, uint8_t height, uint32_t scale, uint32_t continuation)
 {
-    const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
     FightText desc;
     memset(&desc, 0, sizeof desc);
     desc.type = 0x20u;
@@ -405,63 +462,42 @@ void recomp_fight_menu_text(uint32_t string, int x, int y, bool bright, unsigned
     desc.text = string;
     desc.x = (int16_t)x;
     desc.y = (int16_t)y;
-    desc.colour = bright ? 0xffffffffu : 0xff7f7f7fu;
-    desc.flags = (TEXT_FLAGS & ~3u) | (align & 3u);
-    desc.width = TEXT_WIDTH;
-    desc.indent = 0x40u;
-    desc.height = 0x30u;
+    desc.colour = colour;
+    desc.flags = flags;
+    desc.width = width;
+    desc.indent = indent;
+    desc.height = height;
     memcpy(&desc.scale_x, &scale, 4u);
     memcpy(&desc.scale_y, &scale, 4u);
     memcpy(recomp_memory(text, sizeof desc), &desc, sizeof desc);
-    const uint32_t arguments[2] = {text, 0u};
+    const uint32_t arguments[2] = {text, continuation};
     kernel_call_lifted(sub_000B20B0, arguments, 2u);
+}
+
+/* A row of the pause menu's text, centred at x, starting at x, or ending at
+   x: ui_draw_text (0xb20b0) aligns by the flags' bits 0-1, 1 centre and 2
+   right, and squeezes text wider than TEXT_WIDTH to fit. */
+void recomp_fight_menu_text(uint32_t string, int x, int y, bool bright, unsigned align)
+{
+    draw_text(string, x, y, bright ? 0xffffffffu : 0xff7f7f7fu, (TEXT_FLAGS & ~3u) | (align & 3u), TEXT_WIDTH,
+              0x40u, 0x30u, *recomp_memory_u32(0x003c1a44u), 0u);
 }
 
 /* The PAUSED header's plate and its title, left-aligned 0xb0 in and 0x40
    below the plate's top, as 0xb9900 draws them. */
 void recomp_fight_menu_title(int x, int y, int width, uint32_t string)
 {
-    const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
     plate(x, y, width, 0xff1a1a1au, 0x808c8c8cu, TITLE_BAR_FLAGS, TITLE_BAR_FLAGS_ALT);
-    FightText desc;
-    memset(&desc, 0, sizeof desc);
-    desc.type = 0x20u;
-    desc.font = 0x108u;
-    desc.text = string;
-    desc.x = (int16_t)(x + 0xb0);
-    desc.y = (int16_t)(y + 0x40);
-    desc.colour = 0xffffffffu;
-    desc.flags = TITLE_FLAGS;
-    desc.width = TITLE_WIDTH;
-    desc.indent = 0x40u;
-    desc.height = 0x30u;
-    memcpy(&desc.scale_x, &scale, 4u);
-    memcpy(&desc.scale_y, &scale, 4u);
-    memcpy(recomp_memory(text, sizeof desc), &desc, sizeof desc);
-    const uint32_t arguments[2] = {text, 0u};
-    kernel_call_lifted(sub_000B20B0, arguments, 2u);
+    draw_text(string, x + 0xb0, y + 0x40, 0xffffffffu, TITLE_FLAGS, TITLE_WIDTH, 0x40u, 0x30u,
+              *recomp_memory_u32(0x003c1a44u), 0u);
 }
 
 /* The pause menu's help line, in the game's own place at the bottom. */
 void recomp_fight_menu_description(uint32_t string)
 {
-    const uint32_t scale = *recomp_memory_u32(0x003c1a44u);
-    const unsigned language = game_language();
-    FightText desc;
-    memset(&desc, 0, sizeof desc);
-    desc.type = 0x20u;
-    desc.font = 0x108u;
-    desc.text = string;
-    desc.x = 0x1680;
-    desc.y = 0x1aa0;
-    desc.colour = 0xffffffffu;
-    desc.flags = ((((language & 0xfu) | 0x100090u) << 8) | 1u);
-    desc.width = DESCRIPTION_WIDTH;
-    memcpy(&desc.scale_x, &scale, 4u);
-    memcpy(&desc.scale_y, &scale, 4u);
-    memcpy(recomp_memory(text, sizeof desc), &desc, sizeof desc);
-    const uint32_t arguments[2] = {text, 0u};
-    kernel_call_lifted(sub_000B20B0, arguments, 2u);
+    const uint32_t flags = (((game_language() & 0xfu) | 0x100090u) << 8) | 1u;
+    draw_text(string, 0x1680, 0x1aa0, 0xffffffffu, flags, DESCRIPTION_WIDTH, 0u, 0u,
+              *recomp_memory_u32(0x003c1a44u), 0u);
 }
 
 /* Draws one of the runner's labels the way the pause menu draws its own. */
@@ -572,6 +608,133 @@ static void menu_hud(void)
     sub_000BA120();
 }
 
+/* ---- Sparring ---------------------------------------------------------- */
+
+static unsigned sparring_extras(void) { return (unsigned)photo_wanted() + (unsigned)quick_wanted(); }
+
+/* The runner's entry on a Sparring row, or -1. */
+static int sparring_entry(unsigned row)
+{
+    if (row <= SPARRING_LAST) return -1;
+    if (photo_wanted() && row == SPARRING_LAST + 1u) return PHOTO_ID;
+    return row == SPARRING_LAST + sparring_extras() && quick_wanted() ? QUICK_ID : -1;
+}
+
+/* The list is up, with no row's popup open. */
+static bool sparring_list(void)
+{
+    return *recomp_memory(SPARRING_OPEN, 1u) != 0u && *recomp_memory(SPARRING_POPUP, 1u) == 0u;
+}
+
+/* As CONTINUE does over two frames: the toggle (0x291cb0) marks the menu
+   closing, then restores the fight's settings, closes it and answers 1. */
+static uint32_t sparring_close(void)
+{
+    set_u8(SPARRING_CLOSING, 1u);
+    kernel_call_lifted(sub_00291CB0, NULL, 0u);
+    return kernel_call_lifted(sub_00291CB0, NULL, 0u) & 0xffu;
+}
+
+/* Input on the runner's rows, and the steps into them from QUIT and
+   CONTINUE: its answer is the frame's. */
+static uint32_t sparring_input(unsigned row, unsigned last, uint32_t buttons)
+{
+    if (row > SPARRING_LAST && (buttons & BTN_CLOSE) != 0u) { /* Start or B closes, as on its rows */
+        if ((buttons & BTN_BACK) != 0u) recomp_fight_menu_sound(SOUND_BACK);
+        return sparring_close();
+    }
+    if (row > SPARRING_LAST && (buttons & BTN_CONFIRM) != 0u)
+        return choose_entry(sparring_entry(row)) ? sparring_close() : 0u;
+    unsigned to = row;
+    if ((buttons & BTN_UP) != 0u) to = row == 0u ? last : row - 1u;
+    else if ((buttons & BTN_DOWN) != 0u) to = row == last ? 0u : row + 1u;
+    if (to != row) {
+        set_u8(SPARRING_ROW, (uint8_t)to);
+        recomp_fight_menu_sound(SOUND_MOVE);
+    }
+    return 0u;
+}
+
+/* 0x2928c0. The page, while up, owns the frame in place of the game's menu
+   and draws itself as the pause page does inside its update. */
+static void sparring_frame(void)
+{
+    if (quick_page_active()) {
+        host.quick_input();
+        if (quick_page_active()) {
+            kernel_call_lifted(sub_0006BAA0, NULL, 0u);
+            host.quick_draw();
+        }
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    const unsigned last = SPARRING_LAST + sparring_extras();
+    unsigned row = *recomp_memory(SPARRING_ROW, 1u);
+    if (sparring_list() && row > last) /* the camera turned off */
+        set_u8(SPARRING_ROW, (uint8_t)(row = last));
+    if (sparring_list() && last > SPARRING_LAST) {
+        const uint32_t buttons = recomp_fight_menu_buttons();
+        if (row > SPARRING_LAST || (row == SPARRING_LAST && (buttons & BTN_DOWN) != 0u) ||
+            (row == 0u && (buttons & BTN_UP) != 0u)) {
+            kernel_return_caller_cleanup(sparring_input(row, last, buttons));
+            return;
+        }
+    }
+    sub_002928C0();
+}
+
+static void sparring_text(uint32_t string, int y)
+{
+    draw_text(string, 0x1060, y, 0xffffffffu, 0x30031102u, 0xc0u, 0x40u, 0x30u,
+              *recomp_memory_u32(HUD_TEXT_SCALE), 1u);
+}
+
+/* Both draws key their help line by row, which has none for the runner's: a
+   prompt value of 2 keeps it out (0 adds it, 1 also drops the button line),
+   and the runner draws its own. Its rows follow the game's, 30 px apart from
+   y 100, in its plate (0x28ec10) and right-aligned label. */
+static void sparring_draw(void (*game)(void), bool skips_tag_row)
+{
+    if (quick_page_active()) { /* the page draws itself from sparring_frame, as menu_draw skips 0xb9900 */
+        kernel_return_caller_cleanup(0u);
+        return;
+    }
+    const int selected = sparring_list() ? sparring_entry(*recomp_memory(SPARRING_ROW, 1u)) : -1;
+    const uint8_t prompt = *recomp_memory(SPARRING_PROMPT, 1u);
+    if (selected >= 0) set_u8(SPARRING_PROMPT, 2u);
+    game();
+    if (selected >= 0) set_u8(SPARRING_PROMPT, prompt);
+    if (*recomp_memory(SPARRING_OPEN, 1u) == 0u || *recomp_memory(SPARRING_COMMANDS, 1u) != 0u ||
+        *recomp_memory(SPARRING_POPUP, 1u) > 2u)
+        return;
+    const uint32_t origin[2] = {0x348u, 0xd8u}, opaque = 0x3f800000u;
+    kernel_call_lifted(sub_000AB4E0, origin, 2u); /* ui_draw_origin, matching Sparring's row draw */
+    kernel_call_lifted(sub_000AB460, &opaque, 1u); /* ui_draw_alpha */
+    const unsigned language = game_language();
+    unsigned slot = SPARRING_LAST + 1u - (skips_tag_row && *recomp_memory(TAG_MATCH, 1u) != 0u);
+    for (unsigned row = SPARRING_LAST + 1u; row <= SPARRING_LAST + sparring_extras(); ++row, ++slot) {
+        const int entry = sparring_entry(row);
+        uint32_t string = 0u;
+        const int y = 100 + 0x1e * (int)slot;
+        const uint32_t plate[4] = {0x2au, (uint32_t)y, 0xe0u, entry == selected ? 1u : 0u};
+        kernel_call_lifted(sub_0028EC10, plate, 4u);
+        if (recomp_runner_text_lookup(entry == PHOTO_ID ? RECOMP_RUNNER_TEXT_FIGHT_PHOTO
+                                                        : RECOMP_RUNNER_TEXT_FIGHT_QUICK, language, &string))
+            sparring_text(string, (y + 6) << 4);
+    }
+    uint32_t help = 0u;
+    if (selected < 0 || !recomp_runner_text_lookup(selected == PHOTO_ID ? RECOMP_RUNNER_TEXT_FIGHT_PHOTO_HELP
+                                                                        : RECOMP_RUNNER_TEXT_FIGHT_QUICK_HELP,
+                                                    language, &help))
+        return;
+    recomp_fight_menu_description(help);
+    const uint32_t none = 0u;
+    kernel_call_lifted(sub_000A0AE0, &none, 1u); /* ui_message_clear(NULL), as its help line ends */
+}
+
+static void sparring_actions(void) { sparring_draw(sub_002905F0, true); }
+static void sparring_rows(void) { sparring_draw(sub_0028FC50, false); }
+
 /* ---- Install ---------------------------------------------------------- */
 
 void recomp_fight_menu_install(const RecompFightMenuHost *with)
@@ -614,6 +777,9 @@ RecompFunction recomp_fight_menu_lookup_manual(uint32_t guest_address)
     case PAUSE_HUD: return menu_hud;
     case UI_TEXT: return text_draw;
     case UI_SPRITE: return sprite_draw;
+    case SPARRING_FRAME: return sparring_frame;
+    case SPARRING_ACTIONS: return sparring_actions;
+    case SPARRING_ROWS: return sparring_rows;
     default: return NULL;
     }
 }
