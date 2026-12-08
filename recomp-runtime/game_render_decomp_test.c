@@ -20,9 +20,16 @@ uint32_t recomp_program_lookup_generation = 1u;
 static uint8_t *test_ram;
 static bool stub_skip_hidden_draw;
 
-/* Stub the four non-render groups not linked into this test executable. */
+/* Stub the non-render groups not linked into this test executable. */
 RecompFunction recomp_fighter_mesh_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_cloth_collide_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_cloth_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_cloth_grid_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_rope_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_fighter_accessory_lookup_manual(uint32_t address) { (void)address; return NULL; }
 RecompFunction recomp_fighter_pose_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_pose_shapes_lookup_manual(uint32_t address) { (void)address; return NULL; }
+RecompFunction recomp_stage_height_lookup_manual(uint32_t address) { (void)address; return NULL; }
 RecompFunction recomp_game_math_lookup_manual(uint32_t address) { (void)address; return NULL; }
 RecompFunction recomp_library_hot_lookup_manual(uint32_t address) { (void)address; return NULL; }
 

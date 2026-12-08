@@ -12,7 +12,14 @@ static const struct {
     {"render_mesh", recomp_render_mesh_lookup_manual},
     {"render_state", recomp_render_state_lookup_manual},
     {"fighter_mesh", recomp_fighter_mesh_lookup_manual},
+    {"cloth_collide", recomp_cloth_collide_lookup_manual},
+    {"fighter_cloth", recomp_fighter_cloth_lookup_manual},
+    {"fighter_cloth_grid", recomp_fighter_cloth_grid_lookup_manual},
+    {"fighter_rope", recomp_fighter_rope_lookup_manual},
+    {"fighter_accessory", recomp_fighter_accessory_lookup_manual},
     {"fighter_pose", recomp_fighter_pose_lookup_manual},
+    {"pose_shapes", recomp_pose_shapes_lookup_manual},
+    {"stage_height", recomp_stage_height_lookup_manual},
     {"game_math", recomp_game_math_lookup_manual},
     {"render_draw", recomp_render_draw_lookup_manual},
     {"library_hot", recomp_library_hot_lookup_manual},
@@ -26,6 +33,15 @@ bool recomp_game_decomp_enabled(const char *list, const char *group)
         if ((at == list || at[-1] == ',') && (at[length] == ',' || at[length] == '\0')) return true;
     }
     return false;
+}
+
+RecompFunction recomp_game_decomp_lookup_unfiltered(uint32_t address)
+{
+    for (size_t i = 0u; i < sizeof groups / sizeof groups[0]; ++i) {
+        const RecompFunction function = groups[i].lookup(address);
+        if (function != NULL) return function;
+    }
+    return NULL;
 }
 
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)

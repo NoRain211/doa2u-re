@@ -163,13 +163,21 @@ static inline void game_transform_direction_m4(
    unset binds all, "none" none, else a comma list such as "game_math", so
    each group can be checked against the lifted code alone. */
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address);
+RecompFunction recomp_game_decomp_lookup_unfiltered(uint32_t address);
 bool recomp_game_decomp_enabled(const char *list, const char *group);
 
 RecompFunction recomp_render_xform_lookup_manual(uint32_t address);
 RecompFunction recomp_render_mesh_lookup_manual(uint32_t address);
 RecompFunction recomp_render_state_lookup_manual(uint32_t address);
 RecompFunction recomp_fighter_mesh_lookup_manual(uint32_t address);
+RecompFunction recomp_cloth_collide_lookup_manual(uint32_t address);
+RecompFunction recomp_fighter_cloth_lookup_manual(uint32_t address);
+RecompFunction recomp_fighter_cloth_grid_lookup_manual(uint32_t address);
+RecompFunction recomp_fighter_rope_lookup_manual(uint32_t address);
+RecompFunction recomp_fighter_accessory_lookup_manual(uint32_t address);
 RecompFunction recomp_fighter_pose_lookup_manual(uint32_t address);
+RecompFunction recomp_pose_shapes_lookup_manual(uint32_t address);
+RecompFunction recomp_stage_height_lookup_manual(uint32_t address);
 RecompFunction recomp_game_math_lookup_manual(uint32_t address);
 RecompFunction recomp_render_draw_lookup_manual(uint32_t address);
 RecompFunction recomp_library_hot_lookup_manual(uint32_t address);

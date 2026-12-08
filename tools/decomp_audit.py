@@ -140,21 +140,76 @@ def parse_tested_runtime_sources(root=ROOT):
     cmake_path = root / "recomp-runtime/CMakeLists.txt"
     text = cmake_path.read_text(encoding="utf-8")
 
-    # Map CMake executable target name -> set of source filenames
-    targets = {}
-    for m in re.finditer(r"add_executable\s*\(([^)]+)\)", text, re.S):
+    # Collect set(VAR ...) lists so ${VAR} expands in targets and OBJECT libs.
+    variables = {}
+    for m in re.finditer(r"\bset\s*\(([^)]+)\)", text, re.S):
         tokens = re.findall(r"[^\s\"']+", m.group(1))
+        if len(tokens) >= 2:
+            variables[tokens[0]] = tokens[1:]
+
+    def expand_tokens(raw_tokens, seen=frozenset()):
+        expanded = []
+        for tok in raw_tokens:
+            var = re.fullmatch(r"\$\{([A-Za-z0-9_]+)\}", tok)
+            if var and var.group(1) in variables and var.group(1) not in seen:
+                name = var.group(1)
+                expanded.extend(expand_tokens(variables[name], seen | {name}))
+            else:
+                expanded.append(tok)
+        return expanded
+
+    # Expand simple foreach(var IN ITEMS a b ...) ... endforeach() blocks.
+    def expand_foreach(m):
+        var_name = m.group(1)
+        items = re.findall(r"[^\s\"']+", m.group(2))
+        body = m.group(3)
+        parts = []
+        for item in items:
+            sub = body.replace(f"${{{var_name}}}", item)
+            # Support string(REPLACE "_" "-" out_var "${item}") inside loops.
+            for rm in re.finditer(
+                r'string\s*\(\s*REPLACE\s+"([^"]*)"\s+"([^"]*)"\s+([A-Za-z0-9_]+)\s+"([^"]*)"\s*\)',
+                sub,
+            ):
+                sub = sub.replace(f"${{{rm.group(3)}}}", rm.group(4).replace(rm.group(1), rm.group(2)))
+            parts.append(sub)
+        return "\n".join(parts)
+
+    expanded_text = re.sub(
+        r"\bforeach\s*\(\s*([A-Za-z0-9_]+)\s+IN\s+ITEMS\s+([^)]+)\)(.*?)\bendforeach\s*\([^)]*\)",
+        expand_foreach,
+        text,
+        flags=re.S,
+    )
+
+    # Map OBJECT / static library names -> set of source filenames.
+    libraries = {}
+    for m in re.finditer(r"\badd_library\s*\(([^)]+)\)", expanded_text, re.S):
+        tokens = expand_tokens(re.findall(r"[^\s\"']+", m.group(1)))
+        if tokens:
+            libraries[tokens[0]] = {
+                tok for tok in tokens[1:] if tok.endswith((".c", ".cpp"))
+            }
+
+    # Map CMake executable target name -> set of source filenames.
+    targets = {}
+    for m in re.finditer(r"\badd_executable\s*\(([^)]+)\)", expanded_text, re.S):
+        tokens = expand_tokens(re.findall(r"[^\s\"']+", m.group(1)))
         if not tokens:
             continue
         target = tokens[0]
-        sources = {
-            tok for tok in tokens[1:] if tok.endswith((".c", ".cpp"))
-        }
+        sources = set()
+        for tok in tokens[1:]:
+            obj = re.fullmatch(r"\$<TARGET_OBJECTS:([A-Za-z0-9_]+)>", tok)
+            if obj and obj.group(1) in libraries:
+                sources |= libraries[obj.group(1)]
+            elif tok.endswith((".c", ".cpp")):
+                sources.add(tok)
         targets[target] = sources
 
-    # Find targets registered via add_test(... COMMAND <target> ...)
+    # Find targets registered via add_test(... COMMAND <target> ...).
     tested_sources = set()
-    for m in re.finditer(r"add_test\s*\(([^)]+)\)", text, re.S):
+    for m in re.finditer(r"\badd_test\s*\(([^)]+)\)", expanded_text, re.S):
         tokens = re.findall(r"[^\s\"']+", m.group(1))
         if "COMMAND" in tokens:
             cmd_idx = tokens.index("COMMAND") + 1

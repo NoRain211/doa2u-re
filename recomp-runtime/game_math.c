@@ -1,34 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Hand-decompiled skeleton, trig, matrix-rotation and stage-pick math:
-   0x63630, 0x636d0, 0x63780, 0x144940, 0x145750, 0x283370, 0x2835b0,
-   0x2835c0, 0x283610, 0x2836c0, 0x2852c0, 0x2853e0 and 0x285500. Each
+   0x63630, 0x636d0, 0x63780, 0x144940, 0x145750, 0x283110, 0x283230,
+   0x283370, 0x2835b0, 0x2835c0, 0x2835e0, 0x283610, 0x2836c0, 0x2852c0,
+   0x285330, 0x2853e0, 0x285450, 0x285500 and 0x285570. Each
    replacement keeps the lifted function's guest RAM writes, leftover stack
    frames, register results and float rounding, so rollback peers and SyncTest
    see the same state. */
-#include "game_decomp.h"
-#include "kernel_abi.h"
-#include "recomp_types.h"
-
-#include <limits.h>
-#include <string.h>
-
-/* recomp_types.h maps the guest register names onto the runtime and points
-   memcpy/memset at the guest-memory copies the generated code needs; this file
-   reads the registers through their runtime fields and copies host pointers,
-   so drop both sets of macros before the first definition. */
-#undef memcpy
-#undef memset
-#undef eax
-#undef ecx
-#undef edx
-#undef ebx
-#undef esi
-#undef edi
-#undef esp
-#undef ebp
-#undef g_esp
-#undef g_ebp
-#undef g_seh_ebp
+#include "game_decomp_abi.h"
 
 enum {
     /* g_matrix_current: the four float4 rows composed by the matrix multiply at
@@ -50,52 +28,18 @@ enum {
     GUEST_SIN_TABLE = 0x00e65f68
 };
 
-/* Host pointer to a guest RAM span. The generated code reaches RAM through a
-   flat mapping; take the runtime's inlined path, falling back to the checked
-   one so write watches, access logs and pending device writes still see the
-   access when they are on. */
-static inline uint8_t *guest_bytes(uint32_t address, size_t width)
-{
-    uint8_t *ram = recomp_memory_ram(address, width);
-
-    return ram != NULL ? ram : recomp_memory(address, width);
-}
-
-static inline double math_x87_round(double value)
-{
-    return (recomp_runtime.fpu_control_word & 0x300u) != 0u
-        ? value
-        : recomp_fp_round24(value);
-}
-
-static inline float math_u32_to_f32(uint32_t bits)
-{
-    float value;
-
-    memcpy(&value, &bits, sizeof value);
-    return value;
-}
-
-static inline uint32_t math_f32_to_u32(float value)
-{
-    uint32_t bits;
-
-    memcpy(&bits, &value, sizeof bits);
-    return bits;
-}
-
 /* 0x00283370: fast SSE continued-fraction atanf using Intel RCPSS estimates. */
 static float atan_fast_eval(float x)
 {
-    const float c_de0 = math_u32_to_f32(0xbdbbb0f6u);
-    const float c_de4 = math_u32_to_f32(0xbfb2a61fu);
-    const float c_de8 = math_u32_to_f32(0xc2bcc9b1u);
-    const float c_dec = math_u32_to_f32(0x414e36d1u);
-    const float c_df0 = math_u32_to_f32(0x3fa3cf0fu);
-    const float c_df4 = math_u32_to_f32(0x400c9f34u);
-    const float c_df8 = math_u32_to_f32(0x40da37c2u);
-    const float c_dfc = math_u32_to_f32(0x41e1a443u);
-    const float neg_abs = math_u32_to_f32(math_f32_to_u32(x) | 0x80000000u);
+    const float c_de0 = game_bits_to_f32(0xbdbbb0f6u);
+    const float c_de4 = game_bits_to_f32(0xbfb2a61fu);
+    const float c_de8 = game_bits_to_f32(0xc2bcc9b1u);
+    const float c_dec = game_bits_to_f32(0x414e36d1u);
+    const float c_df0 = game_bits_to_f32(0x3fa3cf0fu);
+    const float c_df4 = game_bits_to_f32(0x400c9f34u);
+    const float c_df8 = game_bits_to_f32(0x40da37c2u);
+    const float c_dfc = game_bits_to_f32(0x41e1a443u);
+    const float neg_abs = game_bits_to_f32(game_f32_to_bits(x) | 0x80000000u);
 
     /* 0x28338b: COMISS -|x|, -1.0f; JC large_branch (jumps on < -1 or NaN). */
     if (neg_abs >= -1.0f) {
@@ -110,8 +54,8 @@ static float atan_fast_eval(float x)
         const float inv = recomp_rcpss(x);
         const float inv2 = inv * inv;
         float t = recomp_rcpss(c_df0 + inv2) * c_de0;
-        const float half_pi = math_u32_to_f32(
-            (math_f32_to_u32(x) & 0x80000000u) | 0x3fc90fdbu);
+        const float half_pi = game_bits_to_f32(
+            (game_f32_to_bits(x) & 0x80000000u) | 0x3fc90fdbu);
 
         t = recomp_rcpss(t + (c_df4 + inv2)) * c_de4;
         t = recomp_rcpss(t + (c_df8 + inv2)) * c_de8;
@@ -123,20 +67,16 @@ static float atan_fast_eval(float x)
 static void atan_fast(void)
 {
     const uint32_t entry_esp = recomp_runtime.registers.esp;
-    float x;
+    const float x = game_guest_read_f32(entry_esp + 4u);
     float res;
     uint32_t res_bits;
-    uint32_t new_top;
 
-    memcpy(&x, guest_bytes(entry_esp + 4u, sizeof x), sizeof x);
     *recomp_memory_u32(entry_esp - 4u) = recomp_runtime.registers.ebp;
     res = atan_fast_eval(x);
-    res_bits = math_f32_to_u32(res);
+    res_bits = game_f32_to_bits(res);
     *recomp_memory_u32(entry_esp + 4u) = res_bits;
     recomp_runtime.xmm[0].u[0] = res_bits;
-    new_top = (recomp_runtime.fpu_top - 1u) & 7u;
-    recomp_runtime.fpu_top = new_top;
-    recomp_runtime.fpu_stack[new_top] = (double)res;
+    game_x87_push((double)res);
     kernel_return_caller_cleanup(recomp_runtime.registers.eax);
 }
 
@@ -145,14 +85,8 @@ static void sin_u16(void)
 {
     const uint32_t entry_esp = recomp_runtime.registers.esp;
     const uint32_t idx = (uint32_t)*recomp_memory_u16(entry_esp + 4u);
-    float value;
-    uint32_t new_top;
 
-    memcpy(&value, guest_bytes(GUEST_SIN_TABLE + idx * 4u, sizeof value),
-        sizeof value);
-    new_top = (recomp_runtime.fpu_top - 1u) & 7u;
-    recomp_runtime.fpu_top = new_top;
-    recomp_runtime.fpu_stack[new_top] = (double)value;
+    game_x87_push((double)game_guest_read_f32(GUEST_SIN_TABLE + idx * 4u));
     kernel_return_caller_cleanup(idx);
 }
 
@@ -162,14 +96,8 @@ static void cos_u16(void)
     const uint32_t entry_esp = recomp_runtime.registers.esp;
     const uint32_t raw = *recomp_memory_u32(entry_esp + 4u) + 0x4000u;
     const uint32_t idx = raw & 0xffffu;
-    float value;
-    uint32_t new_top;
 
-    memcpy(&value, guest_bytes(GUEST_SIN_TABLE + idx * 4u, sizeof value),
-        sizeof value);
-    new_top = (recomp_runtime.fpu_top - 1u) & 7u;
-    recomp_runtime.fpu_top = new_top;
-    recomp_runtime.fpu_stack[new_top] = (double)value;
+    game_x87_push((double)game_guest_read_f32(GUEST_SIN_TABLE + idx * 4u));
     recomp_runtime.registers.ecx = idx;
     kernel_return_caller_cleanup(raw);
 }
@@ -180,13 +108,10 @@ static void sincos_u16(void)
     const uint32_t entry_esp = recomp_runtime.registers.esp;
     const uint32_t angle = *recomp_memory_u32(entry_esp + 4u);
     const uint32_t out_addr = *recomp_memory_u32(entry_esp + 8u);
-    const uint32_t s_idx = angle & 0xffffu;
     const uint32_t c_idx = (angle + 0x4000u) & 0xffffu;
-    uint32_t s_bits;
-    uint32_t c_bits;
+    const uint32_t s_bits = game_guest_read_u32(GUEST_SIN_TABLE + (angle & 0xffffu) * 4u);
+    const uint32_t c_bits = game_guest_read_u32(GUEST_SIN_TABLE + c_idx * 4u);
 
-    memcpy(&s_bits, guest_bytes(GUEST_SIN_TABLE + s_idx * 4u, 4u), 4u);
-    memcpy(&c_bits, guest_bytes(GUEST_SIN_TABLE + c_idx * 4u, 4u), 4u);
     *recomp_memory_u32(out_addr) = s_bits;
     *recomp_memory_u32(out_addr + 4u) = c_bits;
     recomp_runtime.registers.ecx = out_addr;
@@ -194,49 +119,164 @@ static void sincos_u16(void)
     kernel_return_caller_cleanup(c_idx);
 }
 
+/* 0x002835e0: cdecl (angle, float *sin_out, float *cos_out), table sine and
+   cosine of a 16-bit angle written through two pointers. */
+static void sincos_u16_split(void)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    const uint32_t angle = *recomp_memory_u32(entry_esp + 4u);
+    const uint32_t s_bits =
+        *recomp_memory_u32(GUEST_SIN_TABLE + (angle & 0xffffu) * 4u);
+    const uint32_t c_idx = (angle + 0x4000u) & 0xffffu;
+    uint32_t c_out;
+    uint32_t c_bits;
+
+    *recomp_memory_u32(*recomp_memory_u32(entry_esp + 8u)) = s_bits;
+    c_out = *recomp_memory_u32(entry_esp + 12u);
+    c_bits = *recomp_memory_u32(GUEST_SIN_TABLE + c_idx * 4u);
+    *recomp_memory_u32(c_out) = c_bits;
+    recomp_runtime.registers.ecx = c_out;
+    recomp_runtime.registers.edx = c_idx;
+    kernel_return_caller_cleanup(c_bits);
+}
+
+/* Shared body of 0x00283110 (sincos_f32), cdecl (angle, float *sin_out,
+   float *cos_out), with ESP = `entry_esp` at its first instruction. The angle
+   in radians is scaled by 2/pi into quarter turns: the integer part, from
+   CVTTSS2SI (0x80000000 for NaN or out of range), picks the quadrant sign and
+   whether the fraction folds to 1 - f, and cosine is the same with one quarter
+   turn added. Each fraction then goes through an odd polynomial in sin(pi/2
+   * t), its sign ORed into t. The sign words are stored first and read back
+   from the outputs, so aliased outputs behave as the original's. EAX and EDX
+   come back as the sine and cosine sign words, ECX as cos_out; EBX, ESI and
+   EDI are pushed and restored. */
+static void sincos_f32_at(uint32_t entry_esp)
+{
+    const float c_two_over_pi = game_bits_to_f32(0x3f22f983u);
+    const float c3 = game_bits_to_f32(0xbb996966u);
+    const float c2 = game_bits_to_f32(0x3da335e3u);
+    const float c1 = game_bits_to_f32(0xbf255de7u);
+    const float c0 = game_bits_to_f32(0x3fc90fdbu);
+    const uint32_t angle_bits = *recomp_memory_u32(entry_esp + 4u);
+    const uint32_t s_out = *recomp_memory_u32(entry_esp + 8u);
+    const uint32_t c_out = *recomp_memory_u32(entry_esp + 12u);
+    const float turns = game_bits_to_f32(angle_bits & 0x7fffffffu) * c_two_over_pi;
+    const float turns_c = turns + 1.0f;
+    const int32_t quarter_c = MMX_CVT_F2I(turns_c, 1);
+    const int32_t quarter_s = MMX_CVT_F2I(turns, 1);
+    const uint32_t sign_c = ((uint32_t)quarter_c << 30) & 0x80000000u;
+    const uint32_t sign_s =
+        (angle_bits & 0x80000000u) ^ (((uint32_t)quarter_s << 30) & 0x80000000u);
+    float t_c = turns_c - (float)quarter_c;
+    float t_s = turns - (float)quarter_s;
+    float t2_c;
+    float t2_s;
+    float p_c;
+    float p_s;
+
+    *recomp_memory_u32(entry_esp - 4u) = recomp_runtime.registers.ebp;
+    *recomp_memory_u32(entry_esp - 8u) = recomp_runtime.registers.ebx;
+    *recomp_memory_u32(entry_esp - 12u) = recomp_runtime.registers.esi;
+    *recomp_memory_u32(entry_esp - 16u) = recomp_runtime.registers.edi;
+
+    if ((quarter_c & 1) != 0) t_c = 1.0f - t_c;
+    if ((quarter_s & 1) != 0) t_s = 1.0f - t_s;
+    *recomp_memory_u32(c_out) = sign_c;
+    *recomp_memory_u32(s_out) = sign_s;
+
+    t2_c = t_c * t_c;
+    t2_s = t_s * t_s;
+    p_c = ((t2_c * c3 + c2) * t2_c + c1) * t2_c + c0;
+    p_s = ((t2_s * c3 + c2) * t2_s + c1) * t2_s + c0;
+    p_c = p_c * game_bits_to_f32(game_f32_to_bits(t_c) | *recomp_memory_u32(c_out));
+    p_s = p_s * game_bits_to_f32(game_f32_to_bits(t_s) | *recomp_memory_u32(s_out));
+    *recomp_memory_u32(c_out) = game_f32_to_bits(p_c);
+    *recomp_memory_u32(s_out) = game_f32_to_bits(p_s);
+
+    recomp_runtime.registers.eax = sign_s;
+    recomp_runtime.registers.ecx = c_out;
+    recomp_runtime.registers.edx = sign_c;
+}
+
+static void sincos_f32(void)
+{
+    sincos_f32_at(recomp_runtime.registers.esp);
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
+/* 0x00283230's body with ESP = `entry_esp`: cdecl (angle, float out[2]),
+   pushes (angle, out, out + 1) and calls 0x283110, so out[0] gets the sine
+   and out[1] the cosine. */
+static void sincos_f32_pair_at(uint32_t entry_esp)
+{
+    const uint32_t out = *recomp_memory_u32(entry_esp + 8u);
+
+    *recomp_memory_u32(entry_esp - 4u) = out + 4u;
+    *recomp_memory_u32(entry_esp - 8u) = out;
+    *recomp_memory_u32(entry_esp - 12u) = *recomp_memory_u32(entry_esp + 4u);
+    *recomp_memory_u32(entry_esp - 16u) = 0x00283243u;
+    sincos_f32_at(entry_esp - 16u);
+}
+
+static void sincos_f32_pair(void)
+{
+    sincos_f32_pair_at(recomp_runtime.registers.esp);
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
 /* Shared body of 0x002836c0 (atan2_u16): returns 16-bit scaled angle in EAX
    and mirrors the exact stack spills below entry_esp. */
 static uint32_t atan2_u16_body(float y, float x, uint32_t entry_esp, uint32_t saved_ebp)
 {
-    const uint32_t x_bits = math_f32_to_u32(x);
-    const uint32_t y_bits = math_f32_to_u32(y);
+    const uint32_t x_bits = game_f32_to_bits(x);
+    const uint32_t y_bits = game_f32_to_bits(y);
     const float atan_res = atan_fast_eval(y / x);
-    const uint32_t atan_bits = math_f32_to_u32(atan_res);
+    const uint32_t atan_bits = game_f32_to_bits(atan_res);
     float angle = atan_res;
     float scaled;
     int32_t result;
 
     if ((x_bits & 0x80000000u) != 0u) {
-        angle = angle + math_u32_to_f32((y_bits & 0x80000000u) | 0x40490fdbu);
+        angle = angle + game_bits_to_f32((y_bits & 0x80000000u) | 0x40490fdbu);
     }
-    scaled = angle * math_u32_to_f32(0x4622f983u);
-    if (!(scaled >= -2147483648.0f && scaled < 2147483648.0f)) {
-        result = INT32_MIN;
-    } else {
-        result = (int32_t)scaled;
-    }
+    scaled = angle * game_bits_to_f32(0x4622f983u);
+    result = game_cvttss2si(scaled);
 
-    *recomp_memory_u32(entry_esp + 8u) = math_f32_to_u32(angle);
+    *recomp_memory_u32(entry_esp + 8u) = game_f32_to_bits(angle);
     *recomp_memory_u32(entry_esp - 4u) = saved_ebp;
     *recomp_memory_u32(entry_esp - 8u) = atan_bits;
     *recomp_memory_u32(entry_esp - 12u) = 0x002836e6u;
     *recomp_memory_u32(entry_esp - 16u) = entry_esp - 4u;
     recomp_runtime.fpu_stack[(recomp_runtime.fpu_top - 1u) & 7u] = (double)atan_res;
-    recomp_runtime.xmm[0].u[0] = math_f32_to_u32(scaled);
+    recomp_runtime.xmm[0].u[0] = game_f32_to_bits(scaled);
     return (uint32_t)result;
 }
 
 static void atan2_u16(void)
 {
     const uint32_t entry_esp = recomp_runtime.registers.esp;
-    float y;
-    float x;
-    uint32_t angle;
-
-    memcpy(&y, guest_bytes(entry_esp + 4u, sizeof y), sizeof y);
-    memcpy(&x, guest_bytes(entry_esp + 8u, sizeof x), sizeof x);
-    angle = atan2_u16_body(y, x, entry_esp, recomp_runtime.registers.ebp);
+    const uint32_t angle = atan2_u16_body(game_guest_read_f32(entry_esp + 4u),
+        game_guest_read_f32(entry_esp + 8u), entry_esp, recomp_runtime.registers.ebp);
     kernel_return_caller_cleanup(angle);
+}
+
+/* Rotates rows a and b of g_matrix_current by (s, c), all four lanes:
+   a' = c*a + s*b, b' = c*b - s*a. */
+static void rotate_world_rows(unsigned row_a, unsigned row_b, float s, float c)
+{
+    float a[4];
+    float b[4];
+    float out_a[4];
+    float out_b[4];
+
+    game_guest_read_vec4(GUEST_WORLD_MATRIX + row_a * 16u, a);
+    game_guest_read_vec4(GUEST_WORLD_MATRIX + row_b * 16u, b);
+    for (unsigned lane = 0u; lane < 4u; ++lane) {
+        out_a[lane] = (c * a[lane]) + (s * b[lane]);
+        out_b[lane] = (c * b[lane]) - (s * a[lane]);
+    }
+    game_guest_write_vec4(GUEST_WORLD_MATRIX + row_a * 16u, out_a);
+    game_guest_write_vec4(GUEST_WORLD_MATRIX + row_b * 16u, out_b);
 }
 
 /* 0x002852c0 / 0x002853e0 / 0x00285500: rotate two rows of g_matrix_current
@@ -247,30 +287,10 @@ static void matrix_stack_rotate_rows(unsigned row_a, unsigned row_b, uint32_t ca
     const uint32_t angle = *recomp_memory_u32(entry_esp + 4u);
     const uint32_t s_idx = angle & 0xffffu;
     const uint32_t c_idx = (angle + 0x4000u) & 0xffffu;
-    uint32_t s_bits;
-    uint32_t c_bits;
-    float s;
-    float c;
-    float a[4];
-    float b[4];
-    float out_a[4];
-    float out_b[4];
-    uint8_t *const mat_a = guest_bytes(GUEST_WORLD_MATRIX + row_a * 16u, 16u);
-    uint8_t *const mat_b = guest_bytes(GUEST_WORLD_MATRIX + row_b * 16u, 16u);
+    const uint32_t s_bits = game_guest_read_u32(GUEST_SIN_TABLE + s_idx * 4u);
+    const uint32_t c_bits = game_guest_read_u32(GUEST_SIN_TABLE + c_idx * 4u);
 
-    memcpy(&s_bits, guest_bytes(GUEST_SIN_TABLE + s_idx * 4u, 4u), 4u);
-    memcpy(&c_bits, guest_bytes(GUEST_SIN_TABLE + c_idx * 4u, 4u), 4u);
-    s = math_u32_to_f32(s_bits);
-    c = math_u32_to_f32(c_bits);
-
-    memcpy(a, mat_a, sizeof a);
-    memcpy(b, mat_b, sizeof b);
-    for (unsigned lane = 0u; lane < 4u; ++lane) {
-        out_a[lane] = (c * a[lane]) + (s * b[lane]);
-        out_b[lane] = (c * b[lane]) - (s * a[lane]);
-    }
-    memcpy(mat_a, out_a, sizeof out_a);
-    memcpy(mat_b, out_b, sizeof out_b);
+    rotate_world_rows(row_a, row_b, game_bits_to_f32(s_bits), game_bits_to_f32(c_bits));
 
     /* Mirror leftover stack frame from SUB ESP,0x10; CALL 0x283610; PUSH ECX. */
     *recomp_memory_u32(entry_esp - 4u) = c_bits;
@@ -284,6 +304,46 @@ static void matrix_stack_rotate_rows(unsigned row_a, unsigned row_b, uint32_t ca
     recomp_runtime.registers.ecx = entry_esp - 8u;
     recomp_runtime.registers.edx = c_bits;
     kernel_return_caller_cleanup(c_idx);
+}
+
+/* 0x00285330 / 0x00285450 / 0x00285570: the same rotations by a float angle
+   in radians, through sincos_f32_pair (0x283230) into out[2] at ESP - 8. The
+   sine and cosine are then copied down to ESP - 0x0c / ESP - 0x10 and ECX is
+   pushed over the pair's out argument, so every word of that call chain stays
+   below ESP. EAX and EDX keep 0x283110's sign words. */
+static void matrix_stack_rotate_rows_rad(unsigned row_a, unsigned row_b, uint32_t call_ret)
+{
+    const uint32_t entry_esp = recomp_runtime.registers.esp;
+    uint32_t s_bits;
+    uint32_t c_bits;
+
+    *recomp_memory_u32(entry_esp - 0x14u) = entry_esp - 8u;
+    *recomp_memory_u32(entry_esp - 0x18u) = *recomp_memory_u32(entry_esp + 4u);
+    *recomp_memory_u32(entry_esp - 0x1cu) = call_ret;
+    sincos_f32_pair_at(entry_esp - 0x1cu);
+
+    c_bits = *recomp_memory_u32(entry_esp - 4u);
+    *recomp_memory_u32(entry_esp - 0x10u) = c_bits;
+    s_bits = *recomp_memory_u32(entry_esp - 8u);
+    *recomp_memory_u32(entry_esp - 0x0cu) = s_bits;
+    *recomp_memory_u32(entry_esp - 0x14u) = recomp_runtime.registers.ecx;
+    rotate_world_rows(row_a, row_b, game_bits_to_f32(s_bits), game_bits_to_f32(c_bits));
+    kernel_return_caller_cleanup(recomp_runtime.registers.eax);
+}
+
+static void matrix_stack_rotate_x_rad(void)
+{
+    matrix_stack_rotate_rows_rad(1u, 2u, 0x00285342u);
+}
+
+static void matrix_stack_rotate_y_rad(void)
+{
+    matrix_stack_rotate_rows_rad(2u, 0u, 0x00285462u);
+}
+
+static void matrix_stack_rotate_z_rad(void)
+{
+    matrix_stack_rotate_rows_rad(0u, 1u, 0x00285582u);
 }
 
 static void matrix_stack_rotate_x(void)
@@ -301,19 +361,6 @@ static void matrix_stack_rotate_z(void)
     matrix_stack_rotate_rows(0u, 1u, 0x00285512u);
 }
 
-/* 0x00282f50: fast reciprocal square root (RSQRTSS + one Newton step), using
-   the runtime's portable Intel RSQRTSS estimate for positive inputs. */
-static inline float math_rsqrtf(float x)
-{
-    const float est = recomp_rsqrtss(x);
-    float term = x * est;
-
-    term = term * est;
-    term = term * est;
-    term = term * 0.5f;
-    return (est * 1.5f) - term;
-}
-
 /* 0x00283840: normalize a guest vec3 in place, reproducing the exact stack
    frame words left by 0x283840 and 0x282f50 below call_esp. */
 static void vec3_normalize_at(
@@ -329,35 +376,33 @@ static void vec3_normalize_at(
     uint32_t len2_bits;
 
     *recomp_memory_u32(s) = call_ret;
-    memcpy(v, guest_bytes(vec_addr, sizeof v), sizeof v);
+    memcpy(v, game_guest_memory(vec_addr, sizeof v), sizeof v);
     /* Exact 0x283844..0x283868 order: (x*x + y*y) + z*z. */
     len2 = (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
-    memcpy(&len2_bits, &len2, sizeof len2_bits);
+    len2_bits = game_f32_to_bits(len2);
 
     *recomp_memory_u32(s - 4u) = len2_bits;
     *recomp_memory_u32(s - 8u) = cur_esi;
     recomp_runtime.registers.ecx = len2_bits;
 
     if (len2 > 0.0f) {
-        const float rsqrt = math_rsqrtf(len2);
+        const float rsqrt = game_rsqrt_refined(len2);
         const double r = (double)rsqrt;
-        uint32_t rsqrt_bits;
         double scaled_y;
         double scaled_z;
         const uint32_t top = recomp_runtime.fpu_top;
 
-        memcpy(&rsqrt_bits, &rsqrt, sizeof rsqrt_bits);
         *recomp_memory_u32(s - 12u) = len2_bits;
         *recomp_memory_u32(s - 16u) = 0x00283885u;
         *recomp_memory_u32(s - 20u) = cur_ebp;
-        *recomp_memory_u32(s - 24u) = rsqrt_bits;
+        *recomp_memory_u32(s - 24u) = game_f32_to_bits(rsqrt);
 
-        v[0] = (float)math_x87_round(r * (double)v[0]);
-        scaled_y = math_x87_round(r * (double)v[1]);
+        v[0] = (float)game_x87_round(r * (double)v[0]);
+        scaled_y = game_x87_round(r * (double)v[1]);
         v[1] = (float)scaled_y;
-        scaled_z = math_x87_round(r * (double)v[2]);
+        scaled_z = game_x87_round(r * (double)v[2]);
         v[2] = (float)scaled_z;
-        memcpy(guest_bytes(vec_addr, sizeof v), v, sizeof v);
+        memcpy(game_guest_memory(vec_addr, sizeof v), v, sizeof v);
 
         recomp_runtime.fpu_stack[(top - 1u) & 7u] = scaled_z;
         recomp_runtime.fpu_stack[(top - 2u) & 7u] = scaled_y;
@@ -386,14 +431,14 @@ static void vec4_remove_axis_at(
 
     *recomp_memory_u32(call_esp - 4u) = call_ret;
     *recomp_memory_u32(call_esp - 8u) = cur_ebp;
-    memcpy(src, guest_bytes(src_addr, sizeof src), sizeof src);
-    memcpy(axis, guest_bytes(axis_addr, sizeof axis), sizeof axis);
+    memcpy(src, game_guest_memory(src_addr, sizeof src), sizeof src);
+    memcpy(axis, game_guest_memory(axis_addr, sizeof axis), sizeof axis);
 
     dot = (src[2] * axis[2] + src[1] * axis[1]) + src[0] * axis[0];
     len2 = (axis[0] * axis[0] + axis[1] * axis[1]) + axis[2] * axis[2];
     if (dot == 0.0f || len2 == 0.0f) {
         if (src_addr != dst_addr) {
-            memcpy(guest_bytes(dst_addr, sizeof src), src, sizeof src);
+            memcpy(game_guest_memory(dst_addr, sizeof src), src, sizeof src);
         }
         recomp_runtime.registers.eax = dst_addr;
         recomp_runtime.registers.ecx = axis_addr;
@@ -410,13 +455,13 @@ static void vec4_remove_axis_at(
         proj[0] = axis[0] * scale;
         proj[1] = axis[1] * scale;
         proj[2] = axis[2] * scale;
-        memcpy(guest_bytes(scratch, 3u * sizeof(float)), proj, 3u * sizeof(float));
-        memcpy(&proj[3], guest_bytes(scratch + 12u, sizeof(float)), sizeof(float));
+        memcpy(game_guest_memory(scratch, 3u * sizeof(float)), proj, 3u * sizeof(float));
+        memcpy(&proj[3], game_guest_memory(scratch + 12u, sizeof(float)), sizeof(float));
 
         for (lane = 0u; lane < 4u; ++lane) {
             out[lane] = src[lane] - proj[lane];
         }
-        memcpy(guest_bytes(dst_addr, sizeof out), out, sizeof out);
+        memcpy(game_guest_memory(dst_addr, sizeof out), out, sizeof out);
         recomp_runtime.registers.eax = scratch;
         recomp_runtime.registers.ecx = dst_addr;
         recomp_runtime.registers.edx = src_addr;
@@ -427,7 +472,7 @@ static void vec4_remove_axis_at(
    (0x284260 and 0x636d0's position), the world direction does not. The guest
    computes ((row0*x + row1*y) + (row2*z + row3)), so the grouping is kept. */
 static void matrix_project_point(
-    const float rows[4][4], float x, float y, float z, float out[4])
+    float rows[4][4], float x, float y, float z, float out[4])
 {
     unsigned lane;
 
@@ -438,7 +483,7 @@ static void matrix_project_point(
 }
 
 static void matrix_project_direction(
-    const float rows[4][4], float x, float y, float z, float out[4])
+    float rows[4][4], float x, float y, float z, float out[4])
 {
     unsigned lane;
 
@@ -461,10 +506,8 @@ typedef struct NodeRecord {
 static void store_node_result(
     const float position[4], const float direction[4])
 {
-    uint8_t *store = guest_bytes(GUEST_NODE_POSITION, 2u * sizeof(float) * 4u);
-
-    memcpy(store, position, sizeof(float) * 4u);
-    memcpy(store + sizeof(float) * 4u, direction, sizeof(float) * 4u);
+    game_guest_write_vec4(GUEST_NODE_POSITION, position);
+    game_guest_write_vec4(GUEST_NODE_DIRECTION, direction);
 }
 
 /* 0x000636d0: transform the node record at eax by the current matrix, leaving
@@ -477,8 +520,8 @@ static void node_transform_apply(void)
     NodeRecord node;
     unsigned lane;
 
-    memcpy(rows, guest_bytes(GUEST_WORLD_MATRIX, sizeof rows), sizeof rows);
-    memcpy(&node, guest_bytes(recomp_runtime.registers.eax, sizeof node),
+    memcpy(rows, game_guest_memory(GUEST_WORLD_MATRIX, sizeof rows), sizeof rows);
+    memcpy(&node, game_guest_memory(recomp_runtime.registers.eax, sizeof node),
         sizeof node);
 
     matrix_project_point(rows,
@@ -536,13 +579,13 @@ static void world_matrix_orthonormalize_body(
     *recomp_memory_u32(entry_esp - 12u) = saved_esi;
     *recomp_memory_u32(entry_esp - 16u) = saved_edi;
 
-    memcpy(dir, guest_bytes(dir_addr, sizeof dir), sizeof dir);
+    memcpy(dir, game_guest_memory(dir_addr, sizeof dir), sizeof dir);
     for (row = 0u; row < 4u; ++row) {
         float basis[3][4];
         float out[4];
         unsigned lane;
 
-        memcpy(basis, guest_bytes(GUEST_BASIS_MATRICES + row * 0x40u, sizeof basis),
+        memcpy(basis, game_guest_memory(GUEST_BASIS_MATRICES + row * 0x40u, sizeof basis),
             sizeof basis);
         for (lane = 0u; lane < 4u; ++lane) {
             float value = basis[0][lane] * dir[0];
@@ -550,7 +593,7 @@ static void world_matrix_orthonormalize_body(
             value = value + basis[1][lane] * dir[1];
             out[lane] = value + basis[2][lane] * dir[2];
         }
-        memcpy(guest_bytes(GUEST_WORLD_MATRIX + row * 0x10u, sizeof out), out, sizeof out);
+        memcpy(game_guest_memory(GUEST_WORLD_MATRIX + row * 0x10u, sizeof out), out, sizeof out);
     }
 
     /* Final 0x284520 call's argument and return slot, visible if row 2 has
@@ -649,7 +692,7 @@ static void node_list_transform(void)
                 world_matrix_orthonormalize_body(tag, 0x000637abu, entry_esp - 12u,
                     node_ptr, saved_ebp, cur_esi, cursor);
             }
-            memcpy(rows, guest_bytes(GUEST_WORLD_MATRIX, sizeof rows), sizeof rows);
+            memcpy(rows, game_guest_memory(GUEST_WORLD_MATRIX, sizeof rows), sizeof rows);
 
             out_ptr = *recomp_memory_u32(cursor);
             cursor += 4u;
@@ -658,7 +701,7 @@ static void node_list_transform(void)
                 float position[4];
                 float direction[4];
 
-                memcpy(&node, guest_bytes(node_ptr, sizeof node), sizeof node);
+                memcpy(&node, game_guest_memory(node_ptr, sizeof node), sizeof node);
                 matrix_project_point(rows,
                     node.position[0], node.position[1], node.position[2], position);
                 matrix_project_direction(rows,
@@ -673,7 +716,7 @@ static void node_list_transform(void)
                 last_node = node;
 
                 do {
-                    uint8_t *dst = guest_bytes(out_ptr, 6u * sizeof(float));
+                    uint8_t *dst = game_guest_memory(out_ptr, 6u * sizeof(float));
 
                     memcpy(dst, position, 3u * sizeof(float));
                     memcpy(dst + 3u * sizeof(float), direction, 3u * sizeof(float));
@@ -734,15 +777,13 @@ static double bone_segment_distance_body(
     const uint32_t idx1 = (uint32_t)*recomp_memory_u16(pair_addr + 2u);
     const uint32_t v0_addr = verts_addr + idx0 * 12u;
     const uint32_t v1_addr = verts_addr + idx1 * 12u;
-    float qx, qz, v0x, v0z, v1x, v1z;
+    const float qx = game_guest_read_f32(query_addr);
+    const float qz = game_guest_read_f32(query_addr + 4u);
+    const float v0x = game_guest_read_f32(v0_addr);
+    const float v0z = game_guest_read_f32(v0_addr + 8u);
+    const float v1x = game_guest_read_f32(v1_addr);
+    const float v1z = game_guest_read_f32(v1_addr + 8u);
     float dx0, dz0, ex, ez, dot0;
-
-    memcpy(&qx, guest_bytes(query_addr, sizeof qx), sizeof qx);
-    memcpy(&qz, guest_bytes(query_addr + 4u, sizeof qz), sizeof qz);
-    memcpy(&v0x, guest_bytes(v0_addr, sizeof v0x), sizeof v0x);
-    memcpy(&v0z, guest_bytes(v0_addr + 8u, sizeof v0z), sizeof v0z);
-    memcpy(&v1x, guest_bytes(v1_addr, sizeof v1x), sizeof v1x);
-    memcpy(&v1z, guest_bytes(v1_addr + 8u, sizeof v1z), sizeof v1z);
 
     *recomp_memory_u32(entry_esp - 0x24u) = saved_esi;
 
@@ -752,21 +793,21 @@ static double bone_segment_distance_body(
     dx0 = qx - v0x;
     dot0 = ez * dz0 + ex * dx0;
 
-    memcpy(guest_bytes(entry_esp - 0x20u, 4u), &dx0, 4u);
-    memcpy(guest_bytes(entry_esp - 0x18u, 4u), &dz0, 4u);
-    memcpy(guest_bytes(entry_esp - 0x10u, 4u), &ex, 4u);
-    memcpy(guest_bytes(entry_esp - 0x08u, 4u), &ez, 4u);
-    memcpy(guest_bytes(entry_esp + 0x04u, 4u), &dot0, 4u);
+    game_guest_write_f32(entry_esp - 0x20u, dx0);
+    game_guest_write_f32(entry_esp - 0x18u, dz0);
+    game_guest_write_f32(entry_esp - 0x10u, ex);
+    game_guest_write_f32(entry_esp - 0x08u, ez);
+    game_guest_write_f32(entry_esp + 0x04u, dot0);
 
     /* 0x1449b8: COMISS 0.0f, dot0; JC 0x1449f6 (jumps when 0.0f < dot0 or NaN). */
     if (0.0f >= dot0) {
-        const double z2 = math_x87_round((double)dz0 * (double)dz0);
-        const double x2 = math_x87_round((double)dx0 * (double)dx0);
-        const double sum = math_x87_round(z2 + x2);
-        const double bias = math_x87_round((double)dot0 * (double)0.0001f);
+        const double z2 = game_x87_round((double)dz0 * (double)dz0);
+        const double x2 = game_x87_round((double)dx0 * (double)dx0);
+        const double sum = game_x87_round(z2 + x2);
+        const double bias = game_x87_round((double)dot0 * (double)0.0001f);
 
         *out_eax = v0_addr;
-        return math_x87_round(sum - bias);
+        return game_x87_round(sum - bias);
     }
 
     {
@@ -774,19 +815,19 @@ static double bone_segment_distance_body(
         const float dz1 = qz - v1z;
         const float dot1 = ez * dz1 + ex * dx1;
 
-        memcpy(guest_bytes(entry_esp - 0x20u, 4u), &dx1, 4u);
-        memcpy(guest_bytes(entry_esp - 0x18u, 4u), &dz1, 4u);
-        memcpy(guest_bytes(entry_esp + 0x04u, 4u), &dot1, 4u);
+        game_guest_write_f32(entry_esp - 0x20u, dx1);
+        game_guest_write_f32(entry_esp - 0x18u, dz1);
+        game_guest_write_f32(entry_esp + 0x04u, dot1);
 
         /* 0x144a14: COMISS dot1, 0.0f; JC 0x144a4c (jumps when dot1 < 0.0f or NaN). */
         if (dot1 >= 0.0f) {
-            const double z2 = math_x87_round((double)dz1 * (double)dz1);
-            const double x2 = math_x87_round((double)dx1 * (double)dx1);
-            const double sum = math_x87_round(z2 + x2);
-            const double bias = math_x87_round((double)dot1 * (double)0.0001f);
+            const double z2 = game_x87_round((double)dz1 * (double)dz1);
+            const double x2 = game_x87_round((double)dx1 * (double)dx1);
+            const double sum = game_x87_round(z2 + x2);
+            const double bias = game_x87_round((double)dot1 * (double)0.0001f);
 
             *out_eax = v0_addr;
-            return math_x87_round(sum + bias);
+            return game_x87_round(sum + bias);
         }
 
         /* Interior projection: run atan2_u16 (0x2836c0) directly in C at the
@@ -802,8 +843,8 @@ static double bone_segment_distance_body(
             double sin_prod;
             double dist;
 
-            *recomp_memory_u32(atan_esp + 4u) = math_f32_to_u32(ex);
-            *recomp_memory_u32(atan_esp + 8u) = math_f32_to_u32(ez);
+            *recomp_memory_u32(atan_esp + 4u) = game_f32_to_bits(ex);
+            *recomp_memory_u32(atan_esp + 8u) = game_f32_to_bits(ez);
             *recomp_memory_u32(atan_esp) = 0x00144a5bu;
             angle = atan2_u16_body(ex, ez, atan_esp, saved_ebp);
 
@@ -813,18 +854,18 @@ static double bone_segment_distance_body(
             *recomp_memory_u32(entry_esp - 0x34u) = angle;
             *recomp_memory_u32(entry_esp - 0x38u) = 0x00144a71u;
 
-            memcpy(&cos_val, guest_bytes(GUEST_SIN_TABLE + cos_idx * 4u, 4u), 4u);
-            memcpy(&sin_val, guest_bytes(GUEST_SIN_TABLE + sin_idx * 4u, 4u), 4u);
+            cos_val = game_guest_read_f32(GUEST_SIN_TABLE + cos_idx * 4u);
+            sin_val = game_guest_read_f32(GUEST_SIN_TABLE + sin_idx * 4u);
 
-            cos_prod = (float)math_x87_round((double)cos_val * (double)dx1);
-            memcpy(guest_bytes(entry_esp + 0x04u, 4u), &cos_prod, 4u);
+            cos_prod = (float)game_x87_round((double)cos_val * (double)dx1);
+            game_guest_write_f32(entry_esp + 0x04u, cos_prod);
 
-            sin_prod = math_x87_round((double)sin_val * (double)dz1);
-            dist = math_x87_round((double)cos_prod - sin_prod);
+            sin_prod = game_x87_round((double)sin_val * (double)dz1);
+            dist = game_x87_round((double)cos_prod - sin_prod);
 
             recomp_runtime.registers.ecx = cos_idx;
             *out_eax = sin_idx;
-            return math_x87_round(dist * dist);
+            return game_x87_round(dist * dist);
         }
     }
 }
@@ -837,13 +878,9 @@ static void bone_segment_distance(void)
     const uint32_t table_sel = *recomp_memory_u32(entry_esp + 4u);
     const uint32_t query_addr = *recomp_memory_u32(entry_esp + 8u);
     uint32_t out_eax = 0u;
-    const double result = bone_segment_distance_body(
-        table_sel, query_addr, entry_esp,
-        recomp_runtime.registers.esi, recomp_runtime.registers.ebp, &out_eax);
-    const uint32_t new_top = (recomp_runtime.fpu_top - 1u) & 7u;
 
-    recomp_runtime.fpu_top = new_top;
-    recomp_runtime.fpu_stack[new_top] = result;
+    game_x87_push(bone_segment_distance_body(table_sel, query_addr, entry_esp,
+        recomp_runtime.registers.esi, recomp_runtime.registers.ebp, &out_eax));
     kernel_return_caller_cleanup(out_eax);
 }
 
@@ -864,16 +901,9 @@ static void stage_object_pick(void)
     uint32_t best_entry = 0u;
     float best_dist = 0.0f;
 
-    if (verts_addr == 0u) {
-        kernel_return_caller_cleanup(0u);
-        return;
-    }
-    entry_ptr = *recomp_memory_u32(table_addr + 8u);
-    if (entry_ptr == 0u) {
-        kernel_return_caller_cleanup(0u);
-        return;
-    }
-    count = (int32_t)*recomp_memory_u32(table_addr);
+    /* No vertices, no entries or a non-positive count all return 0. */
+    entry_ptr = verts_addr != 0u ? *recomp_memory_u32(table_addr + 8u) : 0u;
+    count = entry_ptr != 0u ? (int32_t)*recomp_memory_u32(table_addr) : 0;
     if (count <= 0) {
         kernel_return_caller_cleanup(0u);
         return;
@@ -881,7 +911,7 @@ static void stage_object_pick(void)
 
     for (int32_t rem = count; rem > 0; --rem, entry_ptr += 8u) {
         const uint32_t mode = *recomp_memory_u32(query_addr + 0x0cu);
-        const uint8_t tag = *guest_bytes(entry_ptr + 6u, 1u);
+        const uint8_t tag = game_guest_read_u8(entry_ptr + 6u);
         uint32_t dist_eax = 0u;
         float dist;
 
@@ -912,7 +942,7 @@ static void stage_object_pick(void)
             best_dist = dist;
             best_entry = entry_ptr;
         } else if (best_dist == dist) {
-            const uint8_t best_tag = *guest_bytes(best_entry + 6u, 1u);
+            const uint8_t best_tag = game_guest_read_u8(best_entry + 6u);
 
             if (best_tag < tag) {
                 best_entry = entry_ptr;
@@ -944,14 +974,20 @@ RecompFunction recomp_game_math_lookup_manual(uint32_t address)
     case 0x00063780u: return node_list_transform;
     case 0x00144940u: return bone_segment_distance;
     case 0x00145750u: return stage_object_pick;
+    case 0x00283110u: return sincos_f32;
+    case 0x00283230u: return sincos_f32_pair;
     case 0x00283370u: return atan_fast;
     case 0x002835b0u: return sin_u16;
     case 0x002835c0u: return cos_u16;
+    case 0x002835e0u: return sincos_u16_split;
     case 0x00283610u: return sincos_u16;
     case 0x002836c0u: return atan2_u16;
     case 0x002852c0u: return matrix_stack_rotate_x;
+    case 0x00285330u: return matrix_stack_rotate_x_rad;
     case 0x002853e0u: return matrix_stack_rotate_y;
+    case 0x00285450u: return matrix_stack_rotate_y_rad;
     case 0x00285500u: return matrix_stack_rotate_z;
+    case 0x00285570u: return matrix_stack_rotate_z_rad;
     default: return NULL;
     }
 }

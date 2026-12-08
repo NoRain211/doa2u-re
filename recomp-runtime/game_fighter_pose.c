@@ -1,66 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Hand-decompiled fighter pose, skeleton and stage geometry: 0x1fef0,
-   0x2daa0, 0x2e040, 0x2e1c0, 0x2e640, 0x4bfe0 and 0x4c4d0. Each replacement
+   0x2daa0, 0x2dbe0, 0x2dc70, 0x2e040, 0x2e1c0, 0x2e640, 0x4bfe0, the pose
+   circle handlers 0x4c4d0 and 0x4c770, and the stage triangle callbacks
+   0x14a6c0 and 0x14a7b0. The other pose shapes live in game_pose_shapes.c
+   and the stage height queries in game_stage_height.c. Each replacement
    keeps the lifted function's guest RAM writes, register results and float
    rounding, so rollback peers and SyncTest see the same state. */
-#include "game_decomp.h"
-#include "kernel_abi.h"
-#include "recomp_types.h"
-
-#include <math.h>
-#include <string.h>
-
-#undef memcpy
-#undef memset
-#undef eax
-#undef ecx
-#undef edx
-#undef ebx
-#undef esi
-#undef edi
-#undef esp
-#undef ebp
-#undef g_esp
-#undef g_ebp
-#undef g_seh_ebp
-
-static inline uint8_t *fast_mem(uint32_t address, size_t width)
-{
-    uint8_t *ram = recomp_memory_ram(address, width);
-
-    return ram != NULL ? ram : recomp_memory(address, width);
-}
-
-/* 0x282f50: fast reciprocal square root (RSQRTSS + one Newton step). */
-static inline float pose_rsqrtf(float x)
-{
-    float est;
-    float term;
-
-    if (x == 0.0f) return 0.0f;
-    est = recomp_rsqrtss(x);
-    term = x * est;
-    term = term * est;
-    term = term * est;
-    term = term * 0.5f;
-    return (est * 1.5f) - term;
-}
-
-/* 0x282ef0: fast square root (x * rsqrt(x)), matching the lifted body bit
-   for bit via the runtime's portable Intel RSQRTSS estimate. */
-static inline float pose_sqrtf(float x)
-{
-    float est;
-    float term;
-
-    if (x == 0.0f) return 0.0f;
-    est = recomp_rsqrtss(x);
-    term = x * est;
-    term = term * est;
-    term = term * est;
-    term = term * 0.5f;
-    return ((est * 1.5f) - term) * x;
-}
+#include "game_decomp_abi.h"
 
 /* 0x283780: Euclidean distance between two vec3s (z, y, x sum order). */
 static inline float pose_vec3_distance(const float a[3], const float b[3])
@@ -69,86 +15,7 @@ static inline float pose_vec3_distance(const float a[3], const float b[3])
     const float dy = a[1] - b[1];
     const float dx = a[0] - b[0];
 
-    return pose_sqrtf((dz * dz + dy * dy) + dx * dx);
-}
-
-/* The guest stores its floats as little-endian x86 bytes; copy a cell in and
-   out of the block instead of aliasing it through a float pointer. */
-static float guest_float_load(const uint8_t *block, unsigned index)
-{
-    float value;
-
-    memcpy(&value, block + index * sizeof value, sizeof value);
-    return value;
-}
-
-static void guest_float_store(uint8_t *block, unsigned index, float value)
-{
-    memcpy(block + index * sizeof value, &value, sizeof value);
-}
-
-/* ── guest float arithmetic ──────────────────────────────────────────────
-   The lifted runtime keeps the guest x87 registers as doubles and rounds every
-   arithmetic result under the control word's precision bits. The game runs the
-   default double-precision word, where this is the identity; it stays here so
-   a peer that changed the word still matches the lifted bodies. */
-static double x87_round(double value)
-{
-    const double magnitude = fabs(value);
-    int exponent;
-
-    if ((recomp_runtime.fpu_control_word & 0x300u) != 0u) return value;
-    if ((magnitude <= 3.4028234663852886e38 && magnitude >= 1.1754943508222875e-38) ||
-        magnitude == 0.0 || value != value || magnitude == INFINITY) {
-        return (double)(float)value;
-    }
-    value = frexp(value, &exponent);
-    return ldexp((double)(float)value, exponent);
-}
-
-/* 0x283aa0: the guest's vec3 dot product. x87 multiplies and adds the three
-   terms in z, y, x order, and every product and sum is its own rounding. */
-static double dot3(const float *a, const float *b)
-{
-    const double zz = x87_round((double)a[2] * (double)b[2]);
-    const double yy = x87_round((double)a[1] * (double)b[1]);
-    const double xx = x87_round((double)a[0] * (double)b[0]);
-
-    return x87_round(x87_round(zz + yy) + xx);
-}
-
-/* 0x283ac0: cross(a, b, out) writes a x b with single-precision products, in
-   the guest's operand order. */
-static void vec3_cross(const float *a, const float *b, float *out)
-{
-    out[0] = b[2] * a[1] - b[1] * a[2];
-    out[1] = b[0] * a[2] - a[0] * b[2];
-    out[2] = a[0] * b[1] - b[0] * a[1];
-}
-
-/* 0x282ef0: the CRT's fast sqrtf, rsqrtss plus one correction step. Call the
-   guest body so the approximation is the one every peer produces; it takes one
-   float argument on the stack and returns the result in st(0). */
-static float guest_sqrtf(uint32_t return_address, float value)
-{
-    uint32_t argument;
-    unsigned top;
-    float result;
-
-    memcpy(&argument, &value, sizeof argument);
-    kernel_call_guest_at(return_address, 0x00282ef0u, &argument, 1u);
-    top = recomp_runtime.fpu_top;
-    result = (float)recomp_runtime.fpu_stack[top];
-    recomp_runtime.fpu_top = (top + 1u) & 7u;
-    return result;
-}
-
-/* CVTTSS2SI: truncate toward zero; NaN and out of range give the integer
-   indefinite value, exactly as recomp_types.h MMX_CVT_F2I does. */
-static int32_t truncate_to_int(float value)
-{
-    if (!(value >= -2147483648.0f && value < 2147483648.0f)) return INT32_MIN;
-    return (int32_t)value;
+    return game_sqrt_refined((dz * dz + dy * dy) + dx * dx);
 }
 
 /* ── 0x1fef0: MT19937 next 32-bit draw ───────────────────────────────────
@@ -200,7 +67,10 @@ static uint32_t mt_next_u32_body(void)
    can read: the axis offset over its second argument slot, its saved
    registers, the two plane offsets, the distance, and the sqrt call's argument
    and return address. Returns 1 when it moved the point. cdecl,
-   (float *position, params *), ret 0. */
+   (float *position, params *), ret 0.
+
+   0x4c770 is the same code with the compare reversed: it keeps the point
+   inside the circle, pulling it in when the distance exceeds the radius. */
 typedef struct PoseCircleConstraint {
     float axis;    /* +0x00: 0, 1 or 2, read through cvttss2si */
     float centre1; /* +0x04: plane offset of the "across1" component */
@@ -210,27 +80,28 @@ typedef struct PoseCircleConstraint {
     float high;    /* +0x14: upper bound of the axis component */
 } PoseCircleConstraint;
 
-static uint32_t pose_circle_constraint_body(void)
+static uint32_t pose_circle_constraint_body(uint32_t sqrt_return, int keep_inside)
 {
     uint8_t *const position = recomp_memory(kernel_arg(1u), 3u * sizeof(float));
+    const uint32_t params = kernel_arg(2u);
     PoseCircleConstraint *const circle =
-        (PoseCircleConstraint *)recomp_memory(kernel_arg(2u), sizeof *circle);
-    const int axis = truncate_to_int(circle->axis);
+        (PoseCircleConstraint *)recomp_memory(params, sizeof *circle);
+    const int axis = game_cvttss2si(circle->axis);
     /* Which component is the axis, and which two are the circle's plane. */
     const unsigned normal = axis == 0 ? 0u : axis == 1 ? 1u : 2u;
     const unsigned across1 = axis == 0 ? 2u : 0u;
     const unsigned across2 = axis == 0 ? 1u : axis == 1 ? 2u : 1u;
-    const float offset1 = guest_float_load(position, across1) - circle->centre1;
-    const float offset2 = guest_float_load(position, across2) - circle->centre2;
+    const float offset1 = game_guest_float_load(position, across1) - circle->centre1;
+    const float offset2 = game_guest_float_load(position, across2) - circle->centre2;
     float offset_normal = 0.0f;
     float length2;
     float distance;
     float scale;
 
-    if (guest_float_load(position, normal) > circle->high) {
-        offset_normal = guest_float_load(position, normal) - circle->high;
-    } else if (circle->low > guest_float_load(position, normal)) {
-        offset_normal = guest_float_load(position, normal) - circle->low;
+    if (game_guest_float_load(position, normal) > circle->high) {
+        offset_normal = game_guest_float_load(position, normal) - circle->high;
+    } else if (circle->low > game_guest_float_load(position, normal)) {
+        offset_normal = game_guest_float_load(position, normal) - circle->low;
     }
 
     /* 0x4c4d0: SUB ESP,0xc then PUSH EBX, EBP, ESI, EDI; the plane offsets
@@ -250,65 +121,42 @@ static uint32_t pose_circle_constraint_body(void)
         *recomp_memory_u32(entry + 8u) = bits;
 
         length2 = offset_normal * offset_normal + offset2 * offset2 + offset1 * offset1;
-        recomp_runtime.registers.esp = entry - 0x1cu;
-        distance = guest_sqrtf(0x0004c585u, length2);
-        recomp_runtime.registers.esp = entry;
+        /* The sqrt's PUSH EBP saves the params pointer the original holds
+           in EBP at the call. */
+        {
+            const uint32_t saved_ebp = recomp_runtime.registers.ebp;
+
+            recomp_runtime.registers.ebp = params;
+            recomp_runtime.registers.esp = entry - 0x1cu;
+            distance = game_guest_sqrtf(sqrt_return, length2);
+            recomp_runtime.registers.esp = entry;
+            recomp_runtime.registers.ebp = saved_ebp;
+        }
         memcpy(&frame[4], &distance, sizeof distance); /* FSTP [ESP+0x14] */
     }
-    if (!(circle->radius > distance)) return 0u;
+    if (keep_inside ? !(distance > circle->radius) : !(circle->radius > distance)) {
+        return 0u;
+    }
     scale = 1.0f;
     if (distance != 0.0f) scale = (circle->radius - distance) / distance;
 
-    guest_float_store(position, across1,
-        scale * offset1 + guest_float_load(position, across1));
-    guest_float_store(position, normal,
-        scale * offset_normal + guest_float_load(position, normal));
-    guest_float_store(position, across2,
-        scale * offset2 + guest_float_load(position, across2));
+    game_guest_float_store(position, across1,
+        scale * offset1 + game_guest_float_load(position, across1));
+    game_guest_float_store(position, normal,
+        scale * offset_normal + game_guest_float_load(position, normal));
+    game_guest_float_store(position, across2,
+        scale * offset2 + game_guest_float_load(position, across2));
     return 1u;
 }
 
 /* ── the pose matrix stack the constraint list works in ──────────────────
-   The game keeps the current 4x4 at 0xea6080 and points transform through it.
-   Two parallel bone-matrix tables give the two directions: the forward ones at
-   0x849e40 (bones 0x80 and up) and *0x80b7a0 (bones below 0x80), the inverse
-   ones at 0x84a0c0 and *0x850504. */
-#define POSE_MATRIX_CURRENT 0x00ea6080u
-
-/* 0x283ea0: make the matrix at "source" the current one. */
-static void pose_matrix_select(uint8_t bone, int inverse)
+   The game keeps the current 4x4 at 0xea6080 and points transform through it
+   (game_pose_transform_point). A point enters a bone's space through the
+   bone's inverse matrix and leaves it through the bone matrix. */
+static void pose_matrix_select(uint8_t bone, bool inverse)
 {
-    uint32_t matrix;
-
-    if ((bone & 0x80u) != 0u) {
-        matrix = 0x40u * (uint32_t)(bone - 0x80u) +
-                 (inverse ? 0x0084a0c0u : 0x00849e40u);
-    } else {
-        const uint32_t base =
-            *recomp_memory_u32(inverse ? 0x00850504u : 0x0080b7a0u);
-        matrix = base + 0x40u * (uint32_t)bone;
-    }
-    recomp_guest_memcpy(POSE_MATRIX_CURRENT, matrix, 0x40u);
-}
-
-/* 0x2842c0: transform the point at "point" into four lanes at "out" with the
-   current matrix. Each lane is ((m0*x + m1*y) + (m2*z + m3)). */
-static void pose_transform_point(const float *point, float *out)
-{
-    const uint8_t *const matrix =
-        recomp_memory(POSE_MATRIX_CURRENT, 16u * sizeof(float));
-    const float x = point[0];
-    const float y = point[1];
-    const float z = point[2];
-
-    for (unsigned lane = 0u; lane < 4u; ++lane) {
-        const float along_x = guest_float_load(matrix, lane) * x;
-        const float along_y = guest_float_load(matrix, 4u + lane) * y;
-        const float along_z = guest_float_load(matrix, 8u + lane) * z;
-        const float offset = guest_float_load(matrix, 12u + lane);
-
-        out[lane] = (along_x + along_y) + (along_z + offset);
-    }
+    recomp_guest_memcpy(RECOMP_GAME_MATRIX_CURRENT,
+        game_bone_matrix_select(bone, inverse, NULL), 0x40u);
 }
 
 /* ── 0x4bfe0: apply a fighter's pose constraint list to a position ───────
@@ -340,9 +188,9 @@ static uint32_t fighter_pose_constraints_apply_body(void)
     uint32_t changed = 0u;
 
     if (list == 0u) return 0u;
-    world[0] = guest_float_load(position, 0u) + guest_float_load(delta, 0u);
-    world[1] = guest_float_load(position, 1u) + guest_float_load(delta, 1u);
-    world[2] = guest_float_load(position, 2u) + guest_float_load(delta, 2u);
+    world[0] = game_guest_float_load(position, 0u) + game_guest_float_load(delta, 0u);
+    world[1] = game_guest_float_load(position, 1u) + game_guest_float_load(delta, 1u);
+    world[2] = game_guest_float_load(position, 2u) + game_guest_float_load(delta, 2u);
     if (*(const uint8_t *)recomp_memory(list + 1u, 1u) == 0xffu) return 0u;
 
     command = list;
@@ -356,8 +204,8 @@ static uint32_t fighter_pose_constraints_apply_body(void)
 
         if (entry[0] != matrix_id) {
             matrix_id = entry[0];
-            pose_matrix_select(matrix_id, 0);
-            pose_transform_point(world, local_point);
+            pose_matrix_select(matrix_id, true);
+            game_pose_transform_point(world, local_point);
             memcpy(local, local_point, sizeof local_point);
             changed = 0u;
         }
@@ -368,18 +216,18 @@ static uint32_t fighter_pose_constraints_apply_body(void)
         last = *(const uint8_t *)recomp_memory(command + 1u, 1u) == 0xffu;
         if (last || (changed != 0u &&
                      *(const uint8_t *)recomp_memory(command, 1u) != matrix_id)) {
-            /* Leave this bone's space with its inverse matrix. */
-            pose_matrix_select(matrix_id, 1);
+            /* Leave this bone's space with the bone matrix. */
+            pose_matrix_select(matrix_id, false);
             memcpy(local_point, local, sizeof local_point);
-            pose_transform_point(local_point, world);
+            game_pose_transform_point(local_point, world);
         }
         if (last) break;
     }
     recomp_runtime.registers.esp = esp_in;
 
-    guest_float_store(delta, 0u, world[0] - guest_float_load(position, 0u));
-    guest_float_store(delta, 1u, world[1] - guest_float_load(position, 1u));
-    guest_float_store(delta, 2u, world[2] - guest_float_load(position, 2u));
+    game_guest_float_store(delta, 0u, world[0] - game_guest_float_load(position, 0u));
+    game_guest_float_store(delta, 1u, world[1] - game_guest_float_load(position, 1u));
+    game_guest_float_store(delta, 2u, world[2] - game_guest_float_load(position, 2u));
     return 0u;
 }
 
@@ -451,7 +299,7 @@ static void stage_lagrange_interp4(void)
     uint32_t eax_val;
     uint8_t ah;
 
-    memcpy(params, fast_mem(arg_addr, sizeof params), sizeof params);
+    memcpy(params, game_guest_memory(arg_addr, sizeof params), sizeof params);
     ys[0] = params[0];
     ys[1] = params[1];
     ys[2] = params[2];
@@ -462,12 +310,12 @@ static void stage_lagrange_interp4(void)
     xs[3] = 1.0f;
 
     *recomp_memory_u32(entry_esp - 0x24u) = recomp_runtime.registers.esi;
-    memcpy(fast_mem(entry_esp - 0x20u, sizeof xs), xs, sizeof xs);
-    memcpy(fast_mem(entry_esp - 0x10u, sizeof ys), ys, sizeof ys);
+    memcpy(game_guest_memory(entry_esp - 0x20u, sizeof xs), xs, sizeof xs);
+    memcpy(game_guest_memory(entry_esp - 0x10u, sizeof ys), ys, sizeof ys);
 
     sum = stage_lagrange_interp4_eval(params, &last_den);
 
-    memcpy(fast_mem(entry_esp + 4u, sizeof sum), &sum, sizeof sum);
+    memcpy(game_guest_memory(entry_esp + 4u, sizeof sum), &sum, sizeof sum);
     new_top = (recomp_runtime.fpu_top - 1u) & 7u;
     recomp_runtime.fpu_top = new_top;
     recomp_runtime.fpu_stack[new_top] = (double)sum;
@@ -500,11 +348,11 @@ static void stage_curve_eval_at(
     float last_params[7] = {0};
     float last_den = 1.0f;
 
-    memcpy(p0, fast_mem(curve_addr + 0x00u, sizeof p0), sizeof p0);
-    memcpy(p1, fast_mem(curve_addr + 0x10u, sizeof p1), sizeof p1);
-    memcpy(p2, fast_mem(curve_addr + 0x20u, sizeof p2), sizeof p2);
-    memcpy(p3, fast_mem(curve_addr + 0x30u, sizeof p3), sizeof p3);
-    memcpy(knots, fast_mem(curve_addr + 0x50u, sizeof knots), sizeof knots);
+    memcpy(p0, game_guest_memory(curve_addr + 0x00u, sizeof p0), sizeof p0);
+    memcpy(p1, game_guest_memory(curve_addr + 0x10u, sizeof p1), sizeof p1);
+    memcpy(p2, game_guest_memory(curve_addr + 0x20u, sizeof p2), sizeof p2);
+    memcpy(p3, game_guest_memory(curve_addr + 0x30u, sizeof p3), sizeof p3);
+    memcpy(knots, game_guest_memory(curve_addr + 0x50u, sizeof knots), sizeof knots);
 
     for (unsigned axis = 0u; axis < 3u; ++axis) {
         const float params[7] = {
@@ -517,7 +365,7 @@ static void stage_curve_eval_at(
             memcpy(last_params, params, sizeof last_params);
         }
     }
-    memcpy(fast_mem(curve_addr + 0x40u, sizeof out), out, sizeof out);
+    memcpy(game_guest_memory(curve_addr + 0x40u, sizeof out), out, sizeof out);
 
     /* Reproduce the guest stack frame left by 0x2dbe0 and its final (axis=2)
        call to 0x2daa0 at call_esp = eval_esp - 0x30. */
@@ -525,15 +373,16 @@ static void stage_curve_eval_at(
         const float xs[4] = {0.0f, last_params[4], last_params[5], 1.0f};
         const float ys[4] = {last_params[0], last_params[1], last_params[2], last_params[3]};
 
-        memcpy(fast_mem(params_addr, sizeof last_params), last_params, sizeof last_params);
+        memcpy(game_guest_memory(params_addr, sizeof last_params), last_params,
+            sizeof last_params);
         *recomp_memory_u32(eval_esp - 0x20u) = saved_ebx;
         *recomp_memory_u32(eval_esp - 0x24u) = saved_esi;
         *recomp_memory_u32(eval_esp - 0x28u) = saved_edi;
-        memcpy(fast_mem(eval_esp - 0x2cu, sizeof out[2]), &out[2], sizeof out[2]);
+        memcpy(game_guest_memory(eval_esp - 0x2cu, sizeof out[2]), &out[2], sizeof out[2]);
         *recomp_memory_u32(call_esp) = 0x0002dc57u;
         *recomp_memory_u32(call_esp - 0x24u) = curve_addr + 0x38u;
-        memcpy(fast_mem(call_esp - 0x20u, sizeof xs), xs, sizeof xs);
-        memcpy(fast_mem(call_esp - 0x10u, sizeof ys), ys, sizeof ys);
+        memcpy(game_guest_memory(call_esp - 0x20u, sizeof xs), xs, sizeof xs);
+        memcpy(game_guest_memory(call_esp - 0x10u, sizeof ys), ys, sizeof ys);
     }
 
     /* 0x2dc3d loads EAX = params_addr before calling 0x2daa0, which updates AH
@@ -580,9 +429,9 @@ static void stage_curve_subdivide(void)
         return;
     }
 
-    memcpy(p0, fast_mem(curve_addr, sizeof p0), sizeof p0);
-    memcpy(fast_mem(cur_addr, sizeof p0), p0, sizeof p0);
-    memcpy(fast_mem(prev_addr, sizeof p0), p0, sizeof p0);
+    memcpy(p0, game_guest_memory(curve_addr, sizeof p0), sizeof p0);
+    memcpy(game_guest_memory(cur_addr, sizeof p0), p0, sizeof p0);
+    memcpy(game_guest_memory(prev_addr, sizeof p0), p0, sizeof p0);
 
     steps = (int32_t)*recomp_memory_u32(curve_addr + 0x5cu);
     if (steps == 0) {
@@ -595,7 +444,7 @@ static void stage_curve_subdivide(void)
         float pt[3];
         uint32_t cb_args[3];
 
-        memcpy(fast_mem(curve_addr + 0x58u, sizeof t), &t, sizeof t);
+        memcpy(game_guest_memory(curve_addr + 0x58u, sizeof t), &t, sizeof t);
         *recomp_memory_u32(entry_esp - 0x24u) = recomp_runtime.registers.esi;
         *recomp_memory_u32(entry_esp - 0x28u) = recomp_runtime.registers.edi;
         *recomp_memory_u32(entry_esp - 0x2cu) = curve_addr;
@@ -606,8 +455,8 @@ static void stage_curve_subdivide(void)
             recomp_runtime.registers.ebx,
             curve_addr,
             (uint32_t)i);
-        memcpy(pt, fast_mem(curve_addr + 0x40u, sizeof pt), sizeof pt);
-        memcpy(fast_mem(cur_addr, sizeof pt), pt, sizeof pt);
+        memcpy(pt, game_guest_memory(curve_addr + 0x40u, sizeof pt), sizeof pt);
+        memcpy(game_guest_memory(cur_addr, sizeof pt), pt, sizeof pt);
 
         cb_args[0] = prev_addr;
         cb_args[1] = cur_addr;
@@ -617,13 +466,13 @@ static void stage_curve_subdivide(void)
             cb_args, 3u);
         recomp_runtime.registers.esp = entry_esp;
 
-        memcpy(pt, fast_mem(cur_addr, sizeof pt), sizeof pt);
-        memcpy(fast_mem(prev_addr, sizeof pt), pt, sizeof pt);
+        memcpy(pt, game_guest_memory(cur_addr, sizeof pt), sizeof pt);
+        memcpy(game_guest_memory(prev_addr, sizeof pt), pt, sizeof pt);
         steps = (int32_t)*recomp_memory_u32(curve_addr + 0x5cu);
     }
 
-    memcpy(p3, fast_mem(curve_addr + 0x30u, sizeof p3), sizeof p3);
-    memcpy(fast_mem(cur_addr, sizeof p3), p3, sizeof p3);
+    memcpy(p3, game_guest_memory(curve_addr + 0x30u, sizeof p3), sizeof p3);
+    memcpy(game_guest_memory(cur_addr, sizeof p3), p3, sizeof p3);
     {
         const uint32_t cb_args[3] = {
             prev_addr,
@@ -659,15 +508,15 @@ static uint32_t segment_triangle_crossing_eval(
     float numer;
     float t;
 
-    vec3_cross(edge_a, edge_b, n);
+    game_vec3_cross(edge_a, edge_b, n);
     /* 0x2837d0: normalize n in place (sum order (x*x + y*y) + z*z, x87 scale). */
     len2 = (n[0] * n[0] + n[1] * n[1]) + n[2] * n[2];
     if (len2 > 0.0f) {
-        const double r = (double)pose_rsqrtf(len2);
+        const double r = (double)game_rsqrt_refined(len2);
 
-        n[0] = (float)x87_round(r * (double)n[0]);
-        n[1] = (float)x87_round(r * (double)n[1]);
-        n[2] = (float)x87_round(r * (double)n[2]);
+        n[0] = (float)game_x87_round(r * (double)n[0]);
+        n[1] = (float)game_x87_round(r * (double)n[1]);
+        n[2] = (float)game_x87_round(r * (double)n[2]);
     }
 
     plane_d = ((plane_pt[2] * n[2] + plane_pt[1] * n[1]) + plane_pt[0] * n[0]) * (-1.0f);
@@ -688,16 +537,16 @@ static uint32_t segment_triangle_crossing_body(void)
     const uint32_t out_addr = kernel_arg(1u);
     float dir[3], start[3], edge_a[3], edge_b[3], plane_pt[3], out[4];
 
-    memcpy(dir, fast_mem(kernel_arg(2u), sizeof dir), sizeof dir);
-    memcpy(start, fast_mem(kernel_arg(3u), sizeof start), sizeof start);
-    memcpy(edge_a, fast_mem(kernel_arg(4u), sizeof edge_a), sizeof edge_a);
-    memcpy(edge_b, fast_mem(kernel_arg(5u), sizeof edge_b), sizeof edge_b);
-    memcpy(plane_pt, fast_mem(kernel_arg(6u), sizeof plane_pt), sizeof plane_pt);
+    memcpy(dir, game_guest_memory(kernel_arg(2u), sizeof dir), sizeof dir);
+    memcpy(start, game_guest_memory(kernel_arg(3u), sizeof start), sizeof start);
+    memcpy(edge_a, game_guest_memory(kernel_arg(4u), sizeof edge_a), sizeof edge_a);
+    memcpy(edge_b, game_guest_memory(kernel_arg(5u), sizeof edge_b), sizeof edge_b);
+    memcpy(plane_pt, game_guest_memory(kernel_arg(6u), sizeof plane_pt), sizeof plane_pt);
 
     if (segment_triangle_crossing_eval(out, dir, start, edge_a, edge_b, plane_pt) == 0u) {
         return 0u;
     }
-    memcpy(fast_mem(out_addr, sizeof out), out, sizeof out);
+    memcpy(game_guest_memory(out_addr, sizeof out), out, sizeof out);
     return 1u;
 }
 
@@ -734,15 +583,15 @@ static uint32_t fighter_segment_triangle_score_eval(
         to_p2[i] = p2_val[i] - v4_val[i];
         to_p3[i] = p3_val[i] - v4_val[i];
     }
-    vec3_cross(edge46, edge45, normal);
+    game_vec3_cross(edge46, edge45, normal);
 
     /* The two endpoints must straddle the plane: a positive product means both
        are on the same side, and a NaN (degenerate input) falls through. */
     {
-        const float near_side = (float)dot3(normal, to_p2);
-        const double far_side = dot3(normal, to_p3);
+        const float near_side = (float)game_dot3(normal, to_p2);
+        const double far_side = game_dot3(normal, to_p3);
 
-        if (x87_round(far_side * (double)near_side) > (double)zero) return 0u;
+        if (game_x87_round(far_side * (double)near_side) > (double)zero) return 0u;
     }
 
     for (unsigned i = 0u; i < 3u; ++i) {
@@ -797,7 +646,7 @@ static uint32_t fighter_segment_triangle_score_eval(
             to_crossing[k] = crossing[k] - projected[k];
         }
         /* Unordered (NaN) counts as outside, as the guest's fcomip does. */
-        if (dot3(to_opposite, to_crossing) >= (double)zero) ++inside;
+        if (game_dot3(to_opposite, to_crossing) >= (double)zero) ++inside;
     }
 
     *out_score = inside == 3u ? 0.0f : one;
@@ -806,21 +655,21 @@ static uint32_t fighter_segment_triangle_score_eval(
 
 static uint32_t fighter_segment_triangle_score_body(void)
 {
-    uint8_t *const score = fast_mem(kernel_arg(1u), sizeof(float));
+    uint8_t *const score = game_guest_memory(kernel_arg(1u), sizeof(float));
     float p2_val[3], p3_val[3], v4_val[3], v5_val[3], v6_val[3];
     float score_val = 0.0f;
     uint32_t crossings;
 
-    memcpy(p2_val, fast_mem(kernel_arg(2u), sizeof p2_val), sizeof p2_val);
-    memcpy(p3_val, fast_mem(kernel_arg(3u), sizeof p3_val), sizeof p3_val);
-    memcpy(v4_val, fast_mem(kernel_arg(4u), sizeof v4_val), sizeof v4_val);
-    memcpy(v5_val, fast_mem(kernel_arg(5u), sizeof v5_val), sizeof v5_val);
-    memcpy(v6_val, fast_mem(kernel_arg(6u), sizeof v6_val), sizeof v6_val);
+    memcpy(p2_val, game_guest_memory(kernel_arg(2u), sizeof p2_val), sizeof p2_val);
+    memcpy(p3_val, game_guest_memory(kernel_arg(3u), sizeof p3_val), sizeof p3_val);
+    memcpy(v4_val, game_guest_memory(kernel_arg(4u), sizeof v4_val), sizeof v4_val);
+    memcpy(v5_val, game_guest_memory(kernel_arg(5u), sizeof v5_val), sizeof v5_val);
+    memcpy(v6_val, game_guest_memory(kernel_arg(6u), sizeof v6_val), sizeof v6_val);
 
     crossings = fighter_segment_triangle_score_eval(
         &score_val, p2_val, p3_val, v4_val, v5_val, v6_val);
     if (crossings != 0u) {
-        guest_float_store(score, 0u, score_val);
+        game_guest_float_store(score, 0u, score_val);
     }
     return crossings;
 }
@@ -848,7 +697,7 @@ static uint32_t point_triangle_distance_eval(
         edge01[k] = v1[k] - v0[k];
         edge02[k] = v2[k] - v0[k];
     }
-    vec3_cross(edge01, edge02, normal);
+    game_vec3_cross(edge01, edge02, normal);
 
     crossings = segment_triangle_crossing_eval(proj, normal, point, edge01, edge02, v0);
     if (crossings == 0u) return 0u;
@@ -890,7 +739,7 @@ static uint32_t point_triangle_distance_eval(
             to_opp[k] = opp[k] - on_edge[k];
             to_proj[k] = proj[k] - on_edge[k];
         }
-        if (dot3(to_opp, to_proj) >= 0.0) {
+        if (game_dot3(to_opp, to_proj) >= 0.0) {
             side_ok[i] = 1;
             ++inside;
         }
@@ -951,26 +800,26 @@ static uint32_t point_triangle_distance_eval(
 
             if (min_d2 > d2) min_d2 = d2;
         }
-        *out_dist_val = pose_sqrtf(min_d2);
+        *out_dist_val = game_sqrt_refined(min_d2);
     }
     return crossings;
 }
 
 static uint32_t point_triangle_distance_body(void)
 {
-    uint8_t *const out_dist = fast_mem(kernel_arg(1u), sizeof(float));
+    uint8_t *const out_dist = game_guest_memory(kernel_arg(1u), sizeof(float));
     float point[3], v0[3], v1[3], v2[3];
     float dist_val = 0.0f;
     uint32_t crossings;
 
-    memcpy(point, fast_mem(kernel_arg(2u), sizeof point), sizeof point);
-    memcpy(v0, fast_mem(kernel_arg(3u), sizeof v0), sizeof v0);
-    memcpy(v1, fast_mem(kernel_arg(4u), sizeof v1), sizeof v1);
-    memcpy(v2, fast_mem(kernel_arg(5u), sizeof v2), sizeof v2);
+    memcpy(point, game_guest_memory(kernel_arg(2u), sizeof point), sizeof point);
+    memcpy(v0, game_guest_memory(kernel_arg(3u), sizeof v0), sizeof v0);
+    memcpy(v1, game_guest_memory(kernel_arg(4u), sizeof v1), sizeof v1);
+    memcpy(v2, game_guest_memory(kernel_arg(5u), sizeof v2), sizeof v2);
 
     crossings = point_triangle_distance_eval(&dist_val, point, v0, v1, v2);
     if (crossings != 0u) {
-        guest_float_store(out_dist, 0u, dist_val);
+        game_guest_float_store(out_dist, 0u, dist_val);
     }
     return crossings;
 }
@@ -1000,28 +849,28 @@ static void stage_tri_segment_callback(void)
     float best;
     float limit;
 
-    memcpy(mat, fast_mem(0x00ea6080u, sizeof mat), sizeof mat);
-    memcpy(v0, fast_mem(*recomp_memory_u32(entry_esp + 8u), sizeof v0), sizeof v0);
-    memcpy(v1, fast_mem(*recomp_memory_u32(entry_esp + 12u), sizeof v1), sizeof v1);
-    memcpy(v2, fast_mem(*recomp_memory_u32(entry_esp + 16u), sizeof v2), sizeof v2);
+    memcpy(mat, game_guest_memory(0x00ea6080u, sizeof mat), sizeof mat);
+    memcpy(v0, game_guest_memory(*recomp_memory_u32(entry_esp + 8u), sizeof v0), sizeof v0);
+    memcpy(v1, game_guest_memory(*recomp_memory_u32(entry_esp + 12u), sizeof v1), sizeof v1);
+    memcpy(v2, game_guest_memory(*recomp_memory_u32(entry_esp + 16u), sizeof v2), sizeof v2);
     pose_transform_point_current(mat, v0);
     pose_transform_point_current(mat, v1);
     pose_transform_point_current(mat, v2);
 
-    memcpy(p0, fast_mem(*recomp_memory_u32(ctx_addr), sizeof p0), sizeof p0);
-    memcpy(p1, fast_mem(*recomp_memory_u32(ctx_addr + 4u), sizeof p1), sizeof p1);
+    memcpy(p0, game_guest_memory(*recomp_memory_u32(ctx_addr), sizeof p0), sizeof p0);
+    memcpy(p1, game_guest_memory(*recomp_memory_u32(ctx_addr + 4u), sizeof p1), sizeof p1);
 
     if (fighter_segment_triangle_score_eval(&score, p0, p1, v0, v1, v2) != 0u) {
-        memcpy(fast_mem(entry_esp + 8u, sizeof score), &score, sizeof score);
-        memcpy(&best, fast_mem(ctx_addr + 8u, sizeof best), sizeof best);
+        memcpy(game_guest_memory(entry_esp + 8u, sizeof score), &score, sizeof score);
+        memcpy(&best, game_guest_memory(ctx_addr + 8u, sizeof best), sizeof best);
         if (best > score) {
             best = score;
         }
-        memcpy(fast_mem(ctx_addr + 8u, sizeof best), &best, sizeof best);
+        memcpy(game_guest_memory(ctx_addr + 8u, sizeof best), &best, sizeof best);
     }
 
-    memcpy(&best, fast_mem(ctx_addr + 8u, sizeof best), sizeof best);
-    memcpy(&limit, fast_mem(ctx_addr + 12u, sizeof limit), sizeof limit);
+    memcpy(&best, game_guest_memory(ctx_addr + 8u, sizeof best), sizeof best);
+    memcpy(&limit, game_guest_memory(ctx_addr + 12u, sizeof limit), sizeof limit);
     kernel_return_caller_cleanup(best > limit ? 1u : 0u);
 }
 
@@ -1037,27 +886,27 @@ static void stage_tri_point_callback(void)
     float best;
     float limit;
 
-    memcpy(mat, fast_mem(0x00ea6080u, sizeof mat), sizeof mat);
-    memcpy(v0, fast_mem(*recomp_memory_u32(entry_esp + 8u), sizeof v0), sizeof v0);
-    memcpy(v1, fast_mem(*recomp_memory_u32(entry_esp + 12u), sizeof v1), sizeof v1);
-    memcpy(v2, fast_mem(*recomp_memory_u32(entry_esp + 16u), sizeof v2), sizeof v2);
+    memcpy(mat, game_guest_memory(0x00ea6080u, sizeof mat), sizeof mat);
+    memcpy(v0, game_guest_memory(*recomp_memory_u32(entry_esp + 8u), sizeof v0), sizeof v0);
+    memcpy(v1, game_guest_memory(*recomp_memory_u32(entry_esp + 12u), sizeof v1), sizeof v1);
+    memcpy(v2, game_guest_memory(*recomp_memory_u32(entry_esp + 16u), sizeof v2), sizeof v2);
     pose_transform_point_current(mat, v0);
     pose_transform_point_current(mat, v1);
     pose_transform_point_current(mat, v2);
 
-    memcpy(point, fast_mem(*recomp_memory_u32(ctx_addr), sizeof point), sizeof point);
+    memcpy(point, game_guest_memory(*recomp_memory_u32(ctx_addr), sizeof point), sizeof point);
 
     if (point_triangle_distance_eval(&dist, point, v0, v1, v2) != 0u) {
-        memcpy(fast_mem(entry_esp + 8u, sizeof dist), &dist, sizeof dist);
-        memcpy(&best, fast_mem(ctx_addr + 4u, sizeof best), sizeof best);
+        memcpy(game_guest_memory(entry_esp + 8u, sizeof dist), &dist, sizeof dist);
+        memcpy(&best, game_guest_memory(ctx_addr + 4u, sizeof best), sizeof best);
         if (best > dist) {
             best = dist;
         }
-        memcpy(fast_mem(ctx_addr + 4u, sizeof best), &best, sizeof best);
+        memcpy(game_guest_memory(ctx_addr + 4u, sizeof best), &best, sizeof best);
     }
 
-    memcpy(&best, fast_mem(ctx_addr + 4u, sizeof best), sizeof best);
-    memcpy(&limit, fast_mem(ctx_addr + 8u, sizeof limit), sizeof limit);
+    memcpy(&best, game_guest_memory(ctx_addr + 4u, sizeof best), sizeof best);
+    memcpy(&limit, game_guest_memory(ctx_addr + 8u, sizeof limit), sizeof limit);
     kernel_return_caller_cleanup(best > limit ? 1u : 0u);
 }
 
@@ -1068,8 +917,14 @@ static void mt_next_u32(void)
 
 static void pose_circle_constraint(void)
 {
-    kernel_return_caller_cleanup(pose_circle_constraint_body());
+    kernel_return_caller_cleanup(pose_circle_constraint_body(0x0004c585u, 0));
 }
+
+static void pose_circle_keep_inside(void)
+{
+    kernel_return_caller_cleanup(pose_circle_constraint_body(0x0004c825u, 1));
+}
+
 
 static void segment_triangle_crossing(void)
 {
@@ -1103,6 +958,7 @@ RecompFunction recomp_fighter_pose_lookup_manual(uint32_t address)
     case 0x0002e640u: return point_triangle_distance;
     case 0x0004bfe0u: return fighter_pose_constraints_apply;
     case 0x0004c4d0u: return pose_circle_constraint;
+    case 0x0004c770u: return pose_circle_keep_inside;
     case 0x0014a6c0u: return stage_tri_segment_callback;
     case 0x0014a7b0u: return stage_tri_point_callback;
     default: return NULL;

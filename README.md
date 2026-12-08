@@ -98,12 +98,12 @@ function by function, into readable source.
 <!-- function-status-grid:start -->
 | Area | Named | Decompiled | Bound / tested | Total | Progress |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Game | 729 | 622 | 31 | 1,382 | 47% |
-| CRI middleware | 68 | 81 | 15 | 164 | 59% |
-| SDK / CRT | 144 | 131 | 5 | 280 | 49% |
+| Game | 713 | 617 | 109 | 1,439 | 50% |
+| CRI middleware | 68 | 82 | 15 | 165 | 59% |
+| SDK / CRT | 143 | 131 | 6 | 280 | 49% |
 | Sdk Xvoice | 40 | 0 | 0 | 40 | 0% |
-| Untagged | 713 | 509 | 3 | 1,225 | 42% |
-| **Total** | **1694** | **1343** | **54** | **3,091** | **45%** |
+| Untagged | 711 | 508 | 6 | 1,225 | 42% |
+| **Total** | **1675** | **1338** | **136** | **3,149** | **47%** |
 <!-- function-status-grid:end -->
 
 Progress counts decompiled, bound and tested functions.
