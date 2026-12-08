@@ -133,5 +133,11 @@ and SyncTest-verified against `RECOMP_DECOMP=none`:
    functions.
 2. Delete ABI-thunk stack-scrap emulation for functions whose callers are all
    decompiled (verify with SyncTest).
-3. Add the subsystem's addresses to `--manual-functions` in the lift pipeline
-   so `tools/xboxrecomp` stops emitting dead generated C bodies for them.
+3. Export the subsystem's addresses and pass them to `tools/lift_parallel.py`
+   via `--manual-functions` so `tools/xboxrecomp` stops emitting dead generated
+   C bodies for them:
+
+```powershell
+python tools/decomp_audit.py --export-manual private/manual_functions.json --groups render_state,render_draw
+python tools/lift_parallel.py <xbe> --functions <functions.json> --gen-dir <gen> --output-dir <meta> --manual-functions private/manual_functions.json
+```

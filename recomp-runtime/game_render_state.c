@@ -11,6 +11,7 @@
    the draw adapters read back when they translate a draw. The D3D8 entries
    themselves still go through guest dispatch, so their import adapters run. */
 #include "game_decomp.h"
+#include "game_render_state.h"
 #include "kernel_abi.h"
 
 #include <string.h>
@@ -257,7 +258,7 @@ static void set_texcoord_index(uint32_t return_address, uint32_t stage, uint32_t
    decides; and when the centre is behind both side planes, only the squared
    distance test can keep it. The radius is the untransformed fourth member, so
    the transform only has to produce the three the tests read. */
-static uint32_t sphere_visible(void)
+bool game_render_sphere_in_view_cone(uint32_t sphere_address)
 {
     float sphere[4];
     float view[4];
@@ -265,19 +266,19 @@ static uint32_t sphere_visible(void)
     float sin_x;
     float sin_y;
 
-    memcpy(sphere, game_guest_memory(recomp_runtime.registers.ecx, 3u * sizeof(float)),
+    memcpy(sphere, game_guest_memory(sphere_address, 3u * sizeof(float)),
         3u * sizeof(float));
-    radius = game_guest_read_f32(recomp_runtime.registers.ecx + 3u * sizeof(float));
+    radius = game_guest_read_f32(sphere_address + 3u * sizeof(float));
 
     game_pose_transform_point(sphere, view);
     game_matrix_transform_point(MATRIX_VIEW, view, sphere);
 
     /* sphere[] is now the centre in view space: x, y, z. */
     if (game_guest_read_f32(VIEW_NEAR_LIMIT) > radius + sphere[2]) {
-        return 0u;
+        return false;
     }
     if (sphere[2] - radius > game_guest_read_f32(VIEW_FAR_LIMIT)) {
-        return 0u;
+        return false;
     }
 
     /* sin_x and sin_y are how far inside the two side planes the centre sits:
@@ -296,12 +297,12 @@ static uint32_t sphere_visible(void)
         const float limit_y = game_guest_read_f32(VIEW_HALF_TAN_Y) * sin_y;
 
         if (along_x > limit_x) {
-            return 0u;
+            return false;
         }
         if (along_y > limit_y) {
-            return 0u;
+            return false;
         }
-        return 1u;
+        return true;
     }
 
     /* Behind both side planes: keep the sphere only while it still reaches the
@@ -310,13 +311,14 @@ static uint32_t sphere_visible(void)
         const float distance = (sphere[2] * sphere[2] + sphere[1] * sphere[1]) +
             sphere[0] * sphere[0];
 
-        return !(distance > radius * radius) ? 1u : 0u;
+        return !(distance > radius * radius);
     }
 }
 
 static void sphere_in_view_cone(void)
 {
-    kernel_return_caller_cleanup(sphere_visible());
+    kernel_return_caller_cleanup(
+        game_render_sphere_in_view_cone(recomp_runtime.registers.ecx) ? 1u : 0u);
 }
 
 /* Guest 0x00286d30(EAX = stage descriptors, stack = stage count): binds the
@@ -328,12 +330,10 @@ static void sphere_in_view_cone(void)
    the texture factor uploaded, which is why the alpha one clears its cache
    entry after binding it: the factor carries the material's opacity and can
    change between two draws of the same material. */
-static void bind_material_stages(void)
+void game_render_bind_material_stages(
+    uint32_t descriptor, int32_t count, uint32_t mip_spill_slot)
 {
-    const uint32_t descriptor = recomp_runtime.registers.eax;
-    const int32_t count = (int32_t)kernel_arg(1u);
     uint32_t *const dirty = recomp_memory_u32(DEFERRED_DIRTY);
-    const uint32_t entry = enter_saved_registers();
 
     for (int32_t stage = 0; stage < count; ++stage) {
         const uint32_t index = (uint32_t)stage;
@@ -398,7 +398,9 @@ static void bind_material_stages(void)
             cache->mip_factor = mip_factor;
             *dirty |= 1u << index;
             game_guest_write_f32(state + STAGE_MIP_LOD_BIAS, value);
-            game_guest_write_f32(entry + 4u, value); /* the original spills it over its argument */
+            if (mip_spill_slot != 0u) {
+                game_guest_write_f32(mip_spill_slot, value);
+            }
         }
 
         const uint8_t texcoord = game_guest_read_u8(
@@ -442,7 +444,9 @@ static void bind_material_stages(void)
             *dirty |= 1u << index;
             cache->mip_factor = 0u;
             game_guest_write_f32(state + STAGE_MIP_LOD_BIAS, 0.0f);
-            game_guest_write_f32(entry + 4u, 0.0f);
+            if (mip_spill_slot != 0u) {
+                game_guest_write_f32(mip_spill_slot, 0.0f);
+            }
         }
         if (cache->texcoord != 0u) {
             const uint32_t value =
@@ -455,7 +459,15 @@ static void bind_material_stages(void)
             set_texcoord_index(0x00286fe0u, index, value);
         }
     }
+}
 
+static void bind_material_stages(void)
+{
+    const uint32_t descriptor = recomp_runtime.registers.eax;
+    const int32_t count = (int32_t)kernel_arg(1u);
+    const uint32_t entry = enter_saved_registers();
+
+    game_render_bind_material_stages(descriptor, count, entry + 4u);
     leave_saved_registers(entry);
     kernel_return(1u, 0u);
 }
@@ -467,13 +479,11 @@ static void bind_material_stages(void)
    word's bits 0 and 1 are lighting and specular. The material itself is sent
    whole; while the object fades, its specular power is scaled for the call
    and put back afterwards so the record its owner holds never changes. */
-static void bind_material(void)
+void game_render_bind_material(uint32_t material, uint32_t spec_spill_slot)
 {
-    const uint32_t material = kernel_arg(1u);
     uint32_t *const dirty = recomp_memory_u32(DEFERRED_DIRTY);
     const uint32_t flags = *recomp_memory_u32(material + MATERIAL_FLAGS);
     const uint32_t changed = *recomp_memory_u32(MATERIAL_FLAGS_BOUND) ^ flags;
-    const uint32_t entry = enter_saved_registers();
 
     if (changed != 0u) {
         if ((changed & 0x80000004u) != 0u) {
@@ -521,13 +531,22 @@ static void bind_material(void)
         } else {
             const float saved = game_guest_read_f32(material + MATERIAL_SPECULAR_POWER);
 
-            game_guest_write_f32(entry + 4u, saved); /* the original keeps it over its argument */
+            if (spec_spill_slot != 0u) {
+                game_guest_write_f32(spec_spill_slot, saved);
+            }
             game_guest_write_f32(material + MATERIAL_SPECULAR_POWER, saved * opacity);
             kernel_call_guest_at(0x00286d0au, SDK_SET_MATERIAL, arguments, 1u);
             game_guest_write_f32(material + MATERIAL_SPECULAR_POWER, saved);
         }
     }
+}
 
+static void bind_material(void)
+{
+    const uint32_t material = kernel_arg(1u);
+    const uint32_t entry = enter_saved_registers();
+
+    game_render_bind_material(material, entry + 4u);
     leave_saved_registers(entry);
     kernel_return(1u, 0u);
 }
@@ -544,15 +563,18 @@ static void bind_material(void)
    primitive count. The renderer reads that scratch back after the draw (it
    ends up as the unused alpha of a light record at 0x00ea6608), so the
    replacement writes the same words and makes each call at the same depth. */
-static void draw_mesh_chunk(void)
+static void draw_mesh_chunk_impl(
+    uint32_t chunk, uint32_t entry, bool preserve_stack_frame)
 {
-    const uint32_t entry = recomp_runtime.registers.esp;
-    uint32_t *const saves = (uint32_t *)(void *)game_guest_memory(entry - 16u, 16u);
-    const uint32_t chunk = kernel_arg(1u);
     const uint32_t binding = *recomp_memory_u16(chunk + CHUNK_BINDING);
+    uint32_t *const saves = preserve_stack_frame
+        ? (uint32_t *)(void *)game_guest_memory(entry - 16u, 16u)
+        : NULL;
 
-    saves[3] = recomp_runtime.registers.ebp;
-    saves[2] = recomp_runtime.registers.edi;
+    if (saves != NULL) {
+        saves[3] = recomp_runtime.registers.ebp;
+        saves[2] = recomp_runtime.registers.edi;
+    }
 
     if (binding != *recomp_memory_u32(MESH_BOUND_ID)) {
         const uint32_t stream = *recomp_memory_u32(MESH_STREAM_TABLE) +
@@ -560,10 +582,12 @@ static void draw_mesh_chunk(void)
         const uint32_t shader = *recomp_memory_u32(MESH_SHADER_INDEX);
         uint32_t arguments[3];
 
-        /* The rebinding calls run below the four saved registers. */
-        saves[1] = recomp_runtime.registers.ebx;
-        saves[0] = recomp_runtime.registers.esi;
-        recomp_runtime.registers.esp = entry - 16u;
+        if (saves != NULL) {
+            /* The rebinding calls run below the four saved registers. */
+            saves[1] = recomp_runtime.registers.ebx;
+            saves[0] = recomp_runtime.registers.esi;
+            recomp_runtime.registers.esp = entry - 16u;
+        }
 
         arguments[0] = *recomp_memory_u32(MESH_ID_SHADER + binding * 8u) ^
             *recomp_memory_u32(MESH_SHADER_HANDLE + shader * 8u);
@@ -589,13 +613,30 @@ static void draw_mesh_chunk(void)
                 *recomp_memory_u32(chunk + CHUNK_INDEX_OFFSET) * 2u,
         };
 
-        /* The original has dropped the rebinding registers by now, so the draw
-           leaves its arguments two words higher. */
-        recomp_runtime.registers.esp = entry - 8u;
+        if (preserve_stack_frame) {
+            /* The original has dropped the rebinding registers by now, so the
+               draw leaves its arguments two words higher. */
+            recomp_runtime.registers.esp = entry - 8u;
+        }
         kernel_call_guest_at(0x0028708bu, SDK_DRAW_INDEXED, arguments, 3u);
     }
 
-    recomp_runtime.registers.esp = entry;
+    if (preserve_stack_frame) {
+        recomp_runtime.registers.esp = entry;
+    }
+}
+
+void game_render_draw_mesh_chunk(uint32_t chunk)
+{
+    draw_mesh_chunk_impl(chunk, recomp_runtime.registers.esp, false);
+}
+
+static void draw_mesh_chunk(void)
+{
+    const uint32_t entry = recomp_runtime.registers.esp;
+    const uint32_t chunk = kernel_arg(1u);
+
+    draw_mesh_chunk_impl(chunk, entry, true);
     kernel_return(1u, 0u);
 }
 

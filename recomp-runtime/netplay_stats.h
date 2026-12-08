@@ -3,6 +3,7 @@
 #define DOA2U_RECOMP_NETPLAY_STATS_H
 
 #include "d3d_presenter.h"
+#include "overlay_hud.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,9 +15,10 @@ extern "C" {
 /* A corner readout of a rollback fight, from the session the runtime keeps
    (docs/rollback-netcode.md): the pad ping, the rollback window, the frames
    the last rewind ran again and the most any rewind did in the last second,
-   and whether the fight waited on the other player. It reads the session and
-   draws host text only: no guest memory, no input and no network traffic.
-   PC SETTINGS' Netplay Stats row turns it on. */
+   and whether the fight waited on the other player, with a rolling ping,
+   rollback and stall graph. It reads the session and publishes a snapshot to
+   the presenter's ImGui HUD (overlay_hud.h): no guest memory, no input and no
+   network traffic. PC SETTINGS' Netplay Stats row turns it on. */
 
 /* One shown frame of a session, as netplay_session.cpp reports it. */
 typedef struct RecompNetplayStatsSample {
@@ -47,9 +49,14 @@ typedef struct RecompNetplayStatsMeter {
     uint32_t most;       /* the deepest rollback this second */
     uint32_t seen;       /* the session's rewind count the last sample reported */
     uint32_t session;    /* the session the numbers belong to */
-    double window_ms;    /* the current second's start */
     double stall_ms;     /* when a frame last waited for the other player */
     bool stall_seen;
+    double history_ms;       /* start of the current telemetry bucket */
+    uint8_t bucket_rollback; /* deepest rollback seen in the current bucket */
+    uint8_t bucket_stalled;  /* non-zero if a stall occurred in the current bucket */
+    uint8_t history_count;   /* samples stored in history[] (0..48) */
+    uint8_t history_head;    /* next write slot in history[] */
+    RecompOverlayNetplayPoint history[RECOMP_OVERLAY_NETPLAY_HISTORY];
     char line[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
     unsigned count;      /* lines to draw; 0 hides the readout */
 } RecompNetplayStatsMeter;
@@ -62,10 +69,14 @@ typedef struct RecompNetplayStatsMeter {
    whether the readout is on or not, so turning it on shows current numbers. */
 unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms);
-/* PC SETTINGS' Netplay Stats row: Off (the default) draws nothing. */
+/* Fills a presenter HUD snapshot from the tracked meter and latest sample
+   (for rendering and unit tests). */
+void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
+    const RecompNetplayStatsSample *sample, double now_ms, RecompOverlayNetplayStats *out);
+/* PC SETTINGS' Netplay Stats row: Off (the default) publishes nothing. */
 void recomp_netplay_stats_set_enabled(bool on);
-/* The runner's overlay hook: samples the session and draws the readout in the
-   bottom-right corner once per shown frame. */
+/* The runner's overlay hook: samples the session once per shown frame and
+   publishes the snapshot the HUD draws (or clears it when off or idle). */
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target);
 
 /* The session's numbers for the meter (netplay_session.cpp). */

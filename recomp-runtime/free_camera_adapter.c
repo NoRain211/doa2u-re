@@ -230,6 +230,8 @@ void recomp_free_camera_set_enabled(bool on)
     if (state.online) return;
     if (!on) {
         if (recomp_scene_freeze_active()) recomp_scene_freeze_set(false);
+        /* A paused scene hidden with H has no camera to unhide it once the keys are gone. */
+        recomp_scene_freeze_set_overlay_hidden(false);
         if (state.active) set_active(false);
     }
     set_hooks(on);
@@ -242,6 +244,8 @@ void recomp_free_camera_set_online(bool online)
     if (!state.installed) return;
     if (online) {
         if (recomp_scene_freeze_active()) recomp_scene_freeze_set(false);
+        /* A paused scene hidden with H has no camera to unhide it once the keys are gone. */
+        recomp_scene_freeze_set_overlay_hidden(false);
         if (state.active) set_active(false);
         set_hooks(false);
         fprintf(stderr, "recomp free camera: off while logged on to DOA ONLINE\n");

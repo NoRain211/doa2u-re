@@ -59,6 +59,9 @@ void recomp_input_bindings_apply_keyboard(
     bool (*is_pressed)(int key),
     RecompInputGamepad *gamepad);
 
+/* True if the given virtual-key code is currently assigned to any keyboard binding. */
+bool recomp_input_bindings_key_bound(int vk);
+
 #ifdef __cplusplus
 }
 #endif

@@ -3,7 +3,9 @@
 #include "frame_data.h"
 #include "frame_meter.h"
 #include "hit_voice.h"
+#include "input_host_win32.h"
 #include "kernel_abi.h"
+#include "overlay_hud.h"
 #include "runner_assets.h"
 #include "texture_upscale.h"
 
@@ -89,6 +91,8 @@ static uint8_t combo[0x10];  /* 0xdf4a00: the combo's damage */
 static uint8_t critical[0x20]; /* 0xdf38c0: critical stun flags (+0) and damage taken (+0x18) */
 static uint8_t counter_level[2]; /* 0xdf3c30: the counter level of the hit each side took */
 static uint8_t critical_allows[4]; /* 0xdf3c70: critical stun damage allowed */
+static uint8_t facing_away[4];     /* 0xdf38b0: back-turned flag per side */
+static uint8_t sparring_info[0x30]; /* 0x8a61c0: move damage (+0xc) and revision scale (+0x10), 0x14 stride */
 static uint8_t stack[0x200];
 static uint8_t sections[0x210];  /* 0x8a3cf8: 4 character banks x 0x21 x 4 */
 static uint8_t moves[0x3000];    /* 0x500000: bank 0 move records */
@@ -130,6 +134,10 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return sec2 + (address - SEC2_TABLE);
     if (address >= SEC2_TABLE_P2 && address + width <= SEC2_TABLE_P2 + sizeof sec2_p2)
         return sec2_p2 + (address - SEC2_TABLE_P2);
+    if (address >= 0x008a61c0u && address + width <= 0x008a61c0u + sizeof sparring_info)
+        return sparring_info + (address - 0x008a61c0u);
+    if (address >= 0x00df38b0u && address + width <= 0x00df38b0u + sizeof facing_away)
+        return facing_away + (address - 0x00df38b0u);
     if (address >= CRITICAL && address + width <= CRITICAL + sizeof critical)
         return critical + (address - CRITICAL);
     if (address >= 0x00df3c30u && address + width <= 0x00df3c30u + sizeof counter_level)
@@ -239,57 +247,39 @@ bool recomp_d3d_texture_resolve_cpu_address(uint32_t locked_address, uint32_t *c
     return false;
 }
 
-/* The frame data panel draws through the game's HUD text, which this test
-   replaces with a recorder: the callback it registers, and each run it draws. */
+/* The frame data panel publishes a structured DOA6 Skill Info + Frame Meter
+   snapshot via overlay_hud.c from its registered HUD callback. */
 static RecompHudTextDrawFn panel_draw;
-typedef struct PanelRun {
-    char text[96], value[12];
-    int x, y;
-    RecompHudTextTone tone;
-    float scale;
-} PanelRun;
-static PanelRun panel_runs[8];
-static unsigned panel_run_count;
-static unsigned panel_width_calls, panel_empty_width_calls;
-static float panel_line_scale; /* the scale the last row height was asked at */
-
+static RecompOverlayFrameData panel_snap;
+static bool host_keys[RECOMP_INPUT_HOST_KEY_COUNT];
+static bool host_keys_bound[RECOMP_INPUT_HOST_KEY_COUNT];
+bool recomp_input_host_key(RecompInputHostKey key)
+{
+    return (unsigned)key < RECOMP_INPUT_HOST_KEY_COUNT ? host_keys[key] : false;
+}
+bool recomp_input_host_key_bound(RecompInputHostKey key)
+{
+    return (unsigned)key < RECOMP_INPUT_HOST_KEY_COUNT ? host_keys_bound[key] : false;
+}
 bool recomp_hud_text_add_draw(RecompHudTextDrawFn draw) { panel_draw = draw; return true; }
 void recomp_hud_text_remove_draw(RecompHudTextDrawFn draw) { if (panel_draw == draw) panel_draw = NULL; }
 void recomp_hud_text_style(RecompHudTextStyle *style) { memset(style, 0, sizeof *style); style->scale = 0.9f; }
-int recomp_hud_text_height(float scale) { panel_line_scale = scale; return 16; }
-static unsigned meter_sprite_draws; /* the frame meter's bars */
-bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y)
-{
-    (void)sprite_id; (void)x; (void)y;
-    ++meter_sprite_draws;
-    return true;
-}
+int recomp_hud_text_height(float scale) { (void)scale; return 16; }
+bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y) { (void)sprite_id; (void)x; (void)y; return true; }
 int recomp_hud_text_width(const char *text, RecompHudTextTone tone, const RecompHudTextStyle *style)
 {
     (void)tone; (void)style;
-    ++panel_width_calls;
-    if (text == NULL || *text == '\0') {
-        ++panel_empty_width_calls;
-        return -1;
-    }
-    return (int)strlen(text) * 7;
+    return (text == NULL || *text == '\0') ? -1 : (int)strlen(text) * 7;
 }
 bool recomp_hud_text_draw(const char *text, int x, int y, RecompHudTextTone tone, const RecompHudTextStyle *style)
 {
-    PanelRun *run = &panel_runs[panel_run_count++];
-    snprintf(run->text, sizeof run->text, "%s", text);
-    run->value[0] = '\0'; run->x = x; run->y = y; run->tone = tone; run->scale = style->scale;
+    (void)text; (void)x; (void)y; (void)tone; (void)style;
     return true;
 }
 bool recomp_hud_text_row(const char *label, const char *value, int x, int y, int width, RecompHudTextTone tone,
     const RecompHudTextStyle *style)
 {
-    (void)width;
-    if (*label == '\0') return false;
-    PanelRun *run = &panel_runs[panel_run_count++];
-    snprintf(run->text, sizeof run->text, "%s", label);
-    snprintf(run->value, sizeof run->value, "%s", value);
-    run->x = x; run->y = y; run->tone = tone; run->scale = style->scale;
+    (void)label; (void)value; (void)x; (void)y; (void)width; (void)tone; (void)style;
     return true;
 }
 
@@ -384,35 +374,44 @@ static void begin(bool online)
     memset(critical, 0, sizeof critical);
     memset(counter_level, 0, sizeof counter_level);
     memset(critical_allows, 0, sizeof critical_allows);
+    memset(facing_away, 0, sizeof facing_away);
+    memset(sparring_info, 0, sizeof sparring_info);
+    memset(host_keys, 0, sizeof host_keys);
+    memset(host_keys_bound, 0, sizeof host_keys_bound);
+    recomp_overlay_hud_set_hidden(false);
     recomp_runtime.registers.esp = STACK + sizeof stack - 0x10u;
     recomp_runtime.registers.eax = 0u;
     recomp_combo_hud_install();
     recomp_combo_hud_set_enabled(!online); /* the runner turns it off online */
 }
 
+/* Runs the panel draw callback once and copies the published Frame Data snapshot. */
+static void present_panel(void)
+{
+    RecompOverlayHudSnapshot hud;
+    if (panel_draw != NULL) panel_draw();
+    recomp_overlay_hud_take_all(&hud);
+    panel_snap = hud.frame_data;
+}
+
 /* One presented frame of the panel in an active Sparring fight; false with no callback. */
 static bool draw_panel(void)
 {
     set_sparring_fight();
-    panel_run_count = 0u;
-    meter_sprite_draws = 0u;
+    memset(&panel_snap, 0, sizeof panel_snap);
     if (panel_draw == NULL) return false;
-    panel_draw();
+    present_panel();
     return true;
 }
 
-/* The two rows, then the frame meter: its bars, and its summary line (the
-   fourth run) under the rows. */
 static bool panel_drew_meter(void)
 {
-    return panel_run_count == 4u && meter_sprite_draws == 1u && panel_runs[3].y > panel_runs[2].y;
+    return panel_snap.visible && panel_snap.meter.visible && panel_snap.meter.length > 0u;
 }
 
-/* The advantage the meter's summary line (the panel's fourth run) shows; INT_MIN when it shows none. */
 static int meter_advantage(void)
 {
-    const char *at = strstr(panel_runs[3].text, "Advantage ");
-    return at != NULL ? atoi(at + 10) : INT_MIN;
+    return panel_snap.meter.summary_valid && panel_snap.meter.has_advantage ? panel_snap.meter.advantage : INT_MIN;
 }
 
 static void hit(unsigned defender, unsigned damage)
@@ -634,22 +633,13 @@ int main(void)
     expect("frame data hit text", strcmp(text.frames, "P1  Str 13  Act 2  Rcv 25") == 0 &&
         strcmp(text.outcome, "On Hit") == 0 && strcmp(text.value, "+1") == 0 &&
         text.tone == RECOMP_HUD_TEXT_POSITIVE);
-    /* P1's frames and its plus in the game's blue; P2 has no move yet.
-       Empty outcomes never call recomp_hud_text_width with an empty string. */
-    panel_width_calls = panel_empty_width_calls = 0u;
-    expect("frame data draws the plus in blue", draw_panel() && panel_drew_meter() &&
-        strcmp(panel_runs[0].text, text.frames) == 0 && panel_runs[0].tone == RECOMP_HUD_TEXT_LABEL &&
-        strcmp(panel_runs[1].text, "On Hit") == 0 && strcmp(panel_runs[1].value, "+1") == 0 && meter_advantage() == 1 &&
-        panel_runs[1].tone == RECOMP_HUD_TEXT_POSITIVE && panel_runs[1].y == panel_runs[0].y &&
-        strcmp(panel_runs[2].text, "P2  No Move Yet") == 0 && panel_runs[2].y > panel_runs[0].y &&
-        panel_empty_width_calls == 0u);
-    /* Rows, results and the row height all use the panel's own scale, under the info bar's 0.9. */
-    expect("frame data draws at its own scale", panel_runs[0].scale == 0.75f && panel_runs[1].scale == 0.75f &&
-        panel_runs[2].scale == 0.75f && panel_line_scale == 0.75f);
-    /* Cached static column widths reduce subsequent frames' width queries. */
-    const unsigned first_draw_widths = panel_width_calls;
-    panel_width_calls = 0u;
-    expect("frame data caches reference widths on later frames", draw_panel() && panel_width_calls < first_draw_widths);
+    /* P1's frames and plus advantage, P2 empty, plus the offline frame meter. */
+    expect("frame data publishes DOA6 snapshot with plus advantage and meter",
+        draw_panel() && panel_drew_meter() &&
+        panel_snap.side[0].valid && panel_snap.side[0].startup == 13u &&
+        panel_snap.side[0].active == 2u && panel_snap.side[0].recovery == 25u &&
+        panel_snap.side[0].outcome == RECOMP_FRAME_DATA_HIT && panel_snap.side[0].advantage == 1 &&
+        !panel_snap.side[1].valid && meter_advantage() == 1);
     /* The last move's result goes when the next move starts: it shows no
        outcome, never an empty one, until the move connects. */
     s.started[0] = 1u; s.move[0] = 0x2a6u; s.state[0] = 3u;
@@ -728,10 +718,10 @@ int main(void)
     expect("frame data guard text", strcmp(text.frames, "P2  Str 15  Act 3  Rcv 21") == 0 &&
         strcmp(text.outcome, "On Guard") == 0 && strcmp(text.value, "-2") == 0 &&
         text.tone == RECOMP_HUD_TEXT_NEGATIVE);
-    expect("frame data draws the guard minus in red", draw_panel() && panel_drew_meter() &&
-        strcmp(panel_runs[0].text, "P1  No Move Yet") == 0 && strcmp(panel_runs[2].value, "-2") == 0 &&
-        meter_advantage() == -2 && panel_runs[2].tone == RECOMP_HUD_TEXT_NEGATIVE &&
-        strcmp(panel_runs[2].text, "On Guard") == 0);
+    expect("frame data publishes guard minus", draw_panel() && panel_drew_meter() &&
+        !panel_snap.side[0].valid && panel_snap.side[1].valid &&
+        panel_snap.side[1].outcome == RECOMP_FRAME_DATA_GUARD && panel_snap.side[1].advantage == -2 &&
+        meter_advantage() == -2);
 
     /* The same move, hitting: the defender enters class 9 (< 0xee) and the
        result is a number on hit, never a guard (P2's attacker, a minus of 1). */
@@ -757,35 +747,35 @@ int main(void)
     expect("frame data class 9 hit text", strcmp(text.frames, "P2  Str 15  Act 3  Rcv 21") == 0 &&
         strcmp(text.outcome, "On Hit") == 0 && strcmp(text.value, "-1") == 0 &&
         text.tone == RECOMP_HUD_TEXT_NEGATIVE);
-    expect("frame data draws the minus in red", draw_panel() && panel_drew_meter() &&
-        strcmp(panel_runs[0].text, "P1  No Move Yet") == 0 && strcmp(panel_runs[2].value, "-1") == 0 &&
-        meter_advantage() == -1 && panel_runs[2].tone == RECOMP_HUD_TEXT_NEGATIVE &&
-        strcmp(panel_runs[2].text, "On Hit") == 0);
+    expect("frame data publishes hit minus", draw_panel() && panel_drew_meter() &&
+        !panel_snap.side[0].valid && panel_snap.side[1].valid &&
+        panel_snap.side[1].outcome == RECOMP_FRAME_DATA_HIT && panel_snap.side[1].advantage == -1 &&
+        meter_advantage() == -1);
 
     /* Visibility gating: pause menu, Sparring menu, suspended tasks, non-fight
        battle state, or leaving Sparring/Training hide (or reset) the panel. */
     *recomp_memory(PAUSE_MENU_OPEN, 1u) = 1u;
-    panel_run_count = 0u; panel_draw();
-    expect("frame data hides on pause menu", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
+    present_panel();
+    expect("frame data hides on pause menu", !panel_snap.visible && recomp_combo_hud_frame_data(1u)->valid);
     *recomp_memory(PAUSE_MENU_OPEN, 1u) = 0u;
     *recomp_memory(SPARRING_MENU_OPEN, 1u) = 1u;
-    panel_run_count = 0u; panel_draw();
-    expect("frame data hides on Sparring menu", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
+    present_panel();
+    expect("frame data hides on Sparring menu", !panel_snap.visible && recomp_combo_hud_frame_data(1u)->valid);
     *recomp_memory(SPARRING_MENU_OPEN, 1u) = 0u;
     *recomp_memory(TASKS_SUSPENDED, 1u) = 1u;
-    panel_run_count = 0u; panel_draw();
-    expect("frame data hides when tasks are suspended", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
+    present_panel();
+    expect("frame data hides when tasks are suspended", !panel_snap.visible && recomp_combo_hud_frame_data(1u)->valid);
     *recomp_memory(TASKS_SUSPENDED, 1u) = 0u;
     *recomp_memory(BATTLE_STATE, 1u) = 1u;
-    panel_run_count = 0u; panel_draw();
-    expect("frame data hides outside active fighting", panel_run_count == 0u && recomp_combo_hud_frame_data(1u)->valid);
+    present_panel();
+    expect("frame data hides outside active fighting", !panel_snap.visible && recomp_combo_hud_frame_data(1u)->valid);
     *recomp_memory(BATTLE_STATE, 1u) = 2u;
     *recomp_memory(BATTLE_MODE, 1u) = 10u; /* Training mode */
-    panel_run_count = 0u; meter_sprite_draws = 0u; panel_draw();
+    present_panel();
     expect("frame data draws in Training mode", panel_drew_meter() && recomp_combo_hud_frame_data(1u)->valid);
     *recomp_memory(BATTLE_MODE, 1u) = 0u; /* Versus: outside Sparring/Training */
-    panel_run_count = 0u; meter_sprite_draws = 0u; panel_draw();
-    expect("frame data draws nothing outside Sparring", panel_run_count == 0u && meter_sprite_draws == 0u &&
+    present_panel();
+    expect("frame data draws nothing outside Sparring", !panel_snap.visible &&
         !recomp_combo_hud_frame_data(1u)->valid && recomp_frame_meter_length() == 0u);
     /* Outside modes 9 and 10 the meter resets and does not record stale exchanges. */
     memset(&s, 0, sizeof s);
@@ -798,8 +788,8 @@ int main(void)
     s.started[1] = 1u; s.move[1] = 0x2b0u; s.state[1] = 3u;
     SAMPLE();
     *recomp_memory(GAME_MODE_STATE, 1u) = 4u; /* left match for frontend / char select */
-    panel_run_count = 0u; meter_sprite_draws = 0u; panel_draw();
-    expect("frame data resets when leaving match", panel_run_count == 0u && !recomp_combo_hud_frame_data(1u)->valid &&
+    present_panel();
+    expect("frame data resets when leaving match", !panel_snap.visible && !recomp_combo_hud_frame_data(1u)->valid &&
         recomp_frame_meter_length() == 0u);
 
     /* Moving/jumping strike (class 2) and down attack (class 14) are tracked. */
@@ -875,37 +865,41 @@ int main(void)
     s.started[0] = 1u;
     SAMPLE();
     expect("frame data online outside a rollback fight", recomp_combo_hud_frame_data(0u)->valid == false &&
-        draw_panel() && panel_run_count == 0u);
-    /* A Live fight on rollback: the panel follows it in its own battle mode,
-       under the hold-feedback band. */
+        draw_panel() && !panel_snap.visible);
+    /* A Live fight on rollback: the DOA6 panel follows it in its own battle mode,
+       with the frame meter off online. */
     rollback_active = true;
     panel_draw(); /* the fight's first present: it starts clean */
     s.started[0] = 1u; s.record[0][0] = 12u; s.record[0][1] = 2u; s.record[0][2] = 20u;
     SAMPLE();
     *recomp_memory(BATTLE_MODE, 1u) = 4u;
-    panel_run_count = 0u;
-    meter_sprite_draws = 0u;
-    panel_draw();
+    present_panel();
     expect("frame data over a Live fight", recomp_combo_hud_frame_data(0u)->valid &&
-        recomp_combo_hud_frame_data(0u)->move == 0x321u && panel_run_count == 2u && panel_runs[0].y == 392 &&
-        recomp_frame_meter_length() == 0u && meter_sprite_draws == 0u);
-    /* A rewind puts the tracking back, so the frames run again count once. */
+        recomp_combo_hud_frame_data(0u)->move == 0x321u && panel_snap.visible && panel_snap.online &&
+        panel_snap.side[0].valid && !panel_snap.meter.visible &&
+        recomp_frame_meter_length() == 0u);
+    /* A rewind puts both move tracking and live_side (combo/max_combo) back, so
+       frames run again count once. */
     unsigned char saved[512];
     expect("frame data state fits", recomp_combo_hud_frame_state_size() <= sizeof saved);
+    s.combo_damage[0] = 42u;
+    SAMPLE();
     recomp_combo_hud_frame_state_save(saved);
-    s.started[0] = 1u; s.move[0] = 0x322u;
+    s.started[0] = 1u; s.move[0] = 0x322u; s.combo_damage[0] = 99u;
     SAMPLE();
     recomp_combo_hud_frame_state_restore(saved);
-    expect("frame data rewinds", recomp_combo_hud_frame_data(0u)->move == 0x321u);
+    RecompOverlayFrameData restored_snap;
+    recomp_frame_data_snapshot(&restored_snap);
+    expect("frame data rewinds move and live combo state",
+        recomp_combo_hud_frame_data(0u)->move == 0x321u &&
+        restored_snap.side[0].combo_damage == 42u && restored_snap.side[0].max_combo == 42u);
     rollback_active = false;
-    panel_run_count = 0u;
-    panel_draw();
-    expect("frame data leaves with the Live fight", panel_run_count == 0u);
+    present_panel();
+    expect("frame data leaves with the Live fight", !panel_snap.visible);
     /* Its end is seen at a present, with no hit pass before the next fight. */
     rollback_active = true;
-    panel_run_count = 0u;
-    panel_draw();
-    expect("the next Live fight starts clean", !recomp_combo_hud_frame_data(0u)->valid && panel_run_count == 0u);
+    present_panel();
+    expect("the next Live fight starts clean", !recomp_combo_hud_frame_data(0u)->valid && !panel_snap.visible);
     rollback_active = false;
     recomp_combo_hud_set_frame_data_online(false);
     set_sparring_fight(); /* the Live fight left battle mode 4; the meter records only in Sparring */
@@ -1504,6 +1498,146 @@ int main(void)
     recomp_frame_data_text(0u, &text);
     expect("direct frame_data_text matches",
         strcmp(text.frames, "P1  Str 12  Act 2  Rcv 19") == 0);
+
+    /* DOA6 Skill Info fields: damage/revision, combo/max combo, critical damage,
+       status, facing, move type/tracking, F4 page cycling and F5 display lock. */
+    recomp_frame_data_install();
+    recomp_frame_data_set_enabled(true);
+    recomp_frame_data_set_online(false);
+    set_sparring_fight();
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x55u; s.state[0] = 3u;
+    s.record[0][0] = 14u; s.record[0][1] = 4u; s.record[0][2] = 5u;
+    s.move_damage[0] = 37u;
+    s.combo_damage[0] = 37u;
+    s.crit_damage[0] = 20u; s.crit_limit[0] = 60u;
+    s.crouching[0] = 1u; s.facing_away[0] = 1u;
+    s.move_category[0] = 3u; /* MID K */
+    s.move_kind[0] = RECOMP_MOVE_KIND_STRIKE;
+    s.tracking[0] = RECOMP_MOVE_TRACKING_NO;
+    recomp_frame_data_sample(&s);
+    expect("DOA6 snapshot fields populated", draw_panel() &&
+        panel_snap.page == RECOMP_FRAME_DATA_PAGE_LEFT && !panel_snap.locked &&
+        panel_snap.side[0].startup == 14u && panel_snap.side[0].active == 4u && panel_snap.side[0].recovery == 5u &&
+        panel_snap.side[0].damage == 37u && panel_snap.side[0].damage_pct == 100u &&
+        panel_snap.side[0].combo_damage == 37u && panel_snap.side[0].max_combo == 37u &&
+        panel_snap.side[0].crit_damage == 20u && panel_snap.side[0].crit_limit == 60u &&
+        panel_snap.side[0].status == RECOMP_FIGHTER_STATUS_CROUCHING && panel_snap.side[0].facing == 1u &&
+        panel_snap.side[0].move_category == 3u && panel_snap.side[0].move_kind == RECOMP_MOVE_KIND_STRIKE &&
+        panel_snap.side[0].tracking == RECOMP_MOVE_TRACKING_NO);
+
+    /* F4 cycles pages (Left -> Right -> Both -> Left); F5 locks the snapshot. */
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = true;
+    draw_panel();
+    expect("F4 switches to Right Side", panel_snap.page == RECOMP_FRAME_DATA_PAGE_RIGHT);
+    draw_panel(); /* holding F4 does not re-advance */
+    expect("held F4 stays on Right Side", panel_snap.page == RECOMP_FRAME_DATA_PAGE_RIGHT);
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = false;
+    draw_panel();
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = true;
+    draw_panel();
+    expect("second F4 switches to Both Sides", panel_snap.page == RECOMP_FRAME_DATA_PAGE_BOTH);
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = false;
+
+    host_keys[RECOMP_INPUT_HOST_KEY_F5] = true;
+    draw_panel();
+    expect("F5 locks display", panel_snap.locked && panel_snap.side[0].startup == 14u);
+    host_keys[RECOMP_INPUT_HOST_KEY_F5] = false;
+    /* A new move while locked does not overwrite the frozen snapshot. */
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x56u; s.state[0] = 3u;
+    s.record[0][0] = 9u; s.record[0][1] = 2u; s.record[0][2] = 15u;
+    recomp_frame_data_sample(&s);
+    draw_panel();
+    expect("locked snapshot preserves frozen move", panel_snap.locked && panel_snap.side[0].startup == 14u);
+    /* Releasing F5 restores the live move immediately. */
+    host_keys[RECOMP_INPUT_HOST_KEY_F5] = true;
+    draw_panel();
+    expect("releasing F5 resumes live move", !panel_snap.locked && panel_snap.side[0].startup == 9u);
+    host_keys[RECOMP_INPUT_HOST_KEY_F5] = false;
+    draw_panel();
+
+    /* Alt+F4 and bound F4/F5 keys are ignored so hotkeys never clash. */
+    const uint8_t page_before = panel_snap.page;
+    host_keys[RECOMP_INPUT_HOST_KEY_ALT] = true;
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = true;
+    draw_panel();
+    expect("Alt+F4 does not cycle page", panel_snap.page == page_before);
+    host_keys[RECOMP_INPUT_HOST_KEY_ALT] = false;
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = false;
+    draw_panel();
+    host_keys_bound[RECOMP_INPUT_HOST_KEY_F4] = true;
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = true;
+    draw_panel();
+    expect("bound F4 does not cycle page", panel_snap.page == page_before);
+    host_keys_bound[RECOMP_INPUT_HOST_KEY_F4] = false;
+    host_keys[RECOMP_INPUT_HOST_KEY_F4] = false;
+    draw_panel();
+
+    /* F5 lock survives frame_fight_reset (e.g. rollback resim across a reset). */
+    host_keys[RECOMP_INPUT_HOST_KEY_F5] = true;
+    draw_panel();
+    host_keys[RECOMP_INPUT_HOST_KEY_F5] = false;
+    expect("locked before fight reset", panel_snap.locked && panel_snap.side[0].startup == 9u);
+    recomp_frame_data_lookup_manual(FIGHT_RESET)();
+    draw_panel();
+    expect("F5 lock persists across fight reset", panel_snap.locked && panel_snap.side[0].startup == 9u);
+
+    /* Photo mode / overlay hidden hides Frame Data panel cleanly. */
+    recomp_overlay_hud_set_hidden(true);
+    expect("overlay hidden suppresses frame data snapshot", draw_panel() && !panel_snap.visible);
+    recomp_overlay_hud_set_hidden(false);
+
+    /* Hit-scaled damage survives when the attacker recovers back to neutral. */
+    recomp_frame_data_set_enabled(false);
+    recomp_frame_data_set_enabled(true);
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x57u; s.state[0] = 3u;
+    s.record[0][0] = 12u; s.record[0][1] = 2u; s.record[0][2] = 18u;
+    s.move_damage[0] = 30u;
+    recomp_frame_data_sample(&s);
+    memset(&s, 0, sizeof s);
+    s.move[0] = 0x57u; s.state[0] = 3u; s.hit_overlap[0] = 1u;
+    s.move_damage[0] = 30u; s.hit_damage[0] = 46u; s.hit_pct[0] = 125u;
+    s.new_motion[1] = 1u; s.state[1] = 9u; s.move[1] = 0x10u;
+    recomp_frame_data_sample(&s);
+    memset(&s, 0, sizeof s);
+    s.move[0] = 0x00u; s.state[0] = 0u; /* attacker finishes move */
+    recomp_frame_data_sample(&s);
+    draw_panel();
+    expect("hit-scaled damage survives move recovery",
+        panel_snap.side[0].damage == 46u && panel_snap.side[0].damage_pct == 125u);
+
+    /* The next move shows its own base damage, not the last hit's stale info damage. */
+    memset(&s, 0, sizeof s);
+    s.started[0] = 1u; s.move[0] = 0x58u; s.state[0] = 3u;
+    s.record[0][0] = 10u; s.record[0][1] = 3u; s.record[0][2] = 16u;
+    s.move_damage[0] = 20u; s.hit_damage[0] = 46u; s.hit_pct[0] = 125u;
+    recomp_frame_data_sample(&s);
+    draw_panel();
+    expect("new move ignores stale hit damage",
+        panel_snap.side[0].damage == 20u && panel_snap.side[0].damage_pct == 100u);
+
+    /* A follow-up's startup keeps base damage while the opponent is still in hit stun. */
+    for (unsigned i = 0u; i < 3u; ++i) {
+        memset(&s, 0, sizeof s);
+        s.move[0] = 0x58u; s.state[0] = 3u;
+        s.move_damage[0] = 20u; s.hit_damage[0] = 46u; s.hit_pct[0] = 125u;
+        s.state[1] = 9u; s.move[1] = 0x10u;
+        recomp_frame_data_sample(&s);
+    }
+    draw_panel();
+    expect("follow-up startup ignores stale hit damage during opponent reaction",
+        panel_snap.side[0].damage == 20u && panel_snap.side[0].damage_pct == 100u);
+    memset(&s, 0, sizeof s);
+    s.move[0] = 0x58u; s.state[0] = 3u; s.hit_overlap[0] = 1u;
+    s.move_damage[0] = 20u; s.hit_damage[0] = 18u; s.hit_pct[0] = 90u;
+    s.new_motion[1] = 1u; s.state[1] = 9u; s.move[1] = 0x11u;
+    recomp_frame_data_sample(&s);
+    draw_panel();
+    expect("follow-up takes its own hit damage once it connects",
+        panel_snap.side[0].damage == 18u && panel_snap.side[0].damage_pct == 90u);
+
     recomp_frame_data_set_enabled(false);
 
     /* Unified life bar colour table: names and RGB stay paired in one table. */

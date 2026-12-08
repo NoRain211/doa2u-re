@@ -301,6 +301,42 @@ if(WIN32 OR SDL3_FOUND)
         target_sources(recomp_imgui PRIVATE "${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp")
         recomp_use_sdl3(recomp_imgui)
     endif()
+    # Embed Dear ImGui's bundled Roboto-Medium.ttf (Apache-2.0) into a generated
+    # header for crisp native-resolution HUD typography across all platforms.
+    set(_roboto_ttf "${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf")
+    set(_roboto_hdr "${CMAKE_CURRENT_BINARY_DIR}/overlay_roboto_font.h")
+    if(EXISTS "${_roboto_ttf}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_roboto_ttf}")
+        set(_roboto_regen FALSE)
+        if(NOT EXISTS "${_roboto_hdr}" OR "${_roboto_ttf}" IS_NEWER_THAN "${_roboto_hdr}")
+            set(_roboto_regen TRUE)
+        else()
+            file(READ "${_roboto_hdr}" _roboto_existing LIMIT 256)
+            if(NOT _roboto_existing MATCHES "RECOMP_HAS_ROBOTO_FONT")
+                set(_roboto_regen TRUE)
+            endif()
+        endif()
+        if(_roboto_regen)
+            file(READ "${_roboto_ttf}" _roboto_hex HEX)
+            string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _roboto_bytes "${_roboto_hex}")
+            file(WRITE "${_roboto_hdr}"
+                "/* Generated from Dear ImGui's bundled Roboto-Medium.ttf (Apache-2.0). */\n"
+                "#ifndef DOA2U_RECOMP_OVERLAY_ROBOTO_FONT_H\n"
+                "#define DOA2U_RECOMP_OVERLAY_ROBOTO_FONT_H\n"
+                "#define RECOMP_HAS_ROBOTO_FONT 1\n"
+                "static const unsigned char recomp_overlay_roboto_ttf[] = {\n"
+                "${_roboto_bytes}\n"
+                "};\n"
+                "#endif\n")
+            unset(_roboto_hex)
+            unset(_roboto_bytes)
+        endif()
+    elseif(NOT EXISTS "${_roboto_hdr}")
+        file(WRITE "${_roboto_hdr}"
+            "#ifndef DOA2U_RECOMP_OVERLAY_ROBOTO_FONT_H\n"
+            "#define DOA2U_RECOMP_OVERLAY_ROBOTO_FONT_H\n"
+            "#endif\n")
+    endif()
 endif()
 
 # POSIX fibers switch stacks in assembly (native_fiber.c).
@@ -397,7 +433,7 @@ add_executable(recomp_hit_voice_test hit_voice.c hit_voice_test.c)
 add_test(NAME recomp-runtime-hit-voice COMMAND recomp_hit_voice_test)
 add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
-add_executable(recomp_combo_hud_test combo_hud.c frame_data.c frame_meter.c combo_hud_test.c)
+add_executable(recomp_combo_hud_test combo_hud.c frame_data.c frame_data_view.c frame_meter.c overlay_hud.c combo_hud_test.c)
 add_test(NAME recomp-runtime-combo-hud COMMAND recomp_combo_hud_test)
 add_executable(recomp_game_hud_text_test game_hud_text.c game_hud_text_test.c)
 add_test(NAME recomp-runtime-game-hud-text COMMAND recomp_game_hud_text_test)
@@ -406,7 +442,7 @@ if(NOT MSVC)
 endif()
 add_executable(recomp_frame_meter_test frame_meter.c frame_meter_test.c)
 add_test(NAME recomp-runtime-frame-meter COMMAND recomp_frame_meter_test)
-add_executable(recomp_hold_feedback_test hold_feedback.c hold_feedback_test.c)
+add_executable(recomp_hold_feedback_test hold_feedback.c overlay_hud.c hold_feedback_test.c)
 add_test(NAME recomp-runtime-hold-feedback COMMAND recomp_hold_feedback_test)
 add_executable(recomp_ko_replay_test ko_replay.c ko_replay_test.c)
 add_test(NAME recomp-runtime-ko-replay COMMAND recomp_ko_replay_test)
@@ -697,8 +733,10 @@ add_test(NAME recomp-runtime-d3d-interp-pacing COMMAND recomp_d3d_interp_pacing_
 set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_model.c
     d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp)
-# Both presenters draw the runtime's overlay text and save screenshots.
-set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp overlay_text.c screenshot.c)
+# Both presenters draw the runtime's overlays and save screenshots.
+set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp
+    overlay_hud_draw.cpp overlay_hud_frame_data.cpp overlay_hud_netplay.cpp
+    overlay_text.c overlay_hud.c screenshot.c)
 if(WIN32)
     # Compile the presenter files shared by Direct3D 11 and SDL_GPU once.
     # d3d_presenter_thread.cpp stays per presenter because SDL_GPU compiles it
@@ -706,7 +744,7 @@ if(WIN32)
     add_library(recomp_d3d_presenter_common OBJECT
         d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter_common PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}" "${imgui_SOURCE_DIR}")
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${imgui_SOURCE_DIR}")
     add_library(recomp_d3d_presenter STATIC
         d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp overlay_d3d11.cpp
         $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
@@ -724,7 +762,7 @@ endif()
 add_library(${_sdl_gpu_presenter} STATIC
     d3d_presenter_sdl_gpu.cpp d3d_shader_compiler.cpp overlay_sdl_gpu.cpp
     ${_sdl_gpu_shared})
-target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard)
 # Tests tell the SDL_GPU presenter from the Direct3D 11 one, and only SDL_GPU
 # takes replayed draws (d3d_backend_replay_draw).
@@ -815,10 +853,9 @@ if(WIN32 OR SDL3_FOUND)
     add_executable(recomp_perf_overlay_test perf_overlay.c perf_overlay_test.c)
     recomp_use_sdl3(recomp_perf_overlay_test)
     add_test(NAME recomp-runtime-perf-overlay COMMAND recomp_perf_overlay_test)
-    add_executable(recomp_netplay_stats_test netplay_stats.c netplay_stats_test.c)
-    recomp_use_sdl3(recomp_netplay_stats_test)
-    add_test(NAME recomp-runtime-netplay-stats COMMAND recomp_netplay_stats_test)
 endif()
+add_executable(recomp_netplay_stats_test netplay_stats.c overlay_hud.c netplay_stats_test.c)
+add_test(NAME recomp-runtime-netplay-stats COMMAND recomp_netplay_stats_test)
 if(WIN32 OR SDL3_FOUND)
     add_executable(recomp_free_camera_test free_camera.c free_camera_input.c free_camera_object.c
         free_camera_adapter.c overlay_text.c free_camera_test.c)
@@ -829,6 +866,17 @@ add_executable(recomp_quit_prompt_test quit_prompt.c quit_prompt_test.c)
 add_test(NAME recomp-runtime-quit-prompt COMMAND recomp_quit_prompt_test)
 add_executable(recomp_overlay_text_test overlay_text.c overlay_text_test.c)
 add_test(NAME recomp-runtime-overlay-text COMMAND recomp_overlay_text_test)
+add_executable(recomp_overlay_hud_test overlay_hud.c overlay_hud_test.c)
+add_test(NAME recomp-runtime-overlay-hud COMMAND recomp_overlay_hud_test)
+if(TARGET recomp_imgui)
+    add_executable(recomp_overlay_imgui_panel_test overlay_imgui_panel.cpp
+        overlay_hud_draw.cpp overlay_hud_frame_data.cpp overlay_hud_netplay.cpp
+        overlay_text.c overlay_hud.c overlay_imgui_panel_test.cpp)
+    target_include_directories(recomp_overlay_imgui_panel_test PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(recomp_overlay_imgui_panel_test PRIVATE recomp_imgui)
+    add_test(NAME recomp-runtime-overlay-imgui-panel COMMAND recomp_overlay_imgui_panel_test)
+endif()
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
 add_test(NAME recomp-runtime-scene-freeze COMMAND recomp_scene_freeze_test)
 add_executable(recomp_screenshot_test screenshot.c screenshot_test.c)
@@ -1078,7 +1126,7 @@ if(RECOMP_PROGRAM_DIR)
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c
         input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
-        synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c
+        synctest.c synctest_modules.c rollback.c netplay.c netplay_names.c rebind.cpp cpu_costume.c combo_hud.c frame_data.c frame_data_view.c
         game_hud_text.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c
         unlock_profile.c pc_settings.c button_config.c controller_names.c select_memory.cpp

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "overlay_sdl_gpu.h"
+#include "overlay_hud.h"
 #include "overlay_imgui_panel.h"
 
 #include "imgui.h"
@@ -51,17 +52,18 @@ void shutdownBackend(void *)
 
 void recomp_overlay_sdl_gpu_draw(SDL_GPUDevice *device, SDL_GPUTextureFormat format,
     SDL_GPUCommandBuffer *command_buffer, SDL_GPUTexture *target,
-    Uint32 width, Uint32 height, const RecompOverlayText *text)
+    Uint32 width, Uint32 height, float display_aspect, const RecompOverlayText *text)
 {
     if (device == nullptr || command_buffer == nullptr || target == nullptr ||
-        width == 0u || height == 0u || recomp_overlay_empty(text)) {
+        width == 0u || height == 0u || text == nullptr ||
+        (recomp_overlay_empty(text) && !recomp_overlay_hud_any_visible())) {
         return;
     }
     // ImGui's pipeline is built for one target format: start over when the window's changes.
     if (overlay.ready && format != started_format) recomp_overlay_sdl_gpu_shutdown();
     SdlGpuInit init{device, format};
     if (!recomp_overlay_imgui_start(overlay, height, initBackend, &init)) return;
-    ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, *text,
+    ImDrawData *draw_data = recomp_overlay_imgui_render(overlay, width, height, display_aspect, *text,
         invalidateFonts, newFrame, nullptr);
     if (draw_data == nullptr) return;
 

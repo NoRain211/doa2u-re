@@ -367,3 +367,19 @@ void recomp_input_bindings_apply_keyboard(
     for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
         if (sources[i] >= 0 && is_pressed(sources[i])) write_binding(gamepad, i, 0xffu);
 }
+
+bool recomp_input_bindings_key_bound(int vk)
+{
+    if (vk < 0) return false;
+    ensure_loaded();
+    bool bound = false;
+    lock_bindings();
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
+        if (shared_sources[0][i] == vk) {
+            bound = true;
+            break;
+        }
+    }
+    unlock_bindings();
+    return bound;
+}

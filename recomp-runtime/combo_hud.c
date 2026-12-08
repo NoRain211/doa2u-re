@@ -488,7 +488,7 @@ void recomp_combo_hud_install(void)
     own_rgb = 0xffffffffu;
     recomp_frame_data_install();
     damage_label_install();   /* the runner calls this after its asset area is reset */
-    recomp_frame_meter_install(); /* likewise: makes the meter's sprite, and resets it */
+    recomp_frame_meter_reset();
 }
 
 void recomp_combo_hud_set_enabled(bool on)

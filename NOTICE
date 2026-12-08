@@ -106,9 +106,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The free camera's overlay draws with Dear ImGui by Omar Cornut, release
-1.91.9 (ocornut/imgui), fetched at configuration under its MIT license, whose
-notices remain in the fetched source.
+The runtime's native-resolution overlays (free camera, quit prompt, frame data
+and netplay stats) draw with Dear ImGui by Omar Cornut, release 1.91.9
+(ocornut/imgui), fetched at configuration under its MIT license, whose notices
+remain in the fetched source. They embed Roboto Medium (Roboto-Medium.ttf,
+Copyright (c) Google / Christian Robertson, bundled in Dear ImGui's misc/fonts)
+under the Apache License 2.0 (full text in recomp-runtime/licenses/SPIRV-Cross.txt).
 
 recomp-runtime/audio_reverb.cpp is altered from FAudio's
 src/FAudioFX_reverb.c (FNA-XNA/FAudio 26.10), Copyright (c) 2011-2024 Ethan

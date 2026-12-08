@@ -1,44 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "netplay_stats.h"
-#include "overlay.h"
+#include "overlay_hud.h"
 
 #include <stdio.h>
 #include <string.h>
 
-/* netplay_stats.c's drawing hook links against these; the test drives the meter
-   and counts what the hook draws. */
-static unsigned rects, texts, submits;
-static char drawn[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
-static float panel_x, panel_y, panel_w, panel_h, first_text_x, first_text_y;
+/* netplay_stats.c's overlay hook samples this stub and publishes structured
+   telemetry snapshots via overlay_hud.c. */
 static bool sample_valid;
 static RecompNetplayStatsSample sample;
-static void reset_draws(void) { rects = texts = submits = 0u; }
-void recomp_overlay_rect(float x, float y, float width, float height, uint32_t argb)
-{
-    (void)argb;
-    if (rects == 0u) {
-        panel_x = x; panel_y = y; panel_w = width; panel_h = height;
-    }
-    ++rects;
-}
-float recomp_overlay_text(float x, float y, float scale, uint32_t argb, const char *text)
-{
-    (void)scale; (void)argb;
-    if (texts < RECOMP_NETPLAY_STATS_LINES) snprintf(drawn[texts], sizeof drawn[texts], "%s", text);
-    if (texts == 0u) {
-        first_text_x = x;
-        first_text_y = y;
-    }
-    ++texts;
-    return 0.0f;
-}
-float recomp_overlay_text_width(const char *text, float scale) { (void)text; (void)scale; return 40.0f; }
-void recomp_overlay_submit(const RecompD3dPresenterTarget *target, float display_aspect)
-{
-    (void)target; (void)display_aspect;
-    ++submits;
-}
-float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
 bool recomp_netplay_session_stats(RecompNetplayStatsSample *out)
 {
     *out = sample;
@@ -55,6 +25,13 @@ static void expect(const char *what, int ok)
     }
 }
 
+static RecompOverlayNetplayStats take_netplay(void)
+{
+    RecompOverlayHudSnapshot hud;
+    recomp_overlay_hud_take_all(&hud);
+    return hud.netplay;
+}
+
 static void lines_are(const RecompNetplayStatsMeter *meter, const char *const *want)
 {
     for (unsigned i = 0u; i < RECOMP_NETPLAY_STATS_LINES; ++i)
@@ -68,9 +45,10 @@ int main(void)
 
     /* No session: nothing to draw, and the next fight starts clean. */
     expect("hidden without a session", recomp_netplay_stats_frame(&meter, &s, 100.0) == 0u);
-    reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("an empty meter draws nothing", rects == 0u && texts == 0u && submits == 0u);
+    RecompOverlayNetplayStats snap;
+    snap = take_netplay();
+    expect("an empty meter publishes hidden snapshot", !snap.visible);
 
     s.active = true;
     s.loopback = true;
@@ -187,24 +165,76 @@ int main(void)
     s.relay = false;
     s.blocked_ms = 0.0;
 
-    /* The PC SETTINGS row: off draws nothing even in a session. */
+    /* Structured snapshot: 48-bucket wrap order (oldest -> newest), per-bucket
+       rollback reset, multi-bucket stall fill, and true sliding 1-second max. */
+    {
+        RecompNetplayStatsMeter ring = {0};
+        RecompNetplayStatsSample rs = {0};
+        rs.active = true;
+        rs.session = 99u;
+        rs.window = 6u;
+        rs.delay = 2u;
+        rs.ping_known = true;
+        double t = 1000.0;
+        for (unsigned i = 0u; i < 60u; ++i) {
+            rs.ping_ms = 20u + i;
+            if (i == 55u) { rs.rewinds = 1u; rs.rewound = 4u; }
+            recomp_netplay_stats_frame(&ring, &rs, t);
+            t += 125.0;
+        }
+        RecompOverlayNetplayStats rsnap;
+        recomp_netplay_stats_snapshot(&ring, &rs, t, &rsnap);
+        expect("history caps at 48 buckets", rsnap.history_count == RECOMP_OVERLAY_NETPLAY_HISTORY);
+        expect("history preserves oldest-to-newest chronological order after wrap",
+            rsnap.history[0].ping_ms < rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 1u].ping_ms);
+        expect("sliding 1s max still sees rollback 5 buckets ago (625 ms)", rsnap.rollback_max_1s == 4u);
+        expect("subsequent quiet buckets reset per-bucket rollback to 0",
+            rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 1u].rollback == 0u);
+        /* Multi-bucket stall: a 625 ms gap since the last bucket fills 5 consecutive stalled bars. */
+        rs.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
+        recomp_netplay_stats_frame(&ring, &rs, t + 500.0);
+        recomp_netplay_stats_snapshot(&ring, &rs, t + 500.0, &rsnap);
+        unsigned stalled_bars = 0u;
+        for (unsigned i = 0u; i < RECOMP_OVERLAY_NETPLAY_HISTORY; ++i)
+            if (rsnap.history[i].stalled != 0u) ++stalled_bars;
+        expect("multi-bucket stall carries stalled marker across skipped buckets", stalled_bars == 5u &&
+            rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 5u].stalled != 0u);
+        expect("a stall that closes buckets does not mark the new open bucket", ring.bucket_stalled == 0u);
+        expect("history points record ping validity",
+            rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 1u].ping_known != 0u);
+
+        /* A recovered stall does not paint a later idle gap as stalled. */
+        RecompNetplayStatsMeter gap = {0};
+        RecompNetplayStatsSample gs = rs;
+        gs.session = 100u;
+        gs.blocked_ms = 0.0;
+        gs.ping_known = false;
+        recomp_netplay_stats_frame(&gap, &gs, 1000.0);
+        gs.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
+        recomp_netplay_stats_frame(&gap, &gs, 1050.0);
+        gs.blocked_ms = 0.0;
+        recomp_netplay_stats_frame(&gap, &gs, 1625.0);
+        recomp_netplay_stats_snapshot(&gap, &gs, 1625.0, &rsnap);
+        stalled_bars = 0u;
+        for (unsigned i = 0u; i < rsnap.history_count; ++i)
+            if (rsnap.history[i].stalled != 0u) ++stalled_bars;
+        expect("only the bucket that stalled is marked", rsnap.history_count == 6u && stalled_bars == 1u &&
+            rsnap.history[1].stalled != 0u);
+        expect("points before a ping is measured are unknown", rsnap.history[0].ping_known == 0u);
+    }
+
+    /* The PC SETTINGS row: off publishes nothing even in a session. */
     recomp_netplay_stats_set_enabled(false);
     sample = s;
     sample_valid = true;
-    reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("off draws nothing", rects == 0u && texts == 0u && submits == 0u);
+    snap = take_netplay();
+    expect("off hides snapshot", !snap.visible);
     recomp_netplay_stats_set_enabled(true);
-    reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("on draws the panel", rects == 1u && texts == RECOMP_NETPLAY_STATS_LINES);
-    expect("on sends the panel to the presenter once", submits == 1u);
-    /* Bottom-right, clear of the fight HUD along the top (life bars, portraits,
-       timer) and its combo and damage text below that. */
-    expect("panel in the bottom-right corner", panel_x > 400.0f && panel_y > 300.0f &&
-        panel_x + panel_w <= 640.0f && panel_y + panel_h <= 480.0f);
-    expect("lines inside the panel", first_text_x >= panel_x && first_text_y >= panel_y &&
-        first_text_y + 4.0f * 18.0f <= panel_y + panel_h);
+    snap = take_netplay();
+    expect("on publishes visible snapshot", snap.visible && snap.ping_known && snap.ping_ms == 37u &&
+        snap.delay == 2u && snap.window == 4u && !snap.relay && !snap.loopback);
 
     /* The meter keeps sampling while the row is off, so an old session's numbers never
        show: session 1 rewinds deep with the row off and ends, session 2 turns it on. */
@@ -221,19 +251,20 @@ int main(void)
     sample.rewinds = 0u;
     sample.rewound = 0u;
     recomp_netplay_stats_set_enabled(true);
-    reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("a restarted session shows its own numbers", texts == RECOMP_NETPLAY_STATS_LINES &&
-        strcmp(drawn[2], "ROLLBACK 0/0") == 0);
+    snap = take_netplay();
+    expect("a restarted session shows its own numbers", snap.visible &&
+        snap.rollback_last == 0u && snap.rollback_max_1s == 0u);
     /* Turned on mid-session, it shows what the session already did. */
     recomp_netplay_stats_set_enabled(false);
     sample.rewinds = 1u;
     sample.rewound = 4u;
     recomp_netplay_stats_overlay(NULL);
     recomp_netplay_stats_set_enabled(true);
-    reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("turning it on shows the session so far", strcmp(drawn[2], "ROLLBACK 4/4") == 0);
+    snap = take_netplay();
+    expect("turning it on shows the session so far", snap.visible &&
+        snap.rollback_last == 4u && snap.rollback_max_1s == 4u);
 
     /* A stall seen while the row is off shows the moment it is turned on, with the current ping. */
     recomp_netplay_stats_set_enabled(false);
@@ -244,13 +275,18 @@ int main(void)
     recomp_netplay_stats_overlay(NULL);
     sample.blocked_ms = 0.0;
     sample.ping_ms = 61u;
-    reset_draws();
     recomp_netplay_stats_overlay(NULL);
-    expect("off formats and draws nothing", rects == 0u && texts == 0u && submits == 0u);
+    snap = take_netplay();
+    expect("off hides snapshot while still tracking", !snap.visible);
     recomp_netplay_stats_set_enabled(true);
     recomp_netplay_stats_overlay(NULL);
-    expect("on shows a stall seen while off", strcmp(drawn[3], "NET STALL P2P") == 0 &&
-        strcmp(drawn[0], "PING  61 MS") == 0);
+    snap = take_netplay();
+    expect("on shows a stall seen while off", snap.visible && snap.stalled && snap.ping_ms == 61u);
+
+    /* Toggling off clears the published snapshot immediately. */
+    recomp_netplay_stats_set_enabled(false);
+    snap = take_netplay();
+    expect("disabling clears published snapshot immediately", !snap.visible);
 
     /* The end of a session clears the readout for the next one. */
     s.active = false;

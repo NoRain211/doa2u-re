@@ -434,10 +434,40 @@ def format_report(report, show_clusters=False):
     return "\n".join(lines)
 
 
+def export_manual_functions(root=ROOT, group_names=None):
+    """Return sorted hex addresses for the selected RECOMP_DECOMP groups."""
+    groups = parse_group_bindings(root)
+    available = {g["group"]: g for g in groups}
+    if group_names is not None:
+        if not group_names:
+            raise ValueError("--groups selected no RECOMP_DECOMP group names")
+        unknown = [name for name in group_names if name not in available]
+        if unknown:
+            raise ValueError(
+                f"unknown RECOMP_DECOMP group(s): {', '.join(unknown)} "
+                f"(known: {', '.join(sorted(available))})"
+            )
+        selected = [available[name] for name in group_names]
+    else:
+        selected = groups
+    addrs = sorted({addr for g in selected for addr, _ in g["bindings"]})
+    return [f"0x{addr:08X}" for addr in addrs]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clusters", action="store_true", help="Show 256 KB .text cluster breakdown")
     parser.add_argument("--json", action="store_true", help="Output JSON report")
+    parser.add_argument(
+        "--export-manual",
+        metavar="FILE",
+        help="Write a --manual-functions JSON address list for graduated RECOMP_DECOMP groups",
+    )
+    parser.add_argument(
+        "--groups",
+        default=None,
+        help="Comma-separated RECOMP_DECOMP group names to include with --export-manual (default: all)",
+    )
     parser.add_argument(
         "--check",
         action="store_true",
@@ -449,6 +479,23 @@ def main(argv=None):
         help="With --check, also fail if any game_decomp.c binding is not marked bound/tested in function_status.json",
     )
     args = parser.parse_args(argv)
+
+    if args.export_manual:
+        selected = (
+            [g.strip() for g in args.groups.split(",") if g.strip()]
+            if args.groups is not None
+            else None
+        )
+        try:
+            addrs = export_manual_functions(ROOT, selected)
+        except ValueError as err:
+            print(f"error: {err}", file=sys.stderr)
+            return 2
+        out = Path(args.export_manual)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(addrs, indent=2) + "\n", encoding="utf-8")
+        print(f"wrote {len(addrs)} manual function addresses to {out}")
+        return 0
 
     report = audit(ROOT)
     if args.json:

@@ -4916,7 +4916,7 @@ RecompD3dPresenterError submitPresent(
         RecompOverlayText overlay;
         recomp_overlay_take(&overlay);
         recomp_overlay_d3d11_draw(presenter->device, presenter->context, presenter->present_target_view,
-            window.BufferDesc.Width, window.BufferDesc.Height, &overlay);
+            window.BufferDesc.Width, window.BufferDesc.Height, shown, &overlay);
         invalidateBoundState(presenter);
     }
 
