@@ -292,7 +292,10 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
         finally:
             ft.disasm.disassemble_function = orig_disasm
 
-        flag_plan = ft._flag_boundaries() if hasattr(ft, "_flag_boundaries") else None
+        if not hasattr(ft, "_flag_boundaries"):
+            raise RuntimeError("Pinned lifter lacks _flag_boundaries; "
+                               "update tools/xboxrecomp to the documented pin")
+        flag_plan = ft._flag_boundaries()
 
         t_disc = time.perf_counter()
         print(f"Discovery complete in {t_disc - t0:.1f}s (scan {t_scan - t0:.1f}s, "
