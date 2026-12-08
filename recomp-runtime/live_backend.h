@@ -68,6 +68,7 @@ enum { /* RecompLiveFriend.flags, the XONLINE_FRIENDSTATE_FLAG_* bits the game r
     RECOMP_LIVE_FRIEND_ONLINE = 0x00000001u,
     RECOMP_LIVE_FRIEND_PLAYING = 0x00000002u,
     RECOMP_LIVE_FRIEND_JOINABLE = 0x00000010u,
+    RECOMP_LIVE_FRIEND_SPECTATING = 0x00010000u, /* port-only: online in DOA TV, no lobby slot */
     RECOMP_LIVE_FRIEND_SENT_INVITE = 0x04000000u,
     RECOMP_LIVE_FRIEND_RECEIVED_INVITE = 0x08000000u,
     RECOMP_LIVE_FRIEND_INVITE_ACCEPTED = 0x10000000u,
@@ -109,6 +110,95 @@ typedef struct RecompLiveLeaderRow {
        row's own fields instead. */
     RecompLiveStat stats[RECOMP_LIVE_MAX_STAT_ATTRS];
 } RecompLiveLeaderRow;
+
+/* DOA TV: slotless public lobby spectating, on-demand msg10 fan-out, and waitlist holds. */
+enum {
+    RECOMP_LIVE_TV_MAX_PLAYERS = 8,
+    RECOMP_LIVE_TV_MAX_SETTINGS = 64,
+    RECOMP_LIVE_TV_MAX_PAYLOAD = 512,
+    RECOMP_LIVE_TV_FLAG_IN_FIGHT = 0x01u,
+    RECOMP_LIVE_TV_FLAG_RESERVED = 0x02u,
+    RECOMP_LIVE_TV_STATUS_CLOSED = 0x02u,
+    RECOMP_LIVE_TV_ACTION_LEAVE = 0u,
+    RECOMP_LIVE_TV_ACTION_WATCH = 1u,
+    RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN = 2u,
+    RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE = 3u,
+    RECOMP_LIVE_TV_ACTION_WAITLIST_ACCEPT = 4u,
+    RECOMP_LIVE_TV_STREAM_HEADER = 0u,
+    RECOMP_LIVE_TV_STREAM_FRAME = 1u,
+    RECOMP_LIVE_TV_STREAM_END = 2u,
+    RECOMP_LIVE_TV_FRAME_FIRST = 0x01u,
+    RECOMP_LIVE_TV_EVENT_VIEWERS = 1u,
+    RECOMP_LIVE_TV_EVENT_CLOSED = 2u,
+    RECOMP_LIVE_TV_EVENT_SLOT_OFFER = 3u,
+    RECOMP_LIVE_TV_EVENT_OFFER_EXPIRED = 4u,
+};
+
+typedef struct RecompLiveTvRow {
+    RecompLiveSession session;
+    uint8_t flags;
+    uint8_t spectator_count;
+    uint8_t spectator_max;
+    uint8_t waitlist_count;
+    char fighter0[RECOMP_LIVE_GAMERTAG_BYTES];
+    char fighter1[RECOMP_LIVE_GAMERTAG_BYTES];
+} RecompLiveTvRow;
+
+typedef struct RecompLiveTvStatus {
+    uint8_t kid[8];
+    uint8_t spectator_count;
+    uint8_t spectator_max;
+    uint8_t waitlist_pos;
+    uint8_t offer_seconds;
+    uint8_t flags;
+} RecompLiveTvStatus;
+
+typedef struct RecompLiveTvPlayer {
+    uint64_t xuid;
+    uint32_t virtual_ina; /* network order */
+    char gamertag[RECOMP_LIVE_GAMERTAG_BYTES];
+    uint8_t flags;
+} RecompLiveTvPlayer;
+
+typedef struct RecompLiveTvState {
+    uint8_t kid[8];
+    uint8_t flags;
+    uint8_t spectator_count;
+    uint8_t waitlist_pos;
+    uint8_t offer_seconds;
+    uint8_t public_open; /* unreserved open public slots from matchmaker */
+    uint64_t fighter0_xuid;
+    uint64_t fighter1_xuid;
+    uint16_t settings_size;
+    uint8_t settings[RECOMP_LIVE_TV_MAX_SETTINGS];
+    uint8_t player_count;
+    RecompLiveTvPlayer players[RECOMP_LIVE_TV_MAX_PLAYERS];
+} RecompLiveTvState;
+
+typedef struct RecompLiveTvFrame {
+    uint8_t kid[8];
+    uint8_t stream_kind;
+    uint8_t flags;
+    uint16_t size;
+    uint8_t data[RECOMP_LIVE_TV_MAX_PAYLOAD];
+} RecompLiveTvFrame;
+
+typedef struct RecompLiveTvNotify {
+    uint8_t kid[8];
+    uint8_t event;
+    uint8_t value;
+    uint8_t extra;
+    uint64_t xuid;
+} RecompLiveTvNotify;
+
+/* Callback payloads are borrowed stack structs valid only until the callback
+   returns; receivers must copy any data they retain. */
+typedef struct RecompLiveTvCallbacks {
+    void (*on_state)(const RecompLiveTvState *state, void *user);
+    void (*on_frame)(const RecompLiveTvFrame *frame, void *user);
+    void (*on_notify)(const RecompLiveTvNotify *notify, void *user);
+    void *user;
+} RecompLiveTvCallbacks;
 
 typedef struct RecompLiveBackend RecompLiveBackend;
 
@@ -175,9 +265,17 @@ struct RecompLiveBackend {
     void (*tick)(void *self, uint64_t now_ms);
     /* The XUIDs in the session kid names, as the game's own player table holds
        them, whenever they change; count 0 outside a session. The matchmaker
-       takes a host's list as who may reach that session's members. Optional, and last so
-       positional initialisers stay valid. */
+       takes a host's list as who may reach that session's members. Optional;
+       last pre-TV field so older positional initialisers stay valid. */
     void (*members)(void *self, const uint8_t kid[8], const uint64_t *xuids, uint32_t count);
+    /* DOA TV operations (optional, appended at the end to keep existing initialisers valid). */
+    RecompLiveRequest (*tv_list)(void *self);
+    uint32_t (*tv_rows)(void *self, RecompLiveRequest request, RecompLiveTvRow *out, uint32_t capacity);
+    RecompLiveRequest (*tv_watch)(void *self, const uint8_t kid[8], uint8_t action);
+    bool (*tv_status)(void *self, RecompLiveRequest request, RecompLiveTvStatus *out);
+    void (*tv_lobby_state)(void *self, const RecompLiveTvState *state);
+    void (*tv_publish)(void *self, const uint8_t kid[8], uint8_t stream_kind, const uint8_t *payload, uint16_t size);
+    void (*tv_set_callbacks)(void *self, const RecompLiveTvCallbacks *callbacks);
 };
 
 /* The backend live_xapi.c uses; NULL until recomp_live_backend_set. */

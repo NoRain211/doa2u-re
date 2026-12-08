@@ -54,6 +54,7 @@
     "tools/test_ed25519.py",
     "tools/matchmaker.py",
     "tools/matchmaker_store.py",
+    "tools/matchmaker_tv.py",
     "tools/matchmaker.service",
     "tools/test_matchmaker.py",
     "tools/live_vectors.json",

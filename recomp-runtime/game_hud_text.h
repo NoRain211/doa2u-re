@@ -179,6 +179,9 @@ bool recomp_hud_text_draw(const char *text, int x, int y, RecompHudTextTone tone
    size, its top-left corner at a 640x480 position, white, on the text's layer.
    Same conditions as recomp_hud_text_draw. */
 bool recomp_hud_sprite_draw(uint32_t sprite_id, int x, int y);
+/* Same, with explicit scale, ARGB tint and 2D layer (0 = front .. 9 = back). */
+bool recomp_hud_sprite_draw_ex(uint32_t sprite_id, int x, int y,
+    float scale_x, float scale_y, uint32_t argb, uint8_t layer);
 
 /* A label and a value on one row spanning width pixels from the position the
    style gives (align says whether x is the row's left edge, centre or right

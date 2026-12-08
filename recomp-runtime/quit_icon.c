@@ -192,6 +192,34 @@ static const Shape SETTINGS_SHAPES[] = {
 };
 _Static_assert(sizeof SETTINGS_SHAPES / sizeof SETTINGS_SHAPES[0] <= MAX_SHAPES, "the Settings shapes exceed MAX_SHAPES");
 
+/* The DOA TV picture: a broadcast TV chassis with rabbit-ear antennas on top,
+   angled feet, dark CRT screen and a bold play triangle inside, in the same
+   greys and 3 px outlines as the DOA ONLINE mode pictures. */
+static const Shape TV_SHAPES[] = {
+    /* Left and right antennas + round tips + top mount dome. */
+    {SHAPE_POLYGON, {{54, 34}, {36, 12}, {41, 10}, {59, 34}}, 4, 0, 3.0f, 245, 165},
+    {SHAPE_POLYGON, {{74, 34}, {92, 12}, {87, 10}, {69, 34}}, 4, 0, 3.0f, 245, 165},
+    {SHAPE_CIRCLE, {{38, 12}}, 0, 5.0f, 3.0f, 252, 175},
+    {SHAPE_CIRCLE, {{90, 12}}, 0, 5.0f, 3.0f, 252, 175},
+    {SHAPE_POLYGON, {{50, 34}, {78, 34}, {74, 27}, {54, 27}}, 4, 0, 3.0f, 220, 140},
+    /* Low feet under the TV cabinet. */
+    {SHAPE_POLYGON, {{24, 104}, {44, 104}, {40, 114}, {20, 114}}, 4, 0, 3.0f, 210, 130},
+    {SHAPE_POLYGON, {{84, 104}, {104, 104}, {108, 114}, {88, 114}}, 4, 0, 3.0f, 210, 130},
+    /* Outer chamfered TV cabinet: outline grey plate, bright bevel, dark screen. */
+    {SHAPE_POLYGON, {{18, 32}, {110, 32}, {118, 40}, {118, 98}, {110, 106}, {18, 106}, {10, 98}, {10, 40}},
+        8, 0, 0, 51, 51},
+    {SHAPE_POLYGON, {{22, 37}, {106, 37}, {112, 43}, {112, 95}, {106, 101}, {22, 101}, {16, 95}, {16, 43}},
+        8, 0, 0, 236, 145},
+    {SHAPE_POLYGON, {{24, 44}, {92, 44}, {96, 48}, {96, 90}, {92, 94}, {24, 94}, {20, 90}, {20, 48}},
+        8, 0, 2.5f, 26, 14},
+    /* Two tuning dials on the right bezel. */
+    {SHAPE_CIRCLE, {{104, 56}}, 0, 4.5f, 2.0f, 245, 165},
+    {SHAPE_CIRCLE, {{104, 72}}, 0, 4.5f, 2.0f, 245, 165},
+    /* Broadcast play triangle inside the screen. */
+    {SHAPE_POLYGON, {{46, 52}, {78, 69}, {46, 86}}, 3, 0, 3.0f, 255, 175},
+};
+_Static_assert(sizeof TV_SHAPES / sizeof TV_SHAPES[0] <= MAX_SHAPES, "the DOA TV shapes exceed MAX_SHAPES");
+
 static void draw_shapes(const Shape *list, int shapes, float squeeze,
     uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE], uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
 {
@@ -267,4 +295,10 @@ void recomp_settings_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT
     uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
 {
     draw_shapes(SETTINGS_SHAPES, (int)(sizeof SETTINGS_SHAPES / sizeof SETTINGS_SHAPES[0]), squeeze, grey, alpha);
+}
+
+void recomp_tv_icon_draw(float squeeze, uint8_t grey[QUIT_ICON_SIZE * QUIT_ICON_SIZE],
+    uint8_t alpha[QUIT_ICON_SIZE * QUIT_ICON_SIZE])
+{
+    draw_shapes(TV_SHAPES, (int)(sizeof TV_SHAPES / sizeof TV_SHAPES[0]), squeeze, grey, alpha);
 }

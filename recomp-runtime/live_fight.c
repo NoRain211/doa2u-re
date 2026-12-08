@@ -105,6 +105,35 @@ extern void sub_000D1000(void); /* battle_online_round_start */
 extern void sub_00293980(void); /* online_lockstep_request_stop */
 extern void sub_00127A00(void); /* online_seed_random_from_session */
 extern void sub_00011810(void); /* fighter_should_crouch_after_move */
+extern void sub_00294C90(void); /* online_msg10_load_ring_record */
+extern void sub_00295250(void); /* online_msg10_stream_end */
+extern void sub_00295720(void); /* online_msg10_stream_end_match */
+
+/* DOA TV publisher hooks (live_tv.c). Weak fallbacks keep live_fight_test standalone. */
+void recomp_live_tv_on_msg10_record(const uint8_t *record, uint32_t record_size);
+void recomp_live_tv_on_msg10_end(void);
+#if defined(_MSC_VER)
+#if defined(_M_IX86)
+#pragma comment(linker, "/alternatename:_recomp_live_tv_on_msg10_record=_recomp_live_tv_on_msg10_record_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_tv_on_msg10_end=_recomp_live_tv_on_msg10_end_unbound")
+#else
+#pragma comment(linker, "/alternatename:recomp_live_tv_on_msg10_record=recomp_live_tv_on_msg10_record_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_tv_on_msg10_end=recomp_live_tv_on_msg10_end_unbound")
+#endif
+void recomp_live_tv_on_msg10_record_unbound(const uint8_t *record, uint32_t record_size)
+{
+    (void)record;
+    (void)record_size;
+}
+void recomp_live_tv_on_msg10_end_unbound(void) {}
+#else
+__attribute__((weak)) void recomp_live_tv_on_msg10_record(const uint8_t *record, uint32_t record_size)
+{
+    (void)record;
+    (void)record_size;
+}
+__attribute__((weak)) void recomp_live_tv_on_msg10_end(void) {}
+#endif
 
 /* Audited pure-draw passes skipped on hidden rollback rerun frames
    (recomp_live_skip_hidden_draw): zero game RNG (mt19937), zero kept[]
@@ -305,6 +334,32 @@ static void live_should_crouch_after_move(void)
     sub_00011810();
 }
 
+/* DOA TV on-demand msg10 capture: online_msg10_load_ring_record (cdecl) fills
+   the complete msg10 state record built every 5 frames by FUN_00295390. Capture
+   those exact bytes right after the fill and upload when watched. */
+static void live_msg10_load_ring_record(void)
+{
+    const uint32_t record_addr = kernel_arg(1u);
+    sub_00294C90();
+    if (record_addr != 0u) {
+        const uint32_t size = *recomp_memory_u32(record_addr + 0x14u);
+        if (size >= 0x18u && size <= 0x200u)
+            recomp_live_tv_on_msg10_record(recomp_memory(record_addr, size), size);
+    }
+}
+
+static void live_msg10_end_a(void)
+{
+    sub_00295250();
+    recomp_live_tv_on_msg10_end();
+}
+
+static void live_msg10_end_b(void)
+{
+    sub_00295720();
+    recomp_live_tv_on_msg10_end();
+}
+
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
 {
     if (recomp_netplay_session_live()) {
@@ -314,6 +369,9 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
         case 0x00293980u: return live_request_stop;
         case 0x00127a00u: return live_seed_random;
         case 0x00011810u: return live_should_crouch_after_move;
+        case 0x00294c90u: return live_msg10_load_ring_record;
+        case 0x00295250u: return live_msg10_end_a;
+        case 0x00295720u: return live_msg10_end_b;
         default: break;
         }
     }

@@ -27,6 +27,8 @@ enum {
     LOCAL_REQUEST_SESSION,
     LOCAL_REQUEST_STATS,
     LOCAL_REQUEST_LEADER,
+    LOCAL_REQUEST_TV_LIST,
+    LOCAL_REQUEST_TV_WATCH,
     LOCAL_REQUEST_OTHER,
 };
 
@@ -41,6 +43,7 @@ typedef struct LocalRequest {
     uint32_t count;
     uint64_t xuids[RECOMP_LIVE_MAX_FRIENDS];
     uint32_t xuid_count;
+    RecompLiveTvStatus tv_status;
 } LocalRequest;
 
 typedef struct LocalStatRow {
@@ -69,6 +72,13 @@ typedef struct LocalState {
     uint8_t presence_kid[8];
     LocalStatRow stats[LOCAL_STAT_ROWS];
     unsigned stat_count;
+    RecompLiveTvCallbacks tv_callbacks;
+    uint8_t tv_watching_kid[8];
+    bool tv_watching;
+    bool tv_waitlisted;
+    bool tv_offer_accepted;
+    uint64_t tv_now_ms;
+    uint64_t tv_offer_until_ms;
 } LocalState;
 
 static LocalState local;
@@ -778,10 +788,164 @@ static void local_release(void *self, RecompLiveRequest id)
     if (request != NULL) memset(request, 0, sizeof *request);
 }
 
+static void local_tv_clear_waitlist(void)
+{
+    local.tv_waitlisted = false;
+    local.tv_offer_accepted = false;
+    local.tv_offer_until_ms = 0u;
+}
+
+static uint8_t local_tv_offer_seconds(void)
+{
+    if (local.tv_offer_until_ms == 0u || local.tv_now_ms >= local.tv_offer_until_ms) return 0u;
+    const uint64_t rem = (local.tv_offer_until_ms - local.tv_now_ms + 999u) / 1000u;
+    return rem > 255u ? 255u : (uint8_t)rem;
+}
+
+static void local_tv_emit_notify(const uint8_t kid[8], uint8_t event, uint8_t value, uint8_t extra)
+{
+    if (local.tv_callbacks.on_notify == NULL) return;
+    RecompLiveTvNotify n = {0};
+    memcpy(n.kid, kid, 8u);
+    n.event = event;
+    n.value = value;
+    n.extra = extra;
+    local.tv_callbacks.on_notify(&n, local.tv_callbacks.user);
+}
+
 static void local_tick(void *self, uint64_t now_ms)
 {
     (void)self;
-    (void)now_ms;
+    local.tv_now_ms = now_ms;
+    if (local.tv_offer_until_ms != 0u && now_ms >= local.tv_offer_until_ms) {
+        const bool was_accepted = local.tv_offer_accepted;
+        local_tv_clear_waitlist();
+        if (!was_accepted && local.tv_watching)
+            local_tv_emit_notify(local.tv_watching_kid, RECOMP_LIVE_TV_EVENT_OFFER_EXPIRED, 0u, 0u);
+    }
+}
+
+static RecompLiveRequest local_tv_list(void *self) { (void)self; return local_request_finish(LOCAL_REQUEST_TV_LIST); }
+
+static uint32_t local_tv_rows(void *self, RecompLiveRequest id, RecompLiveTvRow *out, uint32_t capacity)
+{
+    (void)self;
+    LocalRequest *request = local_request_at(id);
+    if (request == NULL || request->kind != LOCAL_REQUEST_TV_LIST || out == NULL || capacity == 0u) return 0u;
+    uint32_t count = 0u;
+    for (unsigned i = 0u; i < LOCAL_SESSIONS && count < capacity; ++i) {
+        if (!local.session_used[i]) continue;
+        const RecompLiveSession *s = &local.sessions[i];
+        if (s->slots[0] + s->slots[1] == 0u) continue;
+        RecompLiveTvRow *row = &out[count++];
+        memset(row, 0, sizeof *row);
+        row->session = *s;
+        row->spectator_max = 16u;
+        if (local.tv_watching && memcmp(local.tv_watching_kid, s->id.kid, 8u) == 0) row->spectator_count = 1u;
+    }
+    return count;
+}
+
+static RecompLiveRequest local_tv_watch(void *self, const uint8_t kid[8], uint8_t action)
+{
+    (void)self;
+    LocalRequest *request = local_request_new(LOCAL_REQUEST_TV_WATCH);
+    if (request == NULL) return 0u;
+    request->tv_status.spectator_max = 16u;
+    if (kid != NULL) memcpy(request->tv_status.kid, kid, 8u);
+    if (action == RECOMP_LIVE_TV_ACTION_LEAVE) {
+        if (kid == NULL && local.tv_watching) memcpy(request->tv_status.kid, local.tv_watching_kid, 8u);
+        local.tv_watching = false;
+        local_tv_clear_waitlist();
+        memset(local.tv_watching_kid, 0, sizeof local.tv_watching_kid);
+        return request->id;
+    }
+    const int idx = kid != NULL ? local_session_at(kid) : -1;
+    if (idx < 0 || local.sessions[idx].slots[0] + local.sessions[idx].slots[1] == 0u) {
+        request->hresult = 0x80070057u;
+        request->tv_status.flags = RECOMP_LIVE_TV_STATUS_CLOSED;
+        return request->id;
+    }
+    const RecompLiveSession *s = &local.sessions[idx];
+    const bool watching_this = local.tv_watching && memcmp(local.tv_watching_kid, kid, 8u) == 0;
+    if (action == RECOMP_LIVE_TV_ACTION_WATCH) {
+        local.tv_watching = true;
+        local_tv_clear_waitlist();
+        memcpy(local.tv_watching_kid, kid, 8u);
+        if (local.tv_callbacks.on_state != NULL) {
+            RecompLiveTvState st = {0};
+            memcpy(st.kid, s->id.kid, 8u);
+            st.spectator_count = 1u;
+            st.public_open = s->slots[1] > 255u ? 255u : (uint8_t)s->slots[1];
+            st.player_count = 1u;
+            st.players[0].xuid = s->host.xuid;
+            st.players[0].virtual_ina = s->host.address.virtual_ina;
+            local_copy_tag(st.players[0].gamertag, s->host.gamertag);
+            st.players[0].flags = 0x80u;
+            local.tv_callbacks.on_state(&st, local.tv_callbacks.user);
+        }
+    } else if (!watching_this) {
+        request->hresult = 0x80070057u;
+    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN) {
+        local.tv_waitlisted = true;
+        if (s->slots[1] > 0u && local.tv_offer_until_ms == 0u) {
+            local.tv_offer_accepted = false;
+            local.tv_offer_until_ms = local.tv_now_ms + 10000u;
+            local_tv_emit_notify(kid, RECOMP_LIVE_TV_EVENT_SLOT_OFFER, 10u, 1u);
+        }
+    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_LEAVE) {
+        local_tv_clear_waitlist();
+    } else if (action == RECOMP_LIVE_TV_ACTION_WAITLIST_ACCEPT && local_tv_offer_seconds() != 0u) {
+        local.tv_offer_accepted = true;
+        local.tv_offer_until_ms = local.tv_now_ms + 10000u;
+    } else {
+        request->hresult = 0x80070057u;
+    }
+    const bool active = local.tv_watching && memcmp(local.tv_watching_kid, kid, 8u) == 0;
+    request->tv_status.spectator_count = active ? 1u : 0u;
+    request->tv_status.waitlist_pos = (active && local.tv_waitlisted) ? 1u : 0u;
+    request->tv_status.offer_seconds = active ? local_tv_offer_seconds() : 0u;
+    return request->id;
+}
+
+static bool local_tv_status(void *self, RecompLiveRequest id, RecompLiveTvStatus *out)
+{
+    (void)self;
+    LocalRequest *request = local_request_at(id);
+    if (request == NULL || request->kind != LOCAL_REQUEST_TV_WATCH || out == NULL) return false;
+    *out = request->tv_status;
+    return true;
+}
+
+static void local_tv_lobby_state(void *self, const RecompLiveTvState *state)
+{
+    (void)self;
+    /* Unconditional single-process loopback lets host-publish tests verify fan-out without watching themselves. */
+    if (state == NULL || state->settings_size > RECOMP_LIVE_TV_MAX_SETTINGS ||
+        state->player_count > RECOMP_LIVE_TV_MAX_PLAYERS || local_session_at(state->kid) < 0 ||
+        local.tv_callbacks.on_state == NULL) return;
+    local.tv_callbacks.on_state(state, local.tv_callbacks.user);
+}
+
+static void local_tv_publish(void *self, const uint8_t kid[8], uint8_t stream_kind,
+    const uint8_t *payload, uint16_t size)
+{
+    (void)self;
+    if (kid == NULL || local_session_at(kid) < 0 || local.tv_callbacks.on_frame == NULL ||
+        size > RECOMP_LIVE_TV_MAX_PAYLOAD) return;
+    RecompLiveTvFrame frame = {0};
+    memcpy(frame.kid, kid, 8u);
+    frame.stream_kind = stream_kind;
+    frame.size = size;
+    if (size != 0u && payload != NULL) memcpy(frame.data, payload, size);
+    local.tv_callbacks.on_frame(&frame, local.tv_callbacks.user);
+}
+
+static void local_tv_set_callbacks(void *self, const RecompLiveTvCallbacks *callbacks)
+{
+    (void)self;
+    if (callbacks != NULL) local.tv_callbacks = *callbacks;
+    else memset(&local.tv_callbacks, 0, sizeof local.tv_callbacks);
 }
 
 static const RecompLiveBackend local_backend = {
@@ -818,6 +982,14 @@ static const RecompLiveBackend local_backend = {
     local_poll,
     local_release,
     local_tick,
+    NULL, /* members */
+    local_tv_list,
+    local_tv_rows,
+    local_tv_watch,
+    local_tv_status,
+    local_tv_lobby_state,
+    local_tv_publish,
+    local_tv_set_callbacks,
 };
 
 const RecompLiveBackend *recomp_live_backend_local(void)

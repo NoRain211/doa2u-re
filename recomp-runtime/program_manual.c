@@ -20,6 +20,8 @@
 #include "kernel_abi.h"
 #include "mwply_adapter.h"
 #include "live_fight.h"
+#include "live_tv.h"
+#include "live_tv_ui.h"
 #include "live_xapi.h"
 #include "xvoice_adapter.h"
 #include "xapi_time_adapter.h"
@@ -238,6 +240,12 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (live != NULL) return live;
     RecompFunction live_fight = recomp_live_fight_lookup(guest_address);
     if (live_fight != NULL) return live_fight;
+    RecompFunction live_tv = recomp_live_tv_lookup(guest_address);
+    if (live_tv != NULL) return live_tv;
+    if (recomp_live_backend() != NULL) {
+        RecompFunction live_tv_ui = recomp_live_tv_ui_lookup(guest_address);
+        if (live_tv_ui != NULL) return live_tv_ui;
+    }
     RecompFunction stage = recomp_stage_select_lookup_manual(guest_address);
     if (stage != NULL) return stage;
     RecompFunction decomp = recomp_game_decomp_lookup_manual(guest_address);

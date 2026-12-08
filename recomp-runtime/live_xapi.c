@@ -22,6 +22,12 @@ void recomp_live_transport_forget(uint32_t virtual_ina);
    logon. A failed logon the game then closes counts as leaving. */
 void (*recomp_live_online_hook)(bool online) = NULL;
 
+/* DOA TV lifecycle hooks (live_tv.c); weak fallbacks keep standalone tests linkable. */
+void recomp_live_tv_tick(uint64_t now_ms);
+void recomp_live_tv_reset(void);
+void recomp_live_tv_on_logoff(void);
+bool recomp_live_tv_spectating(void);
+
 static const void *live_logon_task; /* the task of the newest logon */
 
 static void live_online_changed(bool online)
@@ -618,8 +624,10 @@ bool live_xapi_task_start(LiveTask *task, RecompLiveRequest request, uint32_t ta
 static void live_xnet_startup(void) { kernel_return(1u, 0u); }
 static void live_wsa_startup(void) { kernel_return(2u, 0u); }
 static void live_xonline_startup(void) { kernel_return(1u, 0u); }
-static void live_logoff_backend(void)
+static void live_logoff_backend(bool guest_alive)
 {
+    if (guest_alive) recomp_live_tv_on_logoff();
+    else recomp_live_tv_reset();
     const RecompLiveBackend *backend = live_xapi_backend();
     if (backend != NULL && backend->logoff != NULL) backend->logoff(backend->self);
 }
@@ -628,7 +636,7 @@ static void live_xonline_cleanup(void)
 {
     live_notification_valid = false;
     live_members_valid = false;
-    live_logoff_backend();
+    live_logoff_backend(true);
     /* Logged off: every peer slot and route this account introduced is gone. */
     recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
@@ -649,7 +657,7 @@ void recomp_live_xapi_reset(void)
     for (unsigned i = 0u; i < LIVE_QOS_HANDLES; ++i)
         if (live_qos_slots[i].started) recomp_live_transport_qos_stop(i);
     memset(live_qos_slots, 0, sizeof live_qos_slots);
-    live_logoff_backend();
+    live_logoff_backend(false);
     recomp_live_transport_forget(0u);
     live_logon_task = NULL;
     live_logon_users = 0u;
@@ -778,7 +786,7 @@ static void live_task_close(void)
         /* online_logoff 0x2a4010 ends with XOnlineTaskClose(g_online_logon_task). */
         if (task == live_logon_task) {
             live_logon_task = NULL;
-            live_logoff_backend();
+            live_logoff_backend(true);
             live_online_changed(false);
             fprintf(stderr, "recomp live: logoff\n");
             live_xapi_task_release(task);
@@ -848,6 +856,7 @@ enum {
 
 static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8])
 {
+    if (recomp_live_tv_spectating()) return;
     uint64_t xuids[SESSION_PLAYER_SLOTS];
     uint32_t count = 0u;
     if ((state & PRESENCE_IN_SESSION) != 0u) {
@@ -874,9 +883,17 @@ static void live_notification(void)
     const RecompLiveBackend *backend = live_xapi_backend();
     uint8_t kid[8];
     const uint32_t kid_lo = kernel_arg(3), kid_hi = kernel_arg(4);
-    const uint32_t state = kernel_arg(2);
-    memcpy(kid, &kid_lo, 4u);
-    memcpy(kid + 4, &kid_hi, 4u);
+    uint32_t state = kernel_arg(2);
+    const bool spectating = recomp_live_tv_spectating();
+    if (spectating) {
+        /* Keep slotless DOA TV viewers out of real-session presence so the
+           matchmaker does not unwatch them when DOA2U enters the shadow lobby. */
+        state &= ~PRESENCE_IN_SESSION;
+        memset(kid, 0, sizeof kid);
+    } else {
+        memcpy(kid, &kid_lo, 4u);
+        memcpy(kid + 4, &kid_hi, 4u);
+    }
     if (!live_notification_valid || state != live_notification_state ||
         memcmp(kid, live_notification_kid, sizeof kid) != 0) {
         live_notification_valid = true;
@@ -885,7 +902,7 @@ static void live_notification(void)
         if (backend != NULL && backend->presence != NULL) backend->presence(backend->self, state, kid);
     }
     /* The table changes without the state changing: a player joins or leaves. */
-    if (backend != NULL && backend->members != NULL) report_members(backend, state, kid);
+    if (!spectating && backend != NULL && backend->members != NULL) report_members(backend, state, kid);
     kernel_return(6u, 0u);
 }
 
@@ -1949,6 +1966,7 @@ void recomp_live_pump(uint64_t now_ms)
     live_pump_detached();
     if (backend->tick != NULL) backend->tick(backend->self, now_ms);
     live_qos_pump();
+    recomp_live_tv_tick(now_ms);
 }
 
 void recomp_live_xapi_rollback_rewind(uint32_t first_replayed_frame)
@@ -2079,6 +2097,29 @@ uint32_t recomp_live_rollback_frame_unbound(void) { return 0u; }
 __attribute__((weak)) bool recomp_live_rollback_active(void) { return false; }
 __attribute__((weak)) bool recomp_live_rollback_hidden(void) { return false; }
 __attribute__((weak)) uint32_t recomp_live_rollback_frame(void) { return 0u; }
+#endif
+
+#if defined(_MSC_VER)
+#if defined(_M_IX86)
+#pragma comment(linker, "/alternatename:_recomp_live_tv_tick=_recomp_live_tv_tick_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_tv_reset=_recomp_live_tv_reset_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_tv_on_logoff=_recomp_live_tv_on_logoff_unbound")
+#pragma comment(linker, "/alternatename:_recomp_live_tv_spectating=_recomp_live_tv_spectating_unbound")
+#else
+#pragma comment(linker, "/alternatename:recomp_live_tv_tick=recomp_live_tv_tick_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_tv_reset=recomp_live_tv_reset_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_tv_on_logoff=recomp_live_tv_on_logoff_unbound")
+#pragma comment(linker, "/alternatename:recomp_live_tv_spectating=recomp_live_tv_spectating_unbound")
+#endif
+void recomp_live_tv_tick_unbound(uint64_t now_ms) { (void)now_ms; }
+void recomp_live_tv_reset_unbound(void) {}
+void recomp_live_tv_on_logoff_unbound(void) {}
+bool recomp_live_tv_spectating_unbound(void) { return false; }
+#else
+__attribute__((weak)) void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
+__attribute__((weak)) void recomp_live_tv_reset(void) {}
+__attribute__((weak)) void recomp_live_tv_on_logoff(void) {}
+__attribute__((weak)) bool recomp_live_tv_spectating(void) { return false; }
 #endif
 
 RecompFunction recomp_live_lookup(uint32_t guest_address)

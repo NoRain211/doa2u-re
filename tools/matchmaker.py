@@ -25,8 +25,19 @@ import time
 
 import ed25519
 import matchmaker_store
+import matchmaker_tv
 from matchmaker_store import (  # noqa: F401  BAD_ENTRY, STORE_VERSION, WALL_EPOCH, sync_folder: re-exported
     BAD_ENTRY, STORE_SECONDS, STORE_VERSION, WALL_EPOCH, sync_folder, write_document)
+from matchmaker_tv import (  # noqa: F401  re-exported for callers and test_matchmaker.py
+    MatchmakerTv, TV_ACCEPT_SECONDS, TV_ACTION_LEAVE, TV_ACTION_WAITLIST_ACCEPT, TV_ACTION_WAITLIST_JOIN,
+    TV_ACTION_WAITLIST_LEAVE, TV_ACTION_WATCH, TV_CHECKS, TV_EVENT_CLOSED, TV_EVENT_OFFER_EXPIRED,
+    TV_EVENT_SLOT_OFFER, TV_EVENT_VIEWERS, TV_FLAG_IN_FIGHT, TV_FLAG_RESERVED, TV_FRAME, TV_FRAME_FIRST,
+    TV_FRAME_HEAD, TV_LIST, TV_LIST_BODY, TV_LOBBY_STATE, TV_LOBBY_STATE_HEAD, TV_MAX_PAYLOAD,
+    TV_MAX_PLAYERS, TV_MAX_SETTINGS, TV_MAX_SPECTATORS, TV_MAX_SPECTATORS_GLOBAL, TV_NOTIFY,
+    TV_NOTIFY_BODY, TV_OFFER_SECONDS, TV_PLAYER_ENTRY, TV_PUBLISH, TV_PUBLISH_HEAD, TV_PUBLISH_PER_SECOND,
+    TV_PUBLISHER_SILENT, TV_ROW, TV_ROW_BODY, TV_ROW_HEAD, TV_SPECTATORS_PER_ADDRESS, TV_STATE,
+    TV_STATE_HEAD, TV_STATUS, TV_STATUS_BODY, TV_STATUS_CLOSED, TV_STREAM_END, TV_STREAM_FRAME,
+    TV_STREAM_HEADER, TV_WATCH, TV_WATCH_BODY, TvSession)
 
 MAGIC = b"D2MM"
 VERSION = 2
@@ -131,6 +142,7 @@ E_ACCESSDENIED = 0x80070005
 FRIEND_ONLINE = 0x00000001
 FRIEND_PLAYING = 0x00000002
 FRIEND_JOINABLE = 0x00000010
+FRIEND_SPECTATING = 0x00010000  # port-only flag: online in DOA TV, not occupying a lobby slot
 FRIEND_SENT_INVITE = 0x04000000
 FRIEND_RECEIVED_INVITE = 0x08000000
 FRIEND_INVITE_ACCEPTED = 0x10000000
@@ -692,6 +704,7 @@ class Account:
         self.seen = 0.0
         self.digest = bytes(DIGEST)
         self.state, self.kid = 0, bytes(8)
+        self.spectating_kid = bytes(8)  # public session currently watched in DOA TV, zero when none
         # LAN_ENDPOINT's 6 bytes (address, port) for the current socket, or None. Never stored
         # or logged, and only ever sent to a player behind the same public address.
         self.lan_endpoint = None
@@ -721,6 +734,12 @@ class LiveSession:
         self.born = now
         self.update(slots, attributes, now)
         self.members = frozenset()  # the XUIDs the host's MEMBERS last named
+        self.tv = TvSession(now)
+
+    @property
+    def public_session(self):
+        """True for any public lobby (open or full); private/invite-only lobbies have 0 public capacity."""
+        return self.slots[0] + self.slots[1] > 0
 
     def update(self, slots, attributes, now):
         self.slots, self.attributes, self.updated = list(slots), bytes(attributes), now
@@ -745,6 +764,12 @@ class LiveSession:
     def public_open(self):
         """True while a public slot is open: SEARCH lists public sessions, not invite-only ones."""
         return self.slots[1] > 0
+
+    def effective_public_open(self, now):
+        """Public open slots available to non-reserved players (excludes an active waitlist hold)."""
+        if self.tv.has_reservation(now):
+            return max(0, self.slots[1] - 1)
+        return self.slots[1]
 
 
 class Invite:
@@ -799,6 +824,11 @@ class Matchmaker:
         self.tags_lower = {}  # lowercase gamertag -> the XUIDs that hold it, so a logon need not scan every account
         self.sessions = {}  # oldest first: sessions are added in born order
         self.sessions_by_host = {}  # host XUID -> its sessions' ids
+        self.tv = MatchmakerTv(
+            self, header=header, online=online, padded=padded, ina_bytes=ina_bytes,
+            hresult_ok=HRESULT_OK, e_fail=E_FAIL, e_invalidarg=E_INVALIDARG,
+            e_accessdenied=E_ACCESSDENIED, max_results=MAX_RESULTS,
+            max_attributes=MAX_ATTRIBUTES, asked=ASKED)
         self.friends, self.mutes = {}, {}
         self.requests, self.invites = Links(), Links()  # by (source, target) XUIDs, oldest first
         self.stats, self.feedback = {}, {}
@@ -851,18 +881,19 @@ class Matchmaker:
         """Returns the (packet, endpoint) answers to one packet from sender."""
         if len(data) < 6 + TOKEN or data[:4] != MAGIC or data[4] != VERSION:
             return []
-        if now - self.swept >= 1.0:
-            self.sweep(now)
+        pushes = self.sweep(now) if now - self.swept >= 1.0 else []
         if self.inline_save:
             self.maybe_save(now)
         kind = data[5]
         if kind == LIVE_RELAY:
-            return self.live_relay(data, sender, now)  # the hot path: it slices only what it forwards
+            return pushes + self.live_relay(data, sender, now)  # the hot path: it slices only what it forwards
         if kind == SEARCH_QOS:
-            return self.search_qos(data, sender, now)
+            return pushes + self.search_qos(data, sender, now)
+        if kind == TV_PUBLISH:
+            return pushes + self.tv.handle_publish(data[6:6 + TOKEN], data[6 + TOKEN:ASKED], data[ASKED:], data, sender, now)
         if kind < LOGON:
-            return []  # a kind the removed room protocol used
-        return self.live(kind, data[6:6 + TOKEN], data[6 + TOKEN:ASKED], data[ASKED:], data, sender, now)
+            return pushes  # a kind the removed room protocol used
+        return pushes + self.live(kind, data[6:6 + TOKEN], data[6 + TOKEN:ASKED], data[ASKED:], data, sender, now)
 
     def check_cookie(self, sender, cookie, nonce, now, account):
         """(answers saying this minute's cookie, None) when the cookie is good, else (None, the answer to send).
@@ -916,12 +947,20 @@ class Matchmaker:
             del self.live_pairs[key]
         expire_prefix(self.met, lambda when: now - when > MET_SECONDS)
         # A session is only joinable while its host is online.
+        pushes = []
         gone = [kid for kid, session in self.sessions.items() if not online(session.host, now)]
-        self.drop_session_invites([self.del_session(kid) for kid in gone])  # an invite to a session that has ended joins nothing
+        ended = []
+        for kid in gone:
+            session, closed_pushes = self.del_session(kid, now)
+            ended.append(session)
+            pushes.extend(closed_pushes)
+        self.drop_session_invites(ended)  # an invite to a session that has ended joins nothing
+        pushes.extend(self.tv.sweep(now))
         dropped = expire_prefix(self.requests, lambda when: now - when > REQUEST_SECONDS)
         dropped += expire_prefix(self.invites, lambda invite: now - invite.seen > INVITE_SECONDS)
         self.dirty = self.dirty or bool(dropped)  # the store drops them too
         expire_prefix(self.live_cache, lambda entry: entry[1] <= now, self.uncache)
+        return pushes
 
     def uncache(self, key):
         """Drops one cached answer, its bytes and its address's key."""
@@ -963,7 +1002,8 @@ class Matchmaker:
         # CHALLENGE and LOGON: the challenges repeat a nonce and its LOGON's answer themselves,
         # so a logon never depends on room in this cache. Nor are their Ed25519 forms, nor
         # HEARTBEAT, whose answer says whether the account is online now.
-        if not answers or kind in (CONNECT, CHALLENGE, LOGON, ED_CHALLENGE, ED_LOGON, ED_UPGRADE, HEARTBEAT):
+        if not answers or kind in (CONNECT, CHALLENGE, LOGON, ED_CHALLENGE, ED_LOGON, ED_UPGRADE, HEARTBEAT,
+                                   TV_LIST, TV_WATCH, TV_LOBBY_STATE):
             return self.budgeted(answers, sender, src) + refresh
         sent = self.budgeted(answers, sender, src)
         # CHAT answers carry DONE to the sender first and CHAT_MSG broadcasts after: cache only
@@ -1089,6 +1129,15 @@ class Matchmaker:
     def live_request(self, kind, body, nonce, sender, now):
         return LIVE_HANDLERS[kind](self, body, nonce, sender, now)
 
+    def live_tv_list(self, body, nonce, sender, now):
+        return self.tv.handle_list(body, nonce, sender, now)
+
+    def live_tv_watch(self, body, nonce, sender, now):
+        return self.tv.handle_watch(body, nonce, sender, now)
+
+    def live_tv_lobby_state(self, body, nonce, sender, now):
+        return self.tv.handle_lobby_state(body, sender, now)
+
     def session_member(self, session, account):
         """True when account hosts session or is present in it as a listed member or paired joiner."""
         if session.host is account:
@@ -1134,6 +1183,7 @@ class Matchmaker:
         session = self.sessions.get(kid)
         if me is not None and session is not None and session.host is me:
             session.members = frozenset(MEMBERS_XUIDS[count].unpack_from(body, MEMBERS_BODY.size))
+            return self.tv.on_members_changed(session, now)
         return []
 
     def live_lan_endpoint(self, body, nonce, sender, now):
@@ -1203,16 +1253,16 @@ class Matchmaker:
         self.sessions[session.kid] = session
         self.sessions_by_host.setdefault(session.host.xuid, set()).add(session.kid)
 
-    def del_session(self, kid):
-        """Removes a session from every index and returns it."""
+    def del_session(self, kid, now=None):
+        """Removes a session from every index, clears its spectators, and returns (session, close pushes)."""
         session = self.sessions.pop(kid)
         kids = self.sessions_by_host[session.host.xuid]
         kids.discard(kid)
         if not kids:
             del self.sessions_by_host[session.host.xuid]
-        return session
+        return session, self.tv.on_session_deleted(session, now)
 
-    def evict_account(self, now):
+    def evict_account(self, now, pushes=None):
         """Makes room in a full table: the account offline longest, and everything that names it.
 
         One with no stats or friends goes first, so throwaway accounts make room for each other."""
@@ -1222,7 +1272,11 @@ class Matchmaker:
         account = min(offline, key=lambda account: (account.xuid in self.boards_of or
                                                     bool(self.friends.get(account.xuid)), account.seen))
         xuid = account.xuid
-        self.end_sessions(account)
+        evict_pushes = self.tv.unwatch(xuid, now)
+        _, ended_pushes = self.end_sessions(account, now)
+        if pushes is not None:
+            pushes.extend(evict_pushes)
+            pushes.extend(ended_pushes)
         self.untag(account)
         del self.accounts[xuid]
         self.by_ina.pop(account.ina, None)
@@ -1408,7 +1462,7 @@ class Matchmaker:
         account.key, account.auth, self.dirty = public, "ed25519", True
         return ("ok", account)
 
-    def _register_account(self, xuid, auth, key_bytes, wanted, title, sender, now):
+    def _register_account(self, xuid, auth, key_bytes, wanted, title, sender, now, pushes=None):
         """Creates a new account subject to per-source rate caps and MAX_ACCOUNTS eviction, or returns None."""
         acct_src = account_source(sender)
         # The minute's cap counts attempts, to slow a flood; the day's counts accounts made,
@@ -1416,7 +1470,7 @@ class Matchmaker:
         if (over(self.account_counts, acct_src, ACCOUNTS_PER_ADDRESS) or
                 self.account_days.get(acct_src, 0) >= ACCOUNTS_PER_DAY):
             return None
-        if len(self.accounts) >= MAX_ACCOUNTS and not self.evict_account(now):
+        if len(self.accounts) >= MAX_ACCOUNTS and not self.evict_account(now, pushes=pushes):
             return None
         given = self.taken_tag(wanted, xuid)  # a taken gamertag gets a digit
         if given is None:
@@ -1453,6 +1507,7 @@ class Matchmaker:
             return first[1] if first[0] == hashlib.sha256(body).digest() else logged(E_ACCESSDENIED)
         used = (asked, issued, expires)
         issued_at = expires - CHALLENGE_SECONDS  # issue_challenge set expires when it made the nonce
+        pushes = []
         outcome = authenticate(self.accounts.get(xuid), issued, self.ed_nonce_cache.get(key))
         if outcome[0] == "drop":
             return []
@@ -1460,7 +1515,7 @@ class Matchmaker:
             return logged(E_ACCESSDENIED)
         if outcome[0] == "new":
             wanted = clean_tag(tag, length)
-            account = self._register_account(xuid, outcome[1], outcome[2], wanted, title, sender, now)
+            account = self._register_account(xuid, outcome[1], outcome[2], wanted, title, sender, now, pushes=pushes)
             if account is None:
                 return logged(E_FAIL)
         else:
@@ -1477,7 +1532,8 @@ class Matchmaker:
             # the old one hosted cannot be reached any more, and without this they
             # would outlive it as long as the new one heartbeats. A new source port
             # with the same nonce is a NAT rebind of the same process, which keeps them.
-            self.end_sessions(account)
+            _, ended_pushes = self.end_sessions(account, now)
+            pushes.extend(ended_pushes)
         if account.endpoint != sender or account.nonce != nonce:
             account.lan_endpoint = None  # another socket, maybe another network: its next LAN_ENDPOINT says
         if account.endpoint != sender:
@@ -1489,11 +1545,15 @@ class Matchmaker:
         account.seen = now
         account.digest, account.title = digest, title
         account.state, account.kid = state, kid
+        if state & PRESENCE_SESSION:
+            # Entering a real session leaves any slotless DOA TV watch cleanly without
+            # advancing the waitlist until the host's SESSION_PUT updates open slots.
+            pushes.extend(self.tv.unwatch(account.xuid, now, advance=False))
         self.keep_pair(account, now)
         if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
         self.by_endpoint[sender] = account
-        return logged(HRESULT_OK, account.ina, account.gamertag)
+        return logged(HRESULT_OK, account.ina, account.gamertag) + pushes
 
     def keep_pair(self, account, now):
         """A member's heartbeat keeps its pair with the host, which membership needs."""
@@ -1517,9 +1577,10 @@ class Matchmaker:
             return [(LOGGED_HEAD + nonce + LOGGED_BODY.pack(req, E_ACCESSDENIED, 0, 0, bytes(15)), sender)]
         me.seen = now
         me.state, me.kid = state, kid
+        pushes = self.tv.unwatch(me.xuid, now, advance=False) if state & PRESENCE_SESSION else []
         self.keep_pair(me, now)
         return [(LOGGED_HEAD + nonce + LOGGED_BODY.pack(req, HRESULT_OK, ina_bytes(me.ina), len(me.gamertag),
-                                                        padded(me.gamertag, 15)), sender)]
+                                                        padded(me.gamertag, 15)), sender)] + pushes
 
     def live_session_put(self, body, nonce, sender, now):
         req, kid, s0, s1, s2, s3, length = SESSION_PUT_BODY.unpack_from(body)
@@ -1547,7 +1608,12 @@ class Matchmaker:
         if session is None or session.host is not me:
             return ok(E_INVALIDARG)
         session.update((s0, s1, s2, s3), attributes, now)
-        return ok(HRESULT_OK, session.kid, session.key)
+        session.tv.pending_join_xuid = None
+        if not session.public_session:
+            pushes = self.tv.on_session_deleted(session, now)
+        else:
+            pushes = self.tv.advance_waitlist(session, now)
+        return ok(HRESULT_OK, session.kid, session.key) + pushes
 
     def live_session_del(self, body, nonce, sender, now):
         req, kid = SESSION_DEL_BODY.unpack(body)
@@ -1557,14 +1623,17 @@ class Matchmaker:
             return self.done(req, E_ACCESSDENIED, sender, nonce)
         if kid == bytes(8):
             # A runner that quits logs off: its sessions go, and friends see it offline at once.
-            self.end_sessions(me)
+            pushes = self.tv.unwatch(me.xuid, now)
+            _, ended_pushes = self.end_sessions(me, now)
+            pushes.extend(ended_pushes)
             del self.by_endpoint[me.endpoint]
             me.endpoint, me.lan_endpoint = None, None
-            return self.done(req, HRESULT_OK, sender, nonce)
+            return self.done(req, HRESULT_OK, sender, nonce) + pushes
         if session is None or session.host is not me:
             return self.done(req, E_INVALIDARG, sender, nonce)
-        self.drop_session_invites([self.del_session(kid)])
-        return self.done(req, HRESULT_OK, sender, nonce)
+        removed, closed_pushes = self.del_session(kid, now)
+        self.drop_session_invites([removed])
+        return self.done(req, HRESULT_OK, sender, nonce) + closed_pushes
 
     def done(self, req, hresult, sender, nonce):
         return [(DONE_HEAD + nonce + DONE_BODY.pack(req, hresult), sender)]
@@ -1590,8 +1659,8 @@ class Matchmaker:
         for session in reversed(self.sessions.values()):  # newest first: sessions are added in born order
             if len(rows) >= MAX_RESULTS and session.born < rows[-1].born:
                 break  # a full page, and what is left is older
-            # slots[1] is public_open: SEARCH lists public sessions, not invite-only ones.
-            if (session.slots[1] > 0 and session.digest == me.digest and session.host is not me
+            # effective_public_open(now): SEARCH lists public sessions with unreserved open slots.
+            if (session.effective_public_open(now) > 0 and session.digest == me.digest and session.host is not me
                     and search_matches(session.search_slots, wanted)):
                 if rows and session.born >= rows[-1].born:
                     unordered = True
@@ -1610,24 +1679,33 @@ class Matchmaker:
         session = self.sessions.get(kid)
         if me is None:
             return self.result(req, E_ACCESSDENIED, sender, nonce)
-        if session is None or not self.may_join(me, session):
+        if session is None or not self.may_join(me, session, now):
             return self.result(req, E_INVALIDARG, sender, nonce)  # an invite-only session stays hidden
         return self.result(req, HRESULT_OK, sender, nonce, [session])
 
-    def may_join(self, me, session):
-        """A public slot is open, me hosts it, or me holds a live invite to it from its host.
+    def may_join(self, me, session, now=None):
+        """A public slot is open (unreserved), me holds the waitlist reservation, me hosts it, or me holds a live invite.
         Presence is the client's word, so it never opens a session; FIND only joins, so a
         player already in it does not need it."""
-        if session.public_open or session.host is me:
+        if session.host is me:
+            return True
+        if (now is not None and session.tv.reserved_xuid == me.xuid and session.tv.has_reservation(now)
+                and session.slots[1] > 0):
+            return True
+        if (session.effective_public_open(now) > 0 if now is not None else session.public_open):
             return True
         invite = self.invites.get((session.host.xuid, me.xuid))
         return invite is not None and invite.kid == session.kid and invite.answer in (None, 1)
 
-    def end_sessions(self, account):
+    def end_sessions(self, account, now=None):
         """Deletes the sessions an account hosts, as its logoff or a new socket ends them."""
-        ended = [self.del_session(kid) for kid in list(self.sessions_by_host.get(account.xuid, ()))]
+        ended, pushes = [], []
+        for kid in list(self.sessions_by_host.get(account.xuid, ())):
+            session, closed_pushes = self.del_session(kid, now)
+            ended.append(session)
+            pushes.extend(closed_pushes)
         self.drop_session_invites(ended)
-        return {session.kid for session in ended}
+        return {session.kid for session in ended}, pushes
 
     def drop_session_invites(self, ended):
         """Deletes the invites to sessions that have ended; only a session's host invites to it."""
@@ -1764,8 +1842,10 @@ class Matchmaker:
                 if other.state & PRESENCE_SESSION:
                     flags |= FRIEND_PLAYING
                     session = self.sessions.get(other.kid)
-                    if session is not None and session.open and self.may_join(me, session):
+                    if session is not None and session.open and self.may_join(me, session, now):
                         flags |= FRIEND_JOINABLE
+                elif other.spectating_kid in self.sessions:
+                    flags |= FRIEND_SPECTATING
             if (me.xuid, xuid) in self.requests:
                 flags |= FRIEND_SENT_REQUEST
             if (xuid, me.xuid) in self.requests:
@@ -1778,7 +1858,12 @@ class Matchmaker:
             invite = self.invites.get((xuid, me.xuid))
             if invite is not None and invite.answer is None:
                 flags |= FRIEND_RECEIVED_INVITE
-        kid = other.kid if other is not None and other.state & PRESENCE_SESSION else bytes(8)
+        if other is not None and other.state & PRESENCE_SESSION:
+            kid = other.kid
+        elif other is not None and online(other, now) and other.spectating_kid in self.sessions:
+            kid = other.spectating_kid
+        else:
+            kid = bytes(8)
         return (xuid, padded(other.gamertag if other is not None else b"", 16), flags,
                 other.title if other is not None else 0, kid)
 
@@ -2082,9 +2167,8 @@ class Matchmaker:
 
     def live_status(self, now):
         """One log line of Live counts, without a name, XUID or address; the relay counts restart after it."""
-        self.sweep(now)
         line = (f"live: accounts {len(self.accounts)}, online {sum(1 for account in self.accounts.values() if online(account, now))}, "
-                f"sessions {len(self.sessions)}, connects {self.connects}, pushes {self.pushes}, "
+                f"sessions {len(self.sessions)}, spectators {self.tv.spectator_count}, connects {self.connects}, pushes {self.pushes}, "
                 f"friends {sum(len(others) for others in self.friends.values()) // 2}, "
                 f"requests {len(self.requests)}, invites {len(self.invites)}, "
                 f"mutes {sum(len(mutes) for mutes in self.mutes.values())}, "
@@ -2142,7 +2226,8 @@ LIVE_HANDLERS = {CHALLENGE: Matchmaker.live_challenge, LOGON: Matchmaker.live_lo
                  MEMBERS: Matchmaker.live_members, LAN_ENDPOINT: Matchmaker.live_lan_endpoint,
                  ED_CHALLENGE: Matchmaker.live_ed_challenge, ED_LOGON: Matchmaker.live_ed_logon,
                  HEARTBEAT: Matchmaker.live_heartbeat, ED_UPGRADE: Matchmaker.live_ed_upgrade,
-                 CHAT: Matchmaker.live_chat}
+                 CHAT: Matchmaker.live_chat, TV_LIST: Matchmaker.live_tv_list,
+                 TV_WATCH: Matchmaker.live_tv_watch, TV_LOBBY_STATE: Matchmaker.live_tv_lobby_state}
 # STAT_WRITE at MAX_STAT_WRITE (64) is 721 body bytes (743 on the wire), inside MAX_PACKET.
 LIVE_CHECKS = {CHALLENGE: _fixed_body(CHALLENGE_BODY.size),
                LOGON: _bounded_body(LOGON_BODY.size, LOGON_BODY.size - 16, 15),
@@ -2164,7 +2249,7 @@ LIVE_CHECKS = {CHALLENGE: _fixed_body(CHALLENGE_BODY.size),
                ED_LOGON: _bounded_body(ED_LOGON_BODY.size, ED_LOGON_BODY.size - 16, 15),
                HEARTBEAT: _fixed_body(HEARTBEAT_BODY.size),
                ED_UPGRADE: _bounded_body(ED_UPGRADE_BODY.size, ED_UPGRADE_BODY.size - 16, 15),
-               CHAT: live_chat_ok}
+               CHAT: live_chat_ok, **TV_CHECKS}
 
 
 class Server(asyncio.DatagramProtocol):
@@ -2220,8 +2305,8 @@ async def save_store(matchmaker, lock, now):
             matchmaker.dirty = True
 
 
-async def save_loop(matchmaker, lock, stop):
-    """Saves a changed store every STORE_SECONDS, until stop is set."""
+async def save_loop(matchmaker, lock, stop, transport=None):
+    """Saves a changed store every STORE_SECONDS and runs 1 s sweeps for DOA TV timers, until stop is set."""
     loop = asyncio.get_running_loop()
     while True:
         try:
@@ -2229,8 +2314,12 @@ async def save_loop(matchmaker, lock, stop):
             return
         except asyncio.TimeoutError:
             pass
-        if matchmaker.dirty and loop.time() - matchmaker.stored >= STORE_SECONDS:
-            await save_store(matchmaker, lock, loop.time())
+        now = loop.time()
+        if transport is not None and now - matchmaker.swept >= 1.0:
+            for packet, target in matchmaker.sweep(now):
+                transport.sendto(packet, target)
+        if matchmaker.dirty and now - matchmaker.stored >= STORE_SECONDS:
+            await save_store(matchmaker, lock, now)
 
 
 async def serve(address, port, relay_only, status_seconds, store=None):
@@ -2266,7 +2355,7 @@ async def serve(address, port, relay_only, status_seconds, store=None):
             signals.append(signum)
         except (NotImplementedError, RuntimeError):
             pass  # Windows' loop has none; Ctrl+C still cancels asyncio.run's task
-    saver = asyncio.create_task(save_loop(matchmaker, lock, stop))
+    saver = asyncio.create_task(save_loop(matchmaker, lock, stop, transport))
     try:
         while True:
             try:

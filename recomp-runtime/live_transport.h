@@ -144,6 +144,13 @@ void recomp_live_transport_session_player_left(uint32_t virtual_ina, uint64_t xu
    hostship. */
 void recomp_live_transport_notify_host_player_left(uint32_t target_ina, uint64_t xuid);
 
+/* DOA TV shadow-host hooks: inject a synthetic game datagram into the guest's
+   recvfrom queue, and optionally intercept outgoing guest datagrams while
+   slotless spectating so nothing is sent to the real lobby host or fighters. */
+typedef bool (*RecompLiveGuestSendInterceptor)(uint32_t virtual_ina, const uint8_t *data, size_t size);
+void recomp_live_transport_set_guest_send_interceptor(RecompLiveGuestSendInterceptor interceptor);
+void recomp_live_transport_inject_guest(uint32_t virtual_ina, const uint8_t *data, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

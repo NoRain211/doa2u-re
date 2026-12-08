@@ -38,6 +38,8 @@
 #include "input_pulse_source.h"
 #include "rebind.h"
 #include "live_session.h"
+#include "live_tv.h"
+#include "live_tv_ui.h"
 #include "live_xapi.h"
 #include "netplay_session.h"
 #include "netplay_stats.h"
@@ -122,10 +124,14 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
 {
     quitPrompt(port, sampled ? gamepad : nullptr);
     if (!sampled) {
+        recomp_live_tv_filter_pad(port, nullptr, 0u);
         recomp_rebind_release(port); // an unplugged pad cannot let go of a button
         return;
     }
     if (recomp_quit_prompt_open()) return;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    recomp_live_tv_filter_pad(port, gamepad, static_cast<std::uint64_t>(now));
     recomp_rebind_filter(port, gamepad);
 }
 
@@ -948,6 +954,7 @@ static void bootGuest()
     recomp_menu_quit_set_pc_settings(recomp_pc_settings_request_page);
     recomp_menu_quit_install();
     recomp_menu_categories_install(recomp_menu_picture_palette());
+    recomp_live_tv_ui_install(recomp_menu_picture_palette());
     if (const char *card = std::getenv("RECOMP_DEDICATION_CARD"); card != nullptr && *card != '\0') {
         if (loadCard(card)) recomp_kernel_read_hook = noteRead;
         else std::fprintf(stderr, "recomp runner: dedication card is not a 24/32-bit BMP; skipped\n");
