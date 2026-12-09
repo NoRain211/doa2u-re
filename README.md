@@ -93,9 +93,9 @@ function by function, into readable source.
 | Game | 728 | 617 | 110 | 1,455 | 50% |
 | CRI middleware | 68 | 82 | 15 | 165 | 59% |
 | SDK / CRT | 143 | 131 | 6 | 280 | 49% |
-| Sdk Xvoice | 40 | 0 | 0 | 40 | 0% |
+| Sdk Xvoice | 42 | 0 | 2 | 44 | 5% |
 | Untagged | 711 | 508 | 6 | 1,225 | 42% |
-| **Total** | **1690** | **1338** | **137** | **3,165** | **47%** |
+| **Total** | **1692** | **1338** | **139** | **3,169** | **47%** |
 <!-- function-status-grid:end -->
 
 Progress counts decompiled, bound and tested functions.

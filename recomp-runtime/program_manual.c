@@ -227,6 +227,23 @@ static void voice_is_talking(void)
     recomp_runtime.registers.esp += 4u;
 }
 
+/* The XHV voice codec probes the CPU with CPUID, which the lift leaves
+   untranslated; it runs once a communicator is reported (input_adapter.c).
+   voice_codec_cpu_check (0x2d6250, cdecl, ret 0) passes on the Xbox's
+   family-6 SSE CPU. voice_cpu_has_sse (0x2d3030, cdecl, ret 0) answers 0:
+   its SSE kernels set MXCSR (0x2c748f, 0x2c785f), also untranslated, so the
+   codec takes its x87 kernels. shortcut: those differ only in rounding;
+   answer 1 once the lift translates STMXCSR/LDMXCSR. */
+static void voice_codec_cpu_check(void)
+{
+    kernel_return_caller_cleanup(0u);
+}
+
+static void voice_cpu_has_sse(void)
+{
+    kernel_return_caller_cleanup(0u);
+}
+
 static void launch_new_image(void)
 {
     /* XLaunchNewImageA(path, launch data) never returns. 0xda4d0 relaunches
@@ -276,6 +293,8 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (recomp_skip_intro && guest_address == 0x00069180u) return movie_scene_tick;
     if (guest_address == 0x002bab9du) return launch_new_image;
     if (guest_address == 0x002a6bd0u) return voice_is_talking;
+    if (guest_address == 0x002d6250u) return voice_codec_cpu_check;
+    if (guest_address == 0x002d3030u) return voice_cpu_has_sse;
     if (guest_address == 0x00336dfeu) return crt_fmod_intrinsic;
     if (guest_address == 0x002bd531u) return host_kernel_init_segment;
     if (guest_address == 0x002b8a24u) return get_tick_count;
