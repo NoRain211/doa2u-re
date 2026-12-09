@@ -1947,14 +1947,30 @@ static void live_title_xnaddr(void)
    get_title_xnaddr_mac (0x21280) caches at 0x7cac5c on first use. One that
    fails is retried once under the account's former MAC (live_backend.h), the
    cache then put back, so the game's next save of it uses the current MAC.
-   A failed load makes the game delete the profile. */
+   A failed load makes the game delete the profile.
+   The decrypt stores its pad length over its roamable argument (0x217a6), so
+   the retry puts all three arguments back. A wrong key passes the pad check
+   when the pad length deciphers to 0, and save_game_read (0x21c50) then fails
+   the save on its trailer (0x20610), so a decrypt counts only with that
+   trailer: the last 0x17 bytes, as at 0x3c1e00. */
 extern void sub_000216E0(void);
 enum {
     SAVE_BLOB_DECRYPT = 0x000216e0u,
     TITLE_MAC = 0x007cac5cu,
     TITLE_MAC_VALID = 0x007cac62u,
     SAVE_BLOB_MAX_BYTES = 0x20000u, /* ups.dat is 0x12148 */
+    SAVE_BLOB_ARGS_BYTES = 12u,
+    SAVE_BLOB_TRAILER = 0x003c1e00u,
+    SAVE_BLOB_TRAILER_BYTES = 0x17u,
 };
+
+static bool live_save_blob_decrypted(uint32_t data_at, uint32_t size_at)
+{
+    const uint32_t size = live_xapi_u32(size_at);
+    return recomp_runtime.registers.eax == 0u && size >= SAVE_BLOB_TRAILER_BYTES &&
+        memcmp(recomp_memory(live_xapi_u32(data_at) + size - SAVE_BLOB_TRAILER_BYTES, SAVE_BLOB_TRAILER_BYTES),
+            recomp_memory(SAVE_BLOB_TRAILER, SAVE_BLOB_TRAILER_BYTES), SAVE_BLOB_TRAILER_BYTES) == 0;
+}
 
 static void live_save_blob_decrypt(void)
 {
@@ -1965,7 +1981,9 @@ static void live_save_blob_decrypt(void)
     const uint32_t data = live_xapi_u32(data_at), size = live_xapi_u32(size_at);
     const RecompLiveBackend *backend = live_xapi_backend();
     RecompLiveUser user = {0};
+    uint8_t args[SAVE_BLOB_ARGS_BYTES];
     uint8_t *copy = NULL;
+    memcpy(args, recomp_memory(esp + 4u, sizeof args), sizeof args);
     if (!roamable && size <= SAVE_BLOB_MAX_BYTES && backend != NULL && backend->local_user != NULL &&
         backend->local_user(backend->self, &user) && memcmp(user.former_mac, no_mac, sizeof no_mac) != 0 &&
         (copy = malloc(size != 0u ? size : 1u)) != NULL) {
@@ -1974,9 +1992,10 @@ static void live_save_blob_decrypt(void)
     sub_000216E0();
     uint8_t mac[8];
     memcpy(mac, recomp_memory(TITLE_MAC, sizeof mac), sizeof mac);
-    if (recomp_runtime.registers.eax != 0u && copy != NULL && memcmp(mac, user.former_mac, 6u) != 0) {
+    if (copy != NULL && !live_save_blob_decrypted(data_at, size_at) && memcmp(mac, user.former_mac, 6u) != 0) {
         const uint32_t after = recomp_runtime.registers.esp;
         memcpy(recomp_memory(data, size), copy, size);
+        memcpy(recomp_memory(esp + 4u, sizeof args), args, sizeof args);
         *recomp_memory_u32(data_at) = data;
         *recomp_memory_u32(size_at) = size;
         memcpy(recomp_memory(TITLE_MAC, 6u), user.former_mac, 6u);
@@ -1985,7 +2004,7 @@ static void live_save_blob_decrypt(void)
         sub_000216E0();
         recomp_runtime.registers.esp = after;
         memcpy(recomp_memory(TITLE_MAC, sizeof mac), mac, sizeof mac);
-        if (recomp_runtime.registers.eax == 0u)
+        if (live_save_blob_decrypted(data_at, size_at))
             fprintf(stderr, "recomp live: read a profile saved by 0.7.2; its next save keeps it readable\n");
     }
     free(copy);
