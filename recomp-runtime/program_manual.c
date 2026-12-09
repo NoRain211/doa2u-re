@@ -182,11 +182,6 @@ static void floor_mirror_camera_at(void) { with_mirror_shape(sub_0027A070); }
 static void floor_mirror_render(void) { with_mirror_shape(sub_0027A430); }
 static void plane_mirror_camera(void) { with_mirror_shape(sub_00280460); }
 
-void recomp_program_manual_reset(void)
-{
-    boot_opening_pending = true;
-}
-
 static void movie_scene_tick(void)
 {
     /* 0x69180 ticks movie scenes 1 and 5: once 0xfa170 reports the movie

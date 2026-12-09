@@ -180,10 +180,10 @@ is the reference.
 From swap 3000 of the scripted Story fight, lag 4 over 600 frames rolled
 back 594 times (2,376 frames run again) and lag 8 over 900 frames 890 times
 (7,120 frames). Both dumps matched lag 0 byte for byte, and two lag 0 runs
-match each other, so separate processes simulate the same frames. Only
-a session hides file times: a loopback run reads the save folder's host
-write time into guest RAM (8 bytes at `0x49c304`), so two dumps compare
-only while that folder is unchanged between their runs. A hidden
+match each other, so separate processes simulate the same frames. File
+times are reported to the guest: a loopback run reads the save folder's
+host write time into guest RAM (8 bytes at `0x49c304`), so two dumps
+compare only while that folder is unchanged between their runs. A hidden
 frame costs about 3.7 ms on the development machine (26.4 s more than the
 paced lag 0 run for 7,120 frames), so about three frames of rollback fit in
 a 60 Hz frame; longer delays need input delay as well.

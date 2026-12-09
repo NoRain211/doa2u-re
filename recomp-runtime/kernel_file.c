@@ -502,18 +502,6 @@ static bool save_write_allowed(const FileHandleEntry *entry, uint32_t owner)
     return true;
 }
 
-/* A host file's attributes as the game sees them. In a session that is only
-   the directory and read-only bits, or normal: Windows adds archive, and index
-   or cloud bits by folder, that POSIX hosts never report, and both sides must
-   see the same. Read-only is the game's own, kept in a POSIX file's mode, and
-   it refuses a delete, so the game sees it. */
-static uint32_t session_attributes(uint32_t host)
-{
-    if (recomp_save_session == NULL) return host;
-    const uint32_t kept = host & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY);
-    return kept != 0u ? kept : FILE_ATTRIBUTE_NORMAL;
-}
-
 /* ---- Mods (mod_loader.h) ---------------------------------------------- */
 
 /* Access rights alone: a create or replace reaches register_file_handle only
@@ -654,24 +642,22 @@ static uint32_t register_file_handle(
                             continue;
                         }
                         strcpy(entry.name, data.cFileName);
-                        if (recomp_save_session == NULL) {
-                            entry.creation_time =
-                                (uint64_t)data.ftCreationTime.dwLowDateTime |
-                                (uint64_t)data.ftCreationTime.dwHighDateTime << 32u;
-                            entry.last_access_time =
-                                (uint64_t)data.ftLastAccessTime.dwLowDateTime |
-                                (uint64_t)data.ftLastAccessTime.dwHighDateTime << 32u;
-                            entry.last_write_time =
-                                (uint64_t)data.ftLastWriteTime.dwLowDateTime |
-                                (uint64_t)data.ftLastWriteTime.dwHighDateTime << 32u;
-                            entry.change_time = entry.last_write_time;
-                        }
+                        entry.creation_time =
+                            (uint64_t)data.ftCreationTime.dwLowDateTime |
+                            (uint64_t)data.ftCreationTime.dwHighDateTime << 32u;
+                        entry.last_access_time =
+                            (uint64_t)data.ftLastAccessTime.dwLowDateTime |
+                            (uint64_t)data.ftLastAccessTime.dwHighDateTime << 32u;
+                        entry.last_write_time =
+                            (uint64_t)data.ftLastWriteTime.dwLowDateTime |
+                            (uint64_t)data.ftLastWriteTime.dwHighDateTime << 32u;
+                        entry.change_time = entry.last_write_time;
                         size = (uint64_t)data.nFileSizeLow |
                             (uint64_t)data.nFileSizeHigh << 32u;
                         size = mod_listed_size(host_path, data.cFileName, size);
                         entry.size = size;
                         entry.allocation_size = (size + 4095u) & ~4095ull;
-                        entry.attributes = session_attributes(data.dwFileAttributes);
+                        entry.attributes = data.dwFileAttributes;
                         if (!recomp_directory_add(
                                 &file_handles[i].directory, &entry)) {
                             break;
@@ -877,9 +863,6 @@ bool recomp_kernel_disc_host_path(const char *guest_path, char *host_path, size_
 static bool append_partition(char *path, size_t size, const char *partition)
 {
     if (!append_segment(path, size, ".recomp-storage")) return false;
-    if (recomp_save_session != NULL && strcmp(partition, "partition1") == 0 &&
-        !append_segment(path, size, recomp_save_session))
-        return false;
     return append_segment(path, size, partition);
 }
 
@@ -1914,9 +1897,8 @@ static void bridge_nt_query_information_file(void)
 
         file_size = (uint64_t)size.QuadPart;
         policy = profile_metadata ? "host-profile-file-information" : "host-file-information";
-        const uint32_t attributes = profile_metadata
-            ? session_attributes(host.FileAttributes) : FILE_ATTRIBUTE_NORMAL;
-        if (profile_metadata && recomp_save_session == NULL && file_information != 0u &&
+        const uint32_t attributes = profile_metadata ? host.FileAttributes : FILE_ATTRIBUTE_NORMAL;
+        if (profile_metadata && file_information != 0u &&
             ((file_information_class == FILE_BASIC_INFORMATION && length >= 0x28u) ||
              (file_information_class == FILE_NETWORK_OPEN_INFORMATION && length >= 0x38u))) {
             const LARGE_INTEGER times[4] = {host.CreationTime, host.LastAccessTime,

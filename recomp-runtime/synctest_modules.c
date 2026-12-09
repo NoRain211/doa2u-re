@@ -259,24 +259,3 @@ void recomp_synctest_install_default_modules(void)
         recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, NULL, NULL, true};
     recomp_synctest_set_modules(table, count);
 }
-
-void recomp_reset_runtime_modules(void)
-{
-    recomp_kernel_file_reset();
-    recomp_mwply_reset(); /* a session can end mid-movie */
-    /* Before the memory reset: these free their guest pool allocations. */
-    recomp_xvoice_reset();
-    recomp_dsound_api_reset();
-    recomp_d3d8_reset_keeping_window();
-    recomp_kernel_thread_reset();
-    recomp_fiber_adapter_reset();
-    recomp_kernel_memory_reset();
-    recomp_kernel_interrupt_reset();
-    recomp_kernel_video_reset();
-    xbox_HeapReset();
-    recomp_program_manual_reset();
-    recomp_program_lookup_reset();
-    recomp_input_adapter_reset();
-    recomp_xapi_frame_clock_reset();
-    recomp_live_xapi_reset();
-}

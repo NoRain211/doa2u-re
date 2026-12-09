@@ -449,17 +449,6 @@ void recomp_d3d8_shutdown(void)
     pending_callback_count = 0u;
 }
 
-void recomp_d3d8_reset_keeping_window(void)
-{
-    RecompD3dPresenter *kept = presenter;
-    presenter = NULL;
-    recomp_d3d8_shutdown();
-    presenter = kept;
-    swap_caller = 0u;
-    present_suppressed = gpu_work_suppressed = false;
-    recomp_d3d8_release_memory(0u, RECOMP_XBOX_RAM_SIZE);
-}
-
 static uint32_t color_header(uint32_t index)
 {
     return DEVICE + COLOR_HEADERS + index * sizeof(RecompD3dSurfaceHeader);

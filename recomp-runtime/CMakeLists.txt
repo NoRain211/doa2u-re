@@ -441,8 +441,8 @@ add_test(NAME recomp-runtime-game-render-decomp COMMAND recomp_game_render_decom
 
 # WP1 Guest Xbox Live API: the guest's XOnline/XNet thunks over
 # RecompLiveBackend (live_backend.h), plus the in-memory backend for tests.
-# The transport work package adds live_transport.c and the real
-# recomp_live_transport_lookup; live_xapi.c carries a fallback until then.
+# live_transport.c supplies the real recomp_live_transport_lookup, which this
+# target does not link; live_xapi.c's fallback answers for it.
 add_executable(recomp_live_xapi_test live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
     live_xapi_test.c)
 add_test(NAME recomp-runtime-live-xapi COMMAND recomp_live_xapi_test)

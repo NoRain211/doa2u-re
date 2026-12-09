@@ -19,8 +19,8 @@ extern "C" {
    and while Live is off. Never blocks: a task starts a backend request that
    XOnlineTaskContinue polls. Install the backend (recomp_live_backend_set)
    before the guest starts, as the runner does; the indirect-call cache keeps
-   the lookup it resolved first, so a later change also needs
-   recomp_program_lookup_reset(). */
+   the lookup it resolved first, so a later change is not seen by calls
+   already cached. */
 RecompFunction recomp_live_lookup(uint32_t guest_address);
 
 /* The guest called XOnlineLogon (true), or closed the logon task with
