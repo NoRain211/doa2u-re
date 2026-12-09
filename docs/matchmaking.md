@@ -79,7 +79,7 @@ These steps set up one like it.
    public IPv6 address).
 5. On the VM, from a copy of this repository's `tools` folder, once:
 
-       sudo install -D -m 0644 -t /opt/doa2u-matchmaker matchmaker.py matchmaker_store.py ed25519.py
+       sudo install -D -m 0644 -t /opt/doa2u-matchmaker matchmaker.py matchmaker_store.py matchmaker_tv.py ed25519.py
        sudo install -m 0644 matchmaker.service /etc/systemd/system/doa2u-matchmaker.service
        sudo iptables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
        sudo ip6tables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
@@ -91,8 +91,8 @@ These steps set up one like it.
 
    Oracle's Ubuntu images end the INPUT chain with a REJECT, so the port
    is opened there as well as in the security list. To update the server,
-   reinstall `matchmaker.py`, `matchmaker_store.py`, `ed25519.py` and
-   `matchmaker.service` with the first two commands, then run
+   reinstall `matchmaker.py`, `matchmaker_store.py`, `matchmaker_tv.py`,
+   `ed25519.py` and `matchmaker.service` with the first two commands, then run
    `sudo systemctl daemon-reload` and `sudo systemctl restart doa2u-matchmaker`.
    The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
    (systemd makes the folder, readable by the service alone), so accounts,
