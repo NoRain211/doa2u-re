@@ -106,6 +106,7 @@ enum {
        is under 200 bytes at the voice bitrate. */
     LIVE_VOICE_HELLO_MS = 2000u,
     LIVE_VOICE_QUEUE = 32,
+    LIVE_VOICE_STALE_MS = 200u, /* a queued frame this old is dropped */
     LIVE_VOICE_BYTES = 512,
 };
 
@@ -162,6 +163,7 @@ typedef struct LiveLogEntry {
 typedef struct LiveVoicePacket {
     uint32_t virtual_ina;
     uint16_t size;
+    uint64_t received_ms;
     uint8_t data[LIVE_VOICE_BYTES];
 } LiveVoicePacket;
 
@@ -758,7 +760,13 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (!live.voice_opus || payload_size < GUEST_VOICE_HEAD || payload_size > LIVE_VOICE_BYTES ||
             payload[0] != 1u || (!relayed && !on_path(peer, from)))
             return;
-        peer->opus = true;
+        if (!peer->opus) {
+            /* Answer the first HELLO or frame at once: the peer, which may have
+               sent its own first, stops asking only when it hears us. */
+            static const uint8_t reply[GUEST_VOICE_HEAD] = {1u, 0u, 0u};
+            peer->opus = true;
+            peer_send_kind(peer, live.guest_port, GUEST_VOICE, reply, sizeof reply);
+        }
         if (payload_size == GUEST_VOICE_HEAD) return; /* a HELLO */
         if (live.voice_count == LIVE_VOICE_QUEUE) {
             live.voice_head = (uint16_t)((live.voice_head + 1u) % LIVE_VOICE_QUEUE);
@@ -767,6 +775,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         LiveVoicePacket *slot = &live.voice[(live.voice_head + live.voice_count) % LIVE_VOICE_QUEUE];
         slot->virtual_ina = virtual_ina;
         slot->size = (uint16_t)payload_size;
+        slot->received_ms = netplay_now_ms();
         memcpy(slot->data, payload, payload_size);
         ++live.voice_count;
         return;
@@ -1488,7 +1497,14 @@ bool recomp_live_transport_voice_send(uint32_t virtual_ina, const uint8_t *data,
 
 int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, size_t capacity)
 {
-    if (live.voice_count == 0u || data == NULL) return -1;
+    if (data == NULL) return -1;
+    /* Voice older than this is already too late to play; the pump may have stalled. */
+    const uint64_t now = netplay_now_ms();
+    while (live.voice_count != 0u && now - live.voice[live.voice_head].received_ms > LIVE_VOICE_STALE_MS) {
+        live.voice_head = (uint16_t)((live.voice_head + 1u) % LIVE_VOICE_QUEUE);
+        --live.voice_count;
+    }
+    if (live.voice_count == 0u) return -1;
     const LiveVoicePacket *slot = &live.voice[live.voice_head];
     const size_t copied = slot->size < capacity ? slot->size : capacity;
     memcpy(data, slot->data, copied);
