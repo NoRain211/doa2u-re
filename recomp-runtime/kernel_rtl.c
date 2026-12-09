@@ -337,10 +337,27 @@ static void bridge_rtl_ansi_string_to_unicode_string(void)
     kernel_return(3u, 0u);
 }
 
+/* RtlCompareMemoryUlong(Source, Length, Pattern), stdcall: the number of
+   leading bytes, in whole ULONGs, that equal Pattern. XAPI's heap uses it. */
+static void bridge_rtl_compare_memory_ulong(void)
+{
+    uint32_t source = kernel_arg(1u);
+    uint32_t length = kernel_arg(2u) & ~3u;
+    uint32_t pattern = kernel_arg(3u);
+    uint32_t matched = 0u;
+
+    while (matched < length &&
+           *recomp_memory_u32(source + matched) == pattern) {
+        matched += 4u;
+    }
+    kernel_return(3u, matched);
+}
+
 RecompFunction recomp_kernel_rtl(uint32_t ordinal)
 {
     switch (ordinal) {
     case 260u: return bridge_rtl_ansi_string_to_unicode_string;
+    case 269u: return bridge_rtl_compare_memory_ulong;
     case 279u: return bridge_rtl_equal_string;
     case 289u: return bridge_rtl_init_ansi_string;
     case 301u: return bridge_rtl_ntstatus_to_dos_error;
