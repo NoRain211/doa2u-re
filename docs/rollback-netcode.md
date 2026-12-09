@@ -486,8 +486,8 @@ Limits of the transport:
 Frame 1 and every 30th frame of a Live session, each runner hashes guest RAM as the
 frame starts, directly over the fight ranges listed below
 (`recomp_live_hash_spans` in `live_fight_rules.c`, hashed on live RAM by
-`recomp_rollback_ring_hash_kept` in `synctest.c` / `recomp_snapshots_hash_ranges` in
-`guest_snapshot.c`, without needing a save on confirmed frames). Each kept
+`RecompDesyncLog::capture` in `netplay_desync_dump.cpp`, without needing a save on
+confirmed frames). Each kept
 page has its own hash seeded with its index, matching `recomp_snapshots_hash`
 bit for bit. Once
 the other player's pads before that frame have all arrived, no rewind

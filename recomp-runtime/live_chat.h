@@ -54,7 +54,6 @@ bool recomp_live_chat_submit(const char *text, uint64_t now_ms);
 /* Processes hotkeys (T to open chat input, F8 to toggle visibility) and drains
    typed characters while typing. */
 void recomp_live_chat_tick(uint64_t now_ms, bool key_t_down, bool key_f8_down);
-bool recomp_live_chat_typing(void);
 /* Thread-safe queries for the presenter's ImGui overlay pass. */
 bool recomp_live_chat_should_draw(uint64_t now_ms);
 bool recomp_live_chat_snapshot(RecompLiveChatSnapshot *out, uint64_t now_ms);

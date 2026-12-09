@@ -448,40 +448,6 @@ void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *s)
         if (netplay_from_peer(net, &from)) (void)recomp_netplay_decode(net, s, packet, (size_t)size);
 }
 
-uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage)
-{
-    enum { N = RECOMP_NETPLAY_SYNC_FRAMES };
-    net->local_samples[net->local_count++ % N] = advantage;
-    if (net->cooldown != 0u) {
-        --net->cooldown;
-        return 0u;
-    }
-    if (net->local_count < N || net->peer_count < N) return 0u;
-    int32_t difference = 0;
-    for (uint32_t i = 0u; i < N; ++i) difference += net->local_samples[i] - net->peer_samples[i];
-    if (difference <= 0) return 0u;
-    /* Half the averaged difference, rounded to the nearest frame. */
-    const int32_t wait = (difference + (int32_t)N) / (int32_t)(2u * N);
-    if (wait <= 0) return 0u;
-    const uint32_t frames = wait > (int32_t)RECOMP_ROLLBACK_WINDOW ? RECOMP_ROLLBACK_WINDOW : (uint32_t)wait;
-    /* The wait is spread over the frames that follow, and the peer then needs
-       a round trip to report the new advantage. */
-    net->cooldown = RECOMP_NETPLAY_SYNC_FRAMES + frames * RECOMP_NETPLAY_SLEW_FRAMES;
-    return frames;
-}
-
-uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interval)
-{
-    /* A quarter frame rounded up, so the step never rounds to zero and
-       frames * SLEW steps always clear frames * interval ticks. */
-    const uint64_t chunk =
-        (interval + RECOMP_NETPLAY_SLEW_FRAMES - 1u) / RECOMP_NETPLAY_SLEW_FRAMES;
-    *slew += (uint64_t)wait * interval;
-    const uint64_t step = *slew < chunk ? *slew : chunk;
-    *slew -= step;
-    return step;
-}
-
 uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_t interval)
 {
     enum { N = RECOMP_NETPLAY_SYNC_FRAMES, M = RECOMP_NETPLAY_MICRO_SYNC_FRAMES };
@@ -540,16 +506,6 @@ uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uin
     const uint32_t predicted = (effective * 60u + 1999u) / 2000u + 1u;
     if (predicted <= hidden_frames) return 0u;
     return predicted - hidden_frames > MOST ? MOST : predicted - hidden_frames;
-}
-
-uint32_t recomp_netplay_input_delay(uint32_t rtt_ms)
-{
-    /* Keeps the default 2-frame hidden budget with zero jitter. At input delay 2
-       on a 100 ms round trip both sides kept 60 Hz, and at 0 they fell behind
-       (docs/rollback-netcode.md).
-       shortcut: the default budget is the development machine's; derive it from
-       measured rerun cost if slower PCs still drop below 60 Hz. */
-    return recomp_netplay_input_delay_for(rtt_ms, 0u, 2u);
 }
 
 uint32_t recomp_netplay_lockstep_delay(uint32_t rtt_ms)

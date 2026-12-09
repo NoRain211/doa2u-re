@@ -618,13 +618,11 @@ static void testStartFailures()
     CHECK(pairCalls == 0u && binds == 0u);
     CHECK(!runFrame().ran && !recomp_live_rollback_active());
 
-    // The game cannot name the local fighter: no route, no session, and the player index is not recomputed.
-    const unsigned player = recomp_live_rollback_player();
+    // The game cannot name the local fighter: no route, no session.
     pairOk = false;
     pairLocal = 0x0900000au; // would be player 1 against opponentIna, if read from a stale call
     recomp_live_round_started(opponentIna);
     CHECK(pairCalls == 1u && binds == 0u);
-    CHECK(recomp_live_rollback_player() == player);
     CHECK(!runFrame().ran);
     CHECK(sessionBegins == 0u);
 
@@ -657,7 +655,7 @@ static void testConfirmedCheckFrameSkipsSave()
     peer.send();
     CHECK(startSession());
     CHECK(sessionBegins == 1u && binds == 1u);
-    CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 0u);
+    CHECK(recomp_live_rollback_active());
     CHECK(stats().active && stats().window == 0u);
 
     while (recomp_live_rollback_frame() < 31u) runFrame();
@@ -838,7 +836,7 @@ constexpr std::uint16_t remoteMarker = 0x0200u;
 /* A Live fight as the player the opponent's address makes this side. As on the Xbox, guest
    port 0 is this side's own controller and port 1 the opponent's, whichever player it is: the
    game's pause menu and rumble read port 0 alone, so neither reaches the other console. */
-static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer)
+static void checkLivePortRouting(std::uint32_t localIna)
 {
     resetWorld();
     pairLocal = localIna;
@@ -846,7 +844,6 @@ static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer
     peer.know(60u);
     peer.send();
     CHECK(startSession());
-    CHECK(recomp_live_rollback_player() == expectedPlayer);
 
     RecompInputGamepad pad{};
     bool present = false;
@@ -892,8 +889,8 @@ static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer
 
 static void testPadAndRumbleRouting()
 {
-    checkLivePortRouting(0x0100000au, 0u); // 10.0.0.1 against 10.0.0.2: player 0
-    checkLivePortRouting(0x0300000au, 1u); // 10.0.0.3 against 10.0.0.2: player 1
+    checkLivePortRouting(0x0100000au); // 10.0.0.1 against 10.0.0.2
+    checkLivePortRouting(0x0300000au); // 10.0.0.3 against 10.0.0.2
 }
 
 /* A player who entered Live on controller port 2 keeps port 2 as their local pad and
@@ -975,7 +972,6 @@ static void testPlayerOneHiddenRumble()
     peer.know(12u);
     peer.send();
     CHECK(startSession());
-    CHECK(recomp_live_rollback_player() == 1u);
     while (recomp_live_rollback_frame() < 16u) runFrame();
     xapiRewinds.clear();
     peer.know(60u);
@@ -1026,7 +1022,7 @@ static void testLoopbackPortsUnchanged()
     recomp_netplay_session_install();
     CHECK(!recomp_netplay_session_live() && recomp_netplay_session_enabled());
     runFrame();
-    CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 1u);
+    CHECK(recomp_live_rollback_active());
     for (unsigned i = 0u; i < 6u; ++i) {
         const Frame frame = runFrame();
         CHECK(frame.ran);

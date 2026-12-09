@@ -97,7 +97,6 @@ bool recomp_live_rollback_active(void) { return session_active; }
 bool recomp_live_rollback_hidden(void) { return session_hidden; }
 bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 uint32_t recomp_live_rollback_frame(void) { return session_frame; }
-unsigned recomp_live_rollback_player(void) { return session_player; }
 void recomp_live_round_started(uint32_t opponent_ina)
 {
     ++round_starts;

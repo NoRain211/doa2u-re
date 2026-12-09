@@ -18,10 +18,6 @@ bool recomp_live_rollback_hidden(void); /* a frame run again after a rewind */
    always in Live rollback; in Loopback only when RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1. */
 bool recomp_live_skip_hidden_draw(void);
 uint32_t recomp_live_rollback_frame(void);
-/* The session's player index (0 or 1), the same order on both sides. It orders the pads
-   inside the session; the active guest port (recomp_game_active_pad(), usually 0) is the
-   local pad whatever it is. */
-unsigned recomp_live_rollback_player(void);
 
 /* live_fight.c -> netplay_session.cpp */
 /* battle_online_round_start returned: start the session at the next frame boundary. */

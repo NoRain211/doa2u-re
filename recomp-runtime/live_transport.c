@@ -1486,11 +1486,6 @@ bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port)
     return true;
 }
 
-void recomp_live_transport_nonce(uint8_t nonce[8])
-{
-    memcpy(nonce, live.net.match.nonce, RECOMP_NETPLAY_TOKEN_BYTES);
-}
-
 bool recomp_live_transport_wait_readable(unsigned milliseconds)
 {
     if (!live.open) return false;
@@ -1611,12 +1606,6 @@ void recomp_live_transport_forget(uint32_t virtual_ina)
         fprintf(stderr, "recomp live: forgot %s\n", ina);
         peer_clear(peer);
     }
-}
-
-bool recomp_live_transport_reachable(uint32_t virtual_ina)
-{
-    const LivePeer *peer = peer_find(virtual_ina);
-    return peer != NULL && (peer->relay || peer->connected);
 }
 
 bool recomp_live_transport_heard(uint32_t virtual_ina)

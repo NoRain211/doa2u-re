@@ -49,8 +49,6 @@ void recomp_live_transport_send_server(const uint8_t *packet, size_t size);
    the matchmaker leaves this machine; false and zeros while the socket is
    closed or the address is loopback. Nothing is sent to find it. */
 bool recomp_live_transport_local_endpoint(uint32_t *address, uint16_t *port);
-/* The socket's nonce, as the matchmaker's other packets carry it. */
-void recomp_live_transport_nonce(uint8_t nonce[8]);
 /* Waits up to milliseconds for a datagram to be ready on the host socket,
    without reading it; false when none came or the socket is closed. The
    tests use it before the pump, which reads without waiting. */
@@ -61,7 +59,6 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro);
 /* Drops one player's slot and route, or every one of them for address 0 (a
    logoff). The table also evicts its stalest peer when a new one needs a slot. */
 void recomp_live_transport_forget(uint32_t virtual_ina);
-bool recomp_live_transport_reachable(uint32_t virtual_ina);
 /* True while this peer's datagrams go through the matchmaker's relay, so a
    caller can slow its repeats to the relay's packet budget. */
 bool recomp_live_transport_relay(uint32_t virtual_ina);

@@ -38,7 +38,6 @@ const RecompLiveBackend *recomp_live_client_attach(const RecompLiveIdentity *ide
     const char *digest, const char *server);
 /* Drops the backend and the transport's server handler; the transport stays open. */
 void recomp_live_client_detach(void);
-bool recomp_live_client_attached(void);
 /* Once per frame: resends, timeouts and the heartbeat. */
 void recomp_live_client_tick(uint64_t now_ms);
 

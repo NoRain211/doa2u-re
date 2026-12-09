@@ -1908,11 +1908,6 @@ void recomp_live_client_tick(uint64_t now_ms)
     }
 }
 
-bool recomp_live_client_attached(void)
-{
-    return live.attached;
-}
-
 void recomp_live_client_set_chat_handler(RecompLiveChatHandler handler)
 {
     live_chat_handler = handler;

@@ -68,12 +68,6 @@ bool recomp_rollback_ring_save(uint32_t frame);
    nothing changed, when no kept save has that frame or it cannot be rewound;
    a guest RAM rewind that fails after the modules were restored is false too. */
 bool recomp_rollback_ring_load(uint32_t frame);
-/* A hash of the kept spans of live guest RAM, reading what lies inside
-   `ignored` as zero (recomp_snapshots_hash_ranges). Call as a frame starts: a
-   frame that saved then equals its newest save, and one that skipped its save
-   needs none. */
-bool recomp_rollback_ring_hash_kept(const RecompRamRange *kept, size_t kept_count,
-    const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash);
 /* Zeroes the guest RAM ranges SyncTest ignores (host-scheduled state). */
 void recomp_synctest_mask_ignored(uint8_t *ram, size_t size);
 

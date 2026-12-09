@@ -214,15 +214,6 @@ int main(void)
         guest[0x3000u] == 9u);
     check("ring reinit dropped later saves", !recomp_rollback_ring_load(11u));
 
-    // The kept spans of live RAM hash with no save; a byte outside them or inside an ignored span does not count.
-    const RecompRamRange kept[] = {{0x1010u, 0x1030u}}, own[] = {{0x1020u, 0x1024u}};
-    uint64_t before = 0u, after = 0u;
-    check("ring hash", recomp_rollback_ring_hash_kept(kept, 1u, own, 1u, &before));
-    guest[0x2000u] ^= 1u;
-    guest[0x1022u] ^= 1u;
-    check("ring hash ignores the rest", recomp_rollback_ring_hash_kept(kept, 1u, own, 1u, &after) && after == before);
-    guest[0x1011u] ^= 1u;
-    check("ring hash sees a kept byte", recomp_rollback_ring_hash_kept(kept, 1u, own, 1u, &after) && after != before);
 
     if (failures != 0) return 1;
     puts("PASS SyncTest saves, replays and compares frame state");

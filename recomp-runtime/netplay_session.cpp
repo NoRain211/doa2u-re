@@ -1230,11 +1230,6 @@ std::uint32_t recomp_live_rollback_frame(void)
     return rollback.cur.session.frame;
 }
 
-unsigned recomp_live_rollback_player(void)
-{
-    return rollback.player;
-}
-
 static void clearFallbackIfFightLeft()
 {
     if (rollback.cur.fallback != RECOMP_NETPLAY_STATS_NONE && !inMatchState())
