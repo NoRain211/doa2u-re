@@ -42,6 +42,30 @@ enum {
     XVOICE_E_NOT_CONNECTED = 0x8007048fu,
 };
 
+/* Online Settings' VOICE OUTPUT row (voice_settings page, built by
+   0x79a90). Its choice list at 0x679860 holds a count, a value-to-slot map
+   at +4, a slot-to-value map at +0x1d, and text ID arrays at +0x3c (the row
+   draw, 0x7dd80) and +0x40 (0x77de0), both 0x414064 = {XBOX COMMUNICATOR,
+   SPEAKER}. live_voice_settings_update (0x2b1e90) steps the profile byte
+   0x7ef8e0 + 0xabf5 (saved in ups.dat) with menu_wrap_index (0x2ac340, cdecl
+   byte *, dir, lo, hi) and applies it with voicemail_set_speaker (0x2a6a50,
+   cdecl value), which writes g_voice_output (0xf24b08) and routes each
+   talker (remote_talker_apply_routing 0x2a65c0: 0 headset, else speaker). */
+enum {
+    VOICE_OUTPUT_CHOICES = 0x00679860u,
+    VOICE_OUTPUT_RETAIL_TEXT = 0x00414064u,
+    VOICE_OUTPUT_PROFILE = 0x007fa4d5u,
+    VOICE_OUTPUT_SPEAKER = 1u,
+    VOICE_OUTPUT_OFF = 2u,
+    TEXT_OFF = 0x269u,
+    TEXT_XBOX_COMMUNICATOR = 0x27bu,
+    TEXT_SPEAKER = 0x27cu,
+};
+
+extern void sub_00079A90(void);
+extern void sub_002A6A50(void);
+extern void sub_002AC340(void);
+
 typedef struct XvoiceObject {
     bool active;
     bool is_mic;
@@ -53,7 +77,31 @@ typedef struct XvoiceObject {
 
 static XvoiceObject objects[XVOICE_MAX_OBJECTS];
 static unsigned active_mics;
+static bool mic_capture_open;
 static bool mute_key_was_down;
+
+bool recomp_voice_output_off(void)
+{
+    return !recomp_voice_capture_enabled() || *recomp_memory(VOICE_OUTPUT_PROFILE, 1u) == VOICE_OUTPUT_OFF;
+}
+
+/* The microphone stays open while a mic XMO exists and voice is on. */
+static void sync_mic_capture(void)
+{
+    const bool want = active_mics > 0u && !recomp_voice_output_off();
+    if (want == mic_capture_open) return;
+    mic_capture_open = want;
+    if (!want) {
+        recomp_voice_capture_close();
+        return;
+    }
+    for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
+        const XvoiceObject *obj = &objects[i];
+        if (!obj->active || !obj->is_mic) continue;
+        (void)recomp_voice_capture_open(obj->queue.sample_rate, obj->queue.channels, obj->queue.bits_per_sample);
+        return;
+    }
+}
 
 static XvoiceObject *find_object(uint32_t guest_addr)
 {
@@ -82,7 +130,7 @@ static void release_object(XvoiceObject *obj)
     }
     if (was_mic && active_mics > 0u) {
         --active_mics;
-        if (active_mics == 0u) recomp_voice_capture_close();
+        sync_mic_capture();
     } else if (!was_mic) {
         recomp_dsound_output_lock();
         recomp_audio_output_reset_voice(slot);
@@ -130,8 +178,8 @@ static uint32_t create_xmo(uint32_t type, uint32_t port, uint32_t max_packets, u
     recomp_xmo_init(&slot->queue, max_packets, rate, channels, bits, callback_addr, callback_context);
 
     if (is_mic) {
-        if (active_mics == 0u) (void)recomp_voice_capture_open(rate, channels, bits);
         ++active_mics;
+        sync_mic_capture();
     }
     *recomp_memory_u32(out_addr) = guest;
     return RECOMP_XMO_S_OK;
@@ -213,7 +261,7 @@ static void xvoice_process(void)
     const uint32_t hr = recomp_xmo_enqueue(&obj->queue, pkt_addr, &pkt);
     /* The voice settings preview plays the host's Opus copy instead (live_voice.c). */
     if (hr == RECOMP_XMO_S_OK && !obj->is_mic && !recomp_live_rollback_hidden() &&
-        !recomp_live_voice_preview_active()) {
+        !recomp_live_voice_preview_active() && !recomp_voice_output_off()) {
         const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
         recomp_dsound_output_lock();
         recomp_audio_output_submit(headphone_slot(obj), pcm, pkt.max_size,
@@ -249,11 +297,13 @@ static void fill_mic_packet(const RecompXmoPacket *pkt, void *user)
     const XvoiceObject *obj = (const XvoiceObject *)user;
     if (!obj->is_mic) return;
     uint8_t *dst = recomp_memory(pkt->buffer_addr, pkt->max_size);
-    (void)recomp_voice_capture_read(dst, pkt->max_size);
+    if (recomp_voice_output_off()) memset(dst, 0, pkt->max_size);
+    else (void)recomp_voice_capture_read(dst, pkt->max_size);
 }
 
 void recomp_xvoice_pump(uint64_t now_ms)
 {
+    sync_mic_capture(); /* Voice Output or Voice Chat may have changed */
     bool mic_pending = false;
     for (unsigned i = 0u; i < XVOICE_MAX_OBJECTS; ++i) {
         XvoiceObject *obj = &objects[i];
@@ -280,8 +330,56 @@ void recomp_xvoice_reset(void)
         if (objects[i].active) release_object(&objects[i]);
     }
     active_mics = 0u;
+    mic_capture_open = false;
     mute_key_was_down = false;
     recomp_voice_capture_close();
+}
+
+/* Gives VOICE OUTPUT a third choice, OFF (text 0x269, already localized),
+   once per boot: the list sits in the image's data, which a reboot reloads.
+   The custom voice mask page (0x79c30) also hands this list to its PITCH
+   SCALE slider, with values up to 100 that already index past it. */
+static void voice_output_add_off(void)
+{
+    const uint32_t list = VOICE_OUTPUT_CHOICES;
+    if (*recomp_memory_u32(list + 0x3cu) != VOICE_OUTPUT_RETAIL_TEXT) return;
+    const uint32_t text = recomp_kernel_allocate_pool(12u);
+    if (text == 0u) return;
+    *recomp_memory_u32(text + 0u) = TEXT_XBOX_COMMUNICATOR;
+    *recomp_memory_u32(text + 4u) = TEXT_SPEAKER;
+    *recomp_memory_u32(text + 8u) = TEXT_OFF;
+    *recomp_memory(list, 1u) = 3u;
+    *recomp_memory(list + 0x04u + VOICE_OUTPUT_OFF, 1u) = VOICE_OUTPUT_OFF;
+    *recomp_memory(list + 0x1du + VOICE_OUTPUT_OFF, 1u) = VOICE_OUTPUT_OFF;
+    *recomp_memory_u32(list + 0x3cu) = text;
+    *recomp_memory_u32(list + 0x40u) = text;
+}
+
+/* 0x79a90 builds the voice_settings page (thiscall, ret 0). */
+static void voice_settings_build(void)
+{
+    voice_output_add_off();
+    sub_00079A90();
+}
+
+/* menu_wrap_index wraps the VOICE OUTPUT byte over 0..1; it wraps over 0..2. */
+static void menu_wrap_index(void)
+{
+    const uint32_t esp = recomp_runtime.registers.esp;
+    if (*recomp_memory_u32(esp + 4u) == VOICE_OUTPUT_PROFILE && *recomp_memory_u32(esp + 12u) == 0u &&
+        *recomp_memory_u32(esp + 16u) == VOICE_OUTPUT_SPEAKER)
+        *recomp_memory_u32(esp + 16u) = VOICE_OUTPUT_OFF;
+    sub_002AC340();
+}
+
+/* The game applies OFF as SPEAKER, so its XHV calls (voicemail_start_play
+   0x2a6c90 also hands g_voice_output to XHV) only ever see 0 or 1; the host
+   then silences every voice output (recomp_voice_output_off). */
+static void voicemail_set_speaker(void)
+{
+    uint32_t *value = recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    if (*value == VOICE_OUTPUT_OFF) *value = VOICE_OUTPUT_SPEAKER;
+    sub_002A6A50();
 }
 
 RecompFunction recomp_xvoice_lookup_manual(uint32_t guest_address)
@@ -296,6 +394,9 @@ RecompFunction recomp_xvoice_lookup_manual(uint32_t guest_address)
     case XVOICE_PROCESS_ADDR: return xvoice_process;
     case XVOICE_DISCONTINUITY_ADDR: return xvoice_discontinuity;
     case XVOICE_FLUSH_ADDR: return xvoice_flush;
+    case 0x00079a90u: return voice_settings_build;
+    case 0x002ac340u: return menu_wrap_index;
+    case 0x002a6a50u: return voicemail_set_speaker;
     default: return NULL;
     }
 }

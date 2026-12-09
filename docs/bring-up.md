@@ -1809,6 +1809,34 @@ as guest code, since
 it also sets up the ADX library the music uses. The surround movie soundtrack
 (`ninja.aix`), music and voices still stream through CRI's ADX library.
 
+Online Settings' VOICE OUTPUT row gets a third choice, OFF, in
+`xvoice_adapter.c`, beside its manual lookup. The row's choice list
+(`0x679860`) has a count, a value-to-slot map at +4, a slot-to-value map at
++0x1d and text ID arrays at +0x3c and +0x40, both `0x414064` (XBOX
+COMMUNICATOR, SPEAKER). When the voice_settings page is built (`0x79a90`),
+the list gets count 3, map entries for value 2, and a pool array of
+`0x27b`, `0x27c` and `0x269` (OFF, already localized in all six languages).
+This happens once per boot, because a reboot reloads the list. The custom
+voice mask page (`0x79c30`) also gives this list to its PITCH SCALE slider,
+whose values (0..100, `0x2ac500`) already index past it.
+`live_voice_settings_update` (`0x2b1e90`) steps the profile byte `0x7fa4d5`
+(`0x7ef8e0 + 0xabf5`, saved in `ups.dat`) with
+`menu_wrap_index(byte *, dir, 0, 1)` (`0x2ac340`); for that byte only, the
+bound call raises the top to 2. It then calls
+`voicemail_set_speaker(value)` (`0x2a6a50`, also called by
+`live_main_menu_enter` `0x2a91b0`), which writes `g_voice_output`
+(`0xf24b08`) and routes each talker (`remote_talker_apply_routing`
+`0x2a65c0`: zero is headset, any other value is speaker).
+`voicemail_start_play` (`0x2a6c90`) also gives that value to an XHV method
+(vtable +0x64), so the bound call applies OFF as SPEAKER and the game only
+sees 0 or 1. `voice_reset_talkers` (`0x2a7120`) resets `g_voice_output` to
+0 at `0x2a7174`, so the host reads the profile byte instead:
+`recomp_voice_output_off()` is true for OFF or for Voice Chat Off. Then the XVoice headphone and every DirectSoundStream
+stay quiet (only XHV's `0x2c42d2` creates streams, so music and effects are
+not affected), the XVoice mic fills silence with the microphone closed, and
+`live_voice.c` neither captures, sends nor plays. None of these addresses is
+in the rollback hash.
+
 ## Determinism checks
 
 Rollback replays frames, so a replayed frame must reproduce the first pass
