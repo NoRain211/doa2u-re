@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The Voice Mask (voice_mask_dsp.h). Each hop analyses the last N input
    samples: the windowed spectrum gives the spectral envelope (the formants,
-   a power average over about one harmonic spacing either side) and its
-   autocorrelation the pitch and voicing. The source, a band-wide pulse train
-   at the mask's f0 mixed with noise by voicing, is kept as its own running
-   signal so the overlapping frames agree; each frame whitens its spectrum and
-   lays the warped envelope over it, then overlap-adds the result. */
+   a power average over about one harmonic spacing either side) and the
+   input's normalized cross-correlation the pitch and voicing. The source, a
+   zero-mean band-wide pulse train at the mask's f0 mixed with noise by
+   voicing, is kept as its own running signal so the overlapping frames agree;
+   each frame whitens its spectrum and lays the warped envelope over it, then
+   overlap-adds the result. */
 #include "voice_mask_dsp.h"
 
 #include <math.h>
@@ -16,7 +17,7 @@ enum {
     HOP = RECOMP_VOICE_MASK_HOP,
     BINS = RECOMP_VOICE_MASK_BINS,
     MIN_LAG = RECOMP_VOICE_MASK_RATE / 1000, /* 1000 Hz */
-    MAX_LAG = RECOMP_VOICE_MASK_RATE / 75,   /* 75 Hz: the window overlap is too short below */
+    MAX_LAG = RECOMP_VOICE_MASK_RATE / 75,   /* 75 Hz: the correlation window gets too short below */
     MAX_RADIUS = 24,
 };
 
@@ -36,25 +37,15 @@ typedef struct Complex {
 static bool tables_ready;
 static float hann[N];
 static float twiddle_cos[N / 2], twiddle_sin[N / 2];
-static float window_ac[MAX_LAG + 2]; /* the Hann window's own normalized autocorrelation */
 
 static void init_tables(void)
 {
     if (tables_ready) return;
     const double two_pi = 6.283185307179586;
-    double total = 0.0;
-    for (unsigned n = 0u; n < N; ++n) {
-        hann[n] = (float)(0.5 - 0.5 * cos(two_pi * n / (double)N));
-        total += (double)hann[n] * hann[n];
-    }
+    for (unsigned n = 0u; n < N; ++n) hann[n] = (float)(0.5 - 0.5 * cos(two_pi * n / (double)N));
     for (unsigned k = 0u; k < N / 2; ++k) {
         twiddle_cos[k] = (float)cos(two_pi * k / (double)N);
         twiddle_sin[k] = (float)sin(two_pi * k / (double)N);
-    }
-    for (unsigned lag = 0u; lag < MAX_LAG + 2; ++lag) {
-        double sum = 0.0;
-        for (unsigned n = 0u; n + lag < N; ++n) sum += (double)hann[n] * hann[n + lag];
-        window_ac[lag] = (float)(sum / total);
     }
     tables_ready = true;
 }
@@ -134,23 +125,27 @@ static int spacing_radius(float f0)
     return radius < 2 ? 2 : radius > MAX_RADIUS ? MAX_RADIUS : radius;
 }
 
-/* Pitch and voicing from the frame's power spectrum: the first autocorrelation
-   peak within 90% of the strongest, corrected for the window's own taper. */
-static void estimate_pitch(const float *power, double energy, float *f0, float *voicing)
+/* Pitch and voicing from the input's normalized cross-correlation between its
+   oldest W samples and each lag: the first peak within 90% of the strongest.
+   Noise scores about 1 / sqrt(W), well under speech's voicing. */
+static void estimate_pitch(const float *x, double energy, float *f0, float *voicing)
 {
+    enum { W = N - MAX_LAG - 2 };
     *voicing = 0.0f;
     if (energy < SILENT_ENERGY) return;
-    Complex ac[N];
-    for (unsigned k = 0u; k < N; ++k) ac[k] = (Complex){power[k <= N / 2 ? k : N - k], 0.0f};
-    fft(ac, true);
-    if (!(ac[0].re > 0.0f)) return;
+    double head = 0.0, tail = 0.0;
+    for (unsigned n = 0u; n < W; ++n) {
+        head += (double)x[n] * x[n];
+        tail += (double)x[MIN_LAG - 1 + n] * x[MIN_LAG - 1 + n];
+    }
     float norm[MAX_LAG + 2];
     float best = 0.0f;
     for (unsigned lag = MIN_LAG - 1; lag <= MAX_LAG + 1; ++lag) {
-        /* The taper correction overshoots at long lags, which would pick the
-           octave below; a periodic signal's peaks are all near 1. */
-        norm[lag] = fminf(ac[lag].re / (ac[0].re * window_ac[lag]), 1.0f);
+        float sum = 0.0f;
+        for (unsigned n = 0u; n < W; ++n) sum += x[n] * x[n + lag];
+        norm[lag] = head > 0.0 && tail > 0.0 ? (float)(sum / sqrt(head * tail)) : 0.0f;
         if (lag >= MIN_LAG && lag <= MAX_LAG && norm[lag] > best) best = norm[lag];
+        tail += (double)x[lag + W] * x[lag + W] - (double)x[lag] * x[lag]; /* slide to lag + 1 */
     }
     if (!(best > 0.0f)) return;
     for (unsigned lag = MIN_LAG; lag <= MAX_LAG; ++lag) {
@@ -183,6 +178,7 @@ static void extend_excitation(RecompVoiceMaskDsp *dsp, float f0, float voicing)
     float *out = dsp->excitation + N - HOP;
     const double increment = f0 / RATE;
     const float amplitude = sqrtf(RATE / f0);
+    const float mean = amplitude * (float)increment; /* the pulses' DC, removed */
     const float pulse_gain = sqrtf(voicing), noise_gain = sqrtf(1.0f - voicing);
     for (unsigned i = 0u; i < HOP; ++i) {
         float pulse = dsp->pulse_carry;
@@ -194,7 +190,7 @@ static void extend_excitation(RecompVoiceMaskDsp *dsp, float f0, float voicing)
             pulse += amplitude * (1.0f - late);
             dsp->pulse_carry = amplitude * late;
         }
-        out[i] = pulse_gain * pulse + noise_gain * next_noise(dsp);
+        out[i] = pulse_gain * (pulse - mean) + noise_gain * next_noise(dsp);
     }
 }
 
@@ -212,7 +208,7 @@ static void process_hop(RecompVoiceMaskDsp *dsp, const RecompVoiceMaskParams *pa
     for (unsigned k = 0u; k < BINS; ++k) power[k] = frame[k].re * frame[k].re + frame[k].im * frame[k].im;
 
     float f0 = dsp->last_f0, voicing = 0.0f;
-    estimate_pitch(power, energy, &f0, &voicing);
+    estimate_pitch(dsp->input, energy, &f0, &voicing);
     if (voicing > 0.3f) dsp->last_f0 = f0;
     /* Speech's periodicity runs about 0.3 (noise) to 0.8 (a held vowel). */
     voicing = clampf((voicing - 0.3f) / 0.5f, 0.0f, 1.0f) * params->voicing;
@@ -242,7 +238,8 @@ static void process_hop(RecompVoiceMaskDsp *dsp, const RecompVoiceMaskParams *pa
         frame[k].re *= gain;
         frame[k].im *= gain;
     }
-    frame[0].im = frame[N / 2].im = 0.0f;
+    frame[0] = (Complex){0.0f, 0.0f}; /* DC is an offset, not voice */
+    frame[N / 2].im = 0.0f;
     for (unsigned k = 1u; k < N / 2; ++k) frame[N - k] = (Complex){frame[k].re, -frame[k].im};
     fft(frame, true);
 
@@ -253,6 +250,16 @@ static void process_hop(RecompVoiceMaskDsp *dsp, const RecompVoiceMaskParams *pa
     memcpy(dsp->ready, dsp->overlap, sizeof dsp->ready);
     memmove(dsp->overlap, dsp->overlap + HOP, (N - HOP) * sizeof *dsp->overlap);
     memset(dsp->overlap + N - HOP, 0, HOP * sizeof *dsp->overlap);
+}
+
+/* The resynthesized pulses peak about 6 dB higher than speech for the same
+   level; above -6 dBFS they bend smoothly towards full scale instead of
+   hard-clipping into crackle. */
+static float soft_clip(float x)
+{
+    const float knee = 0.5f, magnitude = fabsf(x);
+    if (magnitude <= knee) return x;
+    return copysignf(knee + (1.0f - knee) * tanhf((magnitude - knee) / (1.0f - knee)), x);
 }
 
 void recomp_voice_mask_process(RecompVoiceMaskDsp *dsp, const RecompVoiceMask *mask, int16_t *pcm, size_t samples)
@@ -275,7 +282,7 @@ void recomp_voice_mask_process(RecompVoiceMaskDsp *dsp, const RecompVoiceMask *m
             memmove(dsp->input, dsp->input + HOP, (N - HOP) * sizeof *dsp->input);
             dsp->filled = 0u;
         }
-        const float scaled = isfinite(out) ? out * 32768.0f : 0.0f;
+        const float scaled = isfinite(out) ? soft_clip(out) * 32768.0f : 0.0f;
         pcm[i] = (int16_t)lrintf(clampf(scaled, -32768.0f, 32767.0f));
     }
 }

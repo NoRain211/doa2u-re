@@ -430,7 +430,10 @@ static void send_captured(uint64_t now)
     int16_t pcm[FRAME_SAMPLES];
     for (unsigned n = 0u; n < FRAMES_PER_PUMP && recomp_voice_capture_host_read(pcm, FRAME_SAMPLES) == FRAME_SAMPLES;
          ++n) {
-        if (!talking) continue; /* the game is not sending: drop the microphone's audio */
+        if (!talking) { /* the game is not sending: drop the microphone's audio */
+            recomp_voice_mask_reset(&voice.mask); /* the next spurt starts clean, not on this one's tail */
+            continue;
+        }
         recomp_voice_mask_process(&voice.mask, &mask, pcm, FRAME_SAMPLES);
         uint8_t packet[PACKET_BYTES];
         const opus_int32 size = opus_encode(voice.encoder, pcm, FRAME_SAMPLES, packet + PACKET_HEAD,

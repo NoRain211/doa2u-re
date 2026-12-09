@@ -25,15 +25,20 @@ static bool near(float value, float expected, float tolerance)
 
 /* g_voice_mask_presets (0x4688a0): spec, pitch, whisper, robot. */
 static const RecompVoiceMask PRESETS[9] = {
-    {-1.0f, -1.0f, -1.0f, -1.0f}, /* NONE */
-    {0.95f, 0.5f, 0.35f, -1.0f},
-    {0.1f, -1.0f, -1.0f, -1.0f},
-    {0.9f, 0.05f, -1.0f, -1.0f},
-    {0.1f, 0.7f, -1.0f, -1.0f},
-    {0.5f, -1.0f, -1.0f, 0.05f},
-    {1.0f, 0.0f, -1.0f, -1.0f},
-    {0.5f, -1.0f, 0.01f, -1.0f},
-    {0.192f, -1.0f, -1.0f, 0.697f},
+    {-1.0f, -1.0f, -1.0f, -1.0f},   /* NONE */
+    {0.95f, 0.5f, 0.35f, -1.0f},    /* ANONYMOUS */
+    {0.1f, -1.0f, -1.0f, -1.0f},    /* CARTOON */
+    {0.9f, 0.05f, -1.0f, -1.0f},    /* BIG GUY */
+    {0.1f, 0.7f, -1.0f, -1.0f},     /* CHILD */
+    {0.5f, -1.0f, -1.0f, 0.05f},    /* MALE ROBOT */
+    {1.0f, 0.0f, -1.0f, -1.0f},     /* DARK MASTER */
+    {0.5f, -1.0f, 0.01f, -1.0f},    /* WHISPER */
+    {0.192f, -1.0f, -1.0f, 0.697f}, /* FEMALE ROBOT */
+};
+/* live_voice_settings_update (0x2b1e90) lists them NONE, ANONYMOUS, CARTOON,
+   BIG GUY, CHILD, FEMALE ROBOT, MALE ROBOT, DARK MASTER, WHISPER, CUSTOM. */
+static const char *const NAMES[9] = {
+    "NONE", "ANONYMOUS", "CARTOON", "BIG GUY", "CHILD", "MALE ROBOT", "DARK MASTER", "WHISPER", "FEMALE ROBOT",
 };
 
 enum { RATE = 48000, SECONDS_SAMPLES = RATE * 2 };
@@ -127,16 +132,100 @@ static double rms(const int16_t *pcm, size_t samples)
     return sqrt(sum / (double)samples);
 }
 
-/* Runs a mask over the input in 20 ms chunks, as live_voice.c does. */
-static void run_mask(const RecompVoiceMask *mask, const int16_t *in, int16_t *out, size_t samples)
+static void run_mask_chunked(const RecompVoiceMask *mask, const int16_t *in, int16_t *out, size_t samples, size_t chunk)
 {
     static RecompVoiceMaskDsp dsp;
     recomp_voice_mask_reset(&dsp);
     memcpy(out, in, samples * sizeof *out);
-    for (size_t at = 0; at < samples; at += 960) {
-        const size_t chunk = samples - at < 960 ? samples - at : 960;
-        recomp_voice_mask_process(&dsp, mask, out + at, chunk);
+    for (size_t at = 0; at < samples; at += chunk)
+        recomp_voice_mask_process(&dsp, mask, out + at, samples - at < chunk ? samples - at : chunk);
+}
+
+/* Runs a mask over the input in 20 ms chunks, as live_voice.c does. */
+static void run_mask(const RecompVoiceMask *mask, const int16_t *in, int16_t *out, size_t samples)
+{
+    run_mask_chunked(mask, in, out, samples, 960);
+}
+
+/* The median periodicity of a run of segments: noise turned into a buzz
+   would score high. */
+static float median_periodicity(const int16_t *pcm, size_t samples)
+{
+    enum { SEGMENT = 4096, MAX_SEGMENTS = 16 };
+    float values[MAX_SEGMENTS], f0 = 0.0f;
+    size_t count = 0;
+    for (size_t at = 0; at + SEGMENT <= samples && count < MAX_SEGMENTS; at += SEGMENT)
+        measure_pitch(pcm + at, SEGMENT, &f0, &values[count++]);
+    for (size_t i = 1; i < count; ++i)
+        for (size_t j = i; j > 0 && values[j - 1] > values[j]; --j) {
+            const float t = values[j];
+            values[j] = values[j - 1];
+            values[j - 1] = t;
+        }
+    return count > 0 ? values[count / 2] : 0.0f;
+}
+
+/* Each preset on a steady 150 Hz vowel: clean output that no chunking
+   changes, and a sound of its own. */
+static void check_each_preset(const int16_t *in, int16_t *out, size_t samples)
+{
+    static int16_t other[SECONDS_SAMPLES];
+    const size_t steady = 8192, start = RATE;
+    float in_f0 = 0.0f, in_periodicity = 0.0f;
+    measure_pitch(in + start, steady, &in_f0, &in_periodicity);
+    const float in_centroid = spectral_centroid(in + start, 4096);
+    float f0[9] = {0}, periodicity[9] = {0}, centroid[9] = {0};
+    char name[128];
+    for (int p = 1; p < 9; ++p) {
+        run_mask(&PRESETS[p], in, out, samples);
+        run_mask_chunked(&PRESETS[p], in, other, samples, 333);
+        snprintf(name, sizeof name, "%s: 20 ms chunk edges change nothing", NAMES[p]);
+        check(name, memcmp(out, other, samples * sizeof *out) == 0);
+
+        double sum = 0.0;
+        int clipped = 0, edge_jump = 0, inner_jump = 0;
+        for (size_t i = start; i < samples; ++i) {
+            const int jump = abs(out[i] - out[i - 1]);
+            if (i % 960u == 0u) edge_jump = jump > edge_jump ? jump : edge_jump;
+            else inner_jump = jump > inner_jump ? jump : inner_jump;
+            clipped += out[i] == 32767 || out[i] == -32768;
+            sum += out[i];
+        }
+        const double level = rms(out + start, samples - start);
+        snprintf(name, sizeof name, "%s: no step at the frame edges", NAMES[p]);
+        check(name, edge_jump <= inner_jump);
+        snprintf(name, sizeof name, "%s: no DC offset", NAMES[p]);
+        check(name, fabs(sum / (double)(samples - start)) < 0.02 * level);
+        snprintf(name, sizeof name, "%s: no clipping", NAMES[p]);
+        check(name, clipped == 0);
+        snprintf(name, sizeof name, "%s: keeps the level", NAMES[p]);
+        check(name, level > 0.4 * rms(in + start, samples - start) && level < 2.5 * rms(in + start, samples - start));
+
+        measure_pitch(out + start, steady, &f0[p], &periodicity[p]);
+        centroid[p] = spectral_centroid(out + start, 4096);
+        if (p != 1 && p != 7) {
+            snprintf(name, sizeof name, "%s: voiced presets stay clean (periodic)", NAMES[p]);
+            check(name, periodicity[p] > 0.8f);
+        }
     }
+    check("ANONYMOUS is breathy and deep", periodicity[1] < 0.8f * in_periodicity && centroid[1] < 0.85f * in_centroid);
+    check("CARTOON keeps the pitch and raises the formants", near(f0[2], 150.0f, 8.0f) && centroid[2] > 1.15f * in_centroid);
+    check("BIG GUY lowers pitch and formants", near(f0[3], 97.5f, 6.0f) && centroid[3] < 0.85f * in_centroid);
+    check("CHILD raises pitch and formants", near(f0[4], 390.0f, 25.0f) && centroid[4] > 1.15f * in_centroid);
+    check("MALE ROBOT is a low monotone", near(f0[5], 72.5f, 5.0f));
+    check("DARK MASTER halves the pitch and lowers the formants", near(f0[6], 75.0f, 6.0f) && centroid[6] < 0.85f * in_centroid);
+    check("WHISPER loses the voicing", periodicity[7] < 0.5f * in_periodicity);
+    check("FEMALE ROBOT is a high monotone", near(f0[8], 363.65f, 20.0f));
+    /* No two presets sound alike: each pair differs in pitch, formants or voicing. */
+    for (int p = 1; p < 9; ++p)
+        for (int q = p + 1; q < 9; ++q) {
+            const bool voiced = periodicity[p] > 0.8f && periodicity[q] > 0.8f;
+            const bool pitch = voiced && fabsf(logf(f0[p] / f0[q])) > 0.1f;
+            const bool formants = fabsf(logf(centroid[p] / centroid[q])) > 0.1f;
+            const bool voicing = fabsf(periodicity[p] - periodicity[q]) > 0.2f;
+            snprintf(name, sizeof name, "%s and %s sound different", NAMES[p], NAMES[q]);
+            check(name, pitch || formants || voicing);
+        }
 }
 
 static void check_params(void)
@@ -229,6 +318,44 @@ int main(void)
     run_mask(&PRESETS[7], in, out, SECONDS_SAMPLES);
     measure_pitch(out + start, steady, &f0, &periodicity);
     check("a whisper loses the voicing", periodicity < 0.5f * in_periodicity && rms(out + start, steady) > 30.0);
+
+    make_vowel(in, SECONDS_SAMPLES, 110.0f, 230.0f, 700.0f, 1200.0f);
+    run_mask(&PRESETS[5], in, out, SECONDS_SAMPLES);
+    measure_pitch(out + RATE / 2, steady, &early, &periodicity);
+    measure_pitch(out + SECONDS_SAMPLES - steady, steady, &late, &periodicity);
+    check("the male robot is monotone at 72.5 Hz", near(early, 72.5f, 5.0f) && near(late, 72.5f, 5.0f));
+
+    make_vowel(in, SECONDS_SAMPLES, 150.0f, 150.0f, 700.0f, 1200.0f);
+    check_each_preset(in, out, SECONDS_SAMPLES);
+
+    /* Loud speech (-12 dBFS RMS) bends below full scale instead of clipping. */
+    const double gain = 8000.0 / rms(in + start, steady);
+    for (size_t i = 0; i < SECONDS_SAMPLES; ++i) {
+        const double v = in[i] * gain;
+        in[i] = (int16_t)(v > 32767.0 ? 32767.0 : v < -32768.0 ? -32768.0 : v);
+    }
+    for (int p = 1; p < 9; ++p) {
+        run_mask(&PRESETS[p], in, out, SECONDS_SAMPLES);
+        int clipped = 0;
+        for (size_t i = start; i < SECONDS_SAMPLES; ++i) clipped += out[i] == 32767 || out[i] == -32768;
+        char name[96];
+        snprintf(name, sizeof name, "%s: loud speech does not clip", NAMES[p]);
+        check(name, clipped == 0);
+    }
+
+    /* Room noise, breath and consonants stay noise: they are not resynthesized
+       as a buzz at a random pitch. */
+    unsigned seed = 1u;
+    for (size_t i = 0; i < SECONDS_SAMPLES; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        in[i] = (int16_t)((int)(seed >> 20) - 2048);
+    }
+    for (int p = 2; p < 7; ++p) {
+        run_mask(&PRESETS[p], in, out, SECONDS_SAMPLES);
+        char name[96];
+        snprintf(name, sizeof name, "%s: noise is not turned into a buzz", NAMES[p]);
+        check(name, median_periodicity(out + start, SECONDS_SAMPLES - start) < 0.3f);
+    }
 
     memset(in, 0, sizeof in);
     run_mask(&PRESETS[6], in, out, SECONDS_SAMPLES);
