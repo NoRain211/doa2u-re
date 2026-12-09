@@ -434,7 +434,10 @@ Each account gets a virtual address `10.x.y.z`, unique among the accounts,
 never 10.0.* or 10.255.*, which the game puts in the XNADDR's ina and
 inaOnline. The matchmaker keeps it for the account, so friends and invites
 still name it after a reconnect; a restart gives new ones. The game's MAC is
-`00:50:F2` and the low three bytes of the XUID.
+`00:50:F2` and the low three bytes of the HMAC XUID, even when the Ed25519
+XUID logs on: the game encrypts each profile (`ups.dat`) under this MAC, so a
+changed MAC makes it delete them. 0.7.2 used the Ed25519 XUID's bytes; a
+profile that does not decrypt is tried once under that MAC.
 
 ### Sessions, search and joins
 

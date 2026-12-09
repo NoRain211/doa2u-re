@@ -400,6 +400,113 @@ static void poke32(uint32_t address, uint32_t value)
     memcpy(&guest[address], &value, sizeof value);
 }
 
+/* save_blob_decrypt's stand-in (0x216e0): the save's first six bytes name
+   the MAC it was keyed to. Like the game's, it fills the title MAC cache on
+   first use, steps the data past its seed and deciphers in place (here, it
+   inverts), whether or not the key was right. */
+enum {
+    BLOB = 0x7a00,
+    BLOB_DATA_AT = 0x7b00,
+    BLOB_SIZE_AT = 0x7b04,
+    BLOB_BYTES = 16u,
+    TITLE_MAC_AT = 0x007cac5cu,
+    DECRYPT_FAILED = 0xfffffffau,
+};
+static const uint8_t current_mac[6] = {0x00u, 0x50u, 0xf2u, 1u, 2u, 3u};
+static const uint8_t former_mac[6] = {0x00u, 0x50u, 0xf2u, 4u, 5u, 6u};
+static unsigned decrypt_calls;
+
+void sub_000216E0(void)
+{
+    ++decrypt_calls;
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint32_t data_at = peek32(esp + 4u), size_at = peek32(esp + 8u);
+    const int roamable = guest[esp + 12u] != 0u;
+    if (guest[TITLE_MAC_AT + 6u] == 0u) {
+        memcpy(&guest[TITLE_MAC_AT], current_mac, sizeof current_mac);
+        guest[TITLE_MAC_AT + 6u] = 1u;
+    }
+    const uint32_t data = peek32(data_at), size = peek32(size_at);
+    const int keyed = roamable || memcmp(&guest[data], &guest[TITLE_MAC_AT], 6u) == 0;
+    for (uint32_t i = 0u; i < size; ++i) guest[data + i] ^= 0xffu;
+    poke32(data_at, data + 4u);
+    poke32(size_at, size - 4u);
+    recomp_runtime.registers.esp = esp + 4u;
+    recomp_runtime.registers.eax = keyed ? 0u : DECRYPT_FAILED;
+}
+
+/* Calls the decrypt as save_game_read (0x21c50) does, on a save keyed to key. */
+static uint32_t decrypt_save(const uint8_t key[6], int roamable)
+{
+    memset(&guest[BLOB], 0x5a, BLOB_BYTES);
+    memcpy(&guest[BLOB], key, 6u);
+    poke32(BLOB_DATA_AT, BLOB);
+    poke32(BLOB_SIZE_AT, BLOB_BYTES);
+    decrypt_calls = 0u;
+    RecompFunction function = recomp_live_lookup(0x000216e0u);
+    if (function == NULL) {
+        check("save_blob_decrypt is bound", 0);
+        return DECRYPT_FAILED;
+    }
+    recomp_runtime.registers.esp = STACK;
+    poke32(STACK, 0xdeadbeefu);
+    poke32(STACK + 4u, BLOB_DATA_AT);
+    poke32(STACK + 8u, BLOB_SIZE_AT);
+    poke32(STACK + 12u, roamable ? 1u : 0u);
+    function();
+    check("the decrypt returns as cdecl", recomp_runtime.registers.esp == STACK + 4u);
+    return recomp_runtime.registers.eax;
+}
+
+/* The save deciphered once, from the bytes it held, and stepped past its seed once. */
+static int deciphered_once(const uint8_t key[6])
+{
+    if (peek32(BLOB_DATA_AT) != BLOB + 4u || peek32(BLOB_SIZE_AT) != BLOB_BYTES - 4u) return 0;
+    for (unsigned i = 0u; i < BLOB_BYTES; ++i)
+        if (guest[BLOB + i] != (uint8_t)~(i < 6u ? key[i] : 0x5au)) return 0;
+    return 1;
+}
+
+static int title_mac_is(const uint8_t mac[6])
+{
+    return memcmp(&guest[TITLE_MAC_AT], mac, 6u) == 0 && guest[TITLE_MAC_AT + 6u] == 1u;
+}
+
+static int former_mac_set = 1;
+
+static bool former_local_user(void *self, RecompLiveUser *user)
+{
+    (void)self;
+    memset(user, 0, sizeof *user);
+    user->xuid = 0x0009000000030201ull;
+    memcpy(user->address.mac, current_mac, sizeof current_mac);
+    if (former_mac_set) memcpy(user->former_mac, former_mac, sizeof former_mac);
+    return true;
+}
+
+static void test_profile_former_mac(const RecompLiveBackend *inner)
+{
+    static const uint8_t junk[6] = {1u, 2u, 3u, 4u, 5u, 6u};
+    RecompLiveBackend backend = *inner;
+    backend.local_user = former_local_user;
+    recomp_live_backend_set(&backend);
+    memset(&guest[TITLE_MAC_AT], 0, 8u);
+
+    check("a profile under the current MAC loads at once", decrypt_save(current_mac, 0) == 0u &&
+        decrypt_calls == 1u && deciphered_once(current_mac) && title_mac_is(current_mac));
+    check("a 0.7.2 profile loads under the former MAC", decrypt_save(former_mac, 0) == 0u &&
+        decrypt_calls == 2u && deciphered_once(former_mac));
+    check("and the next save uses the current MAC again", title_mac_is(current_mac));
+    check("a save under neither MAC still fails", decrypt_save(junk, 0) == DECRYPT_FAILED &&
+        decrypt_calls == 2u && title_mac_is(current_mac));
+    check("a roamable save is not retried", decrypt_save(junk, 1) == 0u && decrypt_calls == 1u);
+    former_mac_set = 0;
+    check("an account with no former MAC is not retried", decrypt_save(former_mac, 0) == DECRYPT_FAILED &&
+        decrypt_calls == 1u);
+    former_mac_set = 1;
+    recomp_live_backend_set(inner);
+}
+
 /* Compares a NUL-terminated UTF-16 string the guest holds with ASCII text. */
 static int wide_equals(uint32_t address, const char *text)
 {
@@ -1788,6 +1895,8 @@ int main(void)
     check("a reset forgets the logon users array", call0(thunk_logon_users) == 0u);
     check("a reset forgets the tasks", call1(thunk_task_continue, reset_task) == E_INVALIDARG);
     check("a reset forgets transport routes", forget_calls == forgets_before_reset + 1u && forget_ina == 0u);
+
+    test_profile_former_mac(&presence_backend);
 
     recomp_live_backend_set(NULL);
     check("live is off again", recomp_live_lookup(thunk_get_users) == NULL);

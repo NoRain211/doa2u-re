@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 
@@ -1941,6 +1942,55 @@ static void live_title_xnaddr(void)
     kernel_return(1u, 0xe6u); /* ethernet, static, gateway, dns, online */
 }
 
+/* save_blob_decrypt (cdecl: data**, size*, roamable), which deciphers a save
+   in place. A non-roamable save (ups.dat) is keyed by the XNADDR MAC that
+   get_title_xnaddr_mac (0x21280) caches at 0x7cac5c on first use. One that
+   fails is retried once under the account's former MAC (live_backend.h), the
+   cache then put back, so the game's next save of it uses the current MAC.
+   A failed load makes the game delete the profile. */
+extern void sub_000216E0(void);
+enum {
+    SAVE_BLOB_DECRYPT = 0x000216e0u,
+    TITLE_MAC = 0x007cac5cu,
+    TITLE_MAC_VALID = 0x007cac62u,
+    SAVE_BLOB_MAX_BYTES = 0x20000u, /* ups.dat is 0x12148 */
+};
+
+static void live_save_blob_decrypt(void)
+{
+    static const uint8_t no_mac[6];
+    const uint32_t esp = recomp_runtime.registers.esp;
+    const uint32_t data_at = live_xapi_u32(esp + 4u), size_at = live_xapi_u32(esp + 8u);
+    const bool roamable = (live_xapi_u32(esp + 12u) & 0xffu) != 0u;
+    const uint32_t data = live_xapi_u32(data_at), size = live_xapi_u32(size_at);
+    const RecompLiveBackend *backend = live_xapi_backend();
+    RecompLiveUser user = {0};
+    uint8_t *copy = NULL;
+    if (!roamable && size <= SAVE_BLOB_MAX_BYTES && backend != NULL && backend->local_user != NULL &&
+        backend->local_user(backend->self, &user) && memcmp(user.former_mac, no_mac, sizeof no_mac) != 0 &&
+        (copy = malloc(size != 0u ? size : 1u)) != NULL) {
+        memcpy(copy, recomp_memory(data, size), size);
+    }
+    sub_000216E0();
+    uint8_t mac[8];
+    memcpy(mac, recomp_memory(TITLE_MAC, sizeof mac), sizeof mac);
+    if (recomp_runtime.registers.eax != 0u && copy != NULL && memcmp(mac, user.former_mac, 6u) != 0) {
+        const uint32_t after = recomp_runtime.registers.esp;
+        memcpy(recomp_memory(data, size), copy, size);
+        *recomp_memory_u32(data_at) = data;
+        *recomp_memory_u32(size_at) = size;
+        memcpy(recomp_memory(TITLE_MAC, 6u), user.former_mac, 6u);
+        *recomp_memory(TITLE_MAC_VALID, 1u) = 1u;
+        recomp_runtime.registers.esp = esp;
+        sub_000216E0();
+        recomp_runtime.registers.esp = after;
+        memcpy(recomp_memory(TITLE_MAC, sizeof mac), mac, sizeof mac);
+        if (recomp_runtime.registers.eax == 0u)
+            fprintf(stderr, "recomp live: read a profile saved by 0.7.2; its next save keeps it readable\n");
+    }
+    free(copy);
+}
+
 /* XNetRandom: the host's secure random source. The retail game cannot make
    lockstep state depend on this (two consoles' values differ), so a frame run
    again after a rewind may call it without changing what is simulated. A
@@ -2150,6 +2200,7 @@ RecompFunction recomp_live_lookup(uint32_t guest_address)
     case 0x00381443u: return live_wsa_cleanup;
     case 0x002f9e3du: return live_link_status;
     case 0x0038100eu: return live_title_xnaddr;
+    case SAVE_BLOB_DECRYPT: return live_save_blob_decrypt;
     case 0x00380f7eu: return live_xnet_random;
 
     case 0x00393b96u: return live_get_users;

@@ -1562,8 +1562,14 @@ static void checkEdLogon(const RecompLiveIdentity *identity)
     feed_logged(read32be(captured[1] + MATCH_ASKED), 0u, 0x0a010009u);
     check("the Ed25519 logon is done", done(request) && local_ina == net_ina(0x0a010009u));
     RecompLiveUser user;
-    check("the player is the Ed25519 account", backend->local_user(backend->self, &user) && user.xuid == copy.ed_xuid &&
-        user.address.mac[3] == (uint8_t)copy.ed_xuid);
+    check("the player is the Ed25519 account", backend->local_user(backend->self, &user) && user.xuid == copy.ed_xuid);
+    /* Profile saves are keyed to the MAC, so it stays the HMAC XUID's (0.7.1's). */
+    check("the MAC keeps the HMAC XUID's bytes", user.address.mac[0] == 0x00u && user.address.mac[1] == 0x50u &&
+        user.address.mac[2] == 0xf2u && user.address.mac[3] == (uint8_t)copy.xuid &&
+        user.address.mac[4] == (uint8_t)(copy.xuid >> 8) && user.address.mac[5] == (uint8_t)(copy.xuid >> 16));
+    check("the former MAC is 0.7.2's, from the Ed25519 XUID", user.former_mac[0] == 0x00u &&
+        user.former_mac[1] == 0x50u && user.former_mac[2] == 0xf2u && user.former_mac[3] == (uint8_t)copy.ed_xuid &&
+        user.former_mac[4] == (uint8_t)(copy.ed_xuid >> 8) && user.former_mac[5] == (uint8_t)(copy.ed_xuid >> 16));
     pin_line(pinned, sizeof pinned, "example.test:47700", server_seed);
     check("the server's key is pinned", serversHold(list, pinned));
     backend->release(backend->self, request);

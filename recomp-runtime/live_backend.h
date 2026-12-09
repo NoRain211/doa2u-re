@@ -42,13 +42,16 @@ typedef enum RecompLiveStatus {
 typedef struct RecompLiveAddress {
     uint32_t virtual_ina; /* 10.x.y.z, network order, never loopback */
     uint16_t port;        /* the game's socket port, 1000 */
-    uint8_t mac[6];       /* derived from the XUID */
+    uint8_t mac[6];       /* derived from the XUID; the game keys profile saves to it */
 } RecompLiveAddress;
 
 typedef struct RecompLiveUser {
     uint64_t xuid;
     char gamertag[RECOMP_LIVE_GAMERTAG_BYTES];
     RecompLiveAddress address;
+    /* The local user only: the MAC 0.7.2 gave this account (from its Ed25519
+       XUID), so profiles saved under it still load. All zero for none. */
+    uint8_t former_mac[6];
 } RecompLiveUser;
 
 typedef struct RecompLiveSessionId {

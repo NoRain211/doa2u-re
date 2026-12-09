@@ -249,6 +249,7 @@ RecompFunction recomp_runner_assets_lookup_manual(uint32_t address)
 uint32_t recomp_kernel_video_flags(void) { return video_flags; }
 float recomp_kernel_widescreen_aspect(void) { return screen_aspect; }
 void sub_00034280(void) {}
+void sub_000216E0(void) {}
 static unsigned guest_talk_calls;
 static uint64_t asked_xuid;
 static bool host_answers;
