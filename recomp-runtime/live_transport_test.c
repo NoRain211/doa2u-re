@@ -911,6 +911,9 @@ int main(void)
         recomp_live_transport_pump(t0 + 2030u);
         check("the peer's HELLO makes it an Opus peer", recomp_live_transport_peer_opus(ina_b) &&
             recomp_live_transport_voice_receive(&voice_ina, voice, sizeof voice) < 0);
+        check("the peer's HELLO is answered at once", (size = read_socket(peer_socket, packet, sizeof packet,
+            &source, 1000u)) == (int)(GUEST_HEADER + 3u) && packet[4] == 4u &&
+            memcmp(packet + GUEST_HEADER, hello, sizeof hello) == 0);
         recomp_live_transport_pump(t0 + 4100u);
         check("an answered peer gets no more HELLOs",
             read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
@@ -1596,6 +1599,42 @@ int main(void)
     send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms() + 100u);
     check("the new token connects from any source", recomp_live_transport_reachable(ina_b));
+
+    /* The peer's HELLO can come before this side's first HELLO is due: it is
+       answered at once, and its stale frames never reach the voice engine. */
+    {
+        const uint8_t hello[3] = {1u, 0u, 0u};
+        uint8_t voice[64];
+        uint32_t voice_ina = 0u;
+        const uint8_t old_frame[7] = {1u, 0u, 1u, 'o', 'l', 'd', '!'};
+        const uint8_t new_frame[7] = {1u, 0u, 2u, 'n', 'e', 'w', '!'};
+        recomp_live_transport_set_voice_opus(true);
+        check("the re-introduced peer is not Opus yet", !recomp_live_transport_peer_opus(ina_b));
+        while (read_socket(intruder_socket, packet, sizeof packet, &source, QUIET_MS) > 0) {
+        }
+        size = (int)guest_wire(packet, ina_b, port_1000, hello, sizeof hello);
+        packet[4] = 4u;
+        send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a first HELLO makes an Opus peer and is answered", recomp_live_transport_peer_opus(ina_b) &&
+            (size = read_socket(intruder_socket, packet, sizeof packet, &source, 1000u)) ==
+            (int)(GUEST_HEADER + 3u) && packet[4] == 4u && memcmp(packet + GUEST_HEADER, hello, sizeof hello) == 0);
+        check("the answer is sent once", read_socket(intruder_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+
+        size = (int)guest_wire(packet, ina_b, port_1000, old_frame, sizeof old_frame);
+        packet[4] = 4u;
+        send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        spin_ms(250u);
+        size = (int)guest_wire(packet, ina_b, port_1000, new_frame, sizeof new_frame);
+        packet[4] = 4u;
+        send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a frame queued over 200 ms ago is dropped, a fresh one kept", recomp_live_transport_voice_receive(
+            &voice_ina, voice, sizeof voice) == (int)sizeof new_frame && memcmp(voice, new_frame, sizeof new_frame) == 0 &&
+            recomp_live_transport_voice_receive(&voice_ina, voice, sizeof voice) < 0);
+        recomp_live_transport_set_voice_opus(false);
+    }
 
     /* A full table keeps the newest peer: nine introductions evict the stalest. */
     check("bind again for the eviction test", recomp_live_transport_bind_rollback(ina_b, &net));

@@ -214,13 +214,15 @@ static uint32_t session_ina(uint64_t xuid)
     return 0u;
 }
 
-static uint64_t session_xuid(uint32_t ina)
+/* Whether a registered, unmuted remote talker sits at this INA. Two players on
+   one remote console share it: muting one leaves the other audible. */
+static bool remote_ina_open(uint32_t ina)
 {
-    for (unsigned slot = 0u; slot < SESSION_SLOTS; ++slot) {
-        const uint32_t member = session_member(slot);
-        if (member != 0u && guest_u32(member + SESSION_PLAYER_INA) == ina) return guest_u64(member);
-    }
-    return 0u;
+    for (unsigned i = 0u; i < REMOTE_TALKER_COUNT; ++i)
+        if (remote_talker_open(remote_talker(i)) &&
+            session_ina(guest_u64(remote_talker(i) + REMOTE_TALKER_XUID)) == ina)
+            return true;
+    return false;
 }
 
 /* --- host output --- */
@@ -331,8 +333,7 @@ static void receive_packets(uint64_t now)
     int size;
     while ((size = recomp_live_transport_voice_receive(&ina, packet, sizeof packet)) >= 0) {
         if (size <= (int)PACKET_HEAD || packet[0] != 1u || !voice_allowed()) continue;
-        const uint64_t xuid = session_xuid(ina);
-        if (xuid == 0u || !remote_xuid_open(xuid)) continue;
+        if (ina == 0u || !remote_ina_open(ina)) continue;
         VoicePeer *peer = peer_claim(ina);
         if (peer == NULL) continue;
         const uint16_t seq = (uint16_t)(packet[1] << 8 | packet[2]);
@@ -398,11 +399,18 @@ static void peer_play(VoicePeer *peer, uint64_t now)
 static void send_to_talkers(const uint8_t *packet, size_t size)
 {
     if (!voice_allowed()) return;
+    /* Players sharing a remote console share its INA: it needs each frame once. */
+    uint32_t sent[REMOTE_TALKER_COUNT];
+    unsigned sent_count = 0u;
     for (unsigned i = 0u; i < REMOTE_TALKER_COUNT; ++i) {
         const uint32_t talker = remote_talker(i);
         if (!remote_talker_open(talker)) continue;
         const uint32_t ina = session_ina(guest_u64(talker + REMOTE_TALKER_XUID));
-        if (ina != 0u && recomp_live_transport_peer_opus(ina)) (void)recomp_live_transport_voice_send(ina, packet, size);
+        bool seen = false;
+        for (unsigned j = 0u; j < sent_count; ++j) seen = seen || sent[j] == ina;
+        if (ina == 0u || seen) continue;
+        sent[sent_count++] = ina;
+        if (recomp_live_transport_peer_opus(ina)) (void)recomp_live_transport_voice_send(ina, packet, size);
     }
 }
 
@@ -472,8 +480,7 @@ void recomp_live_voice_pump(uint64_t now_ms)
     for (unsigned i = 0u; i < REMOTE_TALKER_COUNT; ++i) {
         VoicePeer *peer = &voice.peers[i];
         if (!peer->used) continue;
-        const uint64_t xuid = session_xuid(peer->ina);
-        if (!allowed || xuid == 0u || !remote_xuid_open(xuid)) peer_drop(peer); /* left, unregistered or muted */
+        if (!allowed || !remote_ina_open(peer->ina)) peer_drop(peer); /* left, unregistered or muted */
         else peer_play(peer, now_ms);
     }
     if (voice.preview_dirty && now_ms > voice.preview_ms + SILENCE_RESET_MS) {

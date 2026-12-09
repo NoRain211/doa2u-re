@@ -369,6 +369,40 @@ int main(int argc, char **argv)
     check("a masked voice is sent", sent_count >= 1u);
     put_mask(-1.0f, -1.0f, -1.0f, -1.0f);
 
+    /* --- two players on one remote console share its INA --- */
+    {
+        const uint32_t second = REMOTE_TALKER + 0x1cu, member_second = 0x00800300u;
+        put32(0x00f099ecu, 3u);
+        put32(0x00f192b0u, member_second);
+        put64(member_second, 0x3333u);
+        put32(member_second + 0x18u, ina_of(2u));
+        put32(second, 1u);
+        put32(second + 0x04u, 0u);
+        put64(second + 0x08u, 0x3333u);
+        sent_count = 0u;
+        const unsigned read_before = frames_read;
+        frames_ready = 2u;
+        pump_frames(2u);
+        check("a shared INA gets each frame once", sent_count != 0u && sent_count == frames_read - read_before);
+        clear_output();
+        put32(REMOTE_TALKER + 0x04u, 1u); /* the first player is muted, the second is not */
+        deliver(ina_of(2u), 400u, loud_opus, loud_size);
+        deliver(ina_of(2u), 401u, loud_opus, loud_size);
+        pump_frames(1u);
+        check("muting one player leaves the other on the console audible", submits[PEER_SLOT] == 1u);
+        put32(second + 0x04u, 1u);
+        clear_output();
+        deliver(ina_of(2u), 410u, loud_opus, loud_size);
+        deliver(ina_of(2u), 411u, loud_opus, loud_size);
+        sent_count = 0u;
+        frames_ready = 2u;
+        pump_frames(4u);
+        check("muting both drops the console", submits[PEER_SLOT] == 0u && sent_count == 0u);
+        put32(REMOTE_TALKER + 0x04u, 0u);
+        put32(second, 0u);
+        put32(0x00f099ecu, 2u);
+    }
+
     /* --- the voice settings preview --- */
     clear_output();
     put32(0x00f24b00u, 1u);
