@@ -1,4 +1,4 @@
-Dead or Alive 2 Ultimate native Linux port - 0.7.1
+Dead or Alive 2 Ultimate native Linux port - 0.7.2
 ==================================================
 
 This is an early build. It contains no game files. You
