@@ -423,6 +423,7 @@ static const uint8_t roamable_key[6] = "roam!";
 static const char test_trailer[TRAILER_BYTES + 1u] = "test trailer, not game";
 static unsigned decrypt_calls;
 static int wrong_pad_passes;
+static int retry_fails; /* the second call fails its pad check, as a wrong key usually does */
 
 void sub_000216E0(void)
 {
@@ -436,12 +437,14 @@ void sub_000216E0(void)
     }
     const uint32_t data = peek32(data_at), size = peek32(size_at);
     const int keyed = memcmp(&guest[data], roamable ? roamable_key : &guest[TITLE_MAC_AT], 6u) == 0;
-    for (uint32_t i = 0u; i < size; ++i) guest[data + i] ^= keyed ? 0xffu : 0x0fu;
+    const int pad_ok = (keyed || wrong_pad_passes) && !(retry_fails && decrypt_calls == 2u);
+    for (uint32_t i = 0u; i < size; ++i)
+        guest[data + i] ^= retry_fails && decrypt_calls == 2u ? 0x33u : keyed ? 0xffu : 0x0fu;
     poke32(data_at, data + 4u);
     poke32(size_at, size - 4u);
-    guest[esp + 12u] = keyed || wrong_pad_passes ? 0u : 0xa5u;
+    guest[esp + 12u] = pad_ok ? 0u : 0xa5u;
     recomp_runtime.registers.esp = esp + 4u;
-    recomp_runtime.registers.eax = keyed || wrong_pad_passes ? 0u : DECRYPT_FAILED;
+    recomp_runtime.registers.eax = pad_ok ? 0u : DECRYPT_FAILED;
 }
 
 /* Calls the decrypt as save_game_read (0x21c50) does, on a save keyed to key
@@ -514,6 +517,19 @@ static void test_profile_former_mac(const RecompLiveBackend *inner)
     check("a wrong key that passes the pad check is retried by the trailer",
         decrypt_save(former_mac, 0) == 0u && decrypt_calls == 2u && deciphered_once() &&
         title_mac_is(current_mac));
+    /* A pad-valid first pass with no trailer, and a retry that fails: the first
+       pass's plaintext, words and result stay. */
+    retry_fails = 1;
+    const uint32_t kept = decrypt_save(junk, 0);
+    check("a failed retry keeps a pad-valid first decrypt", kept == 0u && decrypt_calls == 2u &&
+        peek32(BLOB_DATA_AT) == BLOB + 4u && peek32(BLOB_SIZE_AT) == BLOB_BYTES - 4u &&
+        guest[STACK + 12u] == 0u && title_mac_is(current_mac));
+    int plain = memcmp(&guest[BLOB], (const uint8_t[]){1u ^ 0x0fu, 2u ^ 0x0fu, 3u ^ 0x0fu}, 3u) == 0;
+    for (unsigned i = 6u; i < BLOB_BYTES - TRAILER_BYTES; ++i) plain &= guest[BLOB + i] == (0x5au ^ 0x0fu);
+    for (unsigned i = 0u; i < TRAILER_BYTES; ++i)
+        plain &= guest[BLOB + BLOB_BYTES - TRAILER_BYTES + i] == ((uint8_t)~(uint8_t)test_trailer[i] ^ 0x0fu);
+    check("and its buffer is the first pass's", plain);
+    retry_fails = 0;
     wrong_pad_passes = 0;
     check("a save under neither MAC still fails", decrypt_save(junk, 0) == DECRYPT_FAILED &&
         decrypt_calls == 2u && title_mac_is(current_mac));

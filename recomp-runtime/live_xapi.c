@@ -1992,8 +1992,18 @@ static void live_save_blob_decrypt(void)
     sub_000216E0();
     uint8_t mac[8];
     memcpy(mac, recomp_memory(TITLE_MAC, sizeof mac), sizeof mac);
-    if (copy != NULL && !live_save_blob_decrypted(data_at, size_at) && memcmp(mac, user.former_mac, 6u) != 0) {
+    /* The first pass's result, put back when the retry does not read the save, so a
+       decrypt that passed its pad check is never replaced by a failed retry. With no
+       room to keep it, the retry is skipped. */
+    uint8_t *first = copy != NULL && !live_save_blob_decrypted(data_at, size_at) &&
+        memcmp(mac, user.former_mac, 6u) != 0 ? malloc(size != 0u ? size : 1u) : NULL;
+    if (first != NULL) {
         const uint32_t after = recomp_runtime.registers.esp;
+        const uint32_t first_eax = recomp_runtime.registers.eax;
+        const uint32_t first_data = live_xapi_u32(data_at), first_size = live_xapi_u32(size_at);
+        uint8_t first_args[SAVE_BLOB_ARGS_BYTES];
+        memcpy(first, recomp_memory(data, size), size);
+        memcpy(first_args, recomp_memory(esp + 4u, sizeof first_args), sizeof first_args);
         memcpy(recomp_memory(data, size), copy, size);
         memcpy(recomp_memory(esp + 4u, sizeof args), args, sizeof args);
         *recomp_memory_u32(data_at) = data;
@@ -2004,9 +2014,17 @@ static void live_save_blob_decrypt(void)
         sub_000216E0();
         recomp_runtime.registers.esp = after;
         memcpy(recomp_memory(TITLE_MAC, sizeof mac), mac, sizeof mac);
-        if (live_save_blob_decrypted(data_at, size_at))
+        if (live_save_blob_decrypted(data_at, size_at)) {
             fprintf(stderr, "recomp live: read a profile saved by 0.7.2; its next save keeps it readable\n");
+        } else {
+            memcpy(recomp_memory(data, size), first, size);
+            memcpy(recomp_memory(esp + 4u, sizeof first_args), first_args, sizeof first_args);
+            *recomp_memory_u32(data_at) = first_data;
+            *recomp_memory_u32(size_at) = first_size;
+            recomp_runtime.registers.eax = first_eax;
+        }
     }
+    free(first);
     free(copy);
 }
 
