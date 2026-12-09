@@ -1,4 +1,4 @@
-Dead or Alive 2 Ultimate native PC port - 0.7.3
+Dead or Alive 2 Ultimate native PC port - 0.7.4
 ===============================================
 
 This is an early build. It contains no game files. You
