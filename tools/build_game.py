@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Lift the privately selected game executable and build its native runner."""
 import argparse
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import hashlib
 import importlib.util
 import json
@@ -432,6 +434,33 @@ def on_steamos():
         return False
 
 
+@contextlib.contextmanager
+def build_lock():
+    """Builds take turns: any cmake that starts in a build tree deletes its CMakeFiles/CMakeScratch, so a
+    second build (the launcher's BUILD beside an update's rebuild, two launches) fails the first one's
+    configure with "Cannot find source file ... CheckIncludeFile.c". The OS frees the lock on exit."""
+    lock_path = ROOT / "private/build.lock"
+    lock_path.parent.mkdir(exist_ok=True)
+    with open(lock_path, "w") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+            waiting = False
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # tries for about 10 s, then raises
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EDEADLOCK, errno.EACCES):  # not another build's lock
+                        raise
+                    if not waiting:
+                        print("Another build is running; waiting for it to finish.", flush=True)
+                        waiting = True
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def build(build_only=False, lift_only=False, iso=None, disassemble=False, extractor=None, update=False):
     # An ISO build and run_game.py's rebuild after an update pin Capstone and check the validated program.
     checked = iso is not None or update
@@ -663,7 +692,8 @@ def main():
     parser.add_argument("--extractor", help="extract-xiso to use instead of the one on PATH")
     args = parser.parse_args()
     try:
-        build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
+        with build_lock():
+            build(args.build_only, args.lift_only, args.iso, args.disassemble, args.extractor, args.update)
     except (OSError, ValueError, KeyError, ImportError, subprocess.CalledProcessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

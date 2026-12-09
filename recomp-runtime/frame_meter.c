@@ -49,6 +49,14 @@ static void track_frame(RecompMeterPhase p1, RecompMeterPhase p2)
 {
     if (summary_track.frames >= (unsigned)INT_MAX) return;
     const RecompMeterPhase p[2] = {p1, p2};
+    /* The summarized move has scrolled off the bars: the next move to start in
+       this long stun combo is summarized instead. */
+    if (summary_track.attacker_done && summary_track.frames - summary_track.start_a >= RECOMP_FRAME_METER_FRAMES &&
+        (p1 == RECOMP_METER_STARTUP || p2 == RECOMP_METER_STARTUP)) {
+        const unsigned frames = summary_track.frames;
+        memset(&summary_track, 0, sizeof summary_track);
+        summary_track.frames = frames;
+    }
     const unsigned f = summary_track.frames++;
     if (!summary_track.has_attacker) {
         if (p[0] == RECOMP_METER_STARTUP) summary_track.attacker = 0u;
@@ -136,11 +144,14 @@ void recomp_frame_meter_push(RecompMeterPhase p1, RecompMeterPhase p2)
     if (idle && (length == 0u || frozen)) return;
     if (!idle && frozen) recomp_frame_meter_reset();
     free_run = idle ? free_run + 1u : 0u;
-    if (length < RECOMP_FRAME_METER_FRAMES) {
-        rows[0][length] = p1;
-        rows[1][length] = p2;
-        ++length;
+    if (length == RECOMP_FRAME_METER_FRAMES) { /* a longer exchange scrolls: the bars show its latest frames */
+        for (unsigned side = 0u; side < 2u; ++side)
+            memmove(rows[side], rows[side] + 1, (RECOMP_FRAME_METER_FRAMES - 1u) * sizeof rows[side][0]);
+        --length;
     }
+    rows[0][length] = p1;
+    rows[1][length] = p2;
+    ++length;
     track_frame(p1, p2);
     if (free_run >= RECOMP_FRAME_METER_HOLD) frozen = true;
 }

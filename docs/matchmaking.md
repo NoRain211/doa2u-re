@@ -79,7 +79,7 @@ These steps set up one like it.
    public IPv6 address).
 5. On the VM, from a copy of this repository's `tools` folder, once:
 
-       sudo install -D -m 0644 -t /opt/doa2u-matchmaker matchmaker.py matchmaker_store.py ed25519.py
+       sudo install -D -m 0644 -t /opt/doa2u-matchmaker matchmaker.py matchmaker_store.py matchmaker_tv.py ed25519.py
        sudo install -m 0644 matchmaker.service /etc/systemd/system/doa2u-matchmaker.service
        sudo iptables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
        sudo ip6tables -I INPUT 1 -p udp --dport 47700 -j ACCEPT
@@ -91,8 +91,8 @@ These steps set up one like it.
 
    Oracle's Ubuntu images end the INPUT chain with a REJECT, so the port
    is opened there as well as in the security list. To update the server,
-   reinstall `matchmaker.py`, `matchmaker_store.py`, `ed25519.py` and
-   `matchmaker.service` with the first two commands, then run
+   reinstall `matchmaker.py`, `matchmaker_store.py`, `matchmaker_tv.py`,
+   `ed25519.py` and `matchmaker.service` with the first two commands, then run
    `sudo systemctl daemon-reload` and `sudo systemctl restart doa2u-matchmaker`.
    The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
    (systemd makes the folder, readable by the service alone), so accounts,
@@ -434,7 +434,10 @@ Each account gets a virtual address `10.x.y.z`, unique among the accounts,
 never 10.0.* or 10.255.*, which the game puts in the XNADDR's ina and
 inaOnline. The matchmaker keeps it for the account, so friends and invites
 still name it after a reconnect; a restart gives new ones. The game's MAC is
-`00:50:F2` and the low three bytes of the XUID.
+`00:50:F2` and the low three bytes of the HMAC XUID, even when the Ed25519
+XUID logs on: the game encrypts each profile (`ups.dat`) under this MAC, so a
+changed MAC makes it delete them. 0.7.2 used the Ed25519 XUID's bytes; a
+profile that does not decrypt is tried once under that MAC.
 
 ### Sessions, search and joins
 

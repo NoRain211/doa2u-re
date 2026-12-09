@@ -251,17 +251,27 @@ static uint32_t next_request_id(void)
     return live.next_id;
 }
 
-/* The 00:50:F2 MAC plus the low three bytes of the XUID, as the XNADDR has it. */
+static void mac_of_xuid(uint64_t xuid, uint8_t mac[6])
+{
+    mac[0] = 0x00u;
+    mac[1] = 0x50u;
+    mac[2] = 0xF2u;
+    mac[3] = (uint8_t)xuid;
+    mac[4] = (uint8_t)(xuid >> 8);
+    mac[5] = (uint8_t)(xuid >> 16);
+}
+
+/* The 00:50:F2 MAC plus the low three bytes of the HMAC XUID, whichever XUID
+   logs on: the game encrypts ups.dat under the XNADDR's MAC (0x21280), so a
+   new MAC loses every profile. 0.7.2 took the Ed25519 XUID's; former_mac
+   keeps that one for the profiles it saved. */
 static void fill_address(RecompLiveUser *user)
 {
     user->address.virtual_ina = live.virtual_ina;
     user->address.port = LIVE_PORT;
-    user->address.mac[0] = 0x00u;
-    user->address.mac[1] = 0x50u;
-    user->address.mac[2] = 0xF2u;
-    user->address.mac[3] = (uint8_t)user->xuid;
-    user->address.mac[4] = (uint8_t)(user->xuid >> 8);
-    user->address.mac[5] = (uint8_t)(user->xuid >> 16);
+    mac_of_xuid(live.identity.xuid, user->address.mac);
+    memset(user->former_mac, 0, sizeof user->former_mac);
+    if (live.identity.ed_xuid != 0u) mac_of_xuid(live.identity.ed_xuid, user->former_mac);
 }
 
 static void send_packet(const uint8_t *packet, size_t size)

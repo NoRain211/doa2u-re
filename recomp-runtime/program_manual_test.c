@@ -249,6 +249,7 @@ RecompFunction recomp_runner_assets_lookup_manual(uint32_t address)
 uint32_t recomp_kernel_video_flags(void) { return video_flags; }
 float recomp_kernel_widescreen_aspect(void) { return screen_aspect; }
 void sub_00034280(void) {}
+void sub_000216E0(void) {}
 static unsigned guest_talk_calls;
 static uint64_t asked_xuid;
 static bool host_answers;
@@ -313,6 +314,21 @@ static int test_voice_is_talking(void)
     host_answers = true;
     function();
     return guest_talk_calls == 1u && recomp_runtime.registers.esp == 0x1004u && recomp_runtime.registers.eax == 1u;
+}
+
+/* The XHV codec's CPUID probes: the CPU check passes and SSE kernels stay off. */
+static int test_voice_codec_cpu_probes(void)
+{
+    const uint32_t probes[] = {0x002d6250u, 0x002d3030u};
+    for (unsigned i = 0u; i < 2u; ++i) {
+        RecompFunction function = recomp_lookup_manual(probes[i]);
+        if (function == NULL) return 0;
+        recomp_runtime.registers.esp = 0x1000u;
+        recomp_runtime.registers.eax = 0xffffffffu;
+        function();
+        if (recomp_runtime.registers.esp != 0x1004u || recomp_runtime.registers.eax != 0u) return 0;
+    }
+    return 1;
 }
 
 static int test_fmod(void)
@@ -459,7 +475,7 @@ int main(void)
     recomp_skip_intro = true;
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
-        !test_voice_is_talking()) return 1;
+        !test_voice_is_talking() || !test_voice_codec_cpu_probes()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

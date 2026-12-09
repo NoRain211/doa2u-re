@@ -158,9 +158,8 @@ void sub_002928C0(void)
     if (rd8(S_OPEN) == 0u) { kernel_call_lifted(sub_00291CB0, NULL, 0u); }
     ret(0u);
 }
-static void fake_sparring_draw(void) { ++sparring_draws; prompt_seen = rd8(S_PROMPT); ret(0u); }
-void sub_002905F0(void) { fake_sparring_draw(); }
-void sub_0028FC50(void) { fake_sparring_draw(); }
+/* sparring_hud_update runs the game's draw itself; the flag picks the actions or the rows draw. */
+void sub_00291900(void) { ++sparring_draws; prompt_seen = rd8(S_PROMPT); ret(0u); }
 void sub_0028EC10(void)
 {
     if (plates < 4u) for (unsigned i = 0u; i < 4u; ++i) plate_args[plates][i] = (int32_t)arg(1u + i);
@@ -512,24 +511,29 @@ int main(void)
     hook(0x002928c0u, &none, 0u);
     expect("sparring: the game keeps off its rows", rd8(S_ROW) == 9u && sparring_frames == 1u);
 
-    /* Drawn below the game's nine rows, 30 px apart, with their own help line. */
+    /* The draws are only reached by tail jump from 0x291900, which skips the lookup: hook the caller. */
+    expect("sparring: hooks the caller of the draws", recomp_fight_menu_lookup_manual(0x00291900u) != NULL &&
+        recomp_fight_menu_lookup_manual(0x002905f0u) == NULL && recomp_fight_menu_lookup_manual(0x0028fc50u) == NULL);
+
+    /* Drawn in a column right of the game's plates (x 0x2a to 0x10a), 30 px apart from slot 4,
+       so neither row reaches the footer line (y 426) or the prompt below it. */
     drawn_texts = 0u;
     plates = 0u;
-    hook(0x002905f0u, &none, 0u);
+    hook(0x00291900u, &none, 0u);
     expect("sparring: help held back", sparring_draws == 1u && prompt_seen == 2u && rd8(S_PROMPT) == 0u);
-    expect("sparring: plates", plates == 2u && plate_args[0][0] == 0x2a && plate_args[0][1] == 100 + 9 * 30 &&
-        plate_args[0][3] == 1 && plate_args[1][1] == 100 + 10 * 30 && plate_args[1][3] == 0);
+    expect("sparring: plates", plates == 2u && plate_args[0][0] == 0x110 && plate_args[0][1] == 100 + 4 * 30 &&
+        plate_args[0][3] == 1 && plate_args[1][0] == 0x110 && plate_args[1][1] == 100 + 5 * 30 &&
+        plate_args[1][3] == 0);
     expect("sparring: labels", drawn_texts == 3u && *recomp_memory_u16(texts[0].text) == 'P' &&
-        texts[0].x == 0x1060 && texts[0].y == (100 + 9 * 30 + 6) * 16 && texts[0].flags == 0x30031102u &&
-        *recomp_memory_u16(texts[1].text) == 'Q' && texts[2].y == 0x1aa0);
+        texts[0].x == (0x110 + 0xdc) * 16 && texts[0].y == (100 + 4 * 30 + 6) * 16 &&
+        texts[0].flags == 0x30031102u && *recomp_memory_u16(texts[1].text) == 'Q' && texts[2].y == 0x1aa0);
+    expect("sparring: clear of the game's plates and the footer", plate_args[0][0] >= 0x2a + 0xe0 &&
+        plate_args[1][1] + 30 + 13 < 0x1aa0 / 16 && texts[1].y / 16 + 30 + 13 < 0x1aa0 / 16);
     *recomp_memory(TAG_MATCH, 1u) = 1u;
     plates = 0u;
-    hook(0x002905f0u, &none, 0u);
-    expect("sparring: tag leaves out row 4", plate_args[0][1] == 100 + 8 * 30);
-    plates = 0u;
-    hook(0x0028fc50u, &none, 0u);
-    expect("sparring: the rows draw keeps it", plate_args[0][1] == 100 + 9 * 30);
+    hook(0x00291900u, &none, 0u);
     *recomp_memory(TAG_MATCH, 1u) = 0u;
+    expect("sparring: the column does not move in a tag match", plate_args[0][1] == 100 + 4 * 30);
 
     /* QUICK SETTINGS owns the frame and draws itself; closing it returns to the row. */
     press_on(1u, 0x2u);
@@ -546,10 +550,10 @@ int main(void)
     release_all();
     expect("sparring: page input and draw", quick_inputs == inputs_then + 1u && quick_draws == draws_then + 1u &&
         sparring_frames == 1u && quick_opens == opens_then + 1u);
+    /* The fight HUD, which holds Sparring's draw, is skipped while the page is up. */
     const unsigned sparring_draws_then = sparring_draws, texts_then = drawn_texts;
     plates = 0u;
-    hook(0x002905f0u, &none, 0u);
-    hook(0x0028fc50u, &none, 0u);
+    hook(0x000ba120u, (const uint32_t[]){0x8847ec}, 1u);
     expect("sparring: rows hidden under quick page",
         sparring_draws == sparring_draws_then && plates == 0u && drawn_texts == texts_then);
     quick_up = false;
