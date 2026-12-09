@@ -2890,6 +2890,35 @@ uint32_t recomp_kernel_close_file(uint32_t guest_handle, uint32_t owner)
     return status;
 }
 
+/* NtFlushBuffersFile(FileHandle, IoStatusBlock), stdcall. The CRT reaches it
+   through FlushFileBuffers when it commits a stream. */
+static void bridge_nt_flush_buffers_file(void)
+{
+    uint32_t guest_handle = kernel_arg(1u);
+    uint32_t io_status_block = kernel_arg(2u);
+    uint32_t status = RECOMP_STATUS_INVALID_HANDLE;
+
+    for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
+        if (!file_handles[i].active ||
+            file_handles[i].guest_handle != guest_handle) {
+            continue;
+        }
+        status = RECOMP_STATUS_SUCCESS;
+        /* As at close, only save writes need the host flush. */
+        if (file_handles[i].save_write &&
+            file_handles[i].host_handle != INVALID_HANDLE_VALUE &&
+            !FlushFileBuffers(file_handles[i].host_handle)) {
+            status = 0xc0000001u; /* STATUS_UNSUCCESSFUL */
+        }
+        break;
+    }
+    if (io_status_block != 0u) {
+        *recomp_memory_u32(io_status_block) = status;
+        *recomp_memory_u32(io_status_block + 4u) = 0u;
+    }
+    kernel_return(2u, status);
+}
+
 static void bridge_nt_close(void)
 {
     uint32_t handle = kernel_arg(1u);
@@ -2904,11 +2933,12 @@ RecompFunction recomp_kernel_file(uint32_t ordinal)
 {
     switch (ordinal) {
     case 67u: return bridge_io_create_symbolic_link;
-    case 68u: return bridge_io_delete_symbolic_link;
+    case 69u: return bridge_io_delete_symbolic_link;
     case 91u: return bridge_io_dismount_volume_by_name;
     case 187u: return bridge_nt_close;
     case 190u: return bridge_nt_create_file;
     case 196u: return bridge_nt_device_io_control_file;
+    case 198u: return bridge_nt_flush_buffers_file;
     case 200u: return bridge_nt_fs_control_file;
     case 202u: return bridge_nt_open_file;
     case 203u: return bridge_nt_open_symbolic_link_object;

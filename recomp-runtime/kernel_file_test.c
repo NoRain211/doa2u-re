@@ -57,6 +57,26 @@ int recomp_kernel_file_test(void)
     passed &= check("later handle survived restore",
         recomp_kernel_close_file(later, 0u) != 0u);
 
+    /* NtFlushBuffersFile: stdcall (handle, IoStatusBlock). */
+    static uint8_t guest[0x100];
+    const RecompMemoryRegion region = {0x2b000000u, sizeof guest, guest};
+    recomp_runtime_init(&region, 1u, NULL, 0u, NULL, 0u);
+    RecompFunction flush = recomp_kernel_file(198u);
+    passed &= check("flush lookup", flush != NULL);
+    for (int known = 1; flush != NULL && known >= 0; --known) {
+        *recomp_memory_u32(0x2b000080u) = 0u;
+        *recomp_memory_u32(0x2b000084u) = known ? kept : 0xdeadbeefu;
+        *recomp_memory_u32(0x2b000088u) = 0x2b0000c0u;
+        *recomp_memory_u32(0x2b0000c4u) = 0x5a5a5a5au;
+        recomp_runtime.registers.esp = 0x2b000080u;
+        flush();
+        const uint32_t status = known ? 0u : 0xc0000008u;
+        passed &= check("flush status", recomp_runtime.registers.eax == status);
+        passed &= check("flush iosb", *recomp_memory_u32(0x2b0000c0u) == status &&
+            *recomp_memory_u32(0x2b0000c4u) == 0u);
+        passed &= check("flush stdcall", recomp_runtime.registers.esp == 0x2b00008cu);
+    }
+
     passed &= check("close", recomp_kernel_close_file(kept, 0u) == 0u);
     passed &= check("closed state restorable", !recomp_kernel_file_state_restorable(open));
     passed &= check("empty state not restorable", recomp_kernel_file_state_restorable(empty));

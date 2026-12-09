@@ -163,6 +163,35 @@ static void check_vblank_servers(const char *name, uint64_t phase_ns)
     check(name, vblank_work[1] - first[1], 12u);
 }
 
+/* The XHV codec brackets its callbacks with these; the control word it
+   changes inside must come back, and both pop one stdcall argument. */
+static void check_float_state(void)
+{
+    const uint32_t save = STATE + 0x40u;
+    recomp_guest_memset(save, 0xa5, 32u);
+    recomp_runtime.fpu_control_word = 0x027fu;
+    check("save fp state", KERNEL(142u, save), 0u);
+    check("saved control word", *recomp_memory_u32(save), 0x027fu);
+    check("save clears the rest", *recomp_memory_u32(save + 28u), 0u);
+    recomp_runtime.fpu_control_word = 0x0c7fu;
+    check("restore fp state", KERNEL(139u, save), 0u);
+    check("restored control word", recomp_runtime.fpu_control_word, 0x027fu);
+    check("null save", KERNEL(142u, 0u), 0u);
+    check("null restore", KERNEL(139u, 0u), 0u);
+    check("restore without save keeps word", recomp_runtime.fpu_control_word, 0x027fu);
+}
+
+static void check_compare_memory_ulong(void)
+{
+    const uint32_t block = STATE + 0x80u;
+    for (uint32_t i = 0u; i < 4u; ++i) *recomp_memory_u32(block + 4u * i) = 0xfeeefeeeu;
+    *recomp_memory_u32(block + 8u) = 0u;
+    check("compare stops at mismatch", KERNEL(269u, block, 16u, 0xfeeefeeeu), 8u);
+    check("compare rounds length down", KERNEL(269u, block, 7u, 0xfeeefeeeu), 4u);
+    check("compare empty", KERNEL(269u, block, 3u, 0xfeeefeeeu), 0u);
+    check("compare no match", KERNEL(269u, block, 16u, 1u), 0u);
+}
+
 static RecompFunction lookup(uint32_t address)
 {
     if (address == VBLANK_SERVER) return vblank_server;
@@ -188,6 +217,11 @@ int main(void)
     *recomp_memory_u32(XBOX_PCR_BASE + 0x1cu) = XBOX_PCR_BASE;
     *recomp_memory_u32(XBOX_PCR_BASE + 0x20u) = XBOX_PCR_BASE + 0x28u;
     *recomp_memory_u32(XBOX_PCR_BASE + 0x28u) = XBOX_STARTUP_THREAD_OBJECT;
+    check_float_state();
+    check_compare_memory_ulong();
+    /* DOA2 imports IoDeleteSymbolicLink as 69; 68 is IoDeleteDevice. */
+    check("ordinal 69 bound", recomp_lookup_kernel(0x80000045u) != NULL, 1u);
+    check("ordinal 68 unbound", recomp_lookup_kernel(0x80000044u) != NULL, 0u);
     for (unsigned i = 0u; i < 2u; ++i) {
         check("create event", KERNEL(189u, STATE, 0u, 1u, i == 0u), 0u);
         events[i] = *recomp_memory_u32(STATE);

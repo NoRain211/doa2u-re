@@ -260,6 +260,35 @@ static void bridge_hal_register_shutdown_notification(void)
     kernel_return(2u, 0u);
 }
 
+/* KeSave/KeRestoreFloatingPointState (stdcall, PKFLOATING_SAVE). The XHV
+   voice codec brackets its packet callbacks with them, as a DPC must on the
+   Xbox. Guest threads already keep their own x87/SSE context
+   (kernel_thread.c), and DPCs run here only at a kernel call, where the x87
+   stack and XMM are caller-saved. That leaves the x87 control word, which the
+   bracketed code may change; it round-trips through KFLOATING_SAVE.ControlWord
+   (offset 0 of the 32-byte struct). */
+static void bridge_ke_save_floating_point_state(void)
+{
+    uint32_t float_save = kernel_arg(1u);
+
+    if (float_save != 0u) {
+        memset(recomp_memory(float_save, 32u), 0, 32u);
+        *recomp_memory_u32(float_save) = recomp_runtime.fpu_control_word;
+    }
+    kernel_return(1u, 0u);
+}
+
+static void bridge_ke_restore_floating_point_state(void)
+{
+    uint32_t float_save = kernel_arg(1u);
+
+    if (float_save != 0u) {
+        recomp_runtime.fpu_control_word =
+            (uint16_t)*recomp_memory_u32(float_save);
+    }
+    kernel_return(1u, 0u);
+}
+
 RecompFunction recomp_kernel_interrupt(uint32_t ordinal)
 {
     switch (ordinal) {
@@ -271,6 +300,8 @@ RecompFunction recomp_kernel_interrupt(uint32_t ordinal)
     case 119u: return bridge_ke_insert_queue_dpc;
     case 129u: return bridge_ke_raise_irql_to_dpc_level;
     case 137u: return bridge_ke_remove_queue_dpc;
+    case 139u: return bridge_ke_restore_floating_point_state;
+    case 142u: return bridge_ke_save_floating_point_state;
     case 153u: return bridge_ke_synchronize_execution;
     case 160u: return bridge_kf_raise_irql;
     case 161u: return bridge_kf_lower_irql;
