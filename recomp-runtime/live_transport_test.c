@@ -818,6 +818,7 @@ int main(void)
         const uint8_t game_voice[6] = {0x01u, 0x00u, 7u, 0xaau, 0xbbu, 0xccu};
         const uint8_t game_other[4] = {0x01u, 0x00u, 3u, 0x00u};
         const uint8_t hello[3] = {1u, 0u, 0u};
+        const uint8_t hello_reply[3] = {1u, 0u, 1u};
         const uint8_t frame[7] = {1u, 0u, 1u, 'o', 'p', 'u', 's'};
         uint8_t voice[64];
         uint32_t voice_ina = 0u;
@@ -864,7 +865,7 @@ int main(void)
             recomp_live_transport_voice_receive(&voice_ina, voice, sizeof voice) < 0);
         check("the peer's HELLO is answered at once", (size = read_socket(peer_socket, packet, sizeof packet,
             &source, 1000u)) == (int)(GUEST_HEADER + 3u) && packet[4] == 4u &&
-            memcmp(packet + GUEST_HEADER, hello, sizeof hello) == 0);
+            memcmp(packet + GUEST_HEADER, hello_reply, sizeof hello_reply) == 0);
         recomp_live_transport_pump(t0 + 4100u);
         check("an answered peer gets no more HELLOs",
             read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
@@ -1495,6 +1496,7 @@ int main(void)
        answered at once, and its stale frames never reach the voice engine. */
     {
         const uint8_t hello[3] = {1u, 0u, 0u};
+        const uint8_t hello_reply[3] = {1u, 0u, 1u};
         uint8_t voice[64];
         uint32_t voice_ina = 0u;
         const uint8_t old_frame[7] = {1u, 0u, 1u, 'o', 'l', 'd', '!'};
@@ -1503,14 +1505,34 @@ int main(void)
         check("the re-introduced peer is not Opus yet", !recomp_live_transport_peer_opus(ina_b));
         while (read_socket(intruder_socket, packet, sizeof packet, &source, QUIET_MS) > 0) {
         }
+        /* An answer (sequence 1) makes an Opus peer and is never answered back. */
+        size = (int)guest_wire(packet, ina_b, port_1000, hello_reply, sizeof hello_reply);
+        packet[4] = 4u;
+        send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a HELLO answer makes an Opus peer without a reply", recomp_live_transport_peer_opus(ina_b) &&
+            read_socket(intruder_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        /* The peer restarts and forgets us: its HELLO is answered once per 2 s, though we already are Opus. */
         size = (int)guest_wire(packet, ina_b, port_1000, hello, sizeof hello);
         packet[4] = 4u;
         send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
         recomp_live_transport_pump(netplay_now_ms());
-        check("a first HELLO makes an Opus peer and is answered", recomp_live_transport_peer_opus(ina_b) &&
+        check("a HELLO from an Opus peer is answered with sequence 1", recomp_live_transport_peer_opus(ina_b) &&
             (size = read_socket(intruder_socket, packet, sizeof packet, &source, 1000u)) ==
-            (int)(GUEST_HEADER + 3u) && packet[4] == 4u && memcmp(packet + GUEST_HEADER, hello, sizeof hello) == 0);
+            (int)(GUEST_HEADER + 3u) && packet[4] == 4u &&
+            memcmp(packet + GUEST_HEADER, hello_reply, sizeof hello_reply) == 0);
         check("the answer is sent once", read_socket(intruder_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        size = (int)guest_wire(packet, ina_b, port_1000, hello, sizeof hello);
+        packet[4] = 4u;
+        send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a second HELLO inside 2 s is rate limited",
+            read_socket(intruder_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        spin_ms(2100u);
+        send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
+        recomp_live_transport_pump(netplay_now_ms());
+        check("a HELLO after 2 s is answered again", read_socket(intruder_socket, packet, sizeof packet, &source,
+            1000u) == (int)(GUEST_HEADER + 3u));
 
         size = (int)guest_wire(packet, ina_b, port_1000, old_frame, sizeof old_frame);
         packet[4] = 4u;

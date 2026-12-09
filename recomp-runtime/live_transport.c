@@ -241,6 +241,7 @@ typedef struct LivePeer {
     bool quiet_said; /* the log said it went quiet, and nothing came since */
     bool opus;        /* it sent GUEST_VOICE: its game voice (type 7) is not ours to carry */
     uint64_t hello_ms; /* the next HELLO while it has not answered */
+    uint64_t voice_hello_reply_ms; /* when we last answered its HELLO */
     uint16_t queue_head;
     uint16_t queue_count;
     LiveQueued queue[LIVE_PEER_QUEUE];
@@ -760,11 +761,25 @@ static void peer_packet(const uint8_t *raw, size_t size, const struct sockaddr_i
         if (!live.voice_opus || payload_size < GUEST_VOICE_HEAD || payload_size > LIVE_VOICE_BYTES ||
             payload[0] != 1u || (!relayed && !on_path(peer, from)))
             return;
+        /* Version 1, sequence 0 is a HELLO and asks for an answer; sequence 1 is
+           that answer and never gets one, so two runners cannot echo. A peer
+           that already is Opus asks again only after a restart, so its HELLOs
+           are answered at most once per LIVE_VOICE_HELLO_MS. */
+        const bool hello = payload_size == GUEST_VOICE_HEAD && payload[1] == 0u && payload[2] == 0u;
+        const uint64_t now = netplay_now_ms();
+        bool answer = false;
         if (!peer->opus) {
             /* Answer the first HELLO or frame at once: the peer, which may have
                sent its own first, stops asking only when it hears us. */
-            static const uint8_t reply[GUEST_VOICE_HEAD] = {1u, 0u, 0u};
             peer->opus = true;
+            answer = hello || payload_size > GUEST_VOICE_HEAD;
+        } else if (hello && (peer->voice_hello_reply_ms == 0u ||
+            now - peer->voice_hello_reply_ms >= LIVE_VOICE_HELLO_MS)) {
+            answer = true;
+        }
+        if (answer) {
+            static const uint8_t reply[GUEST_VOICE_HEAD] = {1u, 0u, 1u};
+            peer->voice_hello_reply_ms = now;
             peer_send_kind(peer, live.guest_port, GUEST_VOICE, reply, sizeof reply);
         }
         if (payload_size == GUEST_VOICE_HEAD) return; /* a HELLO */
@@ -1398,6 +1413,7 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         peer->last_direct_ms = 0u;
         peer->opus = false; /* perhaps another runner: it must say so again */
         peer->hello_ms = 0u;
+        peer->voice_hello_reply_ms = 0u;
     }
     if (moved || !known) {
         peer->punch_start = now;
