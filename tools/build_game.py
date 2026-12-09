@@ -211,6 +211,32 @@ def drop_stale_cache(build_dir, compiler, generator=None):
         shutil.rmtree(deps, ignore_errors=True)
 
 
+def drop_moved_cache(build_dir, source_dir):
+    """CMake refuses a cache, and FetchContent subbuilds, configured at another path, so
+    a renamed or moved folder clears them. Downloaded _deps/*-src folders stay."""
+    def recorded(cache, var):
+        match = re.search(rf"^{var}:\w+=(.+)$", cache.read_text(encoding="utf-8", errors="replace"), re.M)
+        return match and os.path.normcase(os.path.realpath(match.group(1).strip()))
+
+    def same(path, value):
+        return value is None or value == os.path.normcase(os.path.realpath(path))
+
+    deps = build_dir / "_deps"
+    stale = False
+    for cache in [build_dir / "CMakeCache.txt", *deps.glob("*/CMakeCache.txt")]:
+        if cache.is_file():
+            stale = stale or not same(cache.parent, recorded(cache, "CMAKE_CACHEFILE_DIR"))
+    root = build_dir / "CMakeCache.txt"
+    if root.is_file() and not same(source_dir, recorded(root, "CMAKE_HOME_DIRECTORY")):
+        stale = True
+    if stale:
+        print("Build folder moved; clearing stale CMake cache...", flush=True)
+        (build_dir / "CMakeCache.txt").unlink(missing_ok=True)
+        shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
+        for stale_dir in [*deps.glob("*-subbuild"), *deps.glob("*-build")]:
+            shutil.rmtree(stale_dir, ignore_errors=True)
+
+
 def build_jobs(clang, cpus=None, memory=None):
     """Compile jobs outside Windows: as many as the CPUs, while every generated chunk
     compiling at once (512 MiB each with clang, 1 GiB with GCC — ~1.8x observed peak
@@ -604,6 +630,7 @@ def build(build_only=False, lift_only=False, iso=None, disassemble=False, extrac
                 cached_sdl3 = prefetch_future.result()
             except Exception as error:  # best-effort: CMake downloads and builds SDL3 itself
                 print(f"Warning: preparing CMake downloads failed ({error}); configure fetches them.", flush=True)
+        drop_moved_cache(build_dir, ROOT / "recomp-runtime")
         if windows:
             drop_stale_cache(build_dir, None, "Ninja")
             generator = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",

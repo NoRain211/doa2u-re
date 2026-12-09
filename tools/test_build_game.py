@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from build_game import (CAPSTONE, STEPS, build, build_fraction, build_lock, build_jobs, drop_owned_extraction, failure_excerpt,
-                        available_memory, drop_stale_cache, import_disc, linux_compilers,
+                        available_memory, drop_moved_cache, drop_stale_cache, import_disc, linux_compilers,
                         lifter_revision, main, merge_functions, precompile_shaders, program_manifest,
                         reusable_program, selected_xbe, use_windows_newlines, write_functions)
 from extract_iso import sha256
@@ -103,6 +103,57 @@ class BuildTests(unittest.TestCase):
                 cache.write_text(f"CMAKE_C_COMPILER:{cached}\nCMAKE_C_COMPILER_AR:FILEPATH=/usr/bin/ar\n")
                 drop_stale_cache(Path(folder), compiler)
                 self.assertEqual(cache.is_file(), kept, (cached, compiler))
+
+    def test_cache_from_another_folder_is_dropped_but_downloads_stay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build, source = root / "build", root / "recomp-runtime"
+            moved = root / "old" / "build"
+
+            def populate(cache_dir, home):
+                shutil.rmtree(build, ignore_errors=True)
+                for part in ("CMakeFiles", "_deps/sdl3-src", "_deps/sdl3-subbuild", "_deps/sdl3-build"):
+                    (build / part).mkdir(parents=True)
+                (build / "CMakeCache.txt").write_text(
+                    f"CMAKE_CACHEFILE_DIR:INTERNAL={cache_dir}\nCMAKE_HOME_DIRECTORY:INTERNAL={home}\n")
+                (build / "_deps/sdl3-subbuild/CMakeCache.txt").write_text(
+                    f"CMAKE_CACHEFILE_DIR:INTERNAL={cache_dir}/_deps/sdl3-subbuild\n")
+
+            for cache_dir, home, kept in (
+                    (build.as_posix(), source.as_posix(), True),
+                    (str(build), str(source), True),
+                    (moved.as_posix(), source.as_posix(), False),
+                    (build.as_posix(), (root / "old" / "recomp-runtime").as_posix(), False)):
+                populate(cache_dir, home)
+                drop_moved_cache(build, source)
+                self.assertEqual((build / "CMakeCache.txt").is_file(), kept, (cache_dir, home))
+                self.assertEqual((build / "CMakeFiles").is_dir(), kept)
+                self.assertEqual((build / "_deps/sdl3-subbuild").is_dir(), kept)
+                self.assertEqual((build / "_deps/sdl3-build").is_dir(), kept)
+                self.assertTrue((build / "_deps/sdl3-src").is_dir())
+
+            # A subbuild left at an old path is cleared even when the root cache was already removed.
+            populate(build.as_posix(), source.as_posix())
+            (build / "CMakeCache.txt").unlink()
+            (build / "_deps/sdl3-subbuild/CMakeCache.txt").write_text(
+                f"CMAKE_CACHEFILE_DIR:INTERNAL={moved.as_posix()}/_deps/sdl3-subbuild\n")
+            drop_moved_cache(build, source)
+            self.assertFalse((build / "_deps/sdl3-subbuild").exists())
+            self.assertTrue((build / "_deps/sdl3-src").is_dir())
+            # No cache yet: nothing to do.
+            shutil.rmtree(build)
+            drop_moved_cache(build, source)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows paths ignore case and slash direction")
+    def test_cache_path_case_and_slashes_do_not_count_as_moved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            build, source = Path(folder) / "build", Path(folder) / "recomp-runtime"
+            build.mkdir()
+            (build / "CMakeCache.txt").write_text(
+                f"CMAKE_CACHEFILE_DIR:INTERNAL={build.as_posix().swapcase()}\n"
+                f"CMAKE_HOME_DIRECTORY:INTERNAL={str(source).upper()}\n")
+            drop_moved_cache(build, source)
+            self.assertTrue((build / "CMakeCache.txt").is_file())
 
     def test_cache_naming_another_generator_is_dropped(self):
         with tempfile.TemporaryDirectory() as folder:
