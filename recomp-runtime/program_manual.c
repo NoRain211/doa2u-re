@@ -24,6 +24,7 @@
 #include "live_tv_ui.h"
 #include "live_xapi.h"
 #include "live_voice.h"
+#include "voice_capture.h"
 #include "xvoice_adapter.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
@@ -227,6 +228,28 @@ static void voice_is_talking(void)
     recomp_runtime.registers.esp += 4u;
 }
 
+extern void sub_00293B10(void);
+extern void sub_00293C30(void);
+extern void sub_002A8760(void);
+
+/* lobby_voice_icon (0x2a8760, cdecl player index, ret 0) picks a lobby row's
+   voice icon: 0x80000..0x80002 the headset's talk frames, 0x80003 the icon
+   the game shows for a player you muted, -1 none. The local row (the index
+   has no session player, 0x293c30) shows the headset whenever the game's
+   voice is on, so the muted microphone (F7, Voice Chat: Muted) shows the
+   muted icon instead. Only the icon changes: hearing others, the Voice
+   Mask and what peers see stay the game's. */
+static void lobby_voice_icon(void)
+{
+    uint32_t index = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
+    /* Asked before the game's own calls, which then rewrite this stack. */
+    const bool local = index < kernel_call_lifted(sub_00293B10, NULL, 0u) &&
+                       kernel_call_lifted(sub_00293C30, &index, 1u) == 0u;
+    sub_002A8760();
+    if (local && recomp_runtime.registers.eax - 0x80000u <= 2u && recomp_voice_capture_muted())
+        recomp_runtime.registers.eax = 0x80003u;
+}
+
 /* The XHV voice codec probes the CPU with CPUID, which the lift leaves
    untranslated; it runs once a communicator is reported (input_adapter.c).
    voice_codec_cpu_check (0x2d6250, cdecl, ret 0) passes on the Xbox's
@@ -293,6 +316,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (recomp_skip_intro && guest_address == 0x00069180u) return movie_scene_tick;
     if (guest_address == 0x002bab9du) return launch_new_image;
     if (guest_address == 0x002a6bd0u) return voice_is_talking;
+    if (guest_address == 0x002a8760u) return lobby_voice_icon;
     if (guest_address == 0x002d6250u) return voice_codec_cpu_check;
     if (guest_address == 0x002d3030u) return voice_cpu_has_sse;
     if (guest_address == 0x00336dfeu) return crt_fmod_intrinsic;

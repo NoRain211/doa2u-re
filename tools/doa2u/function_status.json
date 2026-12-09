@@ -1690,6 +1690,7 @@
 {"start":"0x002A8400","name":"live_language_setting_toggle","tag":"GAME"},
 {"start":"0x002A8430","name":"online_leave_reason_message_id","tag":"GAME"},
 {"start":"0x002A8460","name":"match_lobby_reset","tag":"GAME"},
+{"start":"0x002A8760","name":"lobby_voice_icon","tag":"GAME","status":"bound","source":"recomp-runtime/program_manual.c","symbol":"lobby_voice_icon"},
 {"start":"0x002A8850","name":"session_player_qos_bars","tag":"GAME"},
 {"start":"0x002A88E0","name":"search_detail_qos_bars","tag":"GAME"},
 {"start":"0x002A8AB0","name":"online_apply_session_game_type","tag":"GAME"},
