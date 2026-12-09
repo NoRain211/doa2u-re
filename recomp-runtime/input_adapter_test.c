@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
+bool recomp_voice_capture_enabled(void) { return true; }
+
 enum {
     TEST_STATIC_BASE = 0x00230000u,
     TEST_STATIC_SIZE = 0x00030000u,

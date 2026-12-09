@@ -441,6 +441,17 @@ int main(void)
     check("already-released stream returns 0 on second Release",
         call_fn(recomp_dsound_stream_lookup_manual(0x00363fb7u), rel_stream, 1u) == 0u);
 
+    /* Without an override the communicator follows Voice Chat each call: Off hides it. */
+    recomp_input_adapter_reset();
+    capture_enabled = false;
+    check("Voice Chat Off hides the communicator", recomp_input_adapter_voice_mask() == 0u &&
+        call_fn(recomp_input_lookup_manual(0x003b98d2u), peek_args, 3u) == 0u);
+    check("Voice Chat Off refuses the mic", call_fn(recomp_xvoice_lookup_manual(0x003c123eu), xvoice_args, 7u) ==
+        0x8007048fu);
+    capture_enabled = true;
+    check("Voice Chat Muted or On shows it again", recomp_input_adapter_voice_mask() == 1u &&
+        call_fn(recomp_input_lookup_manual(0x003b98d2u), peek_args, 3u) == 1u);
+
     if (failures != 0) return 1;
     puts("PASS voice adapter covers virtual communicator, XVoice mic XMO, and DirectSoundStream playback");
     return 0;

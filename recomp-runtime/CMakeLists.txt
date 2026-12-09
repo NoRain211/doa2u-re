@@ -633,6 +633,17 @@ if(NOT MSVC)
     target_link_libraries(recomp_voice_mask_test PRIVATE m)
     target_link_libraries(recomp_live_voice_test PRIVATE m)
 endif()
+# Voice Chat's microphone state on SDL's dummy audio driver; the other two
+# runs are RECOMP_VOICE=0 and RECOMP_VOICE=1.
+add_executable(recomp_voice_capture_test voice_capture_sdl.cpp voice_capture_test.cpp)
+recomp_use_sdl3(recomp_voice_capture_test)
+if(WIN32 OR SDL3_FOUND)
+    add_test(NAME recomp-runtime-voice-capture COMMAND recomp_voice_capture_test)
+    add_test(NAME recomp-runtime-voice-capture-off COMMAND recomp_voice_capture_test off)
+    set_tests_properties(recomp-runtime-voice-capture-off PROPERTIES ENVIRONMENT "RECOMP_VOICE=0")
+    add_test(NAME recomp-runtime-voice-capture-on COMMAND recomp_voice_capture_test on)
+    set_tests_properties(recomp-runtime-voice-capture-on PROPERTIES ENVIRONMENT "RECOMP_VOICE=1")
+endif()
 
 add_executable(recomp_input_pulse_source_test input_pulse_source.c input_pulse_source_test.c)
 target_compile_definitions(recomp_input_pulse_source_test PRIVATE RECOMP_INPUT_PULSE_SOURCE_STANDALONE)

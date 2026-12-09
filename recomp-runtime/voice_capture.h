@@ -12,7 +12,13 @@ extern "C" {
 
 typedef uint32_t (*RecompVoiceCaptureSource)(uint8_t *out, uint32_t bytes);
 
-/* True unless disabled by RECOMP_VOICE=0. */
+/* PC SETTINGS' Voice Chat (RECOMP_PC_VOICE_CHAT): Muted keeps voice chat on
+   with the microphone muted until F7, On starts it unmuted, Off turns voice
+   chat off. RECOMP_VOICE=0 forces Off and RECOMP_VOICE=1 forces On. Until a
+   choice is set the microphone is muted. */
+enum { RECOMP_VOICE_CHAT_MUTED, RECOMP_VOICE_CHAT_ON, RECOMP_VOICE_CHAT_OFF };
+void recomp_voice_capture_set_chat(unsigned choice);
+/* False when Voice Chat is Off: no communicator and no microphone. */
 bool recomp_voice_capture_enabled(void);
 /* Opens the host recording device converting into the requested PCM format
    (typically 16000 Hz, 1 channel, 16-bit signed PCM). Returns false when no

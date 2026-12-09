@@ -61,7 +61,7 @@ has the short version.
   **Dedication**, **Life Bar**, **Fight HUD**, **Frame Data**,
   **Hold Feedback**, **Hit Voices**, **KO Replay**, **Music Volume**,
   **S.E. Volume**, **Voice Volume**, **Netplay Stats**, **Input Delay**,
-  **Jukebox Toast**, **Remember Picks** and **Frame Rate** change at once, and so do **Resolution**, **MSAA**,
+  **Jukebox Toast**, **Remember Picks**, **Frame Rate** and **Voice Chat** change at once, and so do **Resolution**, **MSAA**,
   **SMAA**, **Sharpening**, **Ambient Occlusion** and **Lighting**, on any
   renderer; the others say they apply the next time the game starts. The three
   volume rows are the game's own Options > Sound volumes, 0 to 100, so they
