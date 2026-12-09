@@ -9,11 +9,12 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import Mock, patch
 
-from build_game import (CAPSTONE, STEPS, build, build_fraction, build_jobs, drop_owned_extraction, failure_excerpt,
+from build_game import (CAPSTONE, STEPS, build, build_fraction, build_lock, build_jobs, drop_owned_extraction, failure_excerpt,
                         available_memory, drop_stale_cache, import_disc, linux_compilers,
                         lifter_revision, main, merge_functions, precompile_shaders, program_manifest,
                         reusable_program, selected_xbe, use_windows_newlines, write_functions)
@@ -397,6 +398,23 @@ class BuildTests(unittest.TestCase):
             (root / "public-export.json").write_text(json.dumps(dict(gitlinks=links)))
             with patch("build_game.ROOT", root), patch("build_game.LIFTER", root / "lifter"):
                 self.assertEqual(lifter_revision(), "a" * 40)
+
+
+class BuildLockTests(unittest.TestCase):
+    def test_second_build_waits_for_the_first(self):
+        with tempfile.TemporaryDirectory() as folder, patch("build_game.ROOT", Path(folder)):
+            entered = threading.Event()
+
+            def second():
+                with build_lock():
+                    entered.set()
+
+            with build_lock():
+                thread = threading.Thread(target=second)
+                thread.start()
+                self.assertFalse(entered.wait(0.5))
+            thread.join(30)
+            self.assertTrue(entered.is_set())
 
 
 class PrecompileTests(unittest.TestCase):
