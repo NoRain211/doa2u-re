@@ -441,10 +441,10 @@ add_test(NAME recomp-runtime-game-render-decomp COMMAND recomp_game_render_decom
 
 # WP1 Guest Xbox Live API: the guest's XOnline/XNet thunks over
 # RecompLiveBackend (live_backend.h), plus the in-memory backend for tests.
-# The transport work package adds live_transport.c and the real
-# recomp_live_transport_lookup; live_xapi.c carries a fallback until then.
+# live_xapi_test_stubs.c supplies the transport, rollback and TV seams that
+# this test does not define itself.
 add_executable(recomp_live_xapi_test live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
-    live_xapi_test.c)
+    live_xapi_test.c live_xapi_test_stubs.c)
 add_test(NAME recomp-runtime-live-xapi COMMAND recomp_live_xapi_test)
 if(WIN32)
     # XNetRandom asks BCryptGenRandom for OS entropy, as live_identity.c does.
@@ -454,7 +454,7 @@ endif()
 # program_manual.c binds the Live guest API first, so the unbound-lookup test
 # links the same sources; its stub for the kernel host's pool allocator lives in
 # program_manual_test.c.
-target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c)
+target_sources(recomp_manual_test PRIVATE live_xapi.c live_xapi_stats.c live_backend.c live_xapi_test_stubs.c)
 
 add_executable(recomp_d3d8_adapter_test d3d8_adapter.c d3d8_adapter_test.c xapi_clock.cpp
     d3d_device_model.c d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c d3d_card_model.c)
@@ -1337,6 +1337,6 @@ if(RECOMP_PROGRAM_DIR)
 
     # Xbox Live: the guest XOnline/XNet API and the one socket it shares with
     # the matchmaker and every peer (live_transport.c).
-    target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c live_backend_local.c
+    target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c
         live_transport.c live_game_datagram.c live_tv.c live_tv_input.c live_tv_shadow.c live_tv_ui.c)
 endif()

@@ -68,7 +68,6 @@ typedef struct LocalState {
     unsigned mute_count;
     bool invite_pending;
     RecompLiveFriend invite_from;
-    uint32_t presence_state;
     uint8_t presence_kid[8];
     LocalStatRow stats[LOCAL_STAT_ROWS];
     unsigned stat_count;
@@ -629,7 +628,7 @@ static bool local_accepted_invite(void *self, RecompLiveFriend *from)
 static void local_presence(void *self, uint32_t state, const uint8_t kid[8])
 {
     (void)self;
-    local.presence_state = state;
+    (void)state;
     if (kid != NULL) memcpy(local.presence_kid, kid, 8u);
 }
 
