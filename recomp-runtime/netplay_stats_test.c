@@ -3,7 +3,6 @@
 #include "overlay_hud.h"
 
 #include <stdio.h>
-#include <string.h>
 
 /* netplay_stats.c's overlay hook samples this stub and publishes structured
    telemetry snapshots via overlay_hud.c. */
@@ -32,10 +31,18 @@ static RecompOverlayNetplayStats take_netplay(void)
     return hud.netplay;
 }
 
-static void lines_are(const RecompNetplayStatsMeter *meter, const char *const *want)
+/* One shown frame: track the meter, then read the snapshot the HUD would draw. */
+static RecompOverlayNetplayStats shown(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *s, double now_ms)
 {
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_STATS_LINES; ++i)
-        expect(want[i], meter->count == RECOMP_NETPLAY_STATS_LINES && strcmp(meter->line[i], want[i]) == 0);
+    RecompOverlayNetplayStats snap;
+    recomp_netplay_stats_track(meter, s, now_ms);
+    recomp_netplay_stats_snapshot(meter, s, now_ms, &snap);
+    return snap;
+}
+
+static void expect_rollback(const char *what, const RecompOverlayNetplayStats *snap, uint32_t last, uint32_t most)
+{
+    expect(what, snap->rollback_last == last && snap->rollback_max_1s == most);
 }
 
 int main(void)
@@ -44,9 +51,9 @@ int main(void)
     RecompNetplayStatsSample s = {};
 
     /* No session: nothing to draw, and the next fight starts clean. */
-    expect("hidden without a session", recomp_netplay_stats_frame(&meter, &s, 100.0) == 0u);
+    RecompOverlayNetplayStats snap = shown(&meter, &s, 100.0);
+    expect("hidden without a session", !snap.visible);
     recomp_netplay_stats_overlay(NULL);
-    RecompOverlayNetplayStats snap;
     snap = take_netplay();
     expect("an empty meter publishes hidden snapshot", !snap.visible);
 
@@ -55,47 +62,45 @@ int main(void)
     s.session = 1u;
     s.window = 6u;
     s.delay = 2u;
-    expect("a live session draws four lines", recomp_netplay_stats_frame(&meter, &s, 200.0) == 4u);
-    const char *const test_lines[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 0/0", "NET TEST"};
-    lines_are(&meter, test_lines);
+    snap = shown(&meter, &s, 200.0);
+    expect("a live session shows the readout", snap.visible);
+    expect("a loopback session is a test with no ping", snap.loopback && !snap.ping_known);
+    expect("the delay and window are the session's", snap.delay == 2u && snap.window == 6u);
+    expect("loopback is not a stall or a relay", !snap.stalled && !snap.relay);
+    expect_rollback("no rollback yet", &snap, 0u, 0u);
 
     /* A rewind: its frames are the "last", the deepest this second the "most". */
     s.rewinds = 1u;
     s.rewound = 3u;
-    recomp_netplay_stats_frame(&meter, &s, 250.0);
-    const char *const first_roll[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 3/3", "NET TEST"};
-    lines_are(&meter, first_roll);
+    snap = shown(&meter, &s, 250.0);
+    expect_rollback("first rewind is 3/3", &snap, 3u, 3u);
 
     s.rewinds = 2u;
     s.rewound = 5u;
-    recomp_netplay_stats_frame(&meter, &s, 300.0);
-    const char *const deeper[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 5/5", "NET TEST"};
-    lines_are(&meter, deeper);
+    snap = shown(&meter, &s, 300.0);
+    expect_rollback("a deeper rewind is 5/5", &snap, 5u, 5u);
 
     /* A shallower rewind moves "last" but keeps the second's deepest. */
     s.rewinds = 3u;
     s.rewound = 2u;
-    recomp_netplay_stats_frame(&meter, &s, 350.0);
-    const char *const shallower[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 2/5", "NET TEST"};
-    lines_are(&meter, shallower);
+    snap = shown(&meter, &s, 350.0);
+    expect_rollback("a shallower rewind is 2/5", &snap, 2u, 5u);
 
     /* A second with no rewind: "most" is 0, the last rollback still stands. */
-    recomp_netplay_stats_frame(&meter, &s, 1400.0);
-    const char *const quiet[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 2/0", "NET TEST"};
-    lines_are(&meter, quiet);
+    snap = shown(&meter, &s, 1400.0);
+    expect_rollback("a quiet second is 2/0", &snap, 2u, 0u);
 
     /* The same depth again is a new rewind, not a stale sample: only the counter says so. */
     s.rewinds = 4u;
-    recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    const char *const repeated[4] = {"PING -- MS", "DELAY 2 F WIN 6 F", "ROLLBACK 2/2", "NET TEST"};
-    lines_are(&meter, repeated);
+    snap = shown(&meter, &s, 1450.0);
+    expect_rollback("a repeated depth is a new rewind 2/2", &snap, 2u, 2u);
     {
         /* A rewind on the frame that starts the next second counts in that second. */
         RecompNetplayStatsMeter edge = meter;
         RecompNetplayStatsSample at_edge = s;
         at_edge.rewinds = 5u;
         at_edge.rewound = 3u;
-        recomp_netplay_stats_frame(&edge, &at_edge, 2400.0);
+        recomp_netplay_stats_track(&edge, &at_edge, 2400.0);
         expect("a rewind on the second's first frame stays in its most", edge.most == 3u);
     }
 
@@ -106,43 +111,48 @@ int main(void)
     s.window = 4u;
     s.rewinds = 5u;
     s.rewound = 4u;
-    recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    const char *const live[4] = {"PING  37 MS", "DELAY 2 F WIN 4 F", "ROLLBACK 4/4", "NET OK P2P"};
-    lines_are(&meter, live);
+    snap = shown(&meter, &s, 1450.0);
+    expect("a live session shows its pad round trip", snap.visible && snap.ping_known && snap.ping_ms == 37u &&
+        snap.jitter_ms == 0u && !snap.loopback);
+    expect("the window and delay in use are shown", snap.window == 4u && snap.delay == 2u);
+    expect("the route is P2P and the wait is clear", !snap.relay && !snap.stalled && snap.fallback == 0u);
+    expect_rollback("live rollback is 4/4", &snap, 4u, 4u);
 
     /* The jitter shows beside the ping, the window beside the delay, and the route names the net line. */
     s.jitter_ms = 4u;
-    recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    expect("jitter beside the ping", strcmp(meter.line[0], "PING  37+-4 MS") == 0);
+    snap = shown(&meter, &s, 1450.0);
+    expect("jitter beside the ping", snap.ping_ms == 37u && snap.jitter_ms == 4u);
     s.jitter_ms = 0u;
     s.window = 8u;
-    recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    expect("delay beside the window", strcmp(meter.line[1], "DELAY 2 F WIN 8 F") == 0);
+    snap = shown(&meter, &s, 1450.0);
+    expect("delay beside the window", snap.delay == 2u && snap.window == 8u);
     s.window = 4u;
     s.relay = true;
-    recomp_netplay_stats_frame(&meter, &s, 1450.0);
-    expect("relay names the route", strcmp(meter.line[3], "NET OK RELAY") == 0);
+    snap = shown(&meter, &s, 1450.0);
+    expect("relay names the route", snap.relay && !snap.stalled);
     s.relay = false;
 
     /* Jitter under a frame is not a stall; a wait of a frame or more keeps STALL up for a second. */
     s.blocked_ms = 1.0;
-    recomp_netplay_stats_frame(&meter, &s, 1500.0);
-    expect("a 1 ms wait is not a stall", strcmp(meter.line[3], "NET OK P2P") == 0);
+    snap = shown(&meter, &s, 1500.0);
+    expect("a 1 ms wait is not a stall", !snap.stalled);
     s.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
-    recomp_netplay_stats_frame(&meter, &s, 1550.0);
-    expect("a frame's wait is a stall", strcmp(meter.line[3], "NET STALL P2P") == 0);
+    snap = shown(&meter, &s, 1550.0);
+    expect("a frame's wait is a stall", snap.stalled && !snap.relay);
     s.blocked_ms = 0.0;
-    recomp_netplay_stats_frame(&meter, &s, 1600.0);
-    expect("a stall stays readable", strcmp(meter.line[3], "NET STALL P2P") == 0);
-    recomp_netplay_stats_frame(&meter, &s, 2600.0);
-    expect("and clears after a second", strcmp(meter.line[3], "NET OK P2P") == 0);
+    snap = shown(&meter, &s, 1600.0);
+    expect("a stall stays readable", snap.stalled);
+    snap = shown(&meter, &s, 2600.0);
+    expect("and clears after a second", !snap.stalled);
 
     /* Lockstep waits for the other's pad every frame by design: shown, never a stall. */
     s.window = 0u;
     s.blocked_ms = 60.0;
-    recomp_netplay_stats_frame(&meter, &s, 2700.0);
-    const char *const lockstep[4] = {"PING  37 MS", "LOCKSTEP", "ROLLBACK 4/0", "NET OK P2P"};
-    lines_are(&meter, lockstep);
+    snap = shown(&meter, &s, 2700.0);
+    expect("lockstep shows no window, the ping and the rollback", snap.visible && snap.window == 0u &&
+        snap.ping_known && snap.ping_ms == 37u);
+    expect("lockstep is never a stall", !snap.stalled);
+    expect_rollback("lockstep keeps the last rollback, with no deepest", &snap, 4u, 0u);
     s.window = 4u;
     s.blocked_ms = 0.0;
 
@@ -150,17 +160,17 @@ int main(void)
     s.session = 2u;
     s.rewinds = 5u;
     s.rewound = 0u;
-    recomp_netplay_stats_frame(&meter, &s, 2800.0);
+    shown(&meter, &s, 2800.0);
     expect("a new session clears the meter", meter.last == 0u && meter.most == 0u && meter.seen == 5u);
 
     /* Through the relay a stall says so; loopback is a test whatever the route. */
     s.relay = true;
     s.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
-    recomp_netplay_stats_frame(&meter, &s, 2900.0);
-    expect("relay stall", strcmp(meter.line[3], "NET STALL RELAY") == 0);
+    snap = shown(&meter, &s, 2900.0);
+    expect("relay stall", snap.stalled && snap.relay);
     s.loopback = true;
-    recomp_netplay_stats_frame(&meter, &s, 2950.0);
-    expect("loopback is a test on the relay", strcmp(meter.line[3], "NET TEST") == 0);
+    snap = shown(&meter, &s, 2950.0);
+    expect("loopback is a test on the relay", snap.loopback && !snap.stalled);
     s.loopback = false;
     s.relay = false;
     s.blocked_ms = 0.0;
@@ -179,7 +189,7 @@ int main(void)
         for (unsigned i = 0u; i < 60u; ++i) {
             rs.ping_ms = 20u + i;
             if (i == 55u) { rs.rewinds = 1u; rs.rewound = 4u; }
-            recomp_netplay_stats_frame(&ring, &rs, t);
+            recomp_netplay_stats_track(&ring, &rs, t);
             t += 125.0;
         }
         RecompOverlayNetplayStats rsnap;
@@ -192,7 +202,7 @@ int main(void)
             rsnap.history[RECOMP_OVERLAY_NETPLAY_HISTORY - 1u].rollback == 0u);
         /* Multi-bucket stall: a 625 ms gap since the last bucket fills 5 consecutive stalled bars. */
         rs.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
-        recomp_netplay_stats_frame(&ring, &rs, t + 500.0);
+        recomp_netplay_stats_track(&ring, &rs, t + 500.0);
         recomp_netplay_stats_snapshot(&ring, &rs, t + 500.0, &rsnap);
         unsigned stalled_bars = 0u;
         for (unsigned i = 0u; i < RECOMP_OVERLAY_NETPLAY_HISTORY; ++i)
@@ -209,11 +219,11 @@ int main(void)
         gs.session = 100u;
         gs.blocked_ms = 0.0;
         gs.ping_known = false;
-        recomp_netplay_stats_frame(&gap, &gs, 1000.0);
+        recomp_netplay_stats_track(&gap, &gs, 1000.0);
         gs.blocked_ms = RECOMP_NETPLAY_STATS_STALL_MS;
-        recomp_netplay_stats_frame(&gap, &gs, 1050.0);
+        recomp_netplay_stats_track(&gap, &gs, 1050.0);
         gs.blocked_ms = 0.0;
-        recomp_netplay_stats_frame(&gap, &gs, 1625.0);
+        recomp_netplay_stats_track(&gap, &gs, 1625.0);
         recomp_netplay_stats_snapshot(&gap, &gs, 1625.0, &rsnap);
         stalled_bars = 0u;
         for (unsigned i = 0u; i < rsnap.history_count; ++i)
@@ -296,19 +306,18 @@ int main(void)
     s.jitter_ms = 3u;
     s.window = 0u;
     s.relay = false;
-    expect("desync fallback draws four lines", recomp_netplay_stats_frame(&meter, &s, 2960.0) == 4u);
-    const char *const desync_p2p[4] = {"PING  42+-3 MS", "LOCKSTEP", "ROLLBACK OFF", "NET DESYNC P2P"};
-    lines_are(&meter, desync_p2p);
+    snap = shown(&meter, &s, 2960.0);
+    expect("desync fallback shows the readout on P2P", snap.visible && snap.fallback == RECOMP_NETPLAY_STATS_DESYNC &&
+        !snap.relay && snap.ping_ms == 42u && snap.jitter_ms == 3u && snap.window == 0u);
     s.relay = true;
-    recomp_netplay_stats_frame(&meter, &s, 2970.0);
-    expect("desync fallback on relay names the route", strcmp(meter.line[3], "NET DESYNC RELAY") == 0);
+    snap = shown(&meter, &s, 2970.0);
+    expect("desync fallback on relay names the route", snap.relay && snap.fallback == RECOMP_NETPLAY_STATS_DESYNC);
     s.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
-    recomp_netplay_stats_frame(&meter, &s, 2980.0);
-    const char *const fallback_relay[4] = {"PING  42+-3 MS", "LOCKSTEP", "ROLLBACK OFF", "NET FALLBACK RELAY"};
-    lines_are(&meter, fallback_relay);
+    snap = shown(&meter, &s, 2980.0);
+    expect("fallback on relay names the route", snap.relay && snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK);
     s.relay = false;
-    recomp_netplay_stats_frame(&meter, &s, 2990.0);
-    expect("non-desync fallback on P2P", strcmp(meter.line[3], "NET FALLBACK P2P") == 0);
+    snap = shown(&meter, &s, 2990.0);
+    expect("non-desync fallback on P2P", !snap.relay && snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK);
 
     /* Overlay publishes DESYNC and FALLBACK snapshots while active is false. */
     sample = s;
@@ -328,7 +337,8 @@ int main(void)
     /* The end of a session clears the readout for the next one. */
     s.active = false;
     s.fallback = RECOMP_NETPLAY_STATS_NONE;
-    expect("hidden after the session", recomp_netplay_stats_frame(&meter, &s, 3000.0) == 0u);
-    expect("meter cleared", meter.last == 0u && meter.most == 0u && meter.count == 0u);
+    snap = shown(&meter, &s, 3000.0);
+    expect("hidden after the session", !snap.visible);
+    expect("meter cleared", meter.last == 0u && meter.most == 0u);
     return failures == 0 ? 0 : 1;
 }
