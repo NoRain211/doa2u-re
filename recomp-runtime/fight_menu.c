@@ -32,8 +32,9 @@
    sparring_menu_frame (0x2928c0) in place of the page update. Its rows 0 to 8
    (CONTINUE first, CHARACTER SELECT and QUIT last) are hardcoded in its
    navigation (0x292730), input (0x292050) and both draws (0x2905f0 actions,
-   0x28fc50 rows, reached by tail jump from 0x291900), so the runner's rows go below QUIT, as rows 9 and 10, and
-   the frame wrapper drives them itself. The frame's answer closes the pause:
+   0x28fc50 rows, reached by tail jump from 0x291900), so the runner's rows
+   follow QUIT, as rows 9 and 10, drawn in a column right of the plates
+   (below them they would cover the footer) and driven by the frame wrapper. The frame's answer closes the pause:
    1 continue, 2 character select, 3 quit. */
 enum {
     PAUSE_BEGIN = 0xdb2f0u,
@@ -65,9 +66,7 @@ enum {
 
     SPARRING_FRAME = 0x002928c0u,
     SPARRING_HUD = 0x00291900u,    /* sparring_hud_update: tail-jumps to the actions or rows draw */
-    SPARRING_ROWS_FLAG = 0x00eb8681u, /* u8: 0 draws the actions (0x2905f0), else the rows (0x28fc50) */
     BATTLE_MODE = 0x0087cfa0u,     /* u8: 9 and 10 are Sparring */
-    TAG_MATCH = 0x0087d49du,       /* u8: the actions draw leaves out row 4 */
     SPARRING_PAD = 0x00eb8656u,    /* u8: the one pad its menu reads */
     SPARRING_ROW = 0x00eb865cu,
     SPARRING_CLOSING = 0x00eb865au, /* set: the toggle starts closing */
@@ -77,6 +76,8 @@ enum {
     SPARRING_COMMANDS = 0x00eb8673u, /* the command list drawn in its place */
     HUD_TEXT_SCALE = 0x003c2d6cu,  /* 0.9 */
     SPARRING_LAST = 8u,            /* QUIT */
+    SPARRING_EXTRA_X = 0x110,      /* the runner's column, right of the plates (x 0x2a to 0x10a) */
+    SPARRING_EXTRA_SLOT = 4,       /* its first row's slot: level with the empty side of row 4 on */
 
     PHOTO_ID = 0x0du,
     QUICK_ID = 0x0eu,
@@ -682,16 +683,17 @@ static void sparring_frame(void)
     sub_002928C0();
 }
 
-static void sparring_text(uint32_t string, int y)
+static void sparring_text(uint32_t string, int x, int y)
 {
-    draw_text(string, 0x1060, y, 0xffffffffu, 0x30031102u, 0xc0u, 0x40u, 0x30u,
+    draw_text(string, x, y, 0xffffffffu, 0x30031102u, 0xc0u, 0x40u, 0x30u,
               *recomp_memory_u32(HUD_TEXT_SCALE), 1u);
 }
 
 /* Both draws key their help line by row, which has none for the runner's: a
    prompt value of 2 keeps it out (0 adds it, 1 also drops the button line),
-   and the runner draws its own. Its rows follow the game's, 30 px apart from
-   y 100, in its plate (0x28ec10) and right-aligned label.
+   and the runner draws its own. Its rows sit in a column right of the game's
+   (the rows below QUIT would cover the footer), 30 px apart from slot 4, in
+   the game's plate (0x28ec10) and right-aligned label.
 
    sparring_hud_update (0x291900) ends in a tail jump to either draw, and the
    lifter emits that as a plain C call that skips the manual lookup, so a hook
@@ -701,7 +703,6 @@ static void sparring_hud(void)
 {
     const int selected = sparring_list() ? sparring_entry(*recomp_memory(SPARRING_ROW, 1u)) : -1;
     const uint8_t prompt = *recomp_memory(SPARRING_PROMPT, 1u);
-    const bool actions = *recomp_memory(SPARRING_ROWS_FLAG, 1u) == 0u; /* else the rows draw */
     if (selected >= 0) set_u8(SPARRING_PROMPT, 2u);
     sub_00291900();
     if (selected >= 0) set_u8(SPARRING_PROMPT, prompt);
@@ -712,16 +713,16 @@ static void sparring_hud(void)
     kernel_call_lifted(sub_000AB4E0, origin, 2u); /* ui_draw_origin, matching Sparring's row draw */
     kernel_call_lifted(sub_000AB460, &opaque, 1u); /* ui_draw_alpha */
     const unsigned language = game_language();
-    unsigned slot = SPARRING_LAST + 1u - (actions && *recomp_memory(TAG_MATCH, 1u) != 0u);
+    int slot = SPARRING_EXTRA_SLOT;
     for (unsigned row = SPARRING_LAST + 1u; row <= SPARRING_LAST + sparring_extras(); ++row, ++slot) {
         const int entry = sparring_entry(row);
         uint32_t string = 0u;
-        const int y = 100 + 0x1e * (int)slot;
-        const uint32_t plate[4] = {0x2au, (uint32_t)y, 0xe0u, entry == selected ? 1u : 0u};
+        const int y = 100 + 0x1e * slot;
+        const uint32_t plate[4] = {SPARRING_EXTRA_X, (uint32_t)y, 0xe0u, entry == selected ? 1u : 0u};
         kernel_call_lifted(sub_0028EC10, plate, 4u);
         if (recomp_runner_text_lookup(entry == PHOTO_ID ? RECOMP_RUNNER_TEXT_FIGHT_PHOTO
                                                         : RECOMP_RUNNER_TEXT_FIGHT_QUICK, language, &string))
-            sparring_text(string, (y + 6) << 4);
+            sparring_text(string, (SPARRING_EXTRA_X + 0xdc) << 4, (y + 6) << 4);
     }
     uint32_t help = 0u;
     if (selected < 0 || !recomp_runner_text_lookup(selected == PHOTO_ID ? RECOMP_RUNNER_TEXT_FIGHT_PHOTO_HELP
