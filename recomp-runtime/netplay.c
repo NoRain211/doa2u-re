@@ -78,6 +78,17 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     return size;
 }
 
+size_t recomp_netplay_encode_spans(uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS], uint8_t *packet)
+{
+    put32(packet, SPANS_MAGIC);
+    put32(packet + 4, frame);
+    for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) {
+        put32(packet + 8u + 8u * i, (uint32_t)spans[i]);
+        put32(packet + 12u + 8u * i, (uint32_t)(spans[i] >> 32));
+    }
+    return RECOMP_NETPLAY_SPANS_BYTES;
+}
+
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     const uint8_t *packet, size_t size)
 {
@@ -87,6 +98,14 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     }
     if (size == 4u && get32(packet) == ENDED_MAGIC) {
         net->peer_ended = true;
+        return true;
+    }
+    if (size == RECOMP_NETPLAY_SPANS_BYTES && get32(packet) == SPANS_MAGIC) {
+        const uint32_t frame = get32(packet + 4);
+        if (frame == 0u) return false;
+        net->peer_span_frame = frame;
+        for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i)
+            net->peer_spans[i] = get32(packet + 8u + 8u * i) | (uint64_t)get32(packet + 12u + 8u * i) << 32;
         return true;
     }
     if (size < RECOMP_NETPLAY_HEADER_BYTES || size > RECOMP_NETPLAY_MAX_PACKET || get32(packet) != MAGIC)
@@ -386,6 +405,13 @@ void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving)
     uint8_t packet[4];
     put32(packet, leaving ? GOODBYE_MAGIC : ENDED_MAGIC);
     for (int i = 0; i < 3; ++i) send_session(net, packet, sizeof packet);
+}
+
+void recomp_netplay_send_spans(const RecompNetplay *net, uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS])
+{
+    uint8_t packet[RECOMP_NETPLAY_SPANS_BYTES];
+    const size_t size = recomp_netplay_encode_spans(frame, spans, packet);
+    for (int i = 0; i < 3; ++i) send_session(net, packet, size);
 }
 
 /* The next queued packet's size, or -1 when none is left. A routed session

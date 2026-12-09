@@ -50,6 +50,8 @@ public:
     bool confirm(std::uint32_t remoteCount, std::uint32_t *frameOut, std::uint64_t *hashOut);
     /* Prints per-span hashes for frame to stderr if the ring still holds it. */
     void logSpanHashes(std::uint32_t frame) const;
+    /* Copies frame's per-span hashes (zero past its span count); false when the ring no longer holds it. */
+    bool spanHashes(std::uint32_t frame, std::uint64_t out[maxSpans]) const;
     /* Writes the confirmed ring as D2DS v1 to <logs>/desync-<unix>-s<session>-f<frame>-p<player>-d<dump>.bin.
        Diagnostics only: returns whether a file was written; errors are logged and play goes on. */
     bool writeDump(const std::filesystem::path &logs, const RecompDesyncDumpMeta &meta,

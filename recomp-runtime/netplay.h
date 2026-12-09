@@ -32,6 +32,9 @@ enum {
     RECOMP_NETPLAY_MICRO_SLEW_DIV = 16u,
     /* Desync checks a side keeps to compare with the other's newest. */
     RECOMP_NETPLAY_CHECKS = 8u,
+    /* Per-span hashes of a desync check frame, sent once a side finds a desync. */
+    RECOMP_NETPLAY_SPANS = 4u,
+    RECOMP_NETPLAY_SPANS_BYTES = 8u + 8u * RECOMP_NETPLAY_SPANS,
     RECOMP_NETPLAY_TOKEN_BYTES = 8u, /* a socket's nonce and the matchmaker's cookie */
 };
 
@@ -113,6 +116,9 @@ typedef struct RecompNetplay {
     uint32_t check_count;
     uint32_t peer_check_frame;
     uint64_t peer_check_hash;
+    /* The other side's per-span hashes of the frame its desync check failed on; frame 0 is none. */
+    uint32_t peer_span_frame;
+    uint64_t peer_spans[RECOMP_NETPLAY_SPANS];
     RecompNetplayMatch match;
 } RecompNetplay;
 
@@ -142,6 +148,10 @@ void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *sessio
 /* Tells the peer this runner is quitting or timed out on it (leaving), or
    that only its session failed, a few times since UDP may drop one. */
 void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving);
+/* Sends this side's per-span hashes of a desync check frame, a few times since UDP may
+   drop one, so the other side's log names the spans that differ. */
+void recomp_netplay_send_spans(const RecompNetplay *net, uint32_t frame,
+    const uint64_t spans[RECOMP_NETPLAY_SPANS]);
 /* Drains the socket into the session. */
 void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *session);
 /* Frames to wait now so neither side runs ahead: half the difference of the
@@ -179,8 +189,11 @@ bool recomp_netplay_own_check(const RecompNetplay *net, uint64_t *mine);
 
 size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage, uint8_t *packet);
+/* RECOMP_NETPLAY_SPANS_BYTES: magic, frame, then each span's hash. */
+size_t recomp_netplay_encode_spans(uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS],
+    uint8_t *packet);
 /* False for a malformed packet, which changes nothing. A goodbye sets peer_left, a failed
-   session's goodbye peer_ended. */
+   session's goodbye peer_ended, a spans packet peer_span_frame and peer_spans. */
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *session,
     const uint8_t *packet, size_t size);
 

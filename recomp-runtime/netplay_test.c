@@ -226,6 +226,26 @@ int main(void)
     for (uint32_t frame = 330u; frame <= 540u; frame += 30u) recomp_netplay_add_check(&net_b, frame, 0u);
     check("forgotten check", !recomp_netplay_own_check(&net_b, &mine));
 
+    // A desync's per-span hashes travel in a packet of their own and change nothing else.
+    {
+        const uint64_t spans[RECOMP_NETPLAY_SPANS] = {
+            0x0123456789abcdefull, 0xfedcba9876543210ull, 1u, 0x8000000000000000ull,
+        };
+        uint8_t spans_packet[RECOMP_NETPLAY_SPANS_BYTES + 1u];
+        const size_t spans_size = recomp_netplay_encode_spans(30u, spans, spans_packet);
+        check("spans packet size", spans_size == RECOMP_NETPLAY_SPANS_BYTES && spans_size < RECOMP_NETPLAY_MAX_PACKET);
+        const uint32_t peer_frame = net_b.peer_check_frame;
+        const uint32_t remote_count = b.remote_count;
+        check("truncated spans rejected", !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size - 1u) &&
+            net_b.peer_span_frame == 0u);
+        check("spans decode", recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
+            net_b.peer_span_frame == 30u && memcmp(net_b.peer_spans, spans, sizeof spans) == 0 &&
+            net_b.peer_check_frame == peer_frame && b.remote_count == remote_count);
+        put32(spans_packet + 4, 0u);
+        check("spans of frame 0 rejected", !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
+            net_b.peer_span_frame == 30u);
+    }
+
     // A session reset clears the counters and keeps the socket, peer and matchmaker's tokens.
     net_b.socket = 7u;
     net_b.socket_ipv6 = true;
@@ -244,7 +264,7 @@ int main(void)
         net_b.match.cookie[3] == 0xa5u);
     check("reset clears the session", !net_b.rtt_known && net_b.rtt_ms == 0u && !net_b.peer_left &&
         net_b.local_samples[2] == 0 && net_b.check_count == 0u && net_b.peer_check_frame == 0u &&
-        !recomp_netplay_own_check(&net_b, &mine));
+        net_b.peer_span_frame == 0u && !recomp_netplay_own_check(&net_b, &mine));
 
     // Frame wait: a side 4 frames ahead waits 2, then backs off.
     memset(&net_a, 0, sizeof net_a);

@@ -210,6 +210,9 @@ const char *recomp_game_live_page_name(std::int32_t) { return "none"; }
 
 static unsigned lockstepStops;
 void recomp_live_stop_lockstep(void) { ++lockstepStops; }
+static unsigned batchResets;
+void recomp_live_reset_lockstep_batch(void) { ++batchResets; }
+RecompLiveSeedInputs recomp_live_seed_inputs(void) { return RecompLiveSeedInputs{}; }
 
 // The Live client and pump only run through start_live and on_swap, which these tests leave idle.
 const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { return nullptr; }
@@ -388,6 +391,19 @@ static unsigned goodbyesSent()
     return count;
 }
 
+// The newest per-span hashes packet this side sent, and how many it sent.
+static unsigned spansSent(std::uint32_t *frame = nullptr, std::uint64_t *span0 = nullptr)
+{
+    unsigned count = 0u;
+    for (const Packet &packet : outbox) {
+        if (packet.size() != RECOMP_NETPLAY_SPANS_BYTES || get32(packet.data()) != SPANS_MAGIC) continue;
+        ++count;
+        if (frame != nullptr) *frame = get32(packet.data() + 4);
+        if (span0 != nullptr) *span0 = get32(packet.data() + 8) | std::uint64_t{get32(packet.data() + 12)} << 32;
+    }
+    return count;
+}
+
 static unsigned endedSent()
 {
     unsigned count = 0u;
@@ -492,6 +508,7 @@ static void resetWorld()
     peer.reset();
     stops = 0u;
     lockstepStops = 0u;
+    batchResets = 0u;
     binds = unbinds = sessionBegins = sessionEnds = 0u;
     pairCalls = 0u;
     arrival = nullptr;
@@ -657,6 +674,8 @@ static void testConfirmedCheckFrameSkipsSave()
     peer.send();
     CHECK(startSession());
     CHECK(sessionBegins == 1u && binds == 1u);
+    // Both sides start the RNG reseed's lockstep batch from 0.
+    CHECK(batchResets == 1u);
     CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 0u);
     CHECK(stats().active && stats().window == 0u);
 
@@ -672,7 +691,7 @@ static void testConfirmedCheckFrameSkipsSave()
     CHECK(boundNet->check_frames[0] == 1u && boundNet->check_hashes[0] == frames[1].hash);
     CHECK(boundNet->check_frames[1] == 30u && boundNet->check_hashes[1] == mine);
     CHECK(boundNet->peer_check_frame == 30u && boundNet->peer_check_hash == mine);
-    CHECK(stops == 0u);
+    CHECK(stops == 0u && spansSent() == 0u);
 
     // No frame started without the other player's pad, so the ring holds no save at all.
     for (std::uint32_t frame : {0u, 9u, 10u, 29u, 30u, 31u}) CHECK(!ringHolds(frame));
@@ -1192,6 +1211,9 @@ static void testDesyncHandsBack()
     CHECK(stops == 0u);
     CHECK(!recomp_live_rollback_active());
     CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
+    // This side's per-span hashes of frame 30 went out, so the other side's log names the spans.
+    std::uint32_t spanFrame = 0u;
+    CHECK(spansSent(&spanFrame) == 3u && spanFrame == 30u);
     CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
@@ -1229,6 +1251,17 @@ static void testSessionStartDesyncReportsOnly()
     peer.send(1u, frames[1].hash ^ 1u);
     runFrames(2u);
     CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
+    std::uint32_t spanFrame = 0u;
+    CHECK(spansSent(&spanFrame) == 3u && spanFrame == 1u);
+    // The other side's span hashes of frame 1 arrive; the session goes on.
+    {
+        const std::uint64_t spans[RECOMP_NETPLAY_SPANS] = {1u, 2u, 3u, 4u};
+        Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
+        packet.resize(recomp_netplay_encode_spans(1u, spans, packet.data()));
+        inbox.push_back(std::move(packet));
+    }
+    runFrame();
+    CHECK(recomp_live_rollback_active() && boundNet->peer_span_frame == 1u && boundNet->peer_spans[3] == 4u);
     while (recomp_live_rollback_frame() < 31u) runFrame();
     peer.send(30u, frames[30].hash);
     runFrames(2u);
@@ -1416,7 +1449,7 @@ static void testRematchResetsSession()
     CHECK(stats().session == firstSession + 2u);
     CHECK(stats().rewinds == 0u && stats().rewound == 0u && stats().window == 0u);
     CHECK(boundNet->check_count == 0u && boundNet->peer_check_frame == 0u && !boundNet->peer_left);
-    CHECK(sessionBegins == 1u && binds == 1u);
+    CHECK(sessionBegins == 1u && binds == 1u && batchResets == 1u);
 
     while (recomp_live_rollback_frame() < 31u) runFrame();
     // The last match's final comparison was of frame 30 too; this match's still compares and finds the desync.

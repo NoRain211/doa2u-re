@@ -87,6 +87,16 @@ void RecompDesyncLog::logSpanHashes(std::uint32_t frame) const
     }
 }
 
+bool RecompDesyncLog::spanHashes(std::uint32_t frame, std::uint64_t out[maxSpans]) const
+{
+    for (const Record &slot : ring_) {
+        if (slot.frame != frame || slot.spanCount == 0u) continue;
+        for (std::size_t span = 0u; span < maxSpans; ++span) out[span] = span < slot.spanCount ? slot.spans[span] : 0u;
+        return true;
+    }
+    return false;
+}
+
 /* Format v1 (read by tools/desync_diff.py), native little-endian integers, no padding:
      char magic[4] = "D2DS"; u32 version = 1, reason (RecompLiveEnd), player, current_frame,
      compared_frame; u64 local_hash (this side's hash of peer_frame, 0 when not held);
