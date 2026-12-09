@@ -53,7 +53,10 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   you hear the other players and the voice settings pages work, but nothing
   is captured or sent until you press **F7**. On starts the microphone
   unmuted. Off turns voice chat off: no communicator and no microphone.
-  `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On.
+  `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On. While the
+  microphone is muted, your lobby row shows the game's muted icon
+  (`lobby_voice_icon`, `0x2a8760`) instead of the headset. Other players
+  still see the headset.
   `input_adapter.c` reports a virtual Xbox Communicator
   on port 0 (`XPeekDevices` / `XGetDevices` / `XGetDeviceChanges`),
   `xvoice_adapter.c` and `voice_capture_sdl.cpp` capture 16 kHz mono PCM from

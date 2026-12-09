@@ -260,6 +260,20 @@ bool recomp_live_voice_talking(uint64_t xuid, uint32_t *talking)
     if (host_answers) *talking = 1u;
     return host_answers;
 }
+static uint32_t session_players, local_index, game_icon, session_lookups;
+static bool mic_muted;
+void sub_00293B10(void) { recomp_runtime.registers.eax = session_players; }
+void sub_00293C30(void)
+{
+    ++session_lookups;
+    recomp_runtime.registers.eax = *recomp_memory_u32(recomp_runtime.registers.esp + 4u) == local_index ? 0u : 0x5000u;
+}
+void sub_002A8760(void)
+{
+    recomp_runtime.registers.esp += 4u;
+    recomp_runtime.registers.eax = game_icon;
+}
+bool recomp_voice_capture_muted(void) { return mic_muted; }
 void sub_00034E10(void) { seen_shape = nine_sixteenths; }
 void sub_00036490(void) { seen_shape = nine_sixteenths; }
 void sub_0026C2E0(void) { seen_reflection = back_buffer_shape; }
@@ -314,6 +328,32 @@ static int test_voice_is_talking(void)
     host_answers = true;
     function();
     return guest_talk_calls == 1u && recomp_runtime.registers.esp == 0x1004u && recomp_runtime.registers.eax == 1u;
+}
+
+static uint32_t lobby_icon(RecompFunction function, uint32_t index, uint32_t icon, bool muted)
+{
+    *recomp_memory_u32(0x1004u) = index;
+    recomp_runtime.registers.esp = 0x1000u;
+    game_icon = icon;
+    mic_muted = muted;
+    function();
+    return recomp_runtime.registers.esp == 0x1004u ? recomp_runtime.registers.eax : 0xdeadu;
+}
+
+/* lobby_voice_icon: only the local row's headset turns muted, only while muted. */
+static int test_lobby_voice_icon(void)
+{
+    RecompFunction function = recomp_lookup_manual(0x002a8760u);
+    if (function == NULL) return 0;
+    session_players = 2u;
+    local_index = 1u;
+    if (lobby_icon(function, 1u, 0x80002u, true) != 0x80003u || lobby_icon(function, 1u, 0x80000u, true) != 0x80003u)
+        return 0;
+    if (lobby_icon(function, 1u, 0x80001u, false) != 0x80001u) return 0;
+    if (lobby_icon(function, 0u, 0x80002u, true) != 0x80002u) return 0;   /* a remote player */
+    if (lobby_icon(function, 1u, 0xffffffffu, true) != 0xffffffffu) return 0; /* no icon stays none */
+    session_lookups = 0u;
+    return lobby_icon(function, 2u, 0xffffffffu, true) == 0xffffffffu && session_lookups == 0u;
 }
 
 /* The XHV codec's CPUID probes: the CPU check passes and SSE kernels stay off. */
@@ -475,7 +515,7 @@ int main(void)
     recomp_skip_intro = true;
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
-        !test_voice_is_talking() || !test_voice_codec_cpu_probes()) return 1;
+        !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;
