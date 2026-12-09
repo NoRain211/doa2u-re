@@ -32,7 +32,7 @@
    sparring_menu_frame (0x2928c0) in place of the page update. Its rows 0 to 8
    (CONTINUE first, CHARACTER SELECT and QUIT last) are hardcoded in its
    navigation (0x292730), input (0x292050) and both draws (0x2905f0 actions,
-   0x28fc50 rows), so the runner's rows go below QUIT, as rows 9 and 10, and
+   0x28fc50 rows, reached by tail jump from 0x291900), so the runner's rows go below QUIT, as rows 9 and 10, and
    the frame wrapper drives them itself. The frame's answer closes the pause:
    1 continue, 2 character select, 3 quit. */
 enum {
@@ -64,8 +64,8 @@ enum {
     SCREEN_WIDTH = 0x008783b8u,    /* u16 */
 
     SPARRING_FRAME = 0x002928c0u,
-    SPARRING_ACTIONS = 0x002905f0u,
-    SPARRING_ROWS = 0x0028fc50u,
+    SPARRING_HUD = 0x00291900u,    /* sparring_hud_update: tail-jumps to the actions or rows draw */
+    SPARRING_ROWS_FLAG = 0x00eb8681u, /* u8: 0 draws the actions (0x2905f0), else the rows (0x28fc50) */
     BATTLE_MODE = 0x0087cfa0u,     /* u8: 9 and 10 are Sparring */
     TAG_MATCH = 0x0087d49du,       /* u8: the actions draw leaves out row 4 */
     SPARRING_PAD = 0x00eb8656u,    /* u8: the one pad its menu reads */
@@ -148,8 +148,7 @@ extern void sub_00134550(void);
 extern void sub_000212E0(void);
 extern void sub_002928C0(void);
 extern void sub_00291CB0(void);
-extern void sub_002905F0(void);
-extern void sub_0028FC50(void);
+extern void sub_00291900(void);
 extern void sub_0028EC10(void);
 extern void sub_000AB4E0(void);
 extern void sub_000AB460(void);
@@ -692,17 +691,19 @@ static void sparring_text(uint32_t string, int y)
 /* Both draws key their help line by row, which has none for the runner's: a
    prompt value of 2 keeps it out (0 adds it, 1 also drops the button line),
    and the runner draws its own. Its rows follow the game's, 30 px apart from
-   y 100, in its plate (0x28ec10) and right-aligned label. */
-static void sparring_draw(void (*game)(void), bool skips_tag_row)
+   y 100, in its plate (0x28ec10) and right-aligned label.
+
+   sparring_hud_update (0x291900) ends in a tail jump to either draw, and the
+   lifter emits that as a plain C call that skips the manual lookup, so a hook
+   on the draws never runs. This hooks the caller, which the fight HUD
+   (0xba120) reaches through the lookup, and draws after the game's draw. */
+static void sparring_hud(void)
 {
-    if (quick_page_active()) { /* the page draws itself from sparring_frame, as menu_draw skips 0xb9900 */
-        kernel_return_caller_cleanup(0u);
-        return;
-    }
     const int selected = sparring_list() ? sparring_entry(*recomp_memory(SPARRING_ROW, 1u)) : -1;
     const uint8_t prompt = *recomp_memory(SPARRING_PROMPT, 1u);
+    const bool actions = *recomp_memory(SPARRING_ROWS_FLAG, 1u) == 0u; /* else the rows draw */
     if (selected >= 0) set_u8(SPARRING_PROMPT, 2u);
-    game();
+    sub_00291900();
     if (selected >= 0) set_u8(SPARRING_PROMPT, prompt);
     if (*recomp_memory(SPARRING_OPEN, 1u) == 0u || *recomp_memory(SPARRING_COMMANDS, 1u) != 0u ||
         *recomp_memory(SPARRING_POPUP, 1u) > 2u)
@@ -711,7 +712,7 @@ static void sparring_draw(void (*game)(void), bool skips_tag_row)
     kernel_call_lifted(sub_000AB4E0, origin, 2u); /* ui_draw_origin, matching Sparring's row draw */
     kernel_call_lifted(sub_000AB460, &opaque, 1u); /* ui_draw_alpha */
     const unsigned language = game_language();
-    unsigned slot = SPARRING_LAST + 1u - (skips_tag_row && *recomp_memory(TAG_MATCH, 1u) != 0u);
+    unsigned slot = SPARRING_LAST + 1u - (actions && *recomp_memory(TAG_MATCH, 1u) != 0u);
     for (unsigned row = SPARRING_LAST + 1u; row <= SPARRING_LAST + sparring_extras(); ++row, ++slot) {
         const int entry = sparring_entry(row);
         uint32_t string = 0u;
@@ -731,9 +732,6 @@ static void sparring_draw(void (*game)(void), bool skips_tag_row)
     const uint32_t none = 0u;
     kernel_call_lifted(sub_000A0AE0, &none, 1u); /* ui_message_clear(NULL), as its help line ends */
 }
-
-static void sparring_actions(void) { sparring_draw(sub_002905F0, true); }
-static void sparring_rows(void) { sparring_draw(sub_0028FC50, false); }
 
 /* ---- Install ---------------------------------------------------------- */
 
@@ -778,8 +776,7 @@ RecompFunction recomp_fight_menu_lookup_manual(uint32_t guest_address)
     case UI_TEXT: return text_draw;
     case UI_SPRITE: return sprite_draw;
     case SPARRING_FRAME: return sparring_frame;
-    case SPARRING_ACTIONS: return sparring_actions;
-    case SPARRING_ROWS: return sparring_rows;
+    case SPARRING_HUD: return sparring_hud;
     default: return NULL;
     }
 }

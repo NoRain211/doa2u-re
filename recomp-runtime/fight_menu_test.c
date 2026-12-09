@@ -158,9 +158,8 @@ void sub_002928C0(void)
     if (rd8(S_OPEN) == 0u) { kernel_call_lifted(sub_00291CB0, NULL, 0u); }
     ret(0u);
 }
-static void fake_sparring_draw(void) { ++sparring_draws; prompt_seen = rd8(S_PROMPT); ret(0u); }
-void sub_002905F0(void) { fake_sparring_draw(); }
-void sub_0028FC50(void) { fake_sparring_draw(); }
+/* sparring_hud_update runs the game's draw itself; the flag picks the actions or the rows draw. */
+void sub_00291900(void) { ++sparring_draws; prompt_seen = rd8(S_PROMPT); ret(0u); }
 void sub_0028EC10(void)
 {
     if (plates < 4u) for (unsigned i = 0u; i < 4u; ++i) plate_args[plates][i] = (int32_t)arg(1u + i);
@@ -512,10 +511,14 @@ int main(void)
     hook(0x002928c0u, &none, 0u);
     expect("sparring: the game keeps off its rows", rd8(S_ROW) == 9u && sparring_frames == 1u);
 
+    /* The draws are only reached by tail jump from 0x291900, which skips the lookup: hook the caller. */
+    expect("sparring: hooks the caller of the draws", recomp_fight_menu_lookup_manual(0x00291900u) != NULL &&
+        recomp_fight_menu_lookup_manual(0x002905f0u) == NULL && recomp_fight_menu_lookup_manual(0x0028fc50u) == NULL);
+
     /* Drawn below the game's nine rows, 30 px apart, with their own help line. */
     drawn_texts = 0u;
     plates = 0u;
-    hook(0x002905f0u, &none, 0u);
+    hook(0x00291900u, &none, 0u);
     expect("sparring: help held back", sparring_draws == 1u && prompt_seen == 2u && rd8(S_PROMPT) == 0u);
     expect("sparring: plates", plates == 2u && plate_args[0][0] == 0x2a && plate_args[0][1] == 100 + 9 * 30 &&
         plate_args[0][3] == 1 && plate_args[1][1] == 100 + 10 * 30 && plate_args[1][3] == 0);
@@ -524,10 +527,12 @@ int main(void)
         *recomp_memory_u16(texts[1].text) == 'Q' && texts[2].y == 0x1aa0);
     *recomp_memory(TAG_MATCH, 1u) = 1u;
     plates = 0u;
-    hook(0x002905f0u, &none, 0u);
+    hook(0x00291900u, &none, 0u);
     expect("sparring: tag leaves out row 4", plate_args[0][1] == 100 + 8 * 30);
     plates = 0u;
-    hook(0x0028fc50u, &none, 0u);
+    *recomp_memory(0x00eb8681u, 1u) = 1u;
+    hook(0x00291900u, &none, 0u);
+    *recomp_memory(0x00eb8681u, 1u) = 0u;
     expect("sparring: the rows draw keeps it", plate_args[0][1] == 100 + 9 * 30);
     *recomp_memory(TAG_MATCH, 1u) = 0u;
 
@@ -546,10 +551,10 @@ int main(void)
     release_all();
     expect("sparring: page input and draw", quick_inputs == inputs_then + 1u && quick_draws == draws_then + 1u &&
         sparring_frames == 1u && quick_opens == opens_then + 1u);
+    /* The fight HUD, which holds Sparring's draw, is skipped while the page is up. */
     const unsigned sparring_draws_then = sparring_draws, texts_then = drawn_texts;
     plates = 0u;
-    hook(0x002905f0u, &none, 0u);
-    hook(0x0028fc50u, &none, 0u);
+    hook(0x000ba120u, (const uint32_t[]){0x8847ec}, 1u);
     expect("sparring: rows hidden under quick page",
         sparring_draws == sparring_draws_then && plates == 0u && drawn_texts == texts_then);
     quick_up = false;
