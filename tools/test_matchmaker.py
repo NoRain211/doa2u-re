@@ -3087,6 +3087,31 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(len(headers), 1)
         self.assertTrue(headers[0].endswith(b"HDR"))
 
+    def test_tv_state_never_lists_the_viewer_as_a_player(self):
+        self.online()
+        kid = self.put(A_AT, req=10, slots=(1, 7, 0, 0), now=1.0)[2]
+        # A's last state still lists C, who just backed out of the lobby, as fighter 1.
+        players = ((A, 0x0a000101, b"KASUMI".ljust(16, b"\0"), 0x80),
+                   (C, 0x0a000103, b"HAYATE".ljust(16, b"\0"), 0x00),
+                   (B, 0x0a000102, b"AYANE".ljust(16, b"\0"), 0x00))
+        self._tv_lobby_state(A_AT, kid, 0, A, C, players=players, req=11, now=1.1)
+        out = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=12, now=1.2)
+        states = [p for p, to in out if to == C_AT and p[5] == mm.TV_STATE]
+        self.assertEqual(len(states), 1)
+        offset = mm.ASKED - mm.TOKEN
+        head = mm.TV_STATE_HEAD.unpack_from(states[0], offset)
+        self.assertEqual((head[6], head[7]), (A, 0))
+        settings_len, count = head[8], head[9]
+        entries = offset + mm.TV_STATE_HEAD.size + settings_len
+        xuids = [mm.TV_PLAYER_ENTRY.unpack_from(states[0], entries + i * mm.TV_PLAYER_ENTRY.size)[0]
+                 for i in range(count)]
+        self.assertEqual(xuids, [A, B])
+        # Another viewer still sees the host's state unchanged.
+        out_b = self._tv_watch(B_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
+        head_b = mm.TV_STATE_HEAD.unpack_from(
+            [p for p, to in out_b if to == B_AT and p[5] == mm.TV_STATE][0], offset)
+        self.assertEqual((head_b[6], head_b[7], head_b[9]), (A, C, 2))
+
     def test_tv_publisher_failover_and_single_publisher_arbitration(self):
         self.online()
         kid = self.put(A_AT, req=10, slots=(2, 0, 0, 0), now=1.0)[2]

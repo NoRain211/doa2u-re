@@ -332,6 +332,11 @@ slots until the viewer decides to join:
   DOA2U's native lobby (`type 2`/`10`/`14`), match-role (`type 8`) and `msg10`
   (`type 16`) datagrams locally (placing the spectator in slot >= 2 so
   `online_get_local_player_slot` returns `-1` even in 1-player or 8/8 lobbies).
+  The spectator stays in `g_session_players`, as a retail joiner does; a
+  viewer the host's last state still lists after backing out of the lobby
+  is never seated as a fighter. The native lobby list (`0x8dc80`) shows only
+  the real players: the slot-1 `Waiting` placeholder and the spectator
+  itself are hidden while a shadow roster fills the table.
 - **Controls & transitions:** A hideable native watching HUD bar (`Back`
   toggles UI) provides `A` Join Lobby (arming "Join after this match" mid-fight,
   or join/leave a first-come-first-served waitlist on full lobbies with a 10 s

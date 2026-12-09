@@ -101,21 +101,32 @@ static void fill_player_slot(uint8_t slot[TV_SESSION_PLAYER_BYTES], uint64_t xui
 
 /* Builds the ordered shadow roster: fighter0/host in slot 0, fighter1/player2
    (or non-local placeholder) in slot 1, local spectator in slot 2, and up to
-   5 additional real players in slots 3..7. Guarantees online_get_local_player_slot() == -1. */
+   5 additional real players in slots 3..7. Guarantees online_get_local_player_slot() == -1.
+   The viewer stays in the table as a retail spectator would: the type-1 join
+   path (0x2a4cdb) seats every joiner and code such as 0x2949e0 assumes the
+   local player is listed. recomp_live_tv_with_visible_roster hides it. */
 static uint8_t build_shadow_roster(const RecompLiveTvState *state, const RecompLiveUser *local_user,
     RecompLiveTvPlayer out[RECOMP_LIVE_TV_MAX_PLAYERS])
 {
     memset(out, 0, sizeof(RecompLiveTvPlayer) * RECOMP_LIVE_TV_MAX_PLAYERS);
     const uint8_t src_count = state != NULL && state->player_count <= RECOMP_LIVE_TV_MAX_PLAYERS
         ? state->player_count : 0u;
+    const uint64_t local_xuid = local_user != NULL ? local_user->xuid : 0u;
     bool used[RECOMP_LIVE_TV_MAX_PLAYERS] = {false};
+    /* The host's state can still list the viewer just after they backed out
+       of its lobby; the viewer must never take fighter slot 0 or 1. */
+    for (uint8_t i = 0u; i < src_count; ++i)
+        if (local_xuid != 0u && state->players[i].xuid == local_xuid) used[i] = true;
 
     int idx0 = -1;
     if (state != NULL && state->fighter0_xuid != 0u) {
         for (uint8_t i = 0u; i < src_count; ++i)
-            if (state->players[i].xuid == state->fighter0_xuid) { idx0 = (int)i; break; }
+            if (!used[i] && state->players[i].xuid == state->fighter0_xuid) { idx0 = (int)i; break; }
     }
-    if (idx0 < 0 && src_count > 0u) idx0 = 0;
+    if (idx0 < 0) {
+        for (uint8_t i = 0u; i < src_count; ++i)
+            if (!used[i]) { idx0 = (int)i; break; }
+    }
     if (idx0 >= 0) {
         out[0] = state->players[idx0];
         out[0].flags |= 0x80u;
@@ -148,8 +159,8 @@ static uint8_t build_shadow_roster(const RecompLiveTvState *state, const RecompL
     }
 
     uint8_t count = 2u;
-    if (local_user != NULL && local_user->xuid != 0u) {
-        out[count].xuid = local_user->xuid;
+    if (local_xuid != 0u) {
+        out[count].xuid = local_xuid;
         out[count].virtual_ina = local_user->address.virtual_ina;
         snprintf(out[count].gamertag, sizeof out[count].gamertag, "%s", local_user->gamertag);
         out[count].flags = 0u;
@@ -157,13 +168,12 @@ static uint8_t build_shadow_roster(const RecompLiveTvState *state, const RecompL
     }
     for (uint8_t i = 0u; i < src_count && count < RECOMP_LIVE_TV_MAX_PLAYERS; ++i) {
         if (used[i]) continue;
-        if (local_user != NULL && state->players[i].xuid == local_user->xuid) continue;
         out[count] = state->players[i];
         out[count].flags &= (uint8_t)~0x80u;
         ++count;
     }
     for (uint8_t i = 0u; i < count; ++i) {
-        if (local_user == NULL || out[i].xuid != local_user->xuid)
+        if (local_xuid == 0u || out[i].xuid != local_xuid)
             out[i].virtual_ina = shadow_slot_ina(i);
     }
     return count;
@@ -175,6 +185,49 @@ uint64_t recomp_live_tv_shadow_slot0_xuid(const RecompLiveTvState *state,
     RecompLiveTvPlayer roster[RECOMP_LIVE_TV_MAX_PLAYERS];
     build_shadow_roster(state, local_user, roster);
     return roster[0].xuid;
+}
+
+void recomp_live_tv_with_visible_roster(void (*body)(void))
+{
+    if (!recomp_live_tv_guest_ready()) {
+        body();
+        return;
+    }
+    uint32_t *count_slot = recomp_memory_u32(TV_SESSION_PLAYER_COUNT);
+    const uint32_t count = *count_slot;
+    uint8_t *players = recomp_memory(TV_SESSION_PLAYERS, RECOMP_LIVE_TV_MAX_PLAYERS * TV_SESSION_PLAYER_BYTES);
+    uint8_t *records = recomp_memory(TV_SESSION_RECORDS, RECOMP_LIVE_TV_MAX_PLAYERS * 4u);
+    uint32_t slot0_ina = 0u;
+    memcpy(&slot0_ina, players, 4u);
+    /* Only a shadow roster puts a 10.254.254.x address in slot 0. */
+    if (count == 0u || count > RECOMP_LIVE_TV_MAX_PLAYERS || !recomp_live_tv_is_shadow_ina(slot0_ina)) {
+        body();
+        return;
+    }
+    uint64_t local_xuid = 0u;
+    memcpy(&local_xuid, recomp_memory(TV_LOCAL_XUID, 8u), 8u);
+    uint8_t saved_players[RECOMP_LIVE_TV_MAX_PLAYERS * TV_SESSION_PLAYER_BYTES];
+    uint8_t saved_records[RECOMP_LIVE_TV_MAX_PLAYERS * 4u];
+    memcpy(saved_players, players, sizeof saved_players);
+    memcpy(saved_records, records, sizeof saved_records);
+
+    /* Entries and their record pointers move together, so the list's per-slot
+       queries (0x293b20, 0x293c30, 0x298cd0) still describe one player. */
+    uint32_t kept = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint64_t xuid = 0u;
+        memcpy(&xuid, saved_players + i * TV_SESSION_PLAYER_BYTES + 0x24u, 8u);
+        if (xuid == TV_PLACEHOLDER_XUID || (local_xuid != 0u && xuid == local_xuid)) continue;
+        memcpy(players + kept * TV_SESSION_PLAYER_BYTES, saved_players + i * TV_SESSION_PLAYER_BYTES,
+            TV_SESSION_PLAYER_BYTES);
+        memcpy(records + kept * 4u, saved_records + i * 4u, 4u);
+        ++kept;
+    }
+    *count_slot = kept;
+    body();
+    memcpy(players, saved_players, sizeof saved_players);
+    memcpy(records, saved_records, sizeof saved_records);
+    *count_slot = count;
 }
 
 static void fill_settings_bytes(uint8_t dest[TV_SETTINGS_BYTES], const RecompLiveTvState *state)
