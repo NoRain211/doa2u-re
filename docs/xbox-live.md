@@ -47,8 +47,14 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   request. A logon sends the player's IP address and port, XUID, build
   digest and profile name (the gamertag). Any player who joins a host, or
   CONNECTs to it, gets the host's IP address and port, as on the Xbox.
-- **Voice chat.** Native Xbox Live voice chat is on unless the runner starts
-  with `RECOMP_VOICE=0`. `input_adapter.c` reports a virtual Xbox Communicator
+- **Voice chat.** PC SETTINGS' **Voice Chat** row (Audio) picks **Muted**
+  (the default), **On** or **Off**, and `voiceChat` in `launcher.json` keeps
+  it. Muted turns native Xbox Live voice chat on with the microphone muted:
+  you hear the other players and the voice settings pages work, but nothing
+  is captured or sent until you press **F7**. On starts the microphone
+  unmuted. Off turns voice chat off: no communicator and no microphone.
+  `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On.
+  `input_adapter.c` reports a virtual Xbox Communicator
   on port 0 (`XPeekDevices` / `XGetDevices` / `XGetDeviceChanges`),
   `xvoice_adapter.c` and `voice_capture_sdl.cpp` capture 16 kHz mono PCM from
   the host microphone through SDL3 (or silence if no microphone is present),
@@ -78,8 +84,8 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   back instead of the game's loopback. `RECOMP_VOICE_MIC` picks the
   microphone by name (exact, else a substring, ignoring case; the default
   device otherwise) and `RECOMP_VOICE_VOLUME` sets the voice playback
-  volume in percent (0 to 200, default 100). `RECOMP_VOICE=0` turns all
-  voice off.
+  volume in percent (0 to 200, default 100). Voice Chat Off (or
+  `RECOMP_VOICE=0`) turns all voice off.
 - **Session text chat.** Press **T** in a Live session (lobby, fight or
   spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
   cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /

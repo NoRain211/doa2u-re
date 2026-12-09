@@ -24,7 +24,8 @@ CaptureStream guest_capture;
 CaptureStream host_capture;
 bool failure_logged;
 bool device_logged;
-std::atomic<bool> capture_muted{false};
+std::atomic<bool> capture_muted{true};
+std::atomic<bool> chat_off{false};
 RecompVoiceCaptureSource custom_source;
 
 void closeLocked(CaptureStream &capture)
@@ -112,13 +113,31 @@ void trimBacklogLocked(SDL_AudioStream *stream, int available, int max_backlog, 
 
 }  // namespace
 
+/* RECOMP_VOICE's forced Voice Chat choice, or -1 when unset. */
+static int voiceEnvChoice()
+{
+    static const int choice = []() {
+        const char *env = std::getenv("RECOMP_VOICE");
+        if (env != nullptr && std::strcmp(env, "0") == 0) return static_cast<int>(RECOMP_VOICE_CHAT_OFF);
+        if (env != nullptr && std::strcmp(env, "1") == 0) return static_cast<int>(RECOMP_VOICE_CHAT_ON);
+        return -1;
+    }();
+    return choice;
+}
+
+void recomp_voice_capture_set_chat(unsigned choice)
+{
+    const int forced = voiceEnvChoice();
+    if (forced >= 0) choice = static_cast<unsigned>(forced);
+    chat_off.store(choice == RECOMP_VOICE_CHAT_OFF, std::memory_order_relaxed);
+    recomp_voice_capture_set_muted(choice != RECOMP_VOICE_CHAT_ON);
+    std::fprintf(stderr, "recomp voice: voice chat %s\n", choice == RECOMP_VOICE_CHAT_OFF ? "off"
+        : recomp_voice_capture_muted() ? "on, microphone muted (F7 unmutes)" : "on, microphone live");
+}
+
 bool recomp_voice_capture_enabled(void)
 {
-    static const bool enabled = []() {
-        const char *env = std::getenv("RECOMP_VOICE");
-        return env == nullptr || std::strcmp(env, "0") != 0;
-    }();
-    return enabled;
+    return voiceEnvChoice() != RECOMP_VOICE_CHAT_OFF && !chat_off.load(std::memory_order_relaxed);
 }
 
 bool recomp_voice_capture_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample)

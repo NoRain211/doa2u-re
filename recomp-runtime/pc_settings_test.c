@@ -443,7 +443,8 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_NETPLAY_DELAY) == 10u &&
         recomp_pc_settings_choices(RECOMP_PC_REMEMBER_PICKS) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_KEYBOARD_PORT) == 4u &&
-        recomp_pc_settings_choices(RECOMP_PC_FPS) == 4u && recomp_pc_settings_choices(99u) == 0u);
+        recomp_pc_settings_choices(RECOMP_PC_FPS) == 4u && recomp_pc_settings_choices(RECOMP_PC_VOICE_CHAT) == 3u &&
+        recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DEDICATION) && recomp_pc_settings_applies_now(RECOMP_PC_FIGHT_HUD) &&
@@ -453,7 +454,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_HOLD_FEEDBACK) &&
         recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_STATS) && recomp_pc_settings_applies_now(RECOMP_PC_NETPLAY_DELAY) &&
         recomp_pc_settings_applies_now(RECOMP_PC_LIGHTING) &&
-        recomp_pc_settings_applies_now(RECOMP_PC_FPS) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_FPS) && recomp_pc_settings_applies_now(RECOMP_PC_VOICE_CHAT) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -616,7 +617,7 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
     hook(draw, &context, 1u);
-    expect("audio values", value_count == 6u && ascii(values[0]) == 'S' &&
+    expect("audio values", value_count == 7u && ascii(values[0]) == 'S' &&
         ascii(values[1]) == '8' && rd16(values[1] + 2u) == '0' && ascii(values[2]) == '7' &&
         ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q' &&
         ascii(values[5]) == 'O' && rd16(values[5] + 2u) == 'f'); /* the Jukebox toast row: Off, as saved */
@@ -635,6 +636,23 @@ int main(void)
     nav_delta = 0; step_delta = 0;
     expect("volume stops at 100", changed_setting == 99u && *recomp_memory(PROFILE + 0x1cu, 1u) == 100u &&
         volume_set[2] == 999u);
+    /* Voice Chat, the seventh row, starts Muted and steps On, Off, then Muted again. */
+    expect("voice chat row", strcmp(label_str[6], "Voice Chat") == 0 && strcmp(value_str[6], "Muted") == 0);
+    const uint32_t voice_chat_help[3] = {19u, 6u, 0u};
+    hook(0x00091560u, voice_chat_help, 3u);
+    expect("voice chat help", strcmp(help_line(help_text),
+        "Muted starts your mic muted; press F7 to mute or unmute.") == 0);
+    wr16(CURSORS + 2u, 6u);
+    static const char *const voice_chats[3] = {"On", "Off", "Muted"};
+    for (unsigned step = 0u; step < 3u; ++step) {
+        step_delta = 1;
+        hook(0x0011cfc0u, none, 2u);
+        step_delta = 0;
+        hook(draw, &context, 1u);
+        expect("voice chat steps", changed_setting == RECOMP_PC_VOICE_CHAT && changed_choice == (step + 1u) % 3u &&
+            recomp_pc_settings_choice(RECOMP_PC_VOICE_CHAT) == (step + 1u) % 3u &&
+            strcmp(value_str[6], voice_chats[step]) == 0);
+    }
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u); /* back to the categories, on Audio */
     back_pressed = 0u;
@@ -1177,7 +1195,7 @@ int main(void)
     quick_press(0x2u), quick_press(0x2u), quick_press(0x8u), quick_press(0x2u); /* Audio, then Music */
     right_texts = 0u;
     recomp_pc_settings_quick_draw();
-    expect("quick volume text", right_texts == 6u && ascii(right_text[1]) == '8' &&
+    expect("quick volume text", right_texts == 7u && ascii(right_text[1]) == '8' &&
         rd16(right_text[1] + 2u) == '1' && ascii(right_text[3]) == '1' && rd16(right_text[3] + 4u) == '0');
     volume_set[0] = 999u;
     quick_press(0x8u);

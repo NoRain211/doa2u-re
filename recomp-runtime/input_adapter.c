@@ -2,6 +2,7 @@
 #include "input_adapter.h"
 #include "stop_report.h"
 #include "kernel_abi.h"
+#include "voice_capture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,8 +36,6 @@ enum {
 static RecompInputModel input_model;
 static RecompInputFeedbackSink feedback_sink;
 static RecompInputSampleSource input_source;
-static bool voice_env_checked;
-static uint32_t voice_env_mask;
 static bool voice_mask_overridden;
 static uint32_t voice_mask;
 static uint32_t voice_last_mask[2]; /* 0: mic, 1: headphone */
@@ -46,14 +45,10 @@ typedef struct InputAdapterState {
     uint32_t voice_last_mask[2];
 } InputAdapterState;
 
+/* Read each call: PC SETTINGS' Voice Chat can turn the communicator off or on. */
 static uint32_t default_voice_mask(void)
 {
-    if (!voice_env_checked) {
-        const char *env = getenv("RECOMP_VOICE");
-        voice_env_mask = env != NULL && strcmp(env, "0") == 0 ? 0u : 1u;
-        voice_env_checked = true;
-    }
-    return voice_env_mask;
+    return recomp_voice_capture_enabled() ? 1u : 0u;
 }
 
 static bool voice_type_index(uint32_t address, unsigned *index)
