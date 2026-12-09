@@ -33,7 +33,7 @@ typedef enum RecompMeterPhase {
 } RecompMeterPhase;
 
 enum {
-    RECOMP_FRAME_METER_FRAMES = 80, /* blocks per row; a longer exchange keeps its first 80 frames */
+    RECOMP_FRAME_METER_FRAMES = 80, /* blocks per row; a longer exchange scrolls to show its latest 80 frames */
     RECOMP_FRAME_METER_HOLD = 10,   /* both free this many frames: the meter freezes */
 };
 
@@ -58,7 +58,9 @@ void recomp_frame_meter_push(RecompMeterPhase p1, RecompMeterPhase p2);
    frame and by its free frame, has ended in an idle frame or the defender's
    own move. A whiff, a stun already active at startup, a stun that began
    later, and a cancelled string have none. The summary keeps counting past
-   RECOMP_FRAME_METER_FRAMES even though the bars keep their first 80. */
+   RECOMP_FRAME_METER_FRAMES, while the bars scroll. Once the summarized move
+   has scrolled off the bars and has ended, the next move to start in the same
+   exchange (a long stun combo) is summarized instead. */
 typedef struct RecompFrameMeterSummary {
     bool valid;             /* an attacker started a move in this exchange */
     unsigned attacker;      /* 0 or 1 */

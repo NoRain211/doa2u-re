@@ -1317,6 +1317,31 @@ int main(void)
     expect("frame data: a same-move cancel after a guard does not credit the restarted move",
         recomp_combo_hud_frame_data(1u)->move == 0x2b0u &&
         recomp_combo_hud_frame_data(1u)->outcome == RECOMP_FRAME_DATA_NONE);
+
+    /* A long stun combo (the defender stays in hit stun past the meter's 80
+       frames): the bars scroll to the latest frames and the Skill Info row and
+       meter summary both follow the follow-up move. */
+    FRESH(0, 0x2a5u);
+    SAMPLE();                                    /* frame 1: the first move starts */
+    s.hit_overlap[0] = 1u; s.new_motion[1] = 1u; s.state[1] = 9u; s.move[1] = 0x1eu;
+    SAMPLE();                                    /* frame 2: it hits */
+    for (unsigned i = 0u; i < 98u; ++i) SAMPLE(); /* the defender stays stunned; the move is held in recovery */
+    s.state[0] = 0u;
+    SAMPLE();                                    /* frame 101: the attacker is free, the defender still stunned */
+    s.started[0] = 1u; s.move[0] = 0x2a6u; s.state[0] = 3u;
+    s.record[0][0] = 9u; s.record[0][1] = 1u; s.record[0][2] = 12u;
+    SAMPLE();                                    /* frame 102: the follow-up starts */
+    for (unsigned i = 0u; i < 3u; ++i) SAMPLE();
+    RecompFrameMeterSummary meter_sum;
+    expect("frame data: a long stun combo scrolls the meter to the follow-up move",
+        recomp_frame_meter_length() == RECOMP_FRAME_METER_FRAMES &&
+        recomp_frame_meter_phase(0u, RECOMP_FRAME_METER_FRAMES - 1u) == RECOMP_METER_STARTUP &&
+        recomp_frame_meter_phase(0u, RECOMP_FRAME_METER_FRAMES - 4u) == RECOMP_METER_STARTUP &&
+        recomp_frame_meter_phase(0u, RECOMP_FRAME_METER_FRAMES - 5u) == RECOMP_METER_IDLE &&
+        recomp_frame_meter_phase(1u, 0u) == RECOMP_METER_HIT_STUN);
+    expect("frame data: a long stun combo's Skill Info and summary follow the follow-up move",
+        recomp_combo_hud_frame_data(0u)->move == 0x2a6u && recomp_combo_hud_frame_data(0u)->startup == 9u &&
+        recomp_frame_meter_summary(&meter_sum) && meter_sum.startup == 4u);
 #undef FRESH
 
     /* Strike priority in frame data: priority 0..9 (including 0, the highest)

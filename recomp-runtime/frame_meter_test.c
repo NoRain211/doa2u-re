@@ -310,6 +310,35 @@ int main(void)
     push_n(RECOMP_FRAME_METER_FRAMES + 20u, RECOMP_METER_RECOVERY, RECOMP_METER_IDLE);
     expect("capped", recomp_frame_meter_length() == RECOMP_FRAME_METER_FRAMES);
 
+    /* A long stun combo: the bars scroll to the latest 80 frames, and once the
+       first move has scrolled off, the next move to start is summarized. */
+    recomp_frame_meter_reset();
+    push_n(10u, RECOMP_METER_STARTUP, RECOMP_METER_IDLE);
+    push_n(2u, RECOMP_METER_ACTIVE, RECOMP_METER_HIT_STUN);
+    push_n(88u, RECOMP_METER_RECOVERY, RECOMP_METER_HIT_STUN); /* 100 frames: the first move is off the bars */
+    push_n(5u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    expect("combo scroll: the first move is summarized until a new one starts",
+        recomp_frame_meter_summary(&s) && s.startup == 10u && s.total == 100u);
+    push_n(6u, RECOMP_METER_STARTUP, RECOMP_METER_HIT_STUN);
+    push_n(2u, RECOMP_METER_ACTIVE, RECOMP_METER_HIT_STUN);
+    push_n(5u, RECOMP_METER_RECOVERY, RECOMP_METER_HIT_STUN);
+    push_n(1u, RECOMP_METER_IDLE, RECOMP_METER_HIT_STUN);
+    expect("combo scroll: bars keep the latest 80 frames",
+        recomp_frame_meter_length() == RECOMP_FRAME_METER_FRAMES &&
+        recomp_frame_meter_phase(0u, RECOMP_FRAME_METER_FRAMES - 1u) == RECOMP_METER_IDLE &&
+        recomp_frame_meter_phase(0u, RECOMP_FRAME_METER_FRAMES - 2u) == RECOMP_METER_RECOVERY &&
+        recomp_frame_meter_phase(0u, RECOMP_FRAME_METER_FRAMES - 10u) == RECOMP_METER_STARTUP &&
+        recomp_frame_meter_phase(1u, 0u) == RECOMP_METER_HIT_STUN);
+    recomp_frame_meter_snapshot(&snap);
+    expect("combo scroll: the summary follows the latest move",
+        recomp_frame_meter_summary(&s) && s.attacker == 0u && s.startup == 6u && s.has_total && s.total == 13u &&
+        !s.has_advantage && snap.length == RECOMP_FRAME_METER_FRAMES && snap.startup == 6u && snap.total == 13u &&
+        snap.phases[0][RECOMP_FRAME_METER_FRAMES - 10u] == RECOMP_METER_STARTUP);
+    push_n(RECOMP_FRAME_METER_HOLD, RECOMP_METER_IDLE, RECOMP_METER_IDLE);
+    expect("combo scroll: still freezes and resets", recomp_frame_meter_frozen());
+    recomp_frame_meter_push(RECOMP_METER_STARTUP, RECOMP_METER_IDLE);
+    expect("combo scroll: a new exchange starts clean", recomp_frame_meter_length() == 1u);
+
     if (failures != 0) return EXIT_FAILURE;
     puts("frame meter ok");
     return EXIT_SUCCESS;
