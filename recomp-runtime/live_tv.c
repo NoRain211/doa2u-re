@@ -14,6 +14,7 @@
 
 enum {
     TV_LOBBY_STATE_MS = 2000u,
+    TV_SCORE_MS = 1000u,
     TV_LIST_REFRESH_MS = 4000u,
     TV_NOTICE_MS = 4500u,
     TV_GAME_SFX_PLAY_EX = 0x000fe450u,
@@ -70,6 +71,7 @@ static struct {
     uint8_t lobby_viewers;
     uint64_t lobby_publisher_xuid;
     uint64_t last_lobby_state_ms;
+    uint64_t last_score_ms;
     uint32_t last_lobby_hash;
     bool header_published;
     uint32_t header_published_seq;
@@ -917,6 +919,7 @@ static void tick_real_lobby_host(uint64_t now_ms)
         tv.step_back_after_match = false;
         tv.last_lobby_hash = 0u;
         tv.last_lobby_state_ms = 0u;
+        tv.last_score_ms = 0u;
     }
     if (kid_zero(tv.real_kid)) return;
 
@@ -933,6 +936,13 @@ static void tick_real_lobby_host(uint64_t now_ms)
         tv.last_lobby_hash = h;
         tv.last_lobby_state_ms = now_ms;
         tv.backend->tv_lobby_state(tv.backend->self, &st);
+    }
+    if ((st.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u && recomp_game_in_fight() &&
+        tv.backend->tv_score != NULL && now_ms >= tv.last_score_ms + TV_SCORE_MS) {
+        tv.last_score_ms = now_ms;
+        RecompLiveTvScore score;
+        recomp_live_tv_read_score(&score);
+        tv.backend->tv_score(tv.backend->self, tv.real_kid, &score);
     }
 }
 

@@ -7,8 +7,9 @@ scattering spectator state across the core matchmaker.
 """
 import struct
 
-# Packet kinds 48..56 (big-endian wire framing, matching recomp-runtime/matchmaker_wire.h).
-(TV_LIST, TV_ROW, TV_WATCH, TV_STATUS, TV_LOBBY_STATE, TV_STATE, TV_PUBLISH, TV_FRAME, TV_NOTIFY) = range(48, 57)
+# Packet kinds 48..57 (big-endian wire framing, matching recomp-runtime/matchmaker_wire.h).
+(TV_LIST, TV_ROW, TV_WATCH, TV_STATUS, TV_LOBBY_STATE, TV_STATE, TV_PUBLISH, TV_FRAME, TV_NOTIFY,
+ TV_SCORE) = range(48, 58)
 
 TV_MAX_SPECTATORS = 16  # slotless spectators per public lobby
 TV_SPECTATORS_PER_ADDRESS = 4  # prevents one address amplifying fan-out traffic
@@ -20,6 +21,7 @@ TV_ACCEPT_SECONDS = 10.0  # grace window after accept while real FIND + join com
 TV_MAX_SETTINGS = 64  # DOA2U type-14 settings record is 49 bytes
 TV_MAX_PAYLOAD = 512  # largest DOA2U msg10 record is 413 bytes + 3-byte datagram header
 TV_MAX_PLAYERS = 8  # g_session_players slots
+TV_SCORE_SECONDS = 5.0  # a host sends its scoreboard each second; an older one is not shown
 
 TV_FLAG_IN_FIGHT = 0x01
 TV_FLAG_RESERVED = 0x02
@@ -54,6 +56,10 @@ TV_PLAYER_ENTRY = struct.Struct(">QI16sB")  # xuid, virtual_ina, gamertag, playe
 TV_PUBLISH_HEAD = struct.Struct(">8sBH")  # kid, stream_kind, payload_len
 TV_FRAME_HEAD = struct.Struct(">8sBBH")  # kid, stream_kind, frame_flags, payload_len
 TV_NOTIFY_BODY = struct.Struct(">8sBBBQ")  # kid, event, value, extra, xuid
+# timer, then per side: character, life, max life. Rows carry it after the attributes,
+# where a runner without it stops reading.
+TV_SCORE_TAIL = struct.Struct(">BBhHBhH")
+TV_SCORE_BODY = struct.Struct(">I8s")  # request, kid; then TV_SCORE_TAIL
 
 
 def live_tv_list_ok(body):
@@ -72,10 +78,15 @@ def live_tv_lobby_state_ok(body):
             TV_LOBBY_STATE_HEAD.size + settings_len + count * TV_PLAYER_ENTRY.size == len(body))
 
 
+def live_tv_score_ok(body):
+    return len(body) == TV_SCORE_BODY.size + TV_SCORE_TAIL.size
+
+
 TV_CHECKS = {
     TV_LIST: live_tv_list_ok,
     TV_WATCH: live_tv_watch_ok,
     TV_LOBBY_STATE: live_tv_lobby_state_ok,
+    TV_SCORE: live_tv_score_ok,
 }
 
 
@@ -95,6 +106,8 @@ class TvSession:
         self.settings = b""
         self.players = ()  # tuple of (xuid, ina_int, gamertag_bytes16, flags)
         self.header = None  # cached msg10 header bytes (subtype 2/3) while in_fight
+        self.score = b""  # the host's latest TV_SCORE_TAIL while in_fight
+        self.score_at = 0.0
         self.publisher_xuid = None
         self.publisher_seen = 0.0
         self.publish_second = int(now)
@@ -364,6 +377,7 @@ class MatchmakerTv:
             if tv.has_reservation(now):
                 flags |= TV_FLAG_RESERVED
             wait_count = len(tv.waitlist) + (1 if tv.has_reservation(now) else 0)
+            fresh = flags & TV_FLAG_IN_FIGHT and now - tv.score_at <= TV_SCORE_SECONDS
             row = TV_ROW_BODY.pack(
                 session.kid, session.key, session.host.xuid, self.padded(session.host.gamertag, 16),
                 self.ina_bytes(session.host.ina), *session.slots, flags,
@@ -371,7 +385,7 @@ class MatchmakerTv:
                 self.padded(self._fighter_tag(session, tv.fighter0_xuid), 16),
                 self.padded(self._fighter_tag(session, tv.fighter1_xuid), 16),
                 len(attributes),
-            ) + attributes
+            ) + attributes + (tv.score if fresh else b"")
             answers.append((self.header(TV_ROW) + nonce +
                             TV_ROW_HEAD.pack(req, self.HRESULT_OK, index, len(rows)) + row, sender))
         return answers
@@ -467,6 +481,7 @@ class MatchmakerTv:
         tv.players = tuple(players)
         if not now_fighting:
             tv.header = None
+            tv.score = b""
         out = []
         for xuid in list(tv.spectators):
             viewer = self.mm.accounts.get(xuid)
@@ -475,6 +490,16 @@ class MatchmakerTv:
         if was_fighting != now_fighting and tv.spectators:
             out.extend(self.notify_lobby_viewers(session, now))
         return out
+
+    def handle_score(self, body, sender, now):
+        _req, kid = TV_SCORE_BODY.unpack_from(body)
+        me = self.mm.online_at(sender, now)
+        session = self.mm.sessions.get(kid)
+        if me is None or session is None or session.host is not me or not session.public_session:
+            return []
+        session.tv.score = bytes(body[TV_SCORE_BODY.size:])
+        session.tv.score_at = now
+        return []
 
     def handle_publish(self, nonce, cookie, body, data, sender, now):
         if len(body) < TV_PUBLISH_HEAD.size or len(data) > self.ASKED + TV_PUBLISH_HEAD.size + TV_MAX_PAYLOAD:

@@ -137,6 +137,14 @@ enum {
     RECOMP_LIVE_TV_EVENT_OFFER_EXPIRED = 4u,
 };
 
+/* A lobby's fight as its host's game shows it, for the browser's match boxes. */
+typedef struct RecompLiveTvScore {
+    uint8_t timer;         /* round seconds left */
+    uint8_t character[2];  /* each side's fighter */
+    int16_t life[2];
+    uint16_t max_life[2];
+} RecompLiveTvScore;
+
 typedef struct RecompLiveTvRow {
     RecompLiveSession session;
     uint8_t flags;
@@ -144,6 +152,8 @@ typedef struct RecompLiveTvRow {
     uint8_t spectator_max;
     char fighter0[RECOMP_LIVE_GAMERTAG_BYTES];
     char fighter1[RECOMP_LIVE_GAMERTAG_BYTES];
+    bool has_score; /* a matchmaker without TV_SCORE sends none */
+    RecompLiveTvScore score;
 } RecompLiveTvRow;
 
 typedef struct RecompLiveTvStatus {
@@ -278,6 +288,8 @@ struct RecompLiveBackend {
     void (*tv_lobby_state)(void *self, const RecompLiveTvState *state);
     void (*tv_publish)(void *self, const uint8_t kid[8], uint8_t stream_kind, const uint8_t *payload, uint16_t size);
     void (*tv_set_callbacks)(void *self, const RecompLiveTvCallbacks *callbacks);
+    /* A host's scoreboard for its public lobby kid (optional). */
+    void (*tv_score)(void *self, const uint8_t kid[8], const RecompLiveTvScore *score);
 };
 
 /* The backend live_xapi.c uses; NULL until recomp_live_backend_set. */

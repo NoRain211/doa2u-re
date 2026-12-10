@@ -46,6 +46,11 @@ enum {
     TV_ONLINE_SESSION_LEAVE = 0x002a4560u,/* online_session_leave() */
     TV_ONLINE_SESSION_TEARDOWN = 0x002a3ea0u, /* online_session_teardown() */
     TV_CLEAR_MATCH_ROLE = 0x002949d0u,    /* clear_match_role() */
+    TV_ROUND_TIMER = 0x0087ae08u,         /* g_round_timer_seconds (u8) */
+    TV_SIDE_CHARACTER = 0x0087ae31u,      /* side record +1; sides 0x94 apart */
+    TV_SIDE_LIFE = 0x0087ae54u,           /* s16; sides 0x94 apart */
+    TV_SIDE_STRIDE = 0x94u,
+    TV_MAX_LIFE = 0x0087d498u,            /* u16 per side */
 
     /* Live page ids (g_live_page_table 0x7c0040) and DOA ONLINE frontend mode. */
     TV_GAME_MODE_LIVE = 21u,
@@ -83,6 +88,7 @@ size_t recomp_live_tv_wrap_msg10(uint8_t *out, size_t capacity, const uint8_t *r
 
 /* Guest RAM readers/writers for real lobby publishing and session join/leave. */
 void recomp_live_tv_read_lobby_state(RecompLiveTvState *out);
+void recomp_live_tv_read_score(RecompLiveTvScore *out);
 uint16_t recomp_live_tv_build_msg10_header(uint8_t out[0x24], uint32_t *out_seq);
 uint16_t recomp_live_tv_build_msg10_end(uint8_t out[0x19]);
 void recomp_live_tv_trigger_session_join(const RecompLiveSession *session, bool shadow);

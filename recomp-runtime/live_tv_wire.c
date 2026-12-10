@@ -16,7 +16,28 @@ enum {
     TV_WIRE_STATE_HEAD = 8u + 5u + 8u + 8u + 2u + 1u,
     TV_WIRE_FRAME_HEAD = 8u + 1u + 1u + 2u,
     TV_WIRE_NOTIFY_BYTES = 8u + 1u + 1u + 1u + 8u,
+    TV_WIRE_SCORE_BYTES = 1u + 2u * (1u + 2u + 2u), /* timer, then per side: character, life, max life */
 };
+
+static void put_score(uint8_t *at, const RecompLiveTvScore *score)
+{
+    at[0] = score->timer;
+    for (unsigned side = 0u; side < 2u; ++side, at += 5u) {
+        at[1] = score->character[side];
+        put16be(at + 2u, (uint16_t)score->life[side]);
+        put16be(at + 4u, score->max_life[side]);
+    }
+}
+
+static void get_score(const uint8_t *at, RecompLiveTvScore *score)
+{
+    score->timer = at[0];
+    for (unsigned side = 0u; side < 2u; ++side, at += 5u) {
+        score->character[side] = at[1];
+        score->life[side] = (int16_t)get16be(at + 2u);
+        score->max_life[side] = get16be(at + 4u);
+    }
+}
 
 static void copy_tag(char out[RECOMP_LIVE_GAMERTAG_BYTES], const uint8_t *field)
 {
@@ -75,6 +96,19 @@ size_t recomp_live_tv_encode_publish(uint8_t *packet, size_t capacity, const uin
     return size;
 }
 
+size_t recomp_live_tv_encode_score(uint8_t *packet, size_t capacity, uint32_t request_id,
+    const uint8_t kid[8], const RecompLiveTvScore *score)
+{
+    static const uint8_t zero[RECOMP_NETPLAY_TOKEN_BYTES] = {0u};
+    const size_t size = MATCH_ASKED + 4u + 8u + TV_WIRE_SCORE_BYTES;
+    if (packet == NULL || kid == NULL || score == NULL || size > capacity) return 0u;
+    uint8_t *at = match_header(packet, LIVE_TV_SCORE, zero, zero);
+    put32be(at, request_id);
+    memcpy(at + 4u, kid, 8u);
+    put_score(at + 12u, score);
+    return size;
+}
+
 bool recomp_live_tv_decode_row(const uint8_t *body, size_t size, uint32_t *request_id,
     uint32_t *hresult, uint8_t *index, uint8_t *total, RecompLiveTvRow *out)
 {
@@ -108,6 +142,10 @@ bool recomp_live_tv_decode_row(const uint8_t *body, size_t size, uint32_t *reque
     copy_tag(out->fighter1, row + 88u);
     out->session.attributes_size = attr_size;
     if (attr_size != 0u) memcpy(out->session.attributes, row + 106u, attr_size);
+    if (size >= TV_WIRE_ROW_FIXED + attr_size + TV_WIRE_SCORE_BYTES) {
+        get_score(body + TV_WIRE_ROW_FIXED + attr_size, &out->score);
+        out->has_score = true;
+    }
     return true;
 }
 

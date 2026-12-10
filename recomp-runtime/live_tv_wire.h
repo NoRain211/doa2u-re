@@ -21,9 +21,12 @@ size_t recomp_live_tv_encode_lobby_state(uint8_t *packet, size_t capacity, uint3
     const RecompLiveTvState *state);
 size_t recomp_live_tv_encode_publish(uint8_t *packet, size_t capacity, const uint8_t kid[8],
     uint8_t stream_kind, const uint8_t *payload, uint16_t payload_size);
+size_t recomp_live_tv_encode_score(uint8_t *packet, size_t capacity, uint32_t request_id,
+    const uint8_t kid[8], const RecompLiveTvScore *score);
 
 /* Decoders return false on malformed/truncated packets.
-   - decode_row: returns true without writing *out when *hresult != 0 or *total == 0.
+   - decode_row: returns true without writing *out when *hresult != 0 or *total == 0;
+     a scoreboard after the attributes sets out->has_score.
    - decode_status: accepts 8-byte failing-HRESULT replies (zeroing *out) as well
      as full 21-byte status replies. */
 bool recomp_live_tv_decode_row(const uint8_t *body, size_t size, uint32_t *request_id,

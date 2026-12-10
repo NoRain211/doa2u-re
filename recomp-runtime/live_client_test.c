@@ -2049,8 +2049,25 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
         memcmp(rows[0].session.id.kid, kid, 8u) == 0 &&
         rows[0].flags == RECOMP_LIVE_TV_FLAG_IN_FIGHT &&
         rows[0].spectator_count == 3u && rows[0].spectator_max == 16u &&
-        strcmp(rows[0].fighter0, "AYANE") == 0 && strcmp(rows[0].fighter1, "HAYATE") == 0);
+        strcmp(rows[0].fighter0, "AYANE") == 0 && strcmp(rows[0].fighter1, "HAYATE") == 0 &&
+        !rows[0].has_score);
     backend->release(backend->self, list_req);
+
+    /* A matchmaker with TV_SCORE adds the host's scoreboard after the attributes. */
+    captured_count = 0u;
+    const RecompLiveRequest score_list = backend->tv_list(backend->self);
+    uint8_t score_row[sizeof row_body + 11u];
+    memcpy(score_row, row_body, sizeof row_body);
+    put32be(score_row, read32be(captured[0] + MATCH_ASKED));
+    static const uint8_t tail[11] = {45u, 5u, 0u, 120u, 0u, 240u, 13u, 255u, 246u, 0u, 240u}; /* life -10 is 255, 246 */
+    memcpy(score_row + sizeof row_body, tail, sizeof tail);
+    feed_body(LIVE_TV_ROW, score_row, sizeof score_row);
+    check("TV_ROW scoreboard parses", done(score_list) &&
+        backend->tv_rows(backend->self, score_list, rows, 2u) == 1u && rows[0].has_score &&
+        rows[0].score.timer == 45u && rows[0].score.character[0] == 5u && rows[0].score.life[0] == 120 &&
+        rows[0].score.max_life[0] == 240u && rows[0].score.character[1] == 13u &&
+        rows[0].score.life[1] == -10 && rows[0].score.max_life[1] == 240u);
+    backend->release(backend->self, score_list);
 
     /* TV_WATCH + TV_STATUS */
     captured_count = 0u;
@@ -2085,6 +2102,12 @@ static void checkTvProtocol(const RecompLiveIdentity *identity)
     backend->tv_publish(backend->self, kid, RECOMP_LIVE_TV_STREAM_FRAME, sample, sizeof sample);
     check("tv_lobby_state and tv_publish send expected kinds",
         captured_count == 2u && captured[0][5] == LIVE_TV_LOBBY_STATE && captured[1][5] == LIVE_TV_PUBLISH);
+    const RecompLiveTvScore out_score = {45u, {5u, 13u}, {120, -10}, {240u, 240u}};
+    backend->tv_score(backend->self, kid, &out_score);
+    check("tv_score sends kid and the row's scoreboard bytes",
+        captured_count == 3u && captured[2][5] == LIVE_TV_SCORE && captured_size[2] == MATCH_ASKED + 4u + 8u + 11u &&
+        memcmp(captured[2] + MATCH_ASKED + 4u, kid, 8u) == 0 &&
+        memcmp(captured[2] + MATCH_ASKED + 12u, tail, sizeof tail) == 0);
 
     /* TV_STATE, TV_FRAME, TV_NOTIFY inbound pushes */
     uint8_t state_pkt[32u + 2u + 29u];
