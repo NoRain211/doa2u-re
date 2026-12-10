@@ -3,7 +3,6 @@
 #include "host_time.h"
 #include "overlay_hud.h"
 
-#include <stdio.h>
 #include <string.h>
 
 /* The readout sits in the bottom-right corner of the active game picture,
@@ -56,7 +55,7 @@ static uint32_t sliding_1s_max(const RecompNetplayStatsMeter *meter)
 }
 
 /* Follows the session in the meter's numbers; false when none runs, which clears it. */
-static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
+bool recomp_netplay_stats_track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
 {
     const bool in_fallback = sample->fallback != RECOMP_NETPLAY_STATS_NONE;
     if (!sample->active && !in_fallback) {
@@ -112,53 +111,6 @@ static bool track(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample
     return true;
 }
 
-static void format_lines(RecompNetplayStatsMeter *meter, const RecompNetplayStatsSample *sample, double now_ms)
-{
-    const bool in_fallback = sample->fallback != RECOMP_NETPLAY_STATS_NONE;
-    if (!sample->ping_known || sample->loopback)
-        snprintf(meter->line[0], sizeof meter->line[0], "PING -- MS");
-    else if (sample->jitter_ms > 0u)
-        snprintf(meter->line[0], sizeof meter->line[0], "PING %3u+-%u MS", sample->ping_ms, sample->jitter_ms);
-    else
-        snprintf(meter->line[0], sizeof meter->line[0], "PING %3u MS", sample->ping_ms);
-    if (!in_fallback && sample->window != 0u)
-        snprintf(meter->line[1], sizeof meter->line[1], "DELAY %u F WIN %u F", sample->delay, sample->window);
-    else
-        snprintf(meter->line[1], sizeof meter->line[1], "LOCKSTEP");
-    if (in_fallback)
-        snprintf(meter->line[2], sizeof meter->line[2], "ROLLBACK OFF");
-    else
-        snprintf(meter->line[2], sizeof meter->line[2], "ROLLBACK %u/%u", meter->last, meter->most);
-    const bool stalled = meter->stall_seen && now_ms - meter->stall_ms < (double)STALL_MS;
-    if (sample->loopback) {
-        snprintf(meter->line[3], sizeof meter->line[3], "NET TEST");
-        meter->status_colour = 0xffa8b8d8u;
-    } else {
-        const char *state = "OK";
-        meter->status_colour = 0xff88e088u;
-        if (sample->fallback == RECOMP_NETPLAY_STATS_DESYNC) {
-            state = "DESYNC";
-            meter->status_colour = 0xffff6868u;
-        } else if (sample->fallback == RECOMP_NETPLAY_STATS_FALLBACK) {
-            state = "FALLBACK";
-            meter->status_colour = 0xffffd24au;
-        } else if (stalled) {
-            state = "STALL";
-            meter->status_colour = 0xffffd24au;
-        }
-        snprintf(meter->line[3], sizeof meter->line[3], "NET %s %s", state, sample->relay ? "RELAY" : "P2P");
-    }
-    meter->count = RECOMP_NETPLAY_STATS_LINES;
-}
-
-unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
-    const RecompNetplayStatsSample *sample, double now_ms)
-{
-    if (!track(meter, sample, now_ms)) return 0u;
-    format_lines(meter, sample, now_ms);
-    return meter->count;
-}
-
 void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms, RecompOverlayNetplayStats *out)
 {
@@ -196,7 +148,7 @@ void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
     RecompNetplayStatsSample sample;
     (void)recomp_netplay_session_stats(&sample);
     const double now_ms = recomp_host_monotonic_ms();
-    if (!track(&meter, &sample, now_ms) || !enabled) {
+    if (!recomp_netplay_stats_track(&meter, &sample, now_ms) || !enabled) {
         recomp_overlay_hud_publish_netplay(NULL);
         return;
     }
