@@ -13,10 +13,14 @@ namespace {
 
 /* One SDL recording stream on the chosen device. The guest's XVoice mic and
    the host's Opus voice each open their own, in their own format; SDL shares
-   the physical device between them. */
+   the physical device between them. While muted the device stays closed (a
+   paused SDL stream keeps it open, which drops Bluetooth headsets to their
+   hands-free profile); unmuting opens every wanted stream with its spec. */
 struct CaptureStream {
     SDL_AudioStream *stream;
     bool sdl_audio_inited;
+    bool wanted;
+    SDL_AudioSpec spec;
 };
 
 std::mutex capture_mutex;
@@ -28,7 +32,7 @@ std::atomic<bool> capture_muted{true};
 std::atomic<bool> chat_off{false};
 RecompVoiceCaptureSource custom_source;
 
-void closeLocked(CaptureStream &capture)
+void releaseLocked(CaptureStream &capture)
 {
     if (capture.stream != nullptr) {
         SDL_DestroyAudioStream(capture.stream);
@@ -38,6 +42,12 @@ void closeLocked(CaptureStream &capture)
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         capture.sdl_audio_inited = false;
     }
+}
+
+void closeLocked(CaptureStream &capture)
+{
+    releaseLocked(capture);
+    capture.wanted = false;
 }
 
 /* RECOMP_VOICE_MIC names the device: its exact name, else the first whose name
@@ -65,9 +75,10 @@ SDL_AudioDeviceID recordingDevice()
     return found != 0 ? found : SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
 }
 
-bool openLocked(CaptureStream &capture, const SDL_AudioSpec &desired)
+bool startLocked(CaptureStream &capture)
 {
-    closeLocked(capture);
+    const SDL_AudioSpec &desired = capture.spec;
+    releaseLocked(capture);
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         if (!failure_logged) {
             std::fprintf(stderr, "recomp voice: SDL audio init failed: %s\n", SDL_GetError());
@@ -82,18 +93,29 @@ bool openLocked(CaptureStream &capture, const SDL_AudioSpec &desired)
             std::fprintf(stderr, "recomp voice: no microphone available (%s); listening only\n", SDL_GetError());
             failure_logged = true;
         }
-        closeLocked(capture);
+        releaseLocked(capture);
         return false;
     }
-    if (!capture_muted.load(std::memory_order_relaxed) && !SDL_ResumeAudioStreamDevice(capture.stream)) {
+    if (!SDL_ResumeAudioStreamDevice(capture.stream)) {
         std::fprintf(stderr, "recomp voice: failed to start microphone (%s)\n", SDL_GetError());
-        closeLocked(capture);
+        releaseLocked(capture);
         return false;
     }
     failure_logged = false;
     std::fprintf(stderr, "recomp voice: microphone opened (%d Hz, %d ch, %s)\n", desired.freq, desired.channels,
         desired.format == SDL_AUDIO_S16 ? "16-bit" : "8-bit");
     return true;
+}
+
+/* A muted stream opens its device on unmute. */
+bool openLocked(CaptureStream &capture, const SDL_AudioSpec &desired)
+{
+    closeLocked(capture);
+    capture.spec = desired;
+    capture.wanted = true;
+    if (capture_muted.load(std::memory_order_relaxed)) return true;
+    capture.wanted = startLocked(capture);
+    return capture.wanted;
 }
 
 /* Drops a stale backlog past max_backlog bytes down to keep bytes, so voice
@@ -228,26 +250,18 @@ uint32_t recomp_voice_capture_host_read(int16_t *out, uint32_t samples)
 void recomp_voice_capture_set_muted(bool muted)
 {
     std::lock_guard<std::mutex> lock(capture_mutex);
-    SDL_AudioStream *streams[2] = {guest_capture.stream, host_capture.stream};
+    CaptureStream *streams[2] = {&guest_capture, &host_capture};
     if (muted) {
         capture_muted.store(true, std::memory_order_relaxed);
-        for (SDL_AudioStream *stream : streams) {
-            if (stream == nullptr) continue;
-            SDL_PauseAudioStreamDevice(stream);
-            SDL_ClearAudioStream(stream);
-        }
+        for (CaptureStream *capture : streams) releaseLocked(*capture);
         return;
     }
-    for (SDL_AudioStream *stream : streams) {
-        if (stream == nullptr) continue;
-        SDL_ClearAudioStream(stream);
-        if (!SDL_ResumeAudioStreamDevice(stream)) {
-            std::fprintf(stderr, "recomp voice: failed to resume microphone (%s); staying muted\n", SDL_GetError());
-            for (SDL_AudioStream *paused : streams)
-                if (paused != nullptr) SDL_PauseAudioStreamDevice(paused);
-            capture_muted.store(true, std::memory_order_relaxed);
-            return;
-        }
+    if (!capture_muted.load(std::memory_order_relaxed)) return;
+    for (CaptureStream *capture : streams) {
+        if (!capture->wanted || startLocked(*capture)) continue;
+        std::fprintf(stderr, "recomp voice: failed to open microphone; staying muted\n");
+        for (CaptureStream *opened : streams) releaseLocked(*opened);
+        return;
     }
     capture_muted.store(false, std::memory_order_relaxed);
 }

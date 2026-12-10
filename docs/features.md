@@ -145,7 +145,7 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   applied on the host vocoder, with live loopback preview on the voice settings
   pages.
 - **Controls and settings:** **PC Settings > Audio > Voice Chat** chooses
-  `Muted` (default: hear others, mic muted until you unmute), `On` (mic
+  `Muted` (default: hear others, mic closed until you unmute), `On` (mic
   unmuted), or `Off` (disables communicator and mic). Press **F7** anytime to
   mute or unmute your microphone. Environment overrides: `RECOMP_VOICE=0|1`,
   `RECOMP_VOICE_MIC=<name>` and `RECOMP_VOICE_VOLUME=<0-200>`.

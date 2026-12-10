@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Voice Chat's microphone state (voice_capture_sdl.cpp) on SDL's dummy audio
    driver: Muted is the default, On unmutes, Off turns voice off, and a
-   microphone opened while muted gives nothing until F7 unmutes it. The "off"
+   microphone opened while muted gives nothing until F7 opens it, and still
+   works after F7 closes and reopens it. The "off"
    and "on" runs have RECOMP_VOICE=0 and RECOMP_VOICE=1 (CMakeLists.txt). */
 #include "voice_capture.h"
 
@@ -88,6 +89,9 @@ int main(int argc, char **argv)
             expect("a mic opened muted gives nothing", !hostFrame());
             recomp_voice_capture_set_muted(false); /* F7 */
             expect("F7 starts the mic", !muted() && hostFrame());
+            recomp_voice_capture_set_muted(true); /* closes the device */
+            recomp_voice_capture_set_muted(false);
+            expect("F7 reopens the mic", !muted() && hostFrame());
             recomp_voice_capture_set_chat(RECOMP_VOICE_CHAT_OFF);
             expect("Off silences an open mic", !hostFrame());
             recomp_voice_capture_host_close();
