@@ -86,12 +86,21 @@ static uint64_t roster_xuid(const uint8_t *slots, unsigned slot)
 static uint32_t list_seen_count;
 static uint64_t list_seen_xuids[8];
 static uint32_t list_seen_records[8];
+static unsigned list_mutate_mode;
+
 void sub_0008DC80(void)
 {
     list_seen_count = *recomp_memory_u32(0x00f099ecu);
     for (uint32_t i = 0u; i < 8u; ++i) {
         list_seen_xuids[i] = roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), i);
         list_seen_records[i] = *recomp_memory_u32(0x00f192a8u + 4u * i);
+    }
+    if (list_mutate_mode == 1u && list_seen_count >= 3u) {
+        /* Mutate the third visible player's flags byte and record pointer. */
+        *recomp_memory(0x00f096f8u + 2u * 0x5eu + 0x5cu, 1u) = 0x42u;
+        *recomp_memory_u32(0x00f192a8u + 2u * 4u) = 0x00b00000u;
+    } else if (list_mutate_mode == 2u) {
+        *recomp_memory_u32(0x00f099ecu) = 0u;
     }
 }
 
@@ -458,6 +467,22 @@ static void test_lobby_list_hides_placeholder_and_viewer(void)
     memcpy(before, live_ram, sizeof before);
     list_frame();
     CHECK(list_seen_count == 0u && memcmp(before, live_ram, sizeof before) == 0);
+
+    /* Mutations to a visible entry map back to its original slot; a leave clear survives. */
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    list_mutate_mode = 1u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(*recomp_memory(0x00f096f8u + 3u * 0x5eu + 0x5cu, 1u) == 0x42u &&
+        *recomp_memory_u32(0x00f192a8u + 3u * 4u) == 0x00b00000u);
+    CHECK(roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), 2u) == mock.me.xuid);
+
+    list_mutate_mode = 2u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 0u);
 
     /* A real lobby the viewer joined is shown unchanged, viewer included. */
     const uint32_t real_ina = 0x0100010au;

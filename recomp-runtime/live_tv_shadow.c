@@ -197,6 +197,7 @@ void recomp_live_tv_with_visible_roster(void (*body)(void))
 
     /* Entries and their record pointers move together, so the list's per-slot
        queries (0x293b20, 0x293c30, 0x298cd0) still describe one player. */
+    uint32_t orig_index[RECOMP_LIVE_TV_MAX_PLAYERS];
     uint32_t kept = 0u;
     for (uint32_t i = 0u; i < count; ++i) {
         uint64_t xuid = 0u;
@@ -205,10 +206,30 @@ void recomp_live_tv_with_visible_roster(void (*body)(void))
         memcpy(players + kept * TV_SESSION_PLAYER_BYTES, saved_players + i * TV_SESSION_PLAYER_BYTES,
             TV_SESSION_PLAYER_BYTES);
         memcpy(records + kept * 4u, saved_records + i * 4u, 4u);
+        orig_index[kept] = i;
         ++kept;
+    }
+    uint8_t compact_players[RECOMP_LIVE_TV_MAX_PLAYERS * TV_SESSION_PLAYER_BYTES];
+    uint8_t compact_records[RECOMP_LIVE_TV_MAX_PLAYERS * 4u];
+    const size_t kept_player_bytes = (size_t)kept * TV_SESSION_PLAYER_BYTES;
+    const size_t kept_record_bytes = (size_t)kept * 4u;
+    if (kept != 0u) {
+        memcpy(compact_players, players, kept_player_bytes);
+        memcpy(compact_records, records, kept_record_bytes);
     }
     *count_slot = kept;
     body();
+    /* If body() changed the roster count (e.g. cleared it on leave), keep the
+       guest's new state instead of resurrecting the snapshot. */
+    if (*count_slot != kept) return;
+    for (uint32_t j = 0u; j < kept; ++j) {
+        if (memcmp(players + j * TV_SESSION_PLAYER_BYTES, compact_players + j * TV_SESSION_PLAYER_BYTES,
+                TV_SESSION_PLAYER_BYTES) != 0)
+            memcpy(saved_players + orig_index[j] * TV_SESSION_PLAYER_BYTES,
+                players + j * TV_SESSION_PLAYER_BYTES, TV_SESSION_PLAYER_BYTES);
+        if (memcmp(records + j * 4u, compact_records + j * 4u, 4u) != 0)
+            memcpy(saved_records + orig_index[j] * 4u, records + j * 4u, 4u);
+    }
     memcpy(players, saved_players, sizeof saved_players);
     memcpy(records, saved_records, sizeof saved_records);
     *count_slot = count;
