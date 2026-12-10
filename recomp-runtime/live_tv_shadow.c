@@ -219,9 +219,15 @@ void recomp_live_tv_with_visible_roster(void (*body)(void))
     }
     *count_slot = kept;
     body();
-    /* If body() changed the roster count (e.g. cleared it on leave), keep the
-       guest's new state instead of resurrecting the snapshot. */
-    if (*count_slot != kept) return;
+    /* A cleared roster (e.g. leave/teardown) must survive; any other unexpected
+       count change restores the full snapshot rather than leaving a compacted table. */
+    if (*count_slot == 0u) return;
+    if (*count_slot != kept) {
+        memcpy(players, saved_players, sizeof saved_players);
+        memcpy(records, saved_records, sizeof saved_records);
+        *count_slot = count;
+        return;
+    }
     for (uint32_t j = 0u; j < kept; ++j) {
         if (memcmp(players + j * TV_SESSION_PLAYER_BYTES, compact_players + j * TV_SESSION_PLAYER_BYTES,
                 TV_SESSION_PLAYER_BYTES) != 0)

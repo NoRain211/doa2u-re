@@ -101,6 +101,8 @@ void sub_0008DC80(void)
         *recomp_memory_u32(0x00f192a8u + 2u * 4u) = 0x00b00000u;
     } else if (list_mutate_mode == 2u) {
         *recomp_memory_u32(0x00f099ecu) = 0u;
+    } else if (list_mutate_mode == 3u && list_seen_count > 1u) {
+        *recomp_memory_u32(0x00f099ecu) = list_seen_count - 1u;
     }
 }
 
@@ -483,6 +485,17 @@ static void test_lobby_list_hides_placeholder_and_viewer(void)
     list_frame();
     list_mutate_mode = 0u;
     CHECK(*recomp_memory_u32(0x00f099ecu) == 0u);
+
+    /* Non-zero count change inside body() restores the full shadow snapshot instead of leaving a compacted table. */
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    memcpy(before, live_ram, sizeof before);
+    list_mutate_mode = 3u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), 2u) == mock.me.xuid);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
 
     /* A real lobby the viewer joined is shown unchanged, viewer included. */
     const uint32_t real_ina = 0x0100010au;
