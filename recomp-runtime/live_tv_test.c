@@ -225,6 +225,7 @@ static void reset_all(void)
     memset(&recomp_runtime, 0, sizeof recomp_runtime);
     recomp_runtime.registers.esp = 0x00001800u;
     recomp_runtime.memory_region_count = 1u; /* mark guest RAM available */
+    *recomp_memory(0x00878392u, 1u) = 21u;   /* default to DOA ONLINE frontend (g_game_mode = 21) */
     memset(&mock, 0, sizeof mock);
     mock.me.xuid = 0x0009000000000099ull;
     snprintf(mock.me.gamertag, sizeof mock.me.gamertag, "SPECTATOR");
@@ -815,11 +816,67 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     recomp_live_tv_filter_pad(0u, &pad, 118u);
     *recomp_memory_u32(0x00f25208u) = 21u;
     *recomp_memory_u32(0x00f09a44u) = 0u;
+    /* Non-DOA-ONLINE modes (e.g. offline main menu = 2) must block DOA TV even with stale live pages. */
+    *recomp_memory(0x00878392u, 1u) = 2u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    memset(recomp_memory(0x00f21cdcu, 8u), 0, 8u);
+    recomp_live_tv_tick(119u);
     memset(&pad, 0, sizeof pad);
     pad.analog_buttons[4] = 255u;
-    CHECK(recomp_live_tv_filter_pad(0u, &pad, 120u));
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 120u));
+    CHECK(pad.analog_buttons[4] == 255u && recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    recomp_live_tv_open_browser();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 122u);
+
+    /* Fighter isolation: entering a real fight (rollback active) while DOA TV was still
+       WATCHING must immediately cancel DOA TV without leaving the real session, pass all
+       fighting buttons (LB/RB/A/B) untouched, and hide all DOA TV UI/overlays. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    CHECK(recomp_live_tv_watch_kid(kid));
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+    const unsigned leaves_before_fight = guest_leave_calls;
+    rollback_active = true;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[1] = 255u; /* B */
+    pad.analog_buttons[4] = 255u; /* RB */
+    pad.analog_buttons[5] = 255u; /* LB */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 125u));
+    CHECK(pad.analog_buttons[1] == 255u && pad.analog_buttons[4] == 255u && pad.analog_buttons[5] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_LEAVE);
+    CHECK(!recomp_live_tv_watch_kid(kid) && recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    RecompLiveTvUiSnapshot fight_snap;
+    recomp_live_tv_ui_snapshot(&fight_snap);
+    CHECK(fight_snap.mode == RECOMP_LIVE_TV_IDLE && !fight_snap.show_notice);
+    /* Even with DOA TV viewers notified in a real lobby, no spectator overlay shows mid-fight. */
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    RecompLiveTvNotify vn;
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 3u;
+    vn.xuid = mock.me.xuid;
+    recomp_live_tv_tick(126u);
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    rollback_active = false;
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 128u);
+
+    /* Safely idle on session_lobby in DOA ONLINE (mode 21): RB still steps back. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(recomp_live_tv_filter_pad(0u, &pad, 130u));
     CHECK(pad.analog_buttons[4] == 0u);
-    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == 1u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == leaves_before_fight + 1u);
 }
 
 int main(void)

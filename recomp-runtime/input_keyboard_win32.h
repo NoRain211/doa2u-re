@@ -24,6 +24,9 @@ uint32_t recomp_input_keyboard_generation(void);
 uint32_t recomp_input_keyboard_text_exit_generation(void);
 /* Whether the last sample saw the key, to tell its pad alias from a pad's button. */
 bool recomp_input_keyboard_sampled(uint32_t key);
+/* Poll a host hotkey (held or pressed since the last poll) independently of
+   pad sampling, so chat/voice keys work on any controller port. */
+bool recomp_input_keyboard_poll_key(uint32_t key);
 /* Typed ASCII characters, including Enter, Backspace and Esc, from WM_CHAR.
    Up to 64 wait and later ones are dropped. take copies up to capacity of
    them, discards the rest and returns the count; out is not NUL-terminated. */

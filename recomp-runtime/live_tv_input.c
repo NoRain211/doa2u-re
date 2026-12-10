@@ -3,7 +3,6 @@
 
 #include "game_state.h"
 #include "kernel_abi.h"
-#include "live_session.h"
 #include "live_tv_shadow.h"
 
 #include <stdio.h>
@@ -55,6 +54,7 @@ void recomp_live_tv_input_swallow_held(void)
 void recomp_live_tv_format_overlay(RecompOverlayText *text)
 {
     recomp_overlay_clear(text);
+    if (recomp_live_tv_enforce_fighter_isolation()) return;
     RecompLiveTvUiSnapshot snap;
     recomp_live_tv_ui_snapshot(&snap);
 
@@ -121,10 +121,7 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
     }
     RecompGameLiveScreen screen;
     recomp_game_live_screen(&screen);
-    const bool menu_shortcuts_ok = screen.live_overlay < 0 && screen.game_mode != 5u &&
-        screen.session_players == 0u && screen.match_role < 2u &&
-        !recomp_live_tv_real_kid_active() && !recomp_live_rollback_active() &&
-        !recomp_game_in_fight() && !recomp_game_round_live();
+    const bool menu_shortcuts_ok = recomp_live_tv_menu_shortcuts_allowed();
     if (menu_shortcuts_ok && screen.live_page == TV_PAGE_MAIN_MENU) {
         if (snap.show_notice) recomp_overlay_set_hint(text, snap.notice);
         else if (!recomp_live_tv_native_ui_enabled())
@@ -209,6 +206,7 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
     }
     if (!recomp_live_tv_has_backend()) return false;
     recomp_live_tv_set_now_ms(now_ms);
+    if (recomp_live_tv_enforce_fighter_isolation()) return false;
 
     const uint32_t cur = pad_mask(gamepad);
     const uint32_t pressed = cur & ~tv_in.prev_buttons;
@@ -325,12 +323,7 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
     if (snap.mode == RECOMP_LIVE_TV_IDLE && btn_rb && recomp_live_tv_guest_ready()) {
         RecompGameLiveScreen screen;
         recomp_game_live_screen(&screen);
-        /* RB / Black is a normal fighting/macro button in matches; never intercept
-           it while in mode 5 / a fight / active rollback or while a Live overlay menu is open. */
-        if (screen.live_overlay >= 0 || screen.game_mode == 5u || screen.match_role >= 2u ||
-            recomp_live_rollback_active() || recomp_game_in_fight() || recomp_game_round_live())
-            return false;
-        const bool menu_ok = !recomp_live_tv_real_kid_active() && screen.session_players == 0u;
+        const bool menu_ok = recomp_live_tv_menu_shortcuts_allowed();
         bool handled = false;
         if (menu_ok && screen.live_page == TV_PAGE_MAIN_MENU) {
             recomp_live_tv_open_browser();
@@ -350,8 +343,7 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
                 recomp_live_tv_watch_kid(f.session_kid);
                 handled = true;
             }
-        } else if (recomp_live_tv_real_kid_active() && !recomp_game_live_is_host() &&
-            recomp_live_tv_can_step_back_now()) {
+        } else if (recomp_live_tv_can_step_back_now()) {
             handled = recomp_live_tv_request_step_back();
         }
         if (handled) {

@@ -46,7 +46,8 @@ enum {
     TV_ONLINE_SESSION_TEARDOWN = 0x002a3ea0u, /* online_session_teardown() */
     TV_CLEAR_MATCH_ROLE = 0x002949d0u,    /* clear_match_role() */
 
-    /* Live page ids (g_live_page_table 0x7c0040). */
+    /* Live page ids (g_live_page_table 0x7c0040) and DOA ONLINE frontend mode. */
+    TV_GAME_MODE_LIVE = 21u,
     TV_PAGE_MAIN_MENU = 2,
     TV_PAGE_SEARCH_RESULTS = 5,
     TV_PAGE_FRIEND_LIST = 7,

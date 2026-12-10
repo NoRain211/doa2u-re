@@ -400,16 +400,26 @@ int main(int argc, char **argv)
     recomp_input_keyboard_sample(keys);
     CHECK(keys[0x0du] == 1u && !keys[0x77u]);
     recomp_input_keyboard_reset();
-    /* Chat/voice hotkeys (sampled()) must still observe held keys even when
-       sample_keyboard() did not run (e.g. controller on a nonzero port in a fight). */
+    /* Independent hotkey polling must observe both held keys and <1-frame taps
+       even when sample_keyboard() never ran (controller on a nonzero port). */
     recomp_input_keyboard_event('T', true);
-    CHECK(recomp_input_keyboard_sampled('T'));
+    CHECK(recomp_input_keyboard_poll_key('T'));
     recomp_input_keyboard_event('T', false);
-    CHECK(!recomp_input_keyboard_sampled('T'));
+    CHECK(!recomp_input_keyboard_poll_key('T'));
+    recomp_input_keyboard_event('T', true);
+    recomp_input_keyboard_event('T', false);
+    CHECK(recomp_input_keyboard_poll_key('T'));
+    CHECK(!recomp_input_keyboard_poll_key('T'));
+    /* Tapping a hotkey during text capture must not linger after text capture ends. */
+    recomp_input_keyboard_want_text(true);
+    recomp_input_keyboard_event(0x76u, true);
+    recomp_input_keyboard_event(0x76u, false);
+    recomp_input_keyboard_want_text(false);
+    CHECK(!recomp_input_keyboard_poll_key(0x76u));
     recomp_input_keyboard_event('T', true);
     recomp_input_keyboard_sample(keys);
     recomp_input_keyboard_reset();
-    CHECK(!recomp_input_keyboard_sampled('T'));
+    CHECK(!recomp_input_keyboard_sampled('T') && !recomp_input_keyboard_poll_key('T'));
 
     CHECK(SDL_Init(SDL_INIT_GAMEPAD));
 

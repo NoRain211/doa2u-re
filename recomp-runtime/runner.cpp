@@ -663,7 +663,7 @@ static void onSwap(std::uint32_t frame)
     recomp_xvoice_pump(voice_now);
     recomp_dsound_streams_pump(voice_now);
     recomp_live_voice_pump(voice_now);
-    recomp_xvoice_poll_mute_key(recomp_input_keyboard_sampled(0x76u), recomp_input_keyboard_text_wanted());
+    recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
     if (!cardPending) return;
     cardPending = false;
