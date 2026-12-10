@@ -8,6 +8,7 @@
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
+#include "live_tv_shadow.h"
 #include "overlay_text.h"
 #include "runtime.h"
 
@@ -694,6 +695,105 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset);
 }
 
+/* 6. Fight/match-setup RB guard (never steal fighting RB macro or tear down
+      a real lobby outside session_lobby) and IN_FIGHT role-4/mode-5 detection. */
+static void test_fight_pad_guard_and_step_back_safety(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {0xau, 0xbu, 0xcu, 0xdu, 0xeu, 0xfu, 1u, 2u};
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 3u; /* 3 players in real lobby */
+    *recomp_memory_u32(0x00f1c93cu) = 0u; /* non-host */
+    recomp_live_tv_tick(100u);
+
+    /* Put DOA2U in mode 5 / match_setup (page 24), role 2 (character select), round not live. */
+    *recomp_memory(0x00878392u, 1u) = 5u; /* g_game_mode = 5 */
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* g_game_mode_state = 5 */
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 24u; /* match_setup */
+    *recomp_memory_u32(0x00f09a44u) = 2u;  /* role 2 (char select) */
+
+    RecompInputGamepad pad;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u; /* RB / Black / R1 */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 120u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 136u);
+
+    /* Role 4 between rounds / KO (round_live == false, mode 5, page match_setup). */
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 160u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 176u);
+
+    /* Active live round (role 4, timer > 0, both fighters' life > 0). */
+    *recomp_memory(0x0087ae08u, 1u) = 60u;
+    *recomp_memory(0x0087ae54u, 2u) = 100u;
+    *recomp_memory(0x0087ae54u + 0x94u, 2u) = 100u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 200u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    RecompOverlayText ov;
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 216u);
+
+    /* Host lobby-state publisher must still report IN_FIGHT between rounds (role 4, mode 5, round_live false). */
+    *recomp_memory(0x0087ae08u, 1u) = 0u;
+    RecompLiveTvState st;
+    recomp_live_tv_read_lobby_state(&st);
+    CHECK((st.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u);
+
+    /* Programmatic step-back while on match_setup / role 4 MUST queue, never leave immediately. */
+    CHECK(recomp_live_tv_request_step_back() && recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    CHECK(guest_leave_calls == 0u);
+    recomp_live_tv_tick(240u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+
+    /* Returning to page 21 (session_lobby) while an overlay is still open must NOT fire yet. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory(0x00f25bc0u + 0x9cu, 1u) = 1u; /* live overlay shown */
+    *recomp_memory(0x00f25bc0u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25bc0u) = 16u; /* voice_settings */
+    recomp_live_tv_tick(260u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+
+    /* Closing the overlay on session_lobby allows queued step-back to fire safely. */
+    *recomp_memory(0x00f25bc0u + 0x9cu, 1u) = 0u;
+    recomp_live_tv_tick(280u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == 1u);
+
+    /* Pressing RB directly while safely idle on session_lobby still steps back. */
+    reset_all();
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    *recomp_memory_u32(0x00f1c93cu) = 0u;
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    recomp_live_tv_tick(100u);
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(recomp_live_tv_filter_pad(0u, &pad, 120u));
+    CHECK(pad.analog_buttons[4] == 0u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == 1u);
+}
+
 int main(void)
 {
     test_shadow_datagrams_and_roster();
@@ -701,6 +801,7 @@ int main(void)
     test_on_demand_publish_and_step_back();
     test_teardown_guard_direct_full_watch_and_backend_sync();
     test_join_after_match_and_lobby_exit_freeze();
+    test_fight_pad_guard_and_step_back_safety();
     if (failures != 0) fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

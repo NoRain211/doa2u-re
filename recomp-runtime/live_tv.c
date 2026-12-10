@@ -690,13 +690,26 @@ bool recomp_live_tv_request_join(void)
     return true;
 }
 
+static bool screen_in_match(const RecompGameLiveScreen *screen)
+{
+    return screen->game_mode == 5u || recomp_game_in_fight() || recomp_game_round_live() ||
+        screen->match_role >= 2u;
+}
+
+bool recomp_live_tv_can_step_back_now(void)
+{
+    if (!recomp_live_tv_guest_ready()) return false;
+    RecompGameLiveScreen screen;
+    recomp_game_live_screen(&screen);
+    return screen.live_page == TV_PAGE_SESSION_LOBBY && screen.live_overlay < 0 &&
+        !screen_in_match(&screen);
+}
+
 bool recomp_live_tv_request_step_back(void)
 {
     if (tv.mode != RECOMP_LIVE_TV_IDLE || !recomp_live_tv_guest_ready()) return false;
     if (kid_zero(tv.real_kid) || recomp_game_live_is_host()) return false;
-    RecompGameLiveScreen screen;
-    recomp_game_live_screen(&screen);
-    if (screen.match_role == TV_MATCH_ROLE_FIGHT || recomp_game_round_live()) {
+    if (!recomp_live_tv_can_step_back_now()) {
         tv.step_back_after_match = !tv.step_back_after_match;
         tv_set_notice(tv.step_back_after_match ? "Will step back to spectate after match"
                                                : "Cancelled spectate after match");
@@ -831,14 +844,9 @@ static void tick_real_lobby_host(uint64_t now_ms)
     }
     if (kid_zero(tv.real_kid)) return;
 
-    if (tv.step_back_after_match && !recomp_game_live_is_host()) {
-        RecompGameLiveScreen screen;
-        recomp_game_live_screen(&screen);
-        if (screen.live_page == TV_PAGE_SESSION_LOBBY && screen.match_role != TV_MATCH_ROLE_FIGHT &&
-            !recomp_game_round_live()) {
-            recomp_live_tv_request_step_back();
-            return;
-        }
+    if (tv.step_back_after_match && !recomp_game_live_is_host() && recomp_live_tv_can_step_back_now()) {
+        recomp_live_tv_request_step_back();
+        return;
     }
 
     if (!recomp_game_live_is_host() || tv.backend->tv_lobby_state == NULL) return;

@@ -337,9 +337,10 @@ slots until the viewer decides to join:
   or join/leave a first-come-first-served waitlist on full lobbies with a 10 s
   reserved slot hold and confirm prompt), `LB/RB` Prev/Next channel-surfing,
   and `B` back to the DOA TV match boxes. Non-host players in a real lobby
-  can press `RB / Black` to step back to spectating immediately between fights
-  or toggle "Spectate after this match" mid-fight; the lobby host stays in
-  slot 0.
+  can press `RB / Black` on the session lobby screen (between fights, with no
+  overlay open) to step back to spectating; during fights and match setup
+  `RB / Black` stays untouched for gameplay controls, and the lobby host stays
+  in slot 0.
 
 Two runners on one machine need a local matchmaker and two play folders,
 each with its own saves:

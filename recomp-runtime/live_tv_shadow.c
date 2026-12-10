@@ -269,7 +269,8 @@ void recomp_live_tv_read_lobby_state(RecompLiveTvState *out)
     if (!recomp_live_tv_guest_ready()) return;
     memcpy(out->kid, recomp_memory(TV_ONLINE_SESSION_KEY, 8u), 8u);
     const uint32_t role = *recomp_memory_u32(TV_MATCH_ROLE);
-    if (role == TV_MATCH_ROLE_FIGHT || recomp_game_round_live()) out->flags |= RECOMP_LIVE_TV_FLAG_IN_FIGHT;
+    if (role == 4u || role == TV_MATCH_ROLE_FIGHT || recomp_game_in_fight() || recomp_game_round_live())
+        out->flags |= RECOMP_LIVE_TV_FLAG_IN_FIGHT;
 
     uint32_t count = *recomp_memory_u32(TV_SESSION_PLAYER_COUNT);
     if (count > RECOMP_LIVE_TV_MAX_PLAYERS) count = RECOMP_LIVE_TV_MAX_PLAYERS;
