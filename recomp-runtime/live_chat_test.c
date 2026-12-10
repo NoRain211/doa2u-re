@@ -28,6 +28,14 @@ static bool fake_sender(const uint8_t kid[8], const char *text)
     return true;
 }
 
+/* The snapshot copies chat.typing before its draw-status return, so read the field alone. */
+static bool chat_typing(void)
+{
+    RecompLiveChatSnapshot snap;
+    (void)recomp_live_chat_snapshot(&snap, 0u);
+    return snap.typing;
+}
+
 int main(void)
 {
     static const uint8_t kid_a[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -96,13 +104,13 @@ int main(void)
     recomp_input_keyboard_reset();
     recomp_live_chat_tick(20150u, false, false);
     recomp_live_chat_tick(20200u, true, false);
-    check("reopened chat for swallow check", recomp_live_chat_typing() && recomp_input_keyboard_text_wanted());
+    check("reopened chat for swallow check", chat_typing() && recomp_input_keyboard_text_wanted());
     recomp_input_keyboard_event('S', true);
     recomp_input_keyboard_char('s');
     recomp_input_keyboard_event(0x0du, true);
     recomp_input_keyboard_char('\r');
     recomp_live_chat_tick(20216u, false, false);
-    check("closed after post", !recomp_live_chat_typing() && !recomp_input_keyboard_text_wanted());
+    check("closed after post", !chat_typing() && !recomp_input_keyboard_text_wanted());
     recomp_input_keyboard_sample(keys);
     check("held Enter and S swallowed after post", !keys[0x0du] && !keys['S']);
     recomp_input_keyboard_event(0x0du, false);
@@ -116,7 +124,7 @@ int main(void)
     recomp_input_keyboard_char(0x1bu);
     recomp_live_chat_tick(20316u, false, false);
     recomp_input_keyboard_sample(keys);
-    check("held Esc swallowed after cancel", !recomp_live_chat_typing() && !keys[0x1bu]);
+    check("held Esc swallowed after cancel", !chat_typing() && !keys[0x1bu]);
     recomp_input_keyboard_reset();
 
     recomp_live_chat_tick(20400u, true, false);
@@ -126,7 +134,7 @@ int main(void)
     recomp_live_chat_tick(20416u, false, recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_sample(keys);
     check("held F8 swallowed for game but still polled for chat",
-        !recomp_live_chat_typing() && !keys[0x77u] && recomp_input_keyboard_poll_key(0x77u));
+        !chat_typing() && !keys[0x77u] && recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_reset();
 
     if (failures != 0) return 1;
