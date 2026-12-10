@@ -594,7 +594,7 @@ to Part B above):
   `15 s` in both cases).
 - [x] `docs/rollback-netcode.md` & `recomp-runtime/netplay_session.cpp`: fixed
   desync-check description (Live checks hash the 32 kept fight pages directly
-  via `recomp_live_hash_spans()` and `recomp_rollback_ring_hash_kept()` without
+  via `recomp_live_hash_spans()` and `RecompDesyncLog::capture` without
   needing a save on confirmed frames).
 - [x] `docs/xbox-live.md`: updated to match the implemented fixes (`backend->logoff()`
   called from `live_task_close` and `live_xonline_cleanup`, stat marshaling in

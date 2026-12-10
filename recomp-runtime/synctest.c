@@ -414,15 +414,6 @@ bool recomp_rollback_ring_load(uint32_t frame)
     return true;
 }
 
-bool recomp_rollback_ring_hash_kept(const RecompRamRange *kept, size_t kept_count,
-    const RecompRamRange *ignored, size_t ignored_count, uint64_t *hash)
-{
-    /* Live RAM equals the newest save's shadow when the frame saved, and a
-       confirmed frame that skipped its save needs none. */
-    return ram_live != NULL &&
-        recomp_snapshots_hash_ranges(ram_live, ram_size, kept, kept_count, ignored, ignored_count, hash);
-}
-
 RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
 {
     read_env();

@@ -623,7 +623,7 @@ static DumpHeader readDumpHeader(const std::filesystem::path &path)
     return out;
 }
 
-static DumpHeader checkOneDump(std::uint32_t expectedRecords)
+static DumpHeader checkOneDump(std::uint32_t expectedRecords, std::uint32_t expectedPlayer = 0u)
 {
     const std::vector<std::filesystem::path> files = dumpsWritten();
     CHECK(files.size() == 1u);
@@ -631,7 +631,7 @@ static DumpHeader checkOneDump(std::uint32_t expectedRecords)
     const std::string name = files[0].filename().string();
     CHECK(name.rfind("desync-", 0) == 0 && name.size() > 4u && name.substr(name.size() - 4u) == ".bin");
     const DumpHeader head = readDumpHeader(files[0]);
-    CHECK(head.ok && head.player == 0u && head.records == expectedRecords);
+    CHECK(head.ok && head.player == expectedPlayer && head.records == expectedRecords);
     std::error_code error;
     std::filesystem::remove_all(dumpFolder, error);
     return head;
@@ -654,13 +654,11 @@ static void testStartFailures()
     CHECK(pairCalls == 0u && binds == 0u);
     CHECK(!runFrame().ran && !recomp_live_rollback_active());
 
-    // The game cannot name the local fighter: no route, no session, and the player index is not recomputed.
-    const unsigned player = recomp_live_rollback_player();
+    // The game cannot name the local fighter: no route, no session.
     pairOk = false;
     pairLocal = 0x0900000au; // would be player 1 against opponentIna, if read from a stale call
     recomp_live_round_started(opponentIna);
     CHECK(pairCalls == 1u && binds == 0u);
-    CHECK(recomp_live_rollback_player() == player);
     CHECK(!runFrame().ran);
     CHECK(sessionBegins == 0u);
 
@@ -730,7 +728,7 @@ static void testConfirmedCheckFrameSkipsSave()
     CHECK(sessionBegins == 1u && binds == 1u);
     // Both sides start the RNG reseed's lockstep batch from 0.
     CHECK(batchResets == 1u);
-    CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 0u);
+    CHECK(recomp_live_rollback_active());
     CHECK(stats().active && stats().window == 0u);
 
     while (recomp_live_rollback_frame() < 31u) runFrame();
@@ -933,7 +931,7 @@ constexpr std::uint16_t remoteMarker = 0x0200u;
 /* A Live fight as the player the opponent's address makes this side. As on the Xbox, guest
    port 0 is this side's own controller and port 1 the opponent's, whichever player it is: the
    game's pause menu and rumble read port 0 alone, so neither reaches the other console. */
-static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer)
+static void checkLivePortRouting(std::uint32_t localIna)
 {
     resetWorld();
     pairLocal = localIna;
@@ -941,7 +939,6 @@ static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer
     peer.know(60u);
     peer.send();
     CHECK(startSession());
-    CHECK(recomp_live_rollback_player() == expectedPlayer);
 
     RecompInputGamepad pad{};
     bool present = false;
@@ -987,8 +984,8 @@ static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer
 
 static void testPadAndRumbleRouting()
 {
-    checkLivePortRouting(0x0100000au, 0u); // 10.0.0.1 against 10.0.0.2: player 0
-    checkLivePortRouting(0x0300000au, 1u); // 10.0.0.3 against 10.0.0.2: player 1
+    checkLivePortRouting(0x0100000au); // 10.0.0.1 against 10.0.0.2
+    checkLivePortRouting(0x0300000au); // 10.0.0.3 against 10.0.0.2
 }
 
 /* A player who entered Live on controller port 2 keeps port 2 as their local pad and
@@ -1070,7 +1067,6 @@ static void testPlayerOneHiddenRumble()
     peer.know(12u);
     peer.send();
     CHECK(startSession());
-    CHECK(recomp_live_rollback_player() == 1u);
     while (recomp_live_rollback_frame() < 16u) runFrame();
     xapiRewinds.clear();
     peer.know(60u);
@@ -1121,7 +1117,7 @@ static void testLoopbackPortsUnchanged()
     recomp_netplay_session_install();
     CHECK(!recomp_netplay_session_live() && recomp_netplay_session_enabled());
     runFrame();
-    CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 1u);
+    CHECK(recomp_live_rollback_active());
     for (unsigned i = 0u; i < 6u; ++i) {
         const Frame frame = runFrame();
         CHECK(frame.ran);
@@ -1429,10 +1425,12 @@ static void testSessionStartDesyncReportsOnly()
 }
 
 // The other side's session failed, perhaps on a check this side never compared: this side's checks go too.
+// Runs as player 1 (10.0.0.3 vs 10.0.0.2) so dump headers verify both player 0 (testDesyncHandsBack) and player 1.
 static void testPeerEndedWritesDump()
 {
     resetWorld();
     collectDumps();
+    pairLocal = 0x0300000au; // 10.0.0.3 against 10.0.0.2: player 1
     peer.know(60u);
     peer.send();
     CHECK(startSession());
@@ -1441,7 +1439,7 @@ static void testPeerEndedWritesDump()
     peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
     CHECK(!runFrame().ran && stops == 0u);
     CHECK(boundNet != nullptr && boundNet->peer_end_reason == 1u + RECOMP_LIVE_END_REWIND);
-    const DumpHeader dump = checkOneDump(2u);
+    const DumpHeader dump = checkOneDump(2u, 1u);
     CHECK(dump.reason == RECOMP_LIVE_END_PEER_ENDED && dump.compared == 0u && dump.peerFrame == 0u);
     ends();
 }

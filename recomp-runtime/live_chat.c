@@ -257,14 +257,6 @@ void recomp_live_chat_tick(uint64_t now_ms, bool key_t_down, bool key_f8_down)
     if (do_submit) (void)recomp_live_chat_submit(submit_buf, now_ms);
 }
 
-bool recomp_live_chat_typing(void)
-{
-    lock();
-    const bool typing = chat.typing;
-    unlock();
-    return typing;
-}
-
 static bool has_visible_messages_locked(uint64_t now_ms)
 {
     for (uint32_t i = 0u; i < chat.count; ++i) {

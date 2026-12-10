@@ -103,7 +103,7 @@ bool recomp_live_tv_decode_row(const uint8_t *body, size_t size, uint32_t *reque
     out->flags = row[68];
     out->spectator_count = row[69];
     out->spectator_max = row[70];
-    out->waitlist_count = row[71];
+    /* row[71] is the waitlist count; nothing reads it. */
     copy_tag(out->fighter0, row + 72u);
     copy_tag(out->fighter1, row + 88u);
     out->session.attributes_size = attr_size;

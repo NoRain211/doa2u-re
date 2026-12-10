@@ -25,8 +25,6 @@ enum {
        that are all different fit 60 runs; identical ones, all 64. */
     RECOMP_NETPLAY_MAX_PACKET = 1185u,
     RECOMP_NETPLAY_SYNC_FRAMES = 32u,
-    /* Frame sync spreads each frame it waits over this many frames. */
-    RECOMP_NETPLAY_SLEW_FRAMES = 4u,
     /* Sub-frame sync: shorter rolling window and finer per-frame micro-slew. */
     RECOMP_NETPLAY_MICRO_SYNC_FRAMES = 16u,
     RECOMP_NETPLAY_MICRO_SLEW_DIV = 16u,
@@ -157,24 +155,12 @@ void recomp_netplay_send_spans(const RecompNetplay *net, uint32_t frame,
     const uint64_t spans[RECOMP_NETPLAY_SPANS]);
 /* Drains the socket into the session. */
 void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *session);
-/* Frames to wait now so neither side runs ahead: half the difference of the
-   two averaged advantages, which cancels the latency both of them include.
-   Call once per new frame with the advantage that frame sent. */
-uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage);
-/* One frame of that wait, in `interval` ticks: banks a waiting frame's worth
-   and returns what this frame may add to the grid, a quarter frame at most
-   and never zero, so every wait drains. *slew keeps what is left. interval
-   must not be zero. */
-uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interval);
 /* Sub-frame lead to wait in `interval` ticks using the latest MICRO_SYNC_FRAMES
    advantages: triggers past a quarter frame and spreads over 1/16-frame steps. */
 uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_t interval);
 /* One frame of micro-slew in `interval` ticks: banks add_ticks and drains at most
    1/MICRO_SLEW_DIV of a frame per call (at least 1 tick while non-zero). */
 uint64_t recomp_netplay_micro_slew_step(uint64_t *slew, uint64_t add_ticks, uint64_t interval);
-/* The input delay for a round trip: enough that the other side predicts at
-   most the frames a rerun can hide within a 60 Hz frame. */
-uint32_t recomp_netplay_input_delay(uint32_t rtt_ms);
 /* Input delay for a measured round trip, jitter and hidden-frame budget. */
 uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uint32_t hidden_frames);
 /* The input delay lockstep frames need so the other side's pad arrives

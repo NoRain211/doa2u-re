@@ -282,79 +282,7 @@ int main(void)
         check("reset clears the reason", !net_b.peer_ended && net_b.peer_end_reason == 0u);
     }
 
-    // Frame wait: a side 4 frames ahead waits 2, then backs off.
-    memset(&net_a, 0, sizeof net_a);
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_a.peer_samples[i] = -2;
-    net_a.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
-    uint32_t waited = 0u;
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_a, 2);
-    check("ahead side waits", waited == 2u);
-    // The wait is spread over SLEW frames each, then the peer needs a round trip.
-    waited = 0u;
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES + 2u * RECOMP_NETPLAY_SLEW_FRAMES; ++i)
-        waited += recomp_netplay_wait_frames(&net_a, 2);
-    check("cooldown", waited == 0u && recomp_netplay_wait_frames(&net_a, 2) == 2u);
-    memset(&net_b, 0, sizeof net_b);
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_b.peer_samples[i] = 2;
-    net_b.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
-    waited = 0u;
-    for (unsigned i = 0u; i < 2u * RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_b, -2);
-    check("behind side never waits", waited == 0u);
-
-    // Frame sync spreads a wait over the frames that follow: one frame's wait
-    // drains in SLEW frames, never as one held frame.
     const uint64_t interval_ns = 1000000000u / 60u;
-    uint64_t slew = 0u, slew_total = 0u, slew_step = 0u;
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SLEW_FRAMES - 1u; ++i) {
-        slew_step = recomp_netplay_slew_step(&slew, i == 0u ? 1u : 0u, interval_ns);
-        slew_total += slew_step;
-    }
-    check("wait spans four frames", slew != 0u);
-    slew_total += recomp_netplay_slew_step(&slew, 0u, interval_ns);
-    check("wait drains in four frames", slew == 0u && slew_total == interval_ns);
-    // A frame's grid advance is interval plus its step, which stays within
-    // interval + interval / SLEW.
-    const uint64_t frame_ticks = 4u * 250u;
-    const uint32_t slew_frames = 2u * RECOMP_NETPLAY_SLEW_FRAMES; // a two-frame wait's drain
-    uint64_t grid = 0u;
-    bool bounded = true;
-    slew = 0u;
-    for (unsigned i = 0u; i < slew_frames; ++i) {
-        const uint64_t advance =
-            frame_ticks + recomp_netplay_slew_step(&slew, i == 0u ? 2u : 0u, frame_ticks);
-        grid += advance;
-        if (advance > frame_ticks + frame_ticks / RECOMP_NETPLAY_SLEW_FRAMES) bounded = false;
-    }
-    check("grid advance bounded", bounded && slew == 0u && grid == (slew_frames + 2u) * frame_ticks);
-    // Two frames of wait add exactly two frames of time, and every wait drains
-    // inside the cooldown it sets, so a side cannot stay permanently slow.
-    bool drains_in_cooldown = true;
-    for (uint32_t frames = 1u; frames <= RECOMP_ROLLBACK_WINDOW; ++frames) {
-        memset(&net_a, 0, sizeof net_a);
-        for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) {
-            net_a.peer_samples[i] = -(int32_t)frames;
-            net_a.local_samples[i] = (int32_t)frames;
-        }
-        net_a.local_count = net_a.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
-        const uint32_t frames_wait = recomp_netplay_wait_frames(&net_a, (int32_t)frames);
-        uint32_t used = 0u;
-        uint64_t drained = 0u;
-        slew = 0u;
-        do {
-            drained += recomp_netplay_slew_step(&slew, used == 0u ? frames_wait : 0u, interval_ns);
-            ++used;
-        } while (slew != 0u);
-        if (frames_wait != frames || drained != (uint64_t)frames * interval_ns ||
-            used > frames * RECOMP_NETPLAY_SLEW_FRAMES ||
-            used > net_a.cooldown || net_a.cooldown < frames * RECOMP_NETPLAY_SLEW_FRAMES)
-            drains_in_cooldown = false;
-    }
-    check("slew drains within the cooldown", drains_in_cooldown);
-    // The quarter-frame step cannot round to zero, not even for a one-tick frame.
-    slew = 0u;
-    check("slew step never zero", recomp_netplay_slew_step(&slew, 1u, 1u) == 1u && slew == 0u &&
-        recomp_netplay_slew_step(&slew, 1u, interval_ns) > 0u);
-
     // Sub-frame sync: nothing before 16 samples on both sides, then a lead past a quarter frame.
     {
         enum { M = RECOMP_NETPLAY_MICRO_SYNC_FRAMES };
@@ -434,16 +362,13 @@ int main(void)
             micro == UINT64_MAX - max_chunk);
     }
 
-    // Input delay: the other side predicts at most two frames.
-    check("near peer no delay", recomp_netplay_input_delay(0u) == 0u && recomp_netplay_input_delay(33u) == 0u);
-    check("delay by round trip", recomp_netplay_input_delay(34u) == 1u && recomp_netplay_input_delay(100u) == 2u &&
-        recomp_netplay_input_delay(101u) == 3u);
-    check("delay capped", recomp_netplay_input_delay(500u) == 4u && recomp_netplay_input_delay(UINT32_MAX) == 4u);
-    // The jitter- and budget-aware delay: zero jitter and the default budget give the same delay.
-    bool same_default = true;
-    for (uint32_t rtt = 0u; rtt < 1200u; ++rtt)
-        same_default = same_default && recomp_netplay_input_delay_for(rtt, 0u, 2u) == recomp_netplay_input_delay(rtt);
-    check("delay for matches the default", same_default);
+    // The default 2-frame hidden budget with no jitter: the other side predicts at most two frames.
+    check("near peer no delay", recomp_netplay_input_delay_for(0u, 0u, 2u) == 0u &&
+        recomp_netplay_input_delay_for(33u, 0u, 2u) == 0u);
+    check("delay by round trip", recomp_netplay_input_delay_for(34u, 0u, 2u) == 1u &&
+        recomp_netplay_input_delay_for(100u, 0u, 2u) == 2u && recomp_netplay_input_delay_for(101u, 0u, 2u) == 3u);
+    check("delay capped", recomp_netplay_input_delay_for(500u, 0u, 2u) == 4u &&
+        recomp_netplay_input_delay_for(UINT32_MAX, 0u, 2u) == 4u);
     check("jitter raises the delay", recomp_netplay_input_delay_for(20u, 15u, 2u) == 1u &&
         recomp_netplay_input_delay_for(20u, 0u, 2u) == 0u);
     check("hidden budget scales the delay", recomp_netplay_input_delay_for(50u, 0u, 1u) == 2u &&

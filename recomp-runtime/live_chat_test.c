@@ -28,6 +28,14 @@ static bool fake_sender(const uint8_t kid[8], const char *text)
     return true;
 }
 
+/* The snapshot copies chat.typing before its draw-status return, so read the field alone. */
+static bool chat_typing(void)
+{
+    RecompLiveChatSnapshot snap;
+    (void)recomp_live_chat_snapshot(&snap, 0u);
+    return snap.typing;
+}
+
 int main(void)
 {
     static const uint8_t kid_a[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -44,7 +52,7 @@ int main(void)
     /* Open chat with T; opening 't' char must be flushed and not appear in draft. */
     recomp_input_keyboard_char('t');
     recomp_live_chat_tick(1000u, true, false);
-    check("typing opened", recomp_live_chat_typing() && recomp_input_keyboard_text_wanted());
+    check("typing opened", recomp_input_keyboard_text_wanted() && recomp_live_chat_snapshot(&snap, 1000u) && snap.typing);
     check("opening t flushed", recomp_live_chat_snapshot(&snap, 1000u) && snap.draft[0] == '\0');
 
     /* Type message with backspace and submit with Enter. */
@@ -52,7 +60,8 @@ int main(void)
     const char *typed = "gg wpx\b!\r";
     for (const char *c = typed; *c != '\0'; ++c) recomp_input_keyboard_char((uint32_t)(unsigned char)*c);
     recomp_live_chat_tick(1032u, false, false);
-    check("typing closed after enter", !recomp_live_chat_typing() && !recomp_input_keyboard_text_wanted());
+    (void)recomp_live_chat_snapshot(&snap, 1032u);
+    check("typing closed after enter", !recomp_input_keyboard_text_wanted() && !snap.typing);
     check("sent clean line", sent_count == 1u && memcmp(sent_kid, kid_a, 8u) == 0 && strcmp(sent_text, "gg wp!") == 0);
 
     /* Slur blocked client-side on submit with a local notice. */
@@ -76,10 +85,11 @@ int main(void)
     recomp_live_chat_receive(kid_a, 43u, "Kasumi", "rematch?", 20000u);
     check("visible before hide", recomp_live_chat_should_draw(20050u));
     recomp_live_chat_tick(20055u, true, false);
-    check("typing opened before F8", recomp_live_chat_typing() && recomp_input_keyboard_text_wanted());
+    check("typing opened before F8", recomp_input_keyboard_text_wanted() && recomp_live_chat_snapshot(&snap, 20055u) && snap.typing);
     recomp_live_chat_tick(20060u, false, true);
+    (void)recomp_live_chat_snapshot(&snap, 20060u);
     check("F8 while typing cancels input and hides chat",
-        !recomp_live_chat_typing() && !recomp_input_keyboard_text_wanted() && !recomp_live_chat_should_draw(20060u));
+        !recomp_input_keyboard_text_wanted() && !snap.typing && snap.hidden && !recomp_live_chat_should_draw(20060u));
     recomp_live_chat_tick(20070u, false, false);
     recomp_live_chat_tick(20080u, false, true);
     check("shown after second F8", recomp_live_chat_should_draw(20080u));
@@ -94,13 +104,13 @@ int main(void)
     recomp_input_keyboard_reset();
     recomp_live_chat_tick(20150u, false, false);
     recomp_live_chat_tick(20200u, true, false);
-    check("reopened chat for swallow check", recomp_live_chat_typing() && recomp_input_keyboard_text_wanted());
+    check("reopened chat for swallow check", chat_typing() && recomp_input_keyboard_text_wanted());
     recomp_input_keyboard_event('S', true);
     recomp_input_keyboard_char('s');
     recomp_input_keyboard_event(0x0du, true);
     recomp_input_keyboard_char('\r');
     recomp_live_chat_tick(20216u, false, false);
-    check("closed after post", !recomp_live_chat_typing() && !recomp_input_keyboard_text_wanted());
+    check("closed after post", !chat_typing() && !recomp_input_keyboard_text_wanted());
     recomp_input_keyboard_sample(keys);
     check("held Enter and S swallowed after post", !keys[0x0du] && !keys['S']);
     recomp_input_keyboard_event(0x0du, false);
@@ -114,7 +124,7 @@ int main(void)
     recomp_input_keyboard_char(0x1bu);
     recomp_live_chat_tick(20316u, false, false);
     recomp_input_keyboard_sample(keys);
-    check("held Esc swallowed after cancel", !recomp_live_chat_typing() && !keys[0x1bu]);
+    check("held Esc swallowed after cancel", !chat_typing() && !keys[0x1bu]);
     recomp_input_keyboard_reset();
 
     recomp_live_chat_tick(20400u, true, false);
@@ -124,7 +134,7 @@ int main(void)
     recomp_live_chat_tick(20416u, false, recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_sample(keys);
     check("held F8 swallowed for game but still polled for chat",
-        !recomp_live_chat_typing() && !keys[0x77u] && recomp_input_keyboard_poll_key(0x77u));
+        !chat_typing() && !keys[0x77u] && recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_reset();
 
     if (failures != 0) return 1;
