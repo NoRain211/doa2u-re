@@ -119,7 +119,9 @@ too); a failed logon the game then closes counts as leaving.
 
 Online, what the rollback fights need is on: guest time is locked to the
 frame, disc reads are synchronous and DirectSound buffers follow the same
-frame clock. The free camera, random CPU costumes and the Dynamic KO replay
+frame clock. Since guest time then follows the frames, each online frame
+outside a fight waits on the runner's 60 Hz grid as fight frames do, so the
+Live pages, lobby and spectating cannot run faster than 60 frames a second. The free camera, random CPU costumes and the Dynamic KO replay
 stay off, since they change one game's memory or timing. The fight HUD, the
 hit voices and the netplay stats readout are not forced off: each player's PC
 SETTINGS row decides, online too, because none of them writes guest memory the

@@ -13,6 +13,7 @@
 #include "overlay.h"
 #include "rollback.h"
 #include "synctest.h"
+#include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
 extern "C" {
 #include "kernel_abi.h"
@@ -766,6 +767,20 @@ static void scheduleFrame()
     if (step != 0u) rollback.cur.next_frame = std::max(rollback.cur.next_frame, now) + nanoseconds(step);
 }
 
+/* Online, guest time is one frame per Swap, so the Live pages, lobby and
+   spectating ran as fast as the presenter took frames: one player's game ran
+   ~2.75x and its 1,200-frame silence timer dropped a live lobby. Frames
+   outside a session take the session's grid. */
+static void paceOnlineFrame()
+{
+    using namespace std::chrono;
+    static steady_clock::time_point next;
+    if (!recomp_xapi_frame_clock_enabled()) return;
+    constexpr steady_clock::duration interval = nanoseconds(frameIntervalNs);
+    next = std::max(next + interval, steady_clock::now() - 2 * interval);
+    recomp_d3d_sleep_until(duration_cast<nanoseconds>(next.time_since_epoch()).count());
+}
+
 /* Live: this side's pads run delay frames after they are read, so they reach
    the other side before it must predict them. Chosen once, when the window
    first opens: the lockstep frames before it timed the round trip. The slots
@@ -1069,7 +1084,10 @@ static void onRollbackFrame(std::uint32_t swap)
     if (!rollback.cur.active) {
         if (rollback.mode == RollbackMode::Live) {
             // A Live session starts at the frame boundary after the round handshake.
-            if (rollback.cur.phase != LivePhase::Pending || recomp_fiber_adapter_model()->current_handle == 0u) return;
+            if (rollback.cur.phase != LivePhase::Pending || recomp_fiber_adapter_model()->current_handle == 0u) {
+                paceOnlineFrame();
+                return;
+            }
             startLiveSession(swap);
         } else {
             if (swap < rollback.start || recomp_fiber_adapter_model()->current_handle == 0u) return;

@@ -27,6 +27,7 @@ extern "C" {
 #include "overlay.h"
 #include "rollback.h"
 #include "synctest.h"
+#include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
 extern "C" {
 #include "kernel_abi.h"
@@ -152,6 +153,9 @@ void recomp_d3d_sleep_until(long long)
     ++sleepCalls;
     if (std::chrono::steady_clock::now() - frameStarted > std::chrono::seconds(5)) raiseHang();
 }
+
+static bool frameClock;
+bool recomp_xapi_frame_clock_enabled(void) { return frameClock; }
 
 void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
 {
@@ -1668,6 +1672,19 @@ static RecompNetplayStatsSample sessionAtWindow(unsigned choice, const char *env
     return sample;
 }
 
+// Online Live pages run on the frame clock; outside a fight each frame still waits on the 60 Hz grid.
+static void testOnlinePagesPaced()
+{
+    resetWorld();
+    const unsigned sleeps = sleepCalls;
+    runFrame();
+    CHECK(sleepCalls == sleeps); // offline the free-running clock paces the guest
+    frameClock = true;
+    runFrame();
+    frameClock = false;
+    CHECK(sleepCalls == sleeps + 1u && !recomp_live_rollback_active());
+}
+
 static void testInputDelayChoice()
 {
     // The PC SETTINGS choice holds unless RECOMP_ROLLBACK_DELAY is set; choice 0 is Auto.
@@ -1762,6 +1779,7 @@ int main()
     run("rematch resets the session", testRematchResetsSession);
     run("rumble flushes at the session's end", testRumbleFlushesAtSessionEnd);
     run("the frontier wait wakes on a packet", testSocketWakeup);
+    run("online pages outside a fight are paced", testOnlinePagesPaced);
     run("input delay choice and env precedence", testInputDelayChoice);
     run("netplay stats report jitter and relay", testNetplayStats);
     run("skip hidden draw in Live mode", testSkipHiddenDrawLive);
