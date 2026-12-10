@@ -223,7 +223,13 @@ records first, all 0x30 bytes of each: the key-repeat latch at `+0x28` keeps
 a side's last frontend press, so a stage chooser's last direction against the
 other side's A failed the frame-30 check. A direction held across the start
 stops auto-repeating until it is pressed again, and both players need a build
-that clears the whole record, which the netplay build check already requires. While bit 0 of the
+that clears the whole record, which the netplay build check already requires.
+They clear them as the handshake returns too: its last act (`0xd1205`) resumes
+the frozen fight tasks (3 and 5 to 11), and they run one step in that same
+scheduler pass, before the frame boundary that starts the session. The game
+mode task (0) has already copied the pads and run the game's own lockstep for
+that pass, and nothing writes them again before that step, so without the
+clear each side's step read its own last lockstep pads. While bit 0 of the
 lockstep flags marks the game's lockstep participants, they are the fighters
 (their XUIDs in `g_lockstep_player0_id` and `g_lockstep_player1_id`, resolved
 through the session table), so a 3+ player lobby pairs the right two and a

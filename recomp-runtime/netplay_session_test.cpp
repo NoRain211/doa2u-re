@@ -672,6 +672,41 @@ static void testStartFailures()
     ends();
 }
 
+/* The round start resumes the fight tasks, which step once before the frame boundary
+   that starts the session: the pads, hurtbox slots and spectator view are clear by then. */
+static void testRoundStartClearsPadsBeforeSession()
+{
+    resetWorld();
+    constexpr std::uint32_t marks[] = {
+        0x00a94a70u,                      // port 0's buttons
+        0x00a94a70u + 3u * 0x30u + 0x2cu, // port 3's hold count
+        0x00a94a70u + 5u * 0x30u,         // session slot 5
+        0x00a94a70u + 6u * 0x30u + 0x28u, // session slot 6's key-repeat latch
+        0x0087d260u,                      // player 0's pad copy
+        0x0087d260u + 3u * 0x30u + 0x2fu, // player 3's pad copy
+        0x0087a948u, 0x00878310u, 0x00877f00u, 0x0087ad80u, // hurtbox slots
+        0x00875c10u,                      // g_spectator_view_mode
+    };
+    for (const std::uint32_t at : marks) ram[at] = 0xa5u;
+
+    // No route: the game keeps its lockstep and its pads.
+    bindOk = false;
+    recomp_live_round_started(opponentIna);
+    for (const std::uint32_t at : marks) CHECK(ram[at] == 0xa5u);
+
+    bindOk = true;
+    recomp_live_round_started(opponentIna);
+    CHECK(!recomp_live_rollback_active());
+    for (const std::uint32_t at : marks) CHECK(ram[at] == 0u);
+
+    peer.know(30u);
+    peer.send();
+    CHECK(runFrame().ran);
+    peer.goodbye();
+    CHECK(!runFrame().ran);
+    ends();
+}
+
 static void testConfirmedCheckFrameSkipsSave()
 {
     resetWorld();
@@ -1670,6 +1705,7 @@ int main()
     CHECK(!saveWaits); // a session's checks skip the flare counts Loopback compares
 
     run("start failures", testStartFailures);
+    run("the round start clears pads before the session", testRoundStartClearsPadsBeforeSession);
     run("confirmed check frame skips its save", testConfirmedCheckFrameSkipsSave);
     run("misprediction rewinds and reruns hidden", testMispredictionRewind);
     run("a save-writing Live page closes the window", testSaveOverlayClosesWindow);
