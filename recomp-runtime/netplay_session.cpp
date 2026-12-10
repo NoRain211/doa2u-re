@@ -548,6 +548,8 @@ static void finishLiveSession()
     std::fprintf(stderr, "recomp live: session over, the game's own Live code continues\n");
 }
 
+static void logPeerSpans();
+
 /* Live: the last pads finishLiveSession kept, repeated by the frame pump. The
    transport's rollback route stays bound until the tail ends, so the peer hears
    them (and this side's goodbye) without the frame thread sleeping. */
@@ -555,6 +557,8 @@ static void pumpLiveTail()
 {
     if (rollback.cur.phase != LivePhase::Tail) return;
     recomp_netplay_receive(&rollback.net, &rollback.cur.session);
+    // Peer D2SP often arrives after this side already ended on frame 30; desyncLog still holds the frame.
+    logPeerSpans();
     recomp_netplay_send(&rollback.net, &rollback.cur.session, 0);
     if (std::chrono::steady_clock::now() < rollback.cur.liveTailUntil) return;
     rollback.cur.phase = LivePhase::Idle;

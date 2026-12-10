@@ -1226,9 +1226,16 @@ static void testDesyncHandsBack()
         CHECK(recomp_netplay_session_stats(&s) && s.fallback == RECOMP_NETPLAY_STATS_DESYNC);
     }
     ends();
-    // The tail then keeps the route for the other player's last packets.
+    // The tail then keeps the route for the other player's last packets, including late D2SP spans.
     CHECK(unbinds == 0u);
+    {
+        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {0x11u, 0x22u, 0x33u, 0x44u};
+        Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
+        packet.resize(recomp_netplay_encode_spans(30u, peerSpans, packet.data()));
+        inbox.push_back(std::move(packet));
+    }
     recomp_netplay_session_on_swap();
+    CHECK(boundNet->peer_span_frame == 30u && boundNet->peer_spans[0] == 0x11u && boundNet->peer_spans[3] == 0x44u);
     // Leaving the fight clears the fallback indicator permanently, even if another fight starts offline.
     ram[modeAddress] = 0u;
     recomp_netplay_session_on_swap();
