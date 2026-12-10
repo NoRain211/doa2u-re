@@ -1291,8 +1291,11 @@ static void testDesyncHandsBack()
     }
     const std::string tailLog = captureStderr([] { recomp_netplay_session_on_swap(); });
     CHECK(boundNet->peer_span_frame == 30u && boundNet->peer_spans[0] == 11u && boundNet->peer_spans[3] == 44u);
-    CHECK(tailLog.find("the other player's span hashes at frame 30:") != std::string::npos);
-    CHECK(tailLog.find("; differing here:") != std::string::npos);
+    const std::string spansLine = "the other player's span hashes at frame 30:";
+    const std::size_t spansAt = tailLog.find(spansLine);
+    CHECK(spansAt != std::string::npos && tailLog.find(spansLine, spansAt + 1u) == std::string::npos);
+    // None of the made-up peer spans match this side's hashes.
+    CHECK(tailLog.find("; differing here: [0] [1] [2] [3]\n") != std::string::npos);
     // A subsequent tail swap does not log the same frame's peer spans a second time.
     const std::string repeatLog = captureStderr([] { recomp_netplay_session_on_swap(); });
     CHECK(repeatLog.find("the other player's span hashes at frame 30:") == std::string::npos);
