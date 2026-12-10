@@ -280,7 +280,7 @@ static bool tv_guest_send_interceptor(uint32_t virtual_ina, const uint8_t *data,
     if (type == 0u || type == 1u) {
         shadow_inject_type2();
         if (tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u)
-            shadow_inject_role(TV_MATCH_ROLE_FIGHT, 2u);
+            shadow_inject_role(TV_MATCH_ROLE_ACTIVE, 2u);
         return true;
     }
     if (type == 5u) {
@@ -292,7 +292,7 @@ static bool tv_guest_send_interceptor(uint32_t virtual_ina, const uint8_t *data,
     if (type == 8u && size >= 4u) {
         if (data[3] == 3u) {
             const uint32_t role = (tv.has_watch_state && (tv.watch_state.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u)
-                ? TV_MATCH_ROLE_FIGHT : TV_MATCH_ROLE_LOBBY;
+                ? TV_MATCH_ROLE_ACTIVE : TV_MATCH_ROLE_LOBBY;
             shadow_inject_role(role, 2u);
         }
         return true;
@@ -339,7 +339,7 @@ static void on_tv_state(const RecompLiveTvState *state, void *user)
     if (tv.shadow_joined) {
         shadow_inject_type10_and_settings();
         if (was_fighting != now_fighting)
-            shadow_inject_role(now_fighting ? TV_MATCH_ROLE_FIGHT : TV_MATCH_ROLE_LOBBY, 4u);
+            shadow_inject_role(now_fighting ? TV_MATCH_ROLE_ACTIVE : TV_MATCH_ROLE_LOBBY, 4u);
     }
     if (was_fighting && !now_fighting && tv.join_after_match) {
         tv.join_after_match = false;

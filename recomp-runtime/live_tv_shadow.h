@@ -54,9 +54,12 @@ enum {
     TV_PAGE_FRIEND_LIST = 7,
     TV_PAGE_SESSION_LOBBY = 21,
 
+    /* g_match_role as two-machine logs show it: 4 while a match runs, for
+       its fighters and for lobby members watching it (a joiner lands in 4);
+       5 once the match's result is written, counting down to the next match
+       of the players it picks, who then go to 2. */
     TV_MATCH_ROLE_LOBBY = 1u,
     TV_MATCH_ROLE_ACTIVE = 4u,
-    TV_MATCH_ROLE_FIGHT = 5u,
 };
 
 bool recomp_live_tv_guest_ready(void);
