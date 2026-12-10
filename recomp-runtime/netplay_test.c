@@ -226,6 +226,26 @@ int main(void)
     for (uint32_t frame = 330u; frame <= 540u; frame += 30u) recomp_netplay_add_check(&net_b, frame, 0u);
     check("forgotten check", !recomp_netplay_own_check(&net_b, &mine));
 
+    // A desync's per-span hashes travel in a packet of their own and change nothing else.
+    {
+        const uint64_t spans[RECOMP_NETPLAY_SPANS] = {
+            0x0123456789abcdefull, 0xfedcba9876543210ull, 1u, 0x8000000000000000ull,
+        };
+        uint8_t spans_packet[RECOMP_NETPLAY_SPANS_BYTES + 1u];
+        const size_t spans_size = recomp_netplay_encode_spans(30u, spans, spans_packet);
+        check("spans packet size", spans_size == RECOMP_NETPLAY_SPANS_BYTES && spans_size < RECOMP_NETPLAY_MAX_PACKET);
+        const uint32_t peer_frame = net_b.peer_check_frame;
+        const uint32_t remote_count = b.remote_count;
+        check("truncated spans rejected", !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size - 1u) &&
+            net_b.peer_span_frame == 0u);
+        check("spans decode", recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
+            net_b.peer_span_frame == 30u && memcmp(net_b.peer_spans, spans, sizeof spans) == 0 &&
+            net_b.peer_check_frame == peer_frame && b.remote_count == remote_count);
+        put32(spans_packet + 4, 0u);
+        check("spans of frame 0 rejected", !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
+            net_b.peer_span_frame == 30u);
+    }
+
     // A session reset clears the counters and keeps the socket, peer and matchmaker's tokens.
     net_b.socket = 7u;
     net_b.socket_ipv6 = true;
@@ -244,7 +264,23 @@ int main(void)
         net_b.match.cookie[3] == 0xa5u);
     check("reset clears the session", !net_b.rtt_known && net_b.rtt_ms == 0u && !net_b.peer_left &&
         net_b.local_samples[2] == 0 && net_b.check_count == 0u && net_b.peer_check_frame == 0u &&
-        !recomp_netplay_own_check(&net_b, &mine));
+        net_b.peer_span_frame == 0u && !recomp_netplay_own_check(&net_b, &mine));
+
+    // A failed session's goodbye: 4 bytes from an older runner, 5 with its reason.
+    {
+        uint8_t ended[6] = {0};
+        put32(ended, ENDED_MAGIC);
+        ended[4] = 2u;
+        check("a 4-byte ended goodbye has no reason", recomp_netplay_decode(&net_b, &b, ended, 4u) &&
+            net_b.peer_ended && net_b.peer_end_reason == 0u);
+        check("a 5-byte ended goodbye carries its reason",
+            recomp_netplay_decode(&net_b, &b, ended, 5u) && net_b.peer_end_reason == 2u);
+        check("the 4-byte copy keeps the reason",
+            recomp_netplay_decode(&net_b, &b, ended, 4u) && net_b.peer_end_reason == 2u);
+        check("a 6-byte ended goodbye is malformed", !recomp_netplay_decode(&net_b, &b, ended, 6u));
+        recomp_netplay_reset_session(&net_b);
+        check("reset clears the reason", !net_b.peer_ended && net_b.peer_end_reason == 0u);
+    }
 
     const uint64_t interval_ns = 1000000000u / 60u;
     // Sub-frame sync: nothing before 16 samples on both sides, then a lead past a quarter frame.
@@ -447,13 +483,17 @@ int main(void)
     }
     check("round trip", net_a.rtt_known && net_b.rtt_known && net_a.rtt_ms < 1000u && net_b.rtt_ms < 1000u);
     check("no goodbye yet", !net_a.peer_left && !net_b.peer_left);
-    recomp_netplay_send_goodbye(&net_b, false);
+    recomp_netplay_send_goodbye(&net_b, false, 3u);
     for (int i = 0; i < 50 && !net_a.peer_ended; ++i) {
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);
     }
     check("a failed session's goodbye is not a leave", net_a.peer_ended && !net_a.peer_left);
-    recomp_netplay_send_goodbye(&net_b, true);
+    sleep_ms(20u);
+    recomp_netplay_receive(&net_a, &a);
+    /* The 4-byte copies older runners read follow the reason without clearing it. */
+    check("a failed session's goodbye says why", net_a.peer_end_reason == 3u);
+    recomp_netplay_send_goodbye(&net_b, true, 0u);
     for (int i = 0; i < 50 && !net_a.peer_left; ++i) {
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);

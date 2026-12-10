@@ -470,8 +470,8 @@ and `tools/matchmaker.py` (3 runs each).
 - **Problem**: Five small correctness defects across the Live glue:
   1. `live_xapi.c` keeps guest pool addresses in `live_search_scratch`,
      `live_search_pointers`, `live_qos_pool`, and function-local static
-     `logon_copy` (line 739), none cleared by `recomp_reset_runtime_modules()`
-     or `live_xonline_cleanup()`.
+     `logon_copy` (line 739), none cleared by an in-process reset (the former
+     `recomp_reset_runtime_modules()` was removed) or `live_xonline_cleanup()`.
   2. `live_task_poll_stat_write()` (`live_xapi.c:573-596`) never calls
      `live_task_log(task, "done"/"failed", ...)`, unlike `live_task_poll`.
   3. `splitServer()` (`live_bridge.cpp:37`) passes `nullptr` as `endptr` to
@@ -487,8 +487,8 @@ and `tools/matchmaker.py` (3 runs each).
 - **Why it hurts**: Each is a silent bug or crash under edge conditions
   (in-process reboot, malformed `RECOMP_LIVE_SERVER`, failed stat writes
   leaving no log trace).
-- **Smallest fix**: Add `recomp_live_xapi_reset()` called from
-  `recomp_reset_runtime_modules()`, add the two `live_task_log` calls, check
+- **Smallest fix**: Call `recomp_live_xapi_reset()` from the in-process reboot
+  path (`recomp_reset_runtime_modules()` was removed), add the two `live_task_log` calls, check
   `endptr` + wrap `recomp_live_client_start` in `try/catch`, fix `>=
   MAX_FRIENDS`, and unlink `.tmp` on `fdopen` error.
 - **Fix size**: `S`

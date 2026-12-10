@@ -21,7 +21,9 @@
      once per match before its first round and waits for the peer's ready
      handshake. Letting it run keeps the game's session messages; the session
      starts on the first frame boundary after it returns, so both sides begin
-     from the released state.
+     from the released state. Its last act (0xd1205) resumes the fight tasks,
+     which step once before that boundary, so recomp_live_round_started
+     clears the pads they read first.
      The title and menu demo scenes (their manager at 0x87f534) run real
      fights with up to four fighters and leave their poses in
      g_fighter_bone_matrices; a fight writes only the bones its own models
@@ -53,6 +55,13 @@
      the batches differ, the seeds differ, and every fight desynced at its
      first check. The hook seeds with the shared lockstep token and session
      key, and zeroes only the batch.
+     game_mode_match_update 0xdb030 reseeds the same RNG every frame once the
+     batch reaches 10, from the session key, the lockstep token,
+     g_online_match_seq and the live batch. The game's lockstep start zeroes the
+     batch, but its own exchanges run on until the round handshake returns, a
+     count each side reaches separately, so the session zeroes it again where
+     it starts (recomp_live_reset_lockstep_batch). The session's frames then
+     add one each on both sides.
    - fighter_should_crouch_after_move 0x11810 (cdecl, 1 argument: side) checks
      the human input ring while g_match_side_setup[side] is non-zero, and
      otherwise falls through to a CPU branch that calls MSVC CRT _rand()
@@ -73,6 +82,9 @@ enum {
     REMOTE_PAD_SLOT = 6u,
     LOCKSTEP_STALLED = 0x00f0a540u, /* g_lockstep_stalled */
     LOCKSTEP_BATCH = 0x00f0a560u,   /* g_lockstep_batch */
+    LOCKSTEP_TOKEN = 0x00f09b88u,   /* the lockstep token */
+    SESSION_KEY = 0x00f21cdcu,      /* two words */
+    ONLINE_MATCH_SEQ = 0x00f19a57u, /* g_online_match_seq */
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
     MATCH_SIDE_SETUP = 0x0087ae30u, /* g_match_side_setup: 1 while human-controlled */
     FIGHTER_STRIDE = 0x94u,
@@ -257,6 +269,22 @@ static void live_fighter_stencil_shadow_draw(void)
 void recomp_live_stop_lockstep(void)
 {
     kernel_call_guest(LOCKSTEP_RESET, NULL, 0u);
+}
+
+void recomp_live_reset_lockstep_batch(void)
+{
+    *recomp_memory_u32(LOCKSTEP_BATCH) = 0u;
+}
+
+RecompLiveSeedInputs recomp_live_seed_inputs(void)
+{
+    RecompLiveSeedInputs in;
+    in.key0 = *recomp_memory_u32(SESSION_KEY);
+    in.key1 = *recomp_memory_u32(SESSION_KEY + 4u);
+    in.token = *recomp_memory_u32(LOCKSTEP_TOKEN);
+    in.batch = *recomp_memory_u32(LOCKSTEP_BATCH);
+    memcpy(&in.match_seq, recomp_memory(ONLINE_MATCH_SEQ, 4u), 4u); /* unaligned */
+    return in;
 }
 
 static void live_lockstep_frame(void)

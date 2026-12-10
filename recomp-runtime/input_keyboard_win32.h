@@ -14,12 +14,17 @@ enum { RECOMP_INPUT_KEY_COUNT = 256u };
 
 void recomp_input_keyboard_event(uint32_t key, bool down);
 void recomp_input_keyboard_reset(void);
-/* Consume press edges while preserving keys still held by the window. */
+/* Consume press edges while preserving keys still held by the window. Keys
+   pressed while text capture is active, or still held when it ends, read as
+   zero here until released, while poll_key() keeps the host hotkey state. */
 void recomp_input_keyboard_sample(uint8_t keys[RECOMP_INPUT_KEY_COUNT]);
-/* Incremented on every key event or reset, so multi-port sampling sees changes. */
+/* Incremented on every key event, reset or text-capture state change. */
 uint32_t recomp_input_keyboard_generation(void);
-/* Whether the last sample saw the key, to tell its pad alias from a pad's button. */
-bool recomp_input_keyboard_sampled(uint32_t key);
+/* Incremented each time text capture ends, so held host keys stay swallowed. */
+uint32_t recomp_input_keyboard_text_exit_generation(void);
+/* Poll a host hotkey (held or pressed since the last poll) independently of
+   pad sampling, so chat/voice keys work on any controller port. */
+bool recomp_input_keyboard_poll_key(uint32_t key);
 /* Typed ASCII characters, including Enter, Backspace and Esc, from WM_CHAR.
    Up to 64 wait and later ones are dropped. take copies up to capacity of
    them, discards the rest and returns the count; out is not NUL-terminated. */

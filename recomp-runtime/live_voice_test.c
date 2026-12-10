@@ -6,6 +6,7 @@
 #include "live_voice.h"
 #include "runtime.h"
 #include "voice_capture.h"
+#include "xvoice_adapter.h"
 
 #include <opus.h>
 
@@ -90,7 +91,9 @@ static unsigned frames_ready, frames_read;
 static double tone_phase;
 static const double TONE_AMPLITUDE = 6000.0;
 
-bool recomp_voice_capture_enabled(void) { return true; }
+/* Voice Chat Off or VOICE OUTPUT OFF (xvoice_adapter.c). */
+static bool voice_off;
+bool recomp_voice_output_off(void) { return voice_off; }
 bool recomp_voice_capture_host_open(void) { return capture_open = true; }
 void recomp_voice_capture_host_close(void) { capture_open = false; }
 uint32_t recomp_voice_capture_host_read(int16_t *out, uint32_t samples)
@@ -244,6 +247,18 @@ int main(int argc, char **argv)
     }
 
     setup_guest();
+    /* --- off from the first pump: nothing latches --- */
+    voice_off = true;
+    frames_ready = 2u;
+    deliver(ina_of(2u), 50u, (const uint8_t *)"", 4);
+    pump_frames(3u);
+    check("off from the start: Opus is still offered", transport_opus);
+    check("off from the start: no microphone, nothing sent", !capture_open && sent_count == 0u && frames_ready == 2u);
+    check("off from the start: arriving frames are dropped unheard", inbox_head == inbox_count &&
+        submits[PEER_SLOT] == 0u);
+    voice_off = false;
+    frames_ready = 0u;
+
     /* --- sending --- */
     frames_ready = 6u;
     pump_frames(3u);
@@ -415,6 +430,41 @@ int main(int argc, char **argv)
     pump_frames(20u);
     check("leaving the page ends the preview and resets its slot", !recomp_live_voice_preview_active() &&
         resets[PREVIEW_SLOT] == 1u);
+
+    /* --- off mid-session, then back on --- */
+    clear_output();
+    sent_count = 0u;
+    put32(0x00f24b00u, 1u);
+    put32(0x00f24cbcu, 1u);
+    frames_ready = 1u;
+    deliver(ina_of(2u), 500u, loud_opus, loud_size);
+    deliver(ina_of(2u), 501u, loud_opus, loud_size);
+    pump_frames(1u);
+    check("before off: preview and talker play", recomp_live_voice_preview_active() &&
+        submits[PREVIEW_SLOT] == 1u && submits[PEER_SLOT] == 1u);
+    const unsigned sent_before_off = sent_count;
+    voice_off = true;
+    frames_ready = 2u;
+    deliver(ina_of(2u), 502u, loud_opus, loud_size);
+    deliver(ina_of(2u), 503u, loud_opus, loud_size);
+    pump_frames(2u);
+    check("off: the microphone closes and nothing is sent", !capture_open && sent_count == sent_before_off &&
+        frames_ready == 2u);
+    check("off: the preview ends and its slot resets", !recomp_live_voice_preview_active() &&
+        resets[PREVIEW_SLOT] == 1u);
+    check("off: the talker stops at once and its slot resets", resets[PEER_SLOT] == 1u);
+    check("off: arriving frames are dropped unheard", inbox_head == inbox_count && submits[PEER_SLOT] == 1u &&
+        submits[PREVIEW_SLOT] == 1u);
+    voice_off = false;
+    put32(0x00f24b00u, 0u);
+    pump_frames(2u);
+    check("back on: the microphone reopens and sends", capture_open && frames_ready == 0u &&
+        sent_count > sent_before_off);
+    deliver(ina_of(2u), 510u, loud_opus, loud_size);
+    deliver(ina_of(2u), 511u, loud_opus, loud_size);
+    pump_frames(1u);
+    check("back on: the talker is heard again", submits[PEER_SLOT] == 2u);
+    pump_frames(20u);
 
     /* --- the engine stops with the game's --- */
     put32(0x00f24ae8u, 0u);

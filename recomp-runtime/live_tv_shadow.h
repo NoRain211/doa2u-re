@@ -21,6 +21,7 @@ enum {
     TV_SESSION_PLAYERS = 0x00f096f8u,     /* g_session_players: 8 x 0x5e slots */
     TV_SESSION_PLAYER_BYTES = 0x5eu,
     TV_SESSION_PLAYER_COUNT = 0x00f099ecu,
+    TV_SESSION_RECORDS = 0x00f192a8u,     /* g_session_player_record_ptrs: 8 x u32, parallel to the slots */
     TV_MATCH_ROLE = 0x00f09a44u,
     TV_LOCKSTEP_FLAGS = 0x00f0a548u,
     TV_LOCKSTEP_P0 = 0x00f1a190u,
@@ -46,13 +47,15 @@ enum {
     TV_ONLINE_SESSION_TEARDOWN = 0x002a3ea0u, /* online_session_teardown() */
     TV_CLEAR_MATCH_ROLE = 0x002949d0u,    /* clear_match_role() */
 
-    /* Live page ids (g_live_page_table 0x7c0040). */
+    /* Live page ids (g_live_page_table 0x7c0040) and DOA ONLINE frontend mode. */
+    TV_GAME_MODE_LIVE = 21u,
     TV_PAGE_MAIN_MENU = 2,
     TV_PAGE_SEARCH_RESULTS = 5,
     TV_PAGE_FRIEND_LIST = 7,
     TV_PAGE_SESSION_LOBBY = 21,
 
     TV_MATCH_ROLE_LOBBY = 1u,
+    TV_MATCH_ROLE_ACTIVE = 4u,
     TV_MATCH_ROLE_FIGHT = 5u,
 };
 
@@ -62,6 +65,11 @@ uint32_t recomp_live_tv_placeholder_ina(void);
 bool recomp_live_tv_is_shadow_ina(uint32_t virtual_ina);
 uint64_t recomp_live_tv_shadow_slot0_xuid(const RecompLiveTvState *state,
     const RecompLiveUser *local_user);
+
+/* Runs body (the lobby list's frame) with the shadow placeholder and the local
+   spectator compacted out of g_session_players, then restores the table. Any
+   other table runs body unchanged. */
+void recomp_live_tv_with_visible_roster(void (*body)(void));
 
 size_t recomp_live_tv_build_type2(uint8_t *out, size_t capacity, const RecompLiveTvState *state,
     const RecompLiveUser *local_user);

@@ -733,7 +733,7 @@ static bool rollback_packet(const uint8_t *data, size_t size)
 {
     if (size < 4u) return false;
     const uint32_t magic = get32(data);
-    return magic == MAGIC || magic == GOODBYE_MAGIC || magic == ENDED_MAGIC;
+    return magic == MAGIC || magic == GOODBYE_MAGIC || magic == ENDED_MAGIC || magic == SPANS_MAGIC;
 }
 
 static void queue_rollback(uint32_t virtual_ina, uint16_t port, const uint8_t *data, size_t size)

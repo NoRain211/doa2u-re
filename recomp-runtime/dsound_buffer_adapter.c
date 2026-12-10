@@ -732,7 +732,7 @@ static bool pump_pass(void)
         const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
         for (uint32_t i = 0u; i < BUFFER_COUNT; ++i) if (buffers[i].root) pump(&buffers[i], now, wall, true);
     }
-    if (!running) pump_started = false; /* the next buffer after a reboot starts another */
+    if (!running) pump_started = false; /* the next buffer starts another */
     recomp_dsound_output_unlock();
     return running;
 }

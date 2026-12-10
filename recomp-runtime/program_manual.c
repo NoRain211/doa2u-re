@@ -182,11 +182,6 @@ static void floor_mirror_camera_at(void) { with_mirror_shape(sub_0027A070); }
 static void floor_mirror_render(void) { with_mirror_shape(sub_0027A430); }
 static void plane_mirror_camera(void) { with_mirror_shape(sub_00280460); }
 
-void recomp_program_manual_reset(void)
-{
-    boot_opening_pending = true;
-}
-
 static void movie_scene_tick(void)
 {
     /* 0x69180 ticks movie scenes 1 and 5: once 0xfa170 reports the movie
@@ -236,9 +231,10 @@ extern void sub_002A8760(void);
    voice icon: 0x80000..0x80002 the headset's talk frames, 0x80003 the icon
    the game shows for a player you muted, -1 none. The local row (the index
    has no session player, 0x293c30) shows the headset whenever the game's
-   voice is on, so the muted microphone (F7, Voice Chat: Muted) shows the
-   muted icon instead. Only the icon changes: hearing others, the Voice
-   Mask and what peers see stay the game's. */
+   voice is on, so the muted microphone (F7, Voice Chat: Muted) or VOICE
+   OUTPUT OFF, which also sends nothing, shows the muted icon instead. Only
+   the icon changes: hearing others, the Voice Mask and what peers see stay
+   the game's. */
 static void lobby_voice_icon(void)
 {
     uint32_t index = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
@@ -246,7 +242,8 @@ static void lobby_voice_icon(void)
     const bool local = index < kernel_call_lifted(sub_00293B10, NULL, 0u) &&
                        kernel_call_lifted(sub_00293C30, &index, 1u) == 0u;
     sub_002A8760();
-    if (local && recomp_runtime.registers.eax - 0x80000u <= 2u && recomp_voice_capture_muted())
+    if (local && recomp_runtime.registers.eax - 0x80000u <= 2u &&
+        (recomp_voice_capture_muted() || recomp_voice_output_off()))
         recomp_runtime.registers.eax = 0x80003u;
 }
 

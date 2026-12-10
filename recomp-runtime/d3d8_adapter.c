@@ -449,17 +449,6 @@ void recomp_d3d8_shutdown(void)
     pending_callback_count = 0u;
 }
 
-void recomp_d3d8_reset_keeping_window(void)
-{
-    RecompD3dPresenter *kept = presenter;
-    presenter = NULL;
-    recomp_d3d8_shutdown();
-    presenter = kept;
-    swap_caller = 0u;
-    present_suppressed = gpu_work_suppressed = false;
-    recomp_d3d8_release_memory(0u, RECOMP_XBOX_RAM_SIZE);
-}
-
 static uint32_t color_header(uint32_t index)
 {
     return DEVICE + COLOR_HEADERS + index * sizeof(RecompD3dSurfaceHeader);
@@ -697,7 +686,7 @@ static void create_device(void)
     if (error != RECOMP_D3D_DEVICE_OK) recomp_stop(2, "d3d8:create-device-model:%u", (unsigned)error);
     for (uint32_t i = 0; i < 2u; ++i) validate_storage(&colors[i]);
     validate_storage(&depth);
-    if (presenter == NULL) { // a reboot keeps the window
+    if (presenter == NULL) {
         // Only this copy names the programs: device_state is rewound every frame.
         RecompD3dPresenterConfig config = candidate.presenter_config;
         recomp_d3d8_load_boot_programs(&config);

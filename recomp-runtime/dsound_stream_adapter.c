@@ -8,6 +8,7 @@
 #include "live_session.h"
 #include "live_voice.h"
 #include "xmo_queue.h"
+#include "xvoice_adapter.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -281,8 +282,9 @@ static void stream_process(void)
             s->hidden_reset = false;
             reset_voice_slot(audio_slot(s));
         }
-        /* The voice settings preview plays the host's Opus copy instead (live_voice.c). */
-        if (vol > DSSTREAM_VOL_MIN && !recomp_live_voice_preview_active()) {
+        /* The voice settings preview plays the host's Opus copy instead (live_voice.c).
+           Only the XHV library (0x2c42d2) creates streams, so this is all voice. */
+        if (vol > DSSTREAM_VOL_MIN && !recomp_live_voice_preview_active() && !recomp_voice_output_off()) {
             const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
             recomp_dsound_output_lock();
             recomp_audio_output_submit(audio_slot(s), pcm, pkt.max_size,

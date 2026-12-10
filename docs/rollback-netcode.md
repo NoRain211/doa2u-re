@@ -49,6 +49,17 @@ Both sides should then start the fight from the same RNG state, which a
 matched-build two-machine session has not yet confirmed. The reported
 two-machine session desynced at its first check before this change.
 
+`game_mode_match_update` (`0xdb030`) also reseeds the RNG every frame once
+the batch reaches 10, from the session key, the token, `g_online_match_seq`
+(the word at `0xf19a57`) and the live batch. The lockstep start
+(`0x29c1b0`, `0x29c7b0`) zeroes the batch, but the game's own exchanges run
+on while the round handshake (`battle_online_round_start`, `0xd1000`)
+waits, and each side reaches its own count. In two-machine runs at about
+173 ms round trip, 3 of 4 matches failed their frame-30 check. A Live
+session therefore zeroes the batch where it starts
+(`recomp_live_reset_lockstep_batch`), and each session frame adds one on
+both sides, so the reseed waits for session frame 10 on both.
+
 A stall does not freeze the fight. This was traced statically before the Live
 adapter could reach the online match scene (XNetStartup used to fail and
 there was no XOnline logon). Game logic runs in task fibers resumed by
@@ -180,10 +191,10 @@ is the reference.
 From swap 3000 of the scripted Story fight, lag 4 over 600 frames rolled
 back 594 times (2,376 frames run again) and lag 8 over 900 frames 890 times
 (7,120 frames). Both dumps matched lag 0 byte for byte, and two lag 0 runs
-match each other, so separate processes simulate the same frames. Only
-a session hides file times: a loopback run reads the save folder's host
-write time into guest RAM (8 bytes at `0x49c304`), so two dumps compare
-only while that folder is unchanged between their runs. A hidden
+match each other, so separate processes simulate the same frames. File
+times are reported to the guest: a loopback run reads the save folder's
+host write time into guest RAM (8 bytes at `0x49c304`), so two dumps
+compare only while that folder is unchanged between their runs. A hidden
 frame costs about 3.7 ms on the development machine (26.4 s more than the
 paced lag 0 run for 7,120 frames), so about three frames of rollback fit in
 a 60 Hz frame; longer delays need input delay as well.
@@ -212,7 +223,13 @@ records first, all 0x30 bytes of each: the key-repeat latch at `+0x28` keeps
 a side's last frontend press, so a stage chooser's last direction against the
 other side's A failed the frame-30 check. A direction held across the start
 stops auto-repeating until it is pressed again, and both players need a build
-that clears the whole record, which the netplay build check already requires. While bit 0 of the
+that clears the whole record, which the netplay build check already requires.
+They clear them as the handshake returns too: its last act (`0xd1205`) resumes
+the frozen fight tasks (3 and 5 to 11), and they run one step in that same
+scheduler pass, before the frame boundary that starts the session. The game
+mode task (0) has already copied the pads and run the game's own lockstep for
+that pass, and nothing writes them again before that step, so without the
+clear each side's step read its own last lockstep pads. While bit 0 of the
 lockstep flags marks the game's lockstep participants, they are the fighters
 (their XUIDs in `g_lockstep_player0_id` and `g_lockstep_player1_id`, resolved
 through the session table), so a 3+ player lobby pairs the right two and a
@@ -499,7 +516,12 @@ last eight and compares the other side's newest with its own for that frame.
 
 A mismatch logs the frame, both hashes, and this side's per-span hashes for
 that frame (fight main, fight tail, battle state and RNG) so reports pinpoint
-which region diverged; writes guest RAM to
+which region diverged, and the RNG reseed's inputs as guest RAM holds them
+then (session key, token, batch and match sequence, with the session frame);
+sends this side's four span hashes for that frame in a 40-byte `D2SP` packet,
+three times and before any goodbye, so the other side's log prints them beside
+its own and names the spans that differ (one log is enough, even when this
+side ends first); writes guest RAM to
 `RECOMP_ROLLBACK_DUMP` when that is set (as of the frame that found it, a
 few frames after the checked one), sends this side's hash again so the other
 side finds the desync too, and ends the rollback session, which hands the
@@ -513,6 +535,12 @@ input-driven divergence, though not non-input divergence inside frame 0), and
 frames 2 to 29 decide whether the fight diverges too. The log says whether
 frame 1 matched; a mismatch logs as above with `(session start, report
 only)` and the session goes on to frame 30's check.
+
+Each session start also logs the RNG reseed's inputs before the batch is
+zeroed and the four fight spans' hashes as frame 0 starts. Compare two
+players' lines: equal span hashes before frame 0 with a frame-1 mismatch
+mean frame 0 itself diverged; different ones mean guest RAM differed before
+the session.
 
 Every mismatch, and a session the other runner ended (its own check or
 rewind failed), also writes a compact dump to

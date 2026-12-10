@@ -167,5 +167,5 @@ void recomp_live_chat_frame(void)
     recomp_live_chat_set_session(in_session, in_session ? kid : nullptr);
     /* 'T' = 0x54 opens chat, VK_F8 = 0x77 toggles visibility. */
     recomp_live_chat_tick(recomp_host_monotonic_ms_u64(),
-        recomp_input_keyboard_sampled('T'), recomp_input_keyboard_sampled(0x77u));
+        recomp_input_keyboard_poll_key('T'), recomp_input_keyboard_poll_key(0x77u));
 }

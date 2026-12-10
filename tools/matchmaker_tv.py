@@ -223,7 +223,11 @@ class MatchmakerTv:
 
     def state_packet(self, session, viewer, now):
         tv = session.tv
-        players = tv.players[:TV_MAX_PLAYERS]
+        # A viewer who just backed out of this lobby can still be in the host's
+        # last state; the shadow roster must never seat them as a player.
+        players = [p for p in tv.players if p[0] != viewer.xuid][:TV_MAX_PLAYERS]
+        fighter0 = 0 if tv.fighter0_xuid == viewer.xuid else tv.fighter0_xuid
+        fighter1 = 0 if tv.fighter1_xuid == viewer.xuid else tv.fighter1_xuid
         if not players:
             players = ((session.host.xuid, self.ina_bytes(session.host.ina),
                         self.padded(session.host.gamertag, 16), 0x80),)
@@ -235,7 +239,7 @@ class MatchmakerTv:
         body = TV_STATE_HEAD.pack(
             session.kid, flags, len(tv.spectators), tv.waitlist_pos(viewer.xuid),
             tv.offer_seconds(viewer.xuid, now), public_open,
-            tv.fighter0_xuid, tv.fighter1_xuid, len(settings), len(players),
+            fighter0, fighter1, len(settings), len(players),
         ) + settings + b"".join(TV_PLAYER_ENTRY.pack(*p) for p in players)
         return (self.header(TV_STATE) + viewer.nonce + body, viewer.endpoint)
 

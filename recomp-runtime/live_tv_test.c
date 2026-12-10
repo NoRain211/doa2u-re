@@ -8,6 +8,7 @@
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
+#include "live_tv_shadow.h"
 #include "overlay_text.h"
 #include "runtime.h"
 
@@ -73,6 +74,37 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t caller_esp, 
 
 void sub_002AF610(void) {}
 void sub_002AFC30(void) {}
+
+static uint64_t roster_xuid(const uint8_t *slots, unsigned slot)
+{
+    uint64_t xuid = 0u;
+    memcpy(&xuid, slots + slot * 0x5eu + 0x24u, 8u);
+    return xuid;
+}
+
+/* The lobby list frame records the table it was shown. */
+static uint32_t list_seen_count;
+static uint64_t list_seen_xuids[8];
+static uint32_t list_seen_records[8];
+static unsigned list_mutate_mode;
+
+void sub_0008DC80(void)
+{
+    list_seen_count = *recomp_memory_u32(0x00f099ecu);
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        list_seen_xuids[i] = roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), i);
+        list_seen_records[i] = *recomp_memory_u32(0x00f192a8u + 4u * i);
+    }
+    if (list_mutate_mode == 1u && list_seen_count >= 3u) {
+        /* Mutate the third visible player's flags byte and record pointer. */
+        *recomp_memory(0x00f096f8u + 2u * 0x5eu + 0x5cu, 1u) = 0x42u;
+        *recomp_memory_u32(0x00f192a8u + 2u * 4u) = 0x00b00000u;
+    } else if (list_mutate_mode == 2u) {
+        *recomp_memory_u32(0x00f099ecu) = 0u;
+    } else if (list_mutate_mode == 3u && list_seen_count > 1u) {
+        *recomp_memory_u32(0x00f099ecu) = list_seen_count - 1u;
+    }
+}
 
 static bool rollback_active, rollback_hidden;
 bool recomp_live_rollback_active(void) { return rollback_active; }
@@ -224,6 +256,7 @@ static void reset_all(void)
     memset(&recomp_runtime, 0, sizeof recomp_runtime);
     recomp_runtime.registers.esp = 0x00001800u;
     recomp_runtime.memory_region_count = 1u; /* mark guest RAM available */
+    *recomp_memory(0x00878392u, 1u) = 21u;   /* default to DOA ONLINE frontend (g_game_mode = 21) */
     memset(&mock, 0, sizeof mock);
     mock.me.xuid = 0x0009000000000099ull;
     snprintf(mock.me.gamertag, sizeof mock.me.gamertag, "SPECTATOR");
@@ -320,6 +353,171 @@ static void test_shadow_datagrams_and_roster(void)
     const size_t n16 = recomp_live_tv_wrap_msg10(buf, sizeof buf, msg10_rec, sizeof msg10_rec, s0, true);
     CHECK(n16 == 3u + 0x170u && recomp_live_game_datagram_ok(buf, n16));
     CHECK((buf[3u + 0x13u] & 0x80u) != 0u); /* bit 31 forced on first frame */
+}
+
+static unsigned roster_local_count(const uint8_t *slots, unsigned count)
+{
+    unsigned n = 0u;
+    for (unsigned i = 0u; i < count; ++i) n += roster_xuid(slots, i) == mock.me.xuid;
+    return n;
+}
+
+/* 1b. A host state that still lists the viewer (who just backed out of the
+       lobby) never seats them in slot 0 or 1, nor twice. */
+static void test_shadow_roster_skips_stale_local_xuid(void)
+{
+    reset_all();
+    static const uint64_t placeholder = 0x0009000000000001ull;
+    RecompLiveTvState st;
+    memset(&st, 0, sizeof st);
+    st.player_count = 2u;
+    st.players[0].xuid = 0x0009000000000010ull;
+    st.players[0].flags = 0x80u;
+    snprintf(st.players[0].gamertag, sizeof st.players[0].gamertag, "HOSTONE");
+    st.players[1].xuid = mock.me.xuid;
+    snprintf(st.players[1].gamertag, sizeof st.players[1].gamertag, "SPECTATOR");
+    st.fighter0_xuid = st.players[0].xuid;
+    st.fighter1_xuid = mock.me.xuid;
+
+    uint8_t buf[1024];
+    size_t n = recomp_live_tv_build_type2(buf, sizeof buf, &st, &mock.me);
+    CHECK(n > 0u && recomp_live_game_datagram_ok(buf, n));
+    CHECK(buf[0x34u] == 3u);
+    CHECK(roster_xuid(buf + 0x39u, 0u) == st.players[0].xuid);
+    CHECK(roster_xuid(buf + 0x39u, 1u) == placeholder);
+    CHECK(roster_xuid(buf + 0x39u, 2u) == mock.me.xuid);
+    CHECK(roster_local_count(buf + 0x39u, buf[0x34u]) == 1u);
+
+    /* Viewer listed first and named fighter 0: the host still takes slot 0. */
+    st.players[0].xuid = mock.me.xuid;
+    st.players[1].xuid = 0x0009000000000010ull;
+    st.fighter0_xuid = mock.me.xuid;
+    st.fighter1_xuid = 0u;
+    CHECK(recomp_live_tv_shadow_slot0_xuid(&st, &mock.me) == 0x0009000000000010ull);
+    n = recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me);
+    CHECK(n > 0u && recomp_live_game_datagram_ok(buf, n));
+    CHECK(buf[3] == 3u);
+    CHECK(roster_xuid(buf + 8u, 0u) == 0x0009000000000010ull);
+    CHECK(roster_xuid(buf + 8u, 1u) == placeholder);
+    CHECK(roster_local_count(buf + 8u, buf[3]) == 1u && roster_xuid(buf + 8u, 2u) == mock.me.xuid);
+
+    /* A full lobby still listing the viewer: 7 real players plus the viewer. */
+    st.player_count = 8u;
+    for (uint8_t i = 0u; i < 8u; ++i) {
+        st.players[i].xuid = i == 3u ? mock.me.xuid : 0x0009000000000010ull + i;
+        st.players[i].flags = i == 0u ? 0x80u : 0u;
+    }
+    st.fighter0_xuid = mock.me.xuid;
+    st.fighter1_xuid = mock.me.xuid;
+    n = recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me);
+    CHECK(n > 0u && buf[3] == 8u);
+    CHECK(roster_xuid(buf + 8u, 0u) == st.players[0].xuid && roster_xuid(buf + 8u, 1u) == st.players[1].xuid);
+    CHECK(roster_xuid(buf + 8u, 2u) == mock.me.xuid && roster_local_count(buf + 8u, buf[3]) == 1u);
+    for (unsigned i = 0u; i < 8u; ++i) CHECK(roster_xuid(buf + 8u, i) != placeholder);
+}
+
+static void load_guest_roster(const uint8_t *slots, uint8_t count)
+{
+    memcpy(recomp_memory(0x00f096f8u, (size_t)count * 0x5eu), slots, (size_t)count * 0x5eu);
+    *recomp_memory_u32(0x00f099ecu) = count;
+    for (uint32_t i = 0u; i < 8u; ++i) *recomp_memory_u32(0x00f192a8u + 4u * i) = 0x00a00000u + i * 0x40u;
+    memcpy(recomp_memory(0x00f191f4u, 8u), &mock.me.xuid, 8u);
+}
+
+/* 1c. While spectating, the lobby list sees only the real players: no
+       Waiting placeholder and no viewer. The table is restored afterwards. */
+static void test_lobby_list_hides_placeholder_and_viewer(void)
+{
+    reset_all();
+    RecompFunction list_frame = recomp_live_tv_lookup(0x0008dc80u);
+    CHECK(list_frame != NULL);
+    if (list_frame == NULL) return;
+
+    RecompLiveTvState st;
+    memset(&st, 0, sizeof st);
+    st.player_count = 1u;
+    st.players[0].xuid = 0x0009000000000010ull;
+    st.players[0].flags = 0x80u;
+    uint8_t buf[1024];
+    CHECK(recomp_live_tv_build_type2(buf, sizeof buf, &st, &mock.me) > 0u && buf[0x34u] == 3u);
+    load_guest_roster(buf + 0x39u, buf[0x34u]);
+    static uint8_t before[sizeof live_ram];
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 1u);
+    CHECK(list_seen_xuids[0] == st.players[0].xuid && list_seen_records[0] == 0x00a00000u);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* Three real players: the list shows them in order with their own records. */
+    st.player_count = 3u;
+    st.players[1].xuid = 0x0009000000000011ull;
+    st.players[2].xuid = 0x0009000000000012ull;
+    st.fighter0_xuid = st.players[0].xuid;
+    st.fighter1_xuid = st.players[1].xuid;
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 3u);
+    CHECK(list_seen_xuids[0] == st.players[0].xuid && list_seen_xuids[1] == st.players[1].xuid &&
+        list_seen_xuids[2] == st.players[2].xuid);
+    CHECK(list_seen_records[0] == 0x00a00000u && list_seen_records[1] == 0x00a00040u &&
+        list_seen_records[2] == 0x00a000c0u);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* An emptied shadow table is shown empty and left unchanged. */
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 0u && memcmp(before, live_ram, sizeof before) == 0);
+
+    /* Mutations to a visible entry map back to its original slot; a leave clear survives. */
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    list_mutate_mode = 1u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(*recomp_memory(0x00f096f8u + 3u * 0x5eu + 0x5cu, 1u) == 0x42u &&
+        *recomp_memory_u32(0x00f192a8u + 3u * 4u) == 0x00b00000u);
+    CHECK(roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), 2u) == mock.me.xuid);
+
+    list_mutate_mode = 2u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 0u);
+
+    /* Non-zero count change inside body() restores the full shadow snapshot instead of leaving a compacted table. */
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    memcpy(before, live_ram, sizeof before);
+    list_mutate_mode = 3u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), 2u) == mock.me.xuid);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* Only placeholders and the viewer: the list sees an empty table, and the roster comes back intact. */
+    static const uint64_t placeholder = 0x0009000000000001ull;
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), i) != mock.me.xuid)
+            memcpy(recomp_memory(0x00f096f8u + i * 0x5eu + 0x24u, 8u), &placeholder, 8u);
+    }
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 0u);
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* A real lobby the viewer joined is shown unchanged, viewer included. */
+    const uint32_t real_ina = 0x0100010au;
+    memcpy(buf + 8u, &real_ina, 4u);
+    load_guest_roster(buf + 8u, 4u);
+    list_frame();
+    CHECK(list_seen_count == 4u && list_seen_xuids[2] == mock.me.xuid);
 }
 
 /* 2. Browser, channel surfing, shadow interceptor, waitlist 10 s offer, and lobby-closed notice. */
@@ -666,6 +864,50 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     held_b.analog_buttons[1] = 255u;
     recomp_live_tv_filter_pad(0u, &held_b, 400u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&held_b, 0, sizeof held_b);
+    recomp_live_tv_filter_pad(0u, &held_b, 401u);
+
+    /* Host closing a watched lobby during a live fight (mode 5, match_setup page 24)
+       must leave WATCHING immediately and reopen the browser once DOA2U returns to
+       DOA ONLINE main menu, instead of getting stuck in WATCHING. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(402u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x00878392u, 1u) = 5u; /* g_game_mode = 5 (match) */
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* g_game_mode_state = 5 (in fight) */
+    *recomp_memory_u32(0x00f25208u) = 24u; /* match_setup */
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    RecompLiveTvNotify closed_fight;
+    memset(&closed_fight, 0, sizeof closed_fight);
+    memcpy(closed_fight.kid, mock.rows[0].session.id.kid, 8u);
+    closed_fight.event = RECOMP_LIVE_TV_EVENT_CLOSED;
+    mock.cbs.on_notify(&closed_fight, mock.cbs.user);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    recomp_live_tv_tick(406u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+
+    /* Pressing B to leave while watching a live fight (mode 5, match_setup page 24)
+       must likewise arm browser reopen for when DOA2U returns to main menu. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(408u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x00878392u, 1u) = 5u;
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    press_pad(0u, 1u, 410u); /* B while watching a fight */
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    recomp_live_tv_tick(414u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+    recomp_live_tv_close_browser();
 
     /* Malformed relayed msg10 frame (wrong subtype/size) MUST be rejected before injection. */
     CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
@@ -694,13 +936,247 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_reset);
 }
 
+/* 6. Fight/match-setup RB guard (never steal fighting RB macro or tear down
+      a real lobby outside session_lobby) and IN_FIGHT role-4/mode-5 detection. */
+static void test_fight_pad_guard_and_step_back_safety(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {0xau, 0xbu, 0xcu, 0xdu, 0xeu, 0xfu, 1u, 2u};
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 3u; /* 3 players in real lobby */
+    *recomp_memory_u32(0x00f1c93cu) = 0u; /* non-host */
+    recomp_live_tv_tick(100u);
+
+    /* Put DOA2U in mode 5 / match_setup (page 24), role 2 (character select), round not live. */
+    *recomp_memory(0x00878392u, 1u) = 5u; /* g_game_mode = 5 */
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* g_game_mode_state = 5 */
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 24u; /* match_setup */
+    *recomp_memory_u32(0x00f09a44u) = 2u;  /* role 2 (char select) */
+
+    RecompInputGamepad pad;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u; /* RB / Black / R1 */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 120u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 136u);
+
+    /* Role 4 between rounds / KO (round_live == false, mode 5, page match_setup). */
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 160u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 176u);
+
+    /* Active live round (role 4, timer > 0, both fighters' life > 0). */
+    *recomp_memory(0x0087ae08u, 1u) = 60u;
+    *recomp_memory(0x0087ae54u, 2u) = 100u;
+    *recomp_memory(0x0087ae54u + 0x94u, 2u) = 100u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 200u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    RecompOverlayText ov;
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 216u);
+
+    /* Host lobby-state publisher must still report IN_FIGHT between rounds (role 4, mode 5, round_live false). */
+    *recomp_memory(0x0087ae08u, 1u) = 0u;
+    RecompLiveTvState st;
+    recomp_live_tv_read_lobby_state(&st);
+    CHECK((st.flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u);
+
+    /* Programmatic step-back while on match_setup / role 4 MUST queue, never leave immediately. */
+    CHECK(recomp_live_tv_request_step_back() && recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    CHECK(guest_leave_calls == 0u);
+    recomp_live_tv_tick(240u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+
+    /* Returning to page 21 (session_lobby) while an overlay is still open must NOT fire yet. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory(0x00f25bc0u + 0x9cu, 1u) = 1u; /* live overlay shown */
+    *recomp_memory(0x00f25bc0u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25bc0u) = 16u; /* voice_settings */
+    recomp_live_tv_tick(260u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+
+    /* Closing the overlay on session_lobby allows queued step-back to fire safely. */
+    *recomp_memory(0x00f25bc0u + 0x9cu, 1u) = 0u;
+    recomp_live_tv_tick(280u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == 1u);
+
+    /* Pressing RB directly while safely idle on session_lobby still steps back. */
+    reset_all();
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    *recomp_memory_u32(0x00f1c93cu) = 0u;
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    recomp_live_tv_tick(100u);
+    /* Active rollback blocks both RB step-back and opening the browser directly. */
+    rollback_active = true;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 110u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    recomp_live_tv_open_browser();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 114u);
+    rollback_active = false;
+    /* Even in mode 21, a stale main_menu page while in a real session (or role >= 2)
+       must never open the DOA TV browser or show menu RB shortcut hints. */
+    *recomp_memory_u32(0x00f25208u) = 2u; /* TV_PAGE_MAIN_MENU */
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* role 2 (pre-match) */
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 116u));
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    recomp_live_tv_open_browser();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 118u);
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    /* Non-DOA-ONLINE modes (e.g. offline main menu = 2) must block DOA TV even with stale live pages. */
+    *recomp_memory(0x00878392u, 1u) = 2u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    memset(recomp_memory(0x00f21cdcu, 8u), 0, 8u);
+    recomp_live_tv_tick(119u);
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 120u));
+    CHECK(pad.analog_buttons[4] == 255u && recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    recomp_live_tv_open_browser();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 122u);
+
+    /* Fighter isolation: entering a real fight (rollback active) while DOA TV was still
+       WATCHING must immediately cancel DOA TV without leaving the real session, pass all
+       fighting buttons (LB/RB/A/B) untouched, and hide all DOA TV UI/overlays. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    CHECK(recomp_live_tv_watch_kid(kid));
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+    const unsigned leaves_before_fight = guest_leave_calls;
+    rollback_active = true;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[1] = 255u; /* B */
+    pad.analog_buttons[4] = 255u; /* RB */
+    pad.analog_buttons[5] = 255u; /* LB */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 125u));
+    CHECK(pad.analog_buttons[1] == 255u && pad.analog_buttons[4] == 255u && pad.analog_buttons[5] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
+    CHECK(mock.last_watch_action == RECOMP_LIVE_TV_ACTION_LEAVE);
+    CHECK(!recomp_live_tv_watch_kid(kid) && recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    RecompLiveTvUiSnapshot fight_snap;
+    recomp_live_tv_ui_snapshot(&fight_snap);
+    CHECK(fight_snap.mode == RECOMP_LIVE_TV_IDLE && !fight_snap.show_notice);
+    /* Even with DOA TV viewers notified in a real lobby, no spectator overlay shows mid-fight. */
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    RecompLiveTvNotify vn;
+    memset(&vn, 0, sizeof vn);
+    memcpy(vn.kid, kid, 8u);
+    vn.event = RECOMP_LIVE_TV_EVENT_VIEWERS;
+    vn.value = 3u;
+    vn.xuid = mock.me.xuid;
+    recomp_live_tv_tick(126u);
+    mock.cbs.on_notify(&vn, mock.cbs.user);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    /* Holding RB through the end of a fight into the first post-fight session_lobby
+       frame must NOT trigger a spurious step-back edge until RB is released and pressed
+       freshly. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u; /* still held across rollback_active -> false */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 127u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
+    rollback_active = false;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u; /* first post-fight frame with RB still held */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 128u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 129u);
+
+    /* Non-rollback fighter isolation: rollback_active == false, g_game_mode_state == 5,
+       and a real lockstep fight pair including local XUID must still cancel WATCHING and
+       pass fighting buttons untouched without leaving the real session. */
+    CHECK(recomp_live_tv_watch_kid(kid));
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+    const uint64_t opp_xuid = 0x00090000000000aaull;
+    const uint32_t rec0 = 0x00f0a5a0u;
+    const uint32_t rec1 = rec0 + 0x30u;
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    *recomp_memory_u32(0x00f192a8u) = rec0;
+    *recomp_memory_u32(0x00f192a8u + 4u) = rec1;
+    memcpy(recomp_memory(rec0, 8u), &mock.me.xuid, 8u);
+    *recomp_memory_u32(rec0 + 0x18u) = 0x0500010au;
+    *recomp_memory(rec0 + 0x2cu, 1u) = 1u;
+    memcpy(recomp_memory(rec1, 8u), &opp_xuid, 8u);
+    *recomp_memory_u32(rec1 + 0x18u) = 0x0600010au;
+    *recomp_memory(rec1 + 0x2cu, 1u) = 0u;
+    memcpy(recomp_memory(0x00f191f4u, 8u), &mock.me.xuid, 8u);
+    *recomp_memory(0x00f0a548u, 1u) = 1u; /* lockstep flags bit 0 */
+    memcpy(recomp_memory(0x00f1a190u, 8u), &mock.me.xuid, 8u);
+    memcpy(recomp_memory(0x00f1a198u, 8u), &opp_xuid, 8u);
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* g_game_mode_state = 5 */
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u; /* RB */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 130u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory(0x00f0a548u, 1u) = 0u;
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 131u);
+
+    /* Safely idle on session_lobby in DOA ONLINE (mode 21): RB still steps back. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(recomp_live_tv_filter_pad(0u, &pad, 132u));
+    CHECK(pad.analog_buttons[4] == 0u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == leaves_before_fight + 1u);
+}
+
 int main(void)
 {
     test_shadow_datagrams_and_roster();
+    test_shadow_roster_skips_stale_local_xuid();
+    test_lobby_list_hides_placeholder_and_viewer();
     test_browser_watch_waitlist_and_close();
     test_on_demand_publish_and_step_back();
     test_teardown_guard_direct_full_watch_and_backend_sync();
     test_join_after_match_and_lobby_exit_freeze();
+    test_fight_pad_guard_and_step_back_safety();
     if (failures != 0) fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

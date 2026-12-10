@@ -200,6 +200,12 @@ const char *recomp_live_end_stop_id(RecompLiveEnd end)
     return "rollback:end";
 }
 
+const char *recomp_live_end_reason_id(uint8_t reason)
+{
+    return reason != 0u && reason - 1u <= RECOMP_LIVE_END_SAVE
+        ? recomp_live_end_stop_id((RecompLiveEnd)(reason - 1u)) : "reason unknown";
+}
+
 bool recomp_live_end_leaves(RecompLiveEnd end)
 {
     return end == RECOMP_LIVE_END_TIMEOUT || end == RECOMP_LIVE_END_PEER_LEFT;
@@ -217,7 +223,7 @@ bool recomp_live_end_session(bool live, RecompLiveEnd end, const RecompLiveEndOp
        session's route is still bound, unless the end came from them. */
     const bool theirs = end == RECOMP_LIVE_END_PEER_LEFT || end == RECOMP_LIVE_END_PEER_ENDED;
     if (!theirs && ops != NULL && ops->tell_opponent != NULL)
-        ops->tell_opponent(ops->context, recomp_live_end_leaves(end));
+        ops->tell_opponent(ops->context, end);
     if (ops != NULL && ops->hand_back != NULL) ops->hand_back(ops->context, recomp_live_end_stop_id(end));
     return true;
 }
