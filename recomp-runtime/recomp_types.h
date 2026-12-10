@@ -79,8 +79,8 @@ void recomp_debug_service(uint32_t service, uint32_t arg_va);
 #define XBOX_FS_BASE XBOX_PCR_BASE
 
 /* A direct call takes a manual hook over the generated body. Hooks change only
-   with boot settings, so each call site keeps its target until a reboot moves
-   recomp_program_lookup_generation; asking the hook chain on every call cost
+   with boot settings, so each call site keeps its target for the life of the
+   process; asking the hook chain on every call cost
    about 9% of the game thread on busy stages. The lifter emits literal va and
    fn for each expansion, so a site's cached target stays valid. Guest code runs
    one thread at a time, so the site's two statics need no lock. */

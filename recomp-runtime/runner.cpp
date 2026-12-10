@@ -323,8 +323,8 @@ static std::string installMods(const std::string &discRoot)
         recomp_mod_loader_count() != 0u) {
         char hex[17];
         std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(recomp_mod_loader_digest()));
-        /* A lobby carries RECOMP_NETPLAY_DIGEST_BYTES, so hash both identities into
-           it: dropping either half would pair builds or mod sets that differ. */
+        /* A lobby carries the digest, so hash both identities into it: dropping
+           either half would pair builds or mod sets that differ. */
         const std::string combined = digest + '\n' + hex;
         digest = doaxbv::sha256Hex(std::vector<std::uint8_t>(combined.begin(), combined.end()));
     }

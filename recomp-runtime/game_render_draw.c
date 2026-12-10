@@ -17,7 +17,7 @@
 /* program_adapters.c: manual group hook, then generated body, then kernel
    import, with its own per-address cache. */
 RecompFunction recomp_program_lookup(uint32_t guest_address);
-/* Bumped when a reboot re-resolves the manual hooks (program_adapters.c). */
+/* Nothing bumps it now that the in-process reset is gone (program_adapters.c). */
 extern uint32_t recomp_program_lookup_generation;
 
 /* ---- Guest render state ------------------------------------------------

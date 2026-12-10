@@ -44,12 +44,6 @@ static Allocation allocations[MAX_ALLOCATIONS];
 /* One past the highest non-empty slot; every slot from here on is zero. */
 static size_t allocation_high_water;
 
-void recomp_kernel_memory_reset(void)
-{
-    memset(allocations, 0, sizeof allocations);
-    allocation_high_water = 0u;
-}
-
 static uint32_t effective_size(uint32_t size)
 {
     return size == 0u ? 1u : size;
