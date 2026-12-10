@@ -787,6 +787,34 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     *recomp_memory_u32(0x00f25208u) = 21u;
     *recomp_memory_u32(0x00f09a44u) = 0u;
     recomp_live_tv_tick(100u);
+    /* Active rollback blocks both RB step-back and opening the browser directly. */
+    rollback_active = true;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 110u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
+    recomp_live_tv_open_browser();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 114u);
+    rollback_active = false;
+    /* Even in mode 21, a stale main_menu page while in a real session (or role >= 2)
+       must never open the DOA TV browser or show menu RB shortcut hints. */
+    *recomp_memory_u32(0x00f25208u) = 2u; /* TV_PAGE_MAIN_MENU */
+    *recomp_memory_u32(0x00f09a44u) = 2u; /* role 2 (pre-match) */
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u;
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 116u));
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    recomp_live_tv_format_overlay(&ov);
+    CHECK(recomp_overlay_empty(&ov));
+    recomp_live_tv_open_browser();
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 118u);
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
     memset(&pad, 0, sizeof pad);
     pad.analog_buttons[4] = 255u;
     CHECK(recomp_live_tv_filter_pad(0u, &pad, 120u));

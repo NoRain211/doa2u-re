@@ -38,6 +38,7 @@ void recomp_input_keyboard_reset(void)
     AcquireSRWLockExclusive(&lock);
     memset(held, 0, sizeof held);
     memset(pending, 0, sizeof pending);
+    memset(sampled, 0, sizeof sampled);
     memset(swallow, 0, sizeof swallow);
     text_size = 0u;
     ++generation;
@@ -76,7 +77,7 @@ bool recomp_input_keyboard_sampled(uint32_t key)
 {
     if (key >= RECOMP_INPUT_KEY_COUNT) return false;
     AcquireSRWLockExclusive(&lock);
-    const bool down = sampled[key] != 0u;
+    const bool down = (sampled[key] | held[key]) != 0u;
     ReleaseSRWLockExclusive(&lock);
     return down;
 }

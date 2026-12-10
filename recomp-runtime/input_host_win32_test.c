@@ -400,6 +400,16 @@ int main(int argc, char **argv)
     recomp_input_keyboard_sample(keys);
     CHECK(keys[0x0du] == 1u && !keys[0x77u]);
     recomp_input_keyboard_reset();
+    /* Chat/voice hotkeys (sampled()) must still observe held keys even when
+       sample_keyboard() did not run (e.g. controller on a nonzero port in a fight). */
+    recomp_input_keyboard_event('T', true);
+    CHECK(recomp_input_keyboard_sampled('T'));
+    recomp_input_keyboard_event('T', false);
+    CHECK(!recomp_input_keyboard_sampled('T'));
+    recomp_input_keyboard_event('T', true);
+    recomp_input_keyboard_sample(keys);
+    recomp_input_keyboard_reset();
+    CHECK(!recomp_input_keyboard_sampled('T'));
 
     CHECK(SDL_Init(SDL_INIT_GAMEPAD));
 

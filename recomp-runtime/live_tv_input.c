@@ -3,6 +3,7 @@
 
 #include "game_state.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 #include "live_tv_shadow.h"
 
 #include <stdio.h>
@@ -121,6 +122,8 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
     RecompGameLiveScreen screen;
     recomp_game_live_screen(&screen);
     const bool menu_shortcuts_ok = screen.live_overlay < 0 && screen.game_mode != 5u &&
+        screen.session_players == 0u && screen.match_role < 2u &&
+        !recomp_live_tv_real_kid_active() && !recomp_live_rollback_active() &&
         !recomp_game_in_fight() && !recomp_game_round_live();
     if (menu_shortcuts_ok && screen.live_page == TV_PAGE_MAIN_MENU) {
         if (snap.show_notice) recomp_overlay_set_hint(text, snap.notice);
@@ -323,15 +326,16 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
         RecompGameLiveScreen screen;
         recomp_game_live_screen(&screen);
         /* RB / Black is a normal fighting/macro button in matches; never intercept
-           it while in mode 5 / a fight or while a Live overlay menu is open. */
-        if (screen.live_overlay >= 0 || screen.game_mode == 5u ||
-            recomp_game_in_fight() || recomp_game_round_live())
+           it while in mode 5 / a fight / active rollback or while a Live overlay menu is open. */
+        if (screen.live_overlay >= 0 || screen.game_mode == 5u || screen.match_role >= 2u ||
+            recomp_live_rollback_active() || recomp_game_in_fight() || recomp_game_round_live())
             return false;
+        const bool menu_ok = !recomp_live_tv_real_kid_active() && screen.session_players == 0u;
         bool handled = false;
-        if (screen.live_page == TV_PAGE_MAIN_MENU) {
+        if (menu_ok && screen.live_page == TV_PAGE_MAIN_MENU) {
             recomp_live_tv_open_browser();
             handled = true;
-        } else if (screen.live_page == TV_PAGE_SEARCH_RESULTS && tv_in.search_substate == 3 &&
+        } else if (menu_ok && screen.live_page == TV_PAGE_SEARCH_RESULTS && tv_in.search_substate == 3 &&
             tv_in.search_cursor >= 0 && tv_in.search_cursor < tv_in.search_count) {
             const uint32_t rec_addr = TV_SEARCH_RECORDS + (uint32_t)tv_in.search_cursor * TV_SEARCH_RECORD_BYTES;
             uint8_t kid[8];
@@ -340,7 +344,7 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
                 recomp_live_tv_watch_kid(kid);
                 handled = true;
             }
-        } else if (screen.live_page == TV_PAGE_FRIEND_LIST) {
+        } else if (menu_ok && screen.live_page == TV_PAGE_FRIEND_LIST) {
             RecompLiveFriend f;
             if (recomp_live_tv_highlighted_friend(tv_in.friend_cursor, &f)) {
                 recomp_live_tv_watch_kid(f.session_kid);

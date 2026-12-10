@@ -579,9 +579,21 @@ static void start_list_request(void)
     tv.list_ms = tv.now_ms;
 }
 
+static bool screen_in_match(const RecompGameLiveScreen *screen)
+{
+    return screen->game_mode == 5u || recomp_game_in_fight() || recomp_game_round_live() ||
+        recomp_live_rollback_active() || screen->match_role >= 2u;
+}
+
 void recomp_live_tv_open_browser(void)
 {
     sync_backend();
+    if (recomp_live_rollback_active()) return;
+    if (recomp_live_tv_guest_ready()) {
+        RecompGameLiveScreen screen;
+        recomp_game_live_screen(&screen);
+        if (screen_in_match(&screen)) return;
+    }
     tv.reopen_browser_on_main_menu = false;
     tv.mode = RECOMP_LIVE_TV_BROWSER;
     tv.overlay_hidden = false;
@@ -688,12 +700,6 @@ bool recomp_live_tv_request_join(void)
     send_tv_watch(tv.watch_kid, act);
     tv_set_notice(act == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN ? "Joined slot waitlist" : "Left slot waitlist");
     return true;
-}
-
-static bool screen_in_match(const RecompGameLiveScreen *screen)
-{
-    return screen->game_mode == 5u || recomp_game_in_fight() || recomp_game_round_live() ||
-        screen->match_role >= 2u;
 }
 
 bool recomp_live_tv_can_step_back_now(void)
@@ -862,6 +868,7 @@ static void tick_real_lobby_host(uint64_t now_ms)
 
 void recomp_live_tv_tick(uint64_t now_ms)
 {
+    if (recomp_live_rollback_active() && recomp_live_rollback_hidden()) return;
     sync_backend();
     tv.now_ms = now_ms;
     poll_requests();
@@ -925,7 +932,7 @@ void recomp_live_tv_tick(uint64_t now_ms)
     }
 
     if (tv.reopen_browser_on_main_menu && tv.mode == RECOMP_LIVE_TV_IDLE && guest_ready &&
-        screen.live_page == TV_PAGE_MAIN_MENU && session_empty &&
+        !screen_in_match(&screen) && screen.live_page == TV_PAGE_MAIN_MENU && session_empty &&
         *recomp_memory(TV_LIVE_PAGES + 0x98u, 1u) == 0u) {
         recomp_live_tv_open_browser();
     }
