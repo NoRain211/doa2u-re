@@ -16,7 +16,7 @@ import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-LATEST = "https://api.github.com/repos/NoRain211/doa2u-re/releases/latest"
+LATEST = "https://api.github.com/repos/NoRain211/Shizzo2U/releases/latest"
 OTHER_PLATFORMS = ("-macOS.zip", "-Linux.zip")
 SUFFIX = {"win32": "", "darwin": "-macOS"}.get(sys.platform, "-Linux")
 

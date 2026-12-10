@@ -70,8 +70,8 @@ The lifter needs Capstone 5.0.7. Homebrew's Python refuses a global
 `pip install`, so put it in the virtual environment the scripts look for:
 
 ```bash
-git clone --recurse-submodules https://github.com/NoRain211/doa2u-re.git
-cd doa2u-re
+git clone --recurse-submodules https://github.com/NoRain211/Shizzo2U.git
+cd Shizzo2U
 python3.13 -m venv private/venv
 private/venv/bin/pip install capstone==5.0.7
 ```
@@ -130,8 +130,8 @@ Run these from inside the clone. `build_game.sh` sits at its top level, so
 it). Quote the ISO path if it contains spaces:
 
 ```bash
-git clone --recurse-submodules https://github.com/NoRain211/doa2u-re.git
-cd doa2u-re
+git clone --recurse-submodules https://github.com/NoRain211/Shizzo2U.git
+cd Shizzo2U
 ./build_game.sh "/path/to/disc2.iso"
 ```
 
@@ -176,7 +176,7 @@ ISO; the build reuses the disc in `private/play-disc`, and your saves stay
 there:
 
 ```bash
-cd doa2u-re
+cd Shizzo2U  # or doa2u-re, for a clone made before the rename
 before=$(git rev-parse HEAD)
 git pull
 git diff --stat "$before" HEAD -- tools/xboxrecomp tools/doa2u/functions

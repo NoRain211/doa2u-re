@@ -100,7 +100,7 @@ built and played on an Apple M4 Mac. The developers have not built this ZIP
 on a Mac.
 
 Reporting problems: open an issue at
-https://github.com/NoRain211/doa2u-re/issues and say what you did and what
+https://github.com/NoRain211/Shizzo2U/issues and say what you did and what
 happened. Copy the "recomp stop" or crash lines from the end of the newest
 log in private/play-logs, or the error from the newest private/build-logs
 folder if the build failed. Logs show your home folder and user name as ~;

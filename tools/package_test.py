@@ -185,7 +185,7 @@ def _build_csharp_tools(out_dir, specs, *, version=None, embed_icon=False, warn_
                 '    <Product>Dead or Alive 2 Ultimate Native Port</Product>\n'
                 f'    <AssemblyTitle>{xml_escape(title)}</AssemblyTitle>\n'
                 f'    <Description>{xml_escape(description)}</Description>\n'
-                '    <Company>doa2u-re</Company>\n'
+                '    <Company>Shizzo2U</Company>\n'
                 '    <Copyright>GPL-3.0-or-later</Copyright>\n'
                 f'    <Version>{xml_escape(product_ver)}</Version>\n'
                 f'    <FileVersion>{xml_escape(file_ver)}</FileVersion>\n'

@@ -82,7 +82,7 @@ supported. If the two games stop matching, the fight ends and the game says a pl
 A demanding moment on The Burai Zenin can still drop a single frame.
 
 Reporting problems: open an issue at
-https://github.com/NoRain211/doa2u-re/issues and say what you did and what
+https://github.com/NoRain211/Shizzo2U/issues and say what you did and what
 happened. Copy the "recomp stop" or crash lines from the end of the newest
 log in private\play-logs, the error Launcher.exe shows if there is no log, or
 the error from the newest private\build-logs folder if the build failed.
