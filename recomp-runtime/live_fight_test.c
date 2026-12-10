@@ -29,9 +29,9 @@ static int failures;
 
 /* 0xa94a70, g_pad_state: six 0x30-byte pads. */
 static uint8_t pad_ram[0x10000];
-/* 0xf0a540..0xf1cd00: the lockstep flags, the session player records and the
-   logged-on users. */
-static uint8_t session_ram[0x20000];
+/* 0xf0a540..0xf21ce4: the lockstep flags, the session player records, the
+   logged-on users and the session key. */
+static uint8_t session_ram[0x22000];
 /* The guest stack kernel_call_guest pushes a return address onto. */
 static uint8_t stack_ram[0x1000];
 /* 0x875c00..0x87e000: the fight block the round start clears parts of. */
@@ -50,7 +50,7 @@ uint8_t *recomp_fast_ram;
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
     if (address >= 0x00a90000u && address + width <= 0x00aa0000u) return pad_ram + (address - 0x00a90000u);
-    if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
+    if (address >= 0x00f00000u && address + width <= 0x00f22000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
     if (address == 0x0087ae30u && width == 1u) return &side_setup[0];
     if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
@@ -773,6 +773,26 @@ static void test_seed_random(void)
     CHECK(*recomp_memory_u32(0x00f0a560u) == 7u);
 }
 
+/* game_mode_match_update reseeds from these each frame from batch 10 on; a
+   session starts both sides' batches at 0. */
+static void test_seed_inputs_and_batch_reset(void)
+{
+    reset_guest();
+    *recomp_memory_u32(0x00f21cdcu) = 0x11111111u; /* session key */
+    *recomp_memory_u32(0x00f21ce0u) = 0x22222222u;
+    *recomp_memory_u32(0x00f09b88u) = 0x33333333u; /* lockstep token */
+    *recomp_memory_u32(0x00f0a560u) = 29u;         /* g_lockstep_batch */
+    const uint32_t match_seq = 0x77665544u;
+    memcpy(recomp_memory(0x00f19a57u, 4u), &match_seq, 4u); /* g_online_match_seq, unaligned */
+    RecompLiveSeedInputs in = recomp_live_seed_inputs();
+    CHECK(in.key0 == 0x11111111u && in.key1 == 0x22222222u && in.token == 0x33333333u);
+    CHECK(in.batch == 29u && in.match_seq == 0x77665544u);
+    recomp_live_reset_lockstep_batch();
+    CHECK(*recomp_memory_u32(0x00f0a560u) == 0u);
+    in = recomp_live_seed_inputs();
+    CHECK(in.batch == 0u && in.key0 == 0x11111111u && in.match_seq == 0x77665544u);
+}
+
 static void test_lockstep_frame(void)
 {
     reset_guest();
@@ -1151,6 +1171,7 @@ int main(void)
     test_hidden_draw_skips();
     test_should_crouch_after_move();
     test_seed_random();
+    test_seed_inputs_and_batch_reset();
     test_lockstep_frame();
     test_request_stop();
     test_stop_lockstep();

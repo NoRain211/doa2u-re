@@ -28,6 +28,7 @@ enum {
     MAGIC = 0x32523244u,       /* "D2R2" (v2 run-length pad layout; v1 used "D2RB") */
     GOODBYE_MAGIC = 0x59423244u, /* "D2BY", the whole packet: the sender quit or timed out */
     ENDED_MAGIC = 0x4e453244u,   /* "D2EN": the sender's session failed; a 5th byte may say why */
+    SPANS_MAGIC = 0x50533244u,   /* "D2SP": a desync check frame's per-span hashes */
 };
 
 static inline void put32(uint8_t *out, uint32_t value)
@@ -38,6 +39,17 @@ static inline void put32(uint8_t *out, uint32_t value)
 static inline uint32_t get32(const uint8_t *in)
 {
     return (uint32_t)in[0] | (uint32_t)in[1] << 8 | (uint32_t)in[2] << 16 | (uint32_t)in[3] << 24;
+}
+
+static inline void put64(uint8_t *out, uint64_t value)
+{
+    put32(out, (uint32_t)value);
+    put32(out + 4, (uint32_t)(value >> 32));
+}
+
+static inline uint64_t get64(const uint8_t *in)
+{
+    return get32(in) | (uint64_t)get32(in + 4) << 32;
 }
 
 static inline void put16(uint8_t *out, uint16_t value)

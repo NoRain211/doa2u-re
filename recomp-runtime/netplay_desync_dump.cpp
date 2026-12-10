@@ -33,12 +33,7 @@ bool RecompDesyncLog::capture(std::uint32_t frame, const std::uint8_t *guestRam,
     if (!recomp_snapshots_hash_ranges(guestRam, ramSize, kept, keptCount, own, ownCount, &combined)) return false;
     pending_.hash = combined;
     // Each kept span alone, so a desync line can name the span that differs; the wire hash stays the combined one.
-    pending_.spanCount = std::min(keptCount, maxSpans);
-    for (std::size_t i = 0u; i < pending_.spanCount; ++i) {
-        if (!recomp_snapshots_hash_ranges(guestRam, ramSize, &kept[i], 1u, own, ownCount, &pending_.spans[i])) {
-            pending_.spans[i] = 0u;
-        }
-    }
+    pending_.spanCount = hashSpans(guestRam, ramSize, kept, keptCount, own, ownCount, pending_.spans);
     // The kept bytes as hashed, own spans zeroed, for writeDump.
     pending_.raw.resize(spanBytes(kept, keptCount));
     std::uint8_t *to = pending_.raw.data();
@@ -60,6 +55,16 @@ bool RecompDesyncLog::capture(std::uint32_t frame, const std::uint8_t *guestRam,
     return true;
 }
 
+std::size_t RecompDesyncLog::hashSpans(const std::uint8_t *guestRam, std::size_t ramSize,
+    const RecompRamRange *kept, std::size_t keptCount,
+    const RecompRamRange *own, std::size_t ownCount, std::uint64_t out[maxSpans])
+{
+    const std::size_t count = std::min(keptCount, maxSpans);
+    for (std::size_t i = 0u; i < count; ++i)
+        if (!recomp_snapshots_hash_ranges(guestRam, ramSize, &kept[i], 1u, own, ownCount, &out[i])) out[i] = 0u;
+    return count;
+}
+
 bool RecompDesyncLog::confirm(std::uint32_t remoteCount, std::uint32_t *frameOut, std::uint64_t *hashOut)
 {
     if (pending_.frame == 0u || remoteCount < pending_.frame) return false;
@@ -75,16 +80,14 @@ bool RecompDesyncLog::confirm(std::uint32_t remoteCount, std::uint32_t *frameOut
     return true;
 }
 
-void RecompDesyncLog::logSpanHashes(std::uint32_t frame) const
+bool RecompDesyncLog::spanHashes(std::uint32_t frame, std::uint64_t out[maxSpans]) const
 {
     for (const Record &slot : ring_) {
         if (slot.frame != frame || slot.spanCount == 0u) continue;
-        std::fprintf(stderr, "recomp netplay: desync span hashes at frame %u:", frame);
-        for (std::size_t span = 0u; span < slot.spanCount; ++span)
-            std::fprintf(stderr, " [%zu]=%016llx", span, static_cast<unsigned long long>(slot.spans[span]));
-        std::fputc('\n', stderr);
-        return;
+        for (std::size_t span = 0u; span < maxSpans; ++span) out[span] = span < slot.spanCount ? slot.spans[span] : 0u;
+        return true;
     }
+    return false;
 }
 
 /* Format v1 (read by tools/desync_diff.py), native little-endian integers, no padding:

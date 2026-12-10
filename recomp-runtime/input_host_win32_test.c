@@ -177,6 +177,56 @@ static int keymap(void)
     recomp_input_host_set_keyboard_port(0u);
     CHECK(recomp_input_host_sample(0u, &pad) &&
           recomp_input_host_sample(1u, &pad) == recomp_input_host_pad_connected(1u));
+    /* Text capture (lobby chat) suppresses gamepad buttons, host hotkeys and
+       rebind presses while typing, invalidates multi-port snapshots, and
+       swallows still-held keys (such as Enter=Start on post) until release. */
+    recomp_input_host_bind(RECOMP_INPUT_BIND_START, false, -1); /* restore Enter */
+    recomp_input_host_bind(RECOMP_INPUT_BIND_X, false, -1);     /* restore A */
+    recomp_input_host_bind(RECOMP_INPUT_BIND_Y, false, -1);     /* restore S */
+    recomp_input_keyboard_reset();
+    recomp_input_keyboard_want_text(true);
+    recomp_input_keyboard_event(0x0du, true); /* Enter = Start */
+    recomp_input_keyboard_event('S', true);   /* S = Y */
+    recomp_input_keyboard_event('P', true);   /* P = scene freeze host key */
+    recomp_input_keyboard_event(0x72u, true); /* F3 = perf overlay host key */
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(pad.buttons == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0u);
+    recomp_input_host_keyboard_buttons(&keys);
+    CHECK(keys.buttons == 0u && keys.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0u);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_RETURN));
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_P));
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_F3));
+    CHECK(recomp_input_host_take_press(false) == -1);
+    /* A tap completed before closing chat must not leak after text capture ends,
+       and keys still held on Enter/Esc must stay swallowed until released. */
+    recomp_input_keyboard_event('Z', true);
+    recomp_input_keyboard_event('Z', false);
+    recomp_input_keyboard_want_text(false);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_RETURN));
+    CHECK(recomp_input_host_take_press(false) == -1);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(pad.buttons == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u &&
+          pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0u);
+    /* Still held on a second frame after posting: still swallowed. */
+    CHECK(recomp_input_host_sample(0u, &pad));
+    CHECK(pad.buttons == 0u && pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0u);
+    CHECK(!recomp_input_host_key(RECOMP_INPUT_HOST_KEY_RETURN));
+    /* Releasing Enter and pressing it again works normally. */
+    recomp_input_keyboard_event(0x0du, false);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.buttons == 0u);
+    recomp_input_keyboard_event(0x0du, true);
+    CHECK(recomp_input_host_sample(0u, &pad) && (pad.buttons & 0x0010u) != 0u);
+    CHECK(recomp_input_host_key(RECOMP_INPUT_HOST_KEY_RETURN));
+    recomp_input_keyboard_reset();
+    /* Enabling text capture between port 0 and a nonzero kb_port must drop stale keys. */
+    recomp_input_host_set_keyboard_port(1u);
+    recomp_input_keyboard_event('Z', true);
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    recomp_input_keyboard_want_text(true);
+    CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    recomp_input_keyboard_want_text(false);
+    recomp_input_keyboard_reset();
+    recomp_input_host_set_keyboard_port(0u);
     puts("input host keymap: ok");
     return 0;
 }
@@ -326,6 +376,50 @@ int main(int argc, char **argv)
     recomp_input_keyboard_event(RECOMP_INPUT_KEY_COUNT, true);
     recomp_input_keyboard_sample(keys);
     for (uint32_t i = 0; i < RECOMP_INPUT_KEY_COUNT; ++i) CHECK(!keys[i]);
+
+    /* Text capture hides keys from gamepad sampling while preserving poll_key()
+       for chat/voice hotkeys, and swallows held keys on exit until release. */
+    const uint32_t gen_before = recomp_input_keyboard_generation();
+    recomp_input_keyboard_want_text(true);
+    CHECK(recomp_input_keyboard_generation() != gen_before);
+    recomp_input_keyboard_event(0x0du, true);
+    recomp_input_keyboard_event(0x77u, true);
+    recomp_input_keyboard_sample(keys);
+    CHECK(!keys[0x0du] && !keys[0x77u]);
+    CHECK(recomp_input_keyboard_poll_key(0x0du) && recomp_input_keyboard_poll_key(0x77u));
+    recomp_input_keyboard_event('Z', true);
+    recomp_input_keyboard_event('Z', false);
+    const uint32_t gen_during = recomp_input_keyboard_generation();
+    recomp_input_keyboard_want_text(false);
+    CHECK(recomp_input_keyboard_generation() != gen_during);
+    recomp_input_keyboard_sample(keys);
+    CHECK(!keys[0x0du] && !keys[0x77u] && !keys['Z']);
+    CHECK(recomp_input_keyboard_poll_key(0x0du) && recomp_input_keyboard_poll_key(0x77u));
+    recomp_input_keyboard_event(0x0du, false);
+    recomp_input_keyboard_event(0x0du, true);
+    recomp_input_keyboard_sample(keys);
+    CHECK(keys[0x0du] == 1u && !keys[0x77u]);
+    recomp_input_keyboard_reset();
+    /* Independent hotkey polling must observe both held keys and <1-frame taps
+       even when sample_keyboard() never ran (controller on a nonzero port). */
+    recomp_input_keyboard_event('T', true);
+    CHECK(recomp_input_keyboard_poll_key('T'));
+    recomp_input_keyboard_event('T', false);
+    CHECK(!recomp_input_keyboard_poll_key('T'));
+    recomp_input_keyboard_event('T', true);
+    recomp_input_keyboard_event('T', false);
+    CHECK(recomp_input_keyboard_poll_key('T'));
+    CHECK(!recomp_input_keyboard_poll_key('T'));
+    /* Tapping a hotkey during text capture must not linger after text capture ends. */
+    recomp_input_keyboard_want_text(true);
+    recomp_input_keyboard_event(0x76u, true);
+    recomp_input_keyboard_event(0x76u, false);
+    recomp_input_keyboard_want_text(false);
+    CHECK(!recomp_input_keyboard_poll_key(0x76u));
+    recomp_input_keyboard_event('T', true);
+    recomp_input_keyboard_sample(keys);
+    recomp_input_keyboard_reset();
+    CHECK(!recomp_input_keyboard_poll_key('T'));
 
     CHECK(SDL_Init(SDL_INIT_GAMEPAD));
 

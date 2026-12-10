@@ -381,6 +381,18 @@ static void on_tv_frame(const RecompLiveTvFrame *frame, void *user)
     }
 }
 
+static bool active_real_fighter(void);
+
+static void return_to_browser_after_watch(bool on_lobby)
+{
+    tv.mode = RECOMP_LIVE_TV_IDLE;
+    if (!on_lobby) {
+        recomp_live_tv_open_browser();
+        if (tv.mode == RECOMP_LIVE_TV_BROWSER) return;
+    }
+    if (!active_real_fighter()) tv.reopen_browser_on_main_menu = true;
+}
+
 static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
 {
     (void)user;
@@ -401,15 +413,12 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
         if (watching_this) {
             const bool on_lobby = guest_on_lobby_page();
             close_shadow_session();
+            release_req(&tv.watch_find_req);
+            tv.shadow_join_pending = false;
             clear_waitlist_offer();
             tv.join_after_match = false;
             tv_set_notice("Host closed lobby");
-            if (on_lobby) {
-                tv.mode = RECOMP_LIVE_TV_IDLE;
-                tv.reopen_browser_on_main_menu = true;
-            } else {
-                recomp_live_tv_open_browser();
-            }
+            return_to_browser_after_watch(on_lobby);
         }
         break;
     case RECOMP_LIVE_TV_EVENT_SLOT_OFFER:
@@ -503,10 +512,68 @@ void recomp_live_tv_set_native_ui(bool enabled)
     tv.native_ui = enabled;
 }
 
+static bool active_real_fighter(void)
+{
+    if (recomp_live_rollback_active()) return true;
+    if (!recomp_live_tv_guest_ready()) return false;
+    if (recomp_game_in_active_fight()) return true;
+    return recomp_game_in_fight() && recomp_game_live_fight_pair(NULL, NULL);
+}
+
+/* Single source of truth for whether DOA2U is sitting idle on a DOA ONLINE
+   frontend menu (positive allowlist: g_game_mode == 21, no fight/rollback,
+   no Live overlay page, and match_role <= lobby). */
+static bool live_tv_frontend_idle_screen(const RecompGameLiveScreen *screen)
+{
+    return screen->game_mode == TV_GAME_MODE_LIVE &&
+        screen->live_overlay < 0 &&
+        screen->match_role <= TV_MATCH_ROLE_LOBBY &&
+        !recomp_game_in_fight() &&
+        !recomp_game_round_live() &&
+        !recomp_live_rollback_active();
+}
+
+/* Root state-machine invariant: an active fighter in a real match can never
+   be in a DOA TV mode, hold pending transitions, or intercept pad inputs.
+   Cancels any stale DOA TV state without touching the real guest session. */
+bool recomp_live_tv_enforce_fighter_isolation(void)
+{
+    if (!active_real_fighter()) return false;
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING && !kid_zero(tv.watch_kid))
+        send_tv_watch(tv.watch_kid, RECOMP_LIVE_TV_ACTION_LEAVE);
+    const bool had_active = tv.mode != RECOMP_LIVE_TV_IDLE || tv.shadow_joined ||
+        tv.shadow_join_pending || tv.reopen_browser_on_main_menu ||
+        tv.real_join_enter_lobby || tv.join_after_match || tv.step_back_after_match ||
+        tv.notice_until_ms != 0u || tv.offer_seconds != 0u || tv.waitlist_pos != 0u;
+    if (had_active) {
+        release_req(&tv.list_req);
+        release_req(&tv.watch_find_req);
+        release_req(&tv.join_find_req);
+        tv.mode = RECOMP_LIVE_TV_IDLE;
+        tv.shadow_joined = false;
+        tv.shadow_join_pending = false;
+        tv.shadow_want_first_frame = false;
+        tv.reopen_browser_on_main_menu = false;
+        tv.real_join_enter_lobby = false;
+        tv.join_after_match = false;
+        tv.join_ready = false;
+        tv.step_back_after_match = false;
+        memset(tv.step_back_kid, 0, sizeof tv.step_back_kid);
+        clear_waitlist_offer();
+        tv_set_notice(NULL);
+        recomp_live_tv_input_reset();
+    }
+    return true;
+}
+
 void recomp_live_tv_ui_snapshot(RecompLiveTvUiSnapshot *out)
 {
     if (out == NULL) return;
     memset(out, 0, sizeof *out);
+    if (recomp_live_tv_enforce_fighter_isolation()) {
+        out->mode = RECOMP_LIVE_TV_IDLE;
+        return;
+    }
     out->mode = tv.mode;
     out->rows = tv.rows;
     out->row_count = tv.row_count;
@@ -582,6 +649,12 @@ static void start_list_request(void)
 void recomp_live_tv_open_browser(void)
 {
     sync_backend();
+    if (recomp_live_tv_enforce_fighter_isolation()) return;
+    if (recomp_live_tv_guest_ready()) {
+        RecompGameLiveScreen screen;
+        recomp_game_live_screen(&screen);
+        if (!live_tv_frontend_idle_screen(&screen)) return;
+    }
     tv.reopen_browser_on_main_menu = false;
     tv.mode = RECOMP_LIVE_TV_BROWSER;
     tv.overlay_hidden = false;
@@ -597,6 +670,7 @@ void recomp_live_tv_close_browser(void)
 bool recomp_live_tv_watch_kid(const uint8_t kid[8])
 {
     sync_backend();
+    if (recomp_live_tv_enforce_fighter_isolation()) return false;
     if (kid == NULL || kid_zero(kid) || tv.backend == NULL || tv.backend->tv_watch == NULL) return false;
     if (!send_tv_watch(kid, RECOMP_LIVE_TV_ACTION_WATCH)) {
         tv_set_notice("Could not spectate lobby");
@@ -690,13 +764,28 @@ bool recomp_live_tv_request_join(void)
     return true;
 }
 
+bool recomp_live_tv_menu_shortcuts_allowed(void)
+{
+    if (!recomp_live_tv_guest_ready() || recomp_live_tv_real_kid_active()) return false;
+    RecompGameLiveScreen screen;
+    recomp_game_live_screen(&screen);
+    return live_tv_frontend_idle_screen(&screen) && screen.session_players == 0u;
+}
+
+bool recomp_live_tv_can_step_back_now(void)
+{
+    if (!recomp_live_tv_guest_ready() || !recomp_live_tv_real_kid_active() || recomp_game_live_is_host())
+        return false;
+    RecompGameLiveScreen screen;
+    recomp_game_live_screen(&screen);
+    return live_tv_frontend_idle_screen(&screen) && screen.live_page == TV_PAGE_SESSION_LOBBY;
+}
+
 bool recomp_live_tv_request_step_back(void)
 {
     if (tv.mode != RECOMP_LIVE_TV_IDLE || !recomp_live_tv_guest_ready()) return false;
     if (kid_zero(tv.real_kid) || recomp_game_live_is_host()) return false;
-    RecompGameLiveScreen screen;
-    recomp_game_live_screen(&screen);
-    if (screen.match_role == TV_MATCH_ROLE_FIGHT || recomp_game_round_live()) {
+    if (!recomp_live_tv_can_step_back_now()) {
         tv.step_back_after_match = !tv.step_back_after_match;
         tv_set_notice(tv.step_back_after_match ? "Will step back to spectate after match"
                                                : "Cancelled spectate after match");
@@ -831,14 +920,9 @@ static void tick_real_lobby_host(uint64_t now_ms)
     }
     if (kid_zero(tv.real_kid)) return;
 
-    if (tv.step_back_after_match && !recomp_game_live_is_host()) {
-        RecompGameLiveScreen screen;
-        recomp_game_live_screen(&screen);
-        if (screen.live_page == TV_PAGE_SESSION_LOBBY && screen.match_role != TV_MATCH_ROLE_FIGHT &&
-            !recomp_game_round_live()) {
-            recomp_live_tv_request_step_back();
-            return;
-        }
+    if (tv.step_back_after_match && !recomp_game_live_is_host() && recomp_live_tv_can_step_back_now()) {
+        recomp_live_tv_request_step_back();
+        return;
     }
 
     if (!recomp_game_live_is_host() || tv.backend->tv_lobby_state == NULL) return;
@@ -854,9 +938,11 @@ static void tick_real_lobby_host(uint64_t now_ms)
 
 void recomp_live_tv_tick(uint64_t now_ms)
 {
+    if (recomp_live_rollback_active() && recomp_live_rollback_hidden()) return;
     sync_backend();
     tv.now_ms = now_ms;
     poll_requests();
+    (void)recomp_live_tv_enforce_fighter_isolation();
 
     if (tv.offer_seconds != 0u && tv.offer_deadline_ms != 0u) {
         if (now_ms >= tv.offer_deadline_ms) tv.offer_seconds = 0u;
@@ -917,7 +1003,7 @@ void recomp_live_tv_tick(uint64_t now_ms)
     }
 
     if (tv.reopen_browser_on_main_menu && tv.mode == RECOMP_LIVE_TV_IDLE && guest_ready &&
-        screen.live_page == TV_PAGE_MAIN_MENU && session_empty &&
+        live_tv_frontend_idle_screen(&screen) && screen.live_page == TV_PAGE_MAIN_MENU && session_empty &&
         *recomp_memory(TV_LIVE_PAGES + 0x98u, 1u) == 0u) {
         recomp_live_tv_open_browser();
     }
@@ -971,8 +1057,5 @@ void recomp_live_tv_leave_from_pad(void)
 {
     const bool on_lobby = guest_on_lobby_page();
     recomp_live_tv_leave();
-    if (tv.native_ui) {
-        if (on_lobby) tv.reopen_browser_on_main_menu = true;
-        else recomp_live_tv_open_browser();
-    }
+    if (tv.native_ui) return_to_browser_after_watch(on_lobby);
 }

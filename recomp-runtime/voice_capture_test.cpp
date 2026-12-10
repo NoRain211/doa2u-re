@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Voice Chat's microphone state (voice_capture_sdl.cpp) on SDL's dummy audio
    driver: Muted is the default, On unmutes, Off turns voice off, and a
-   microphone opened while muted gives nothing until F7 unmutes it. The "off"
+   microphone opened while muted holds no device until F7 unmutes it. The "off"
    and "on" runs have RECOMP_VOICE=0 and RECOMP_VOICE=1 (CMakeLists.txt). */
 #include "voice_capture.h"
 
@@ -83,17 +83,21 @@ int main(int argc, char **argv)
         recomp_voice_capture_close();
 
         recomp_voice_capture_set_chat(RECOMP_VOICE_CHAT_MUTED);
-        if (recomp_voice_capture_host_open()) {
-            SDL_Delay(100);
-            expect("a mic opened muted gives nothing", !hostFrame());
-            recomp_voice_capture_set_muted(false); /* F7 */
-            expect("F7 starts the mic", !muted() && hostFrame());
+        expect("a mic opened muted holds no device",
+            recomp_voice_capture_host_open() && !recomp_voice_capture_device_open() && !hostFrame());
+        recomp_voice_capture_set_muted(false); /* F7 */
+        if (!muted()) {
+            expect("F7 opens and starts the mic", recomp_voice_capture_device_open() && hostFrame());
+            recomp_voice_capture_set_muted(true); /* F7 */
+            expect("F7 closes the device again", !recomp_voice_capture_device_open() && !hostFrame());
+            recomp_voice_capture_set_muted(false);
             recomp_voice_capture_set_chat(RECOMP_VOICE_CHAT_OFF);
-            expect("Off silences an open mic", !hostFrame());
-            recomp_voice_capture_host_close();
+            expect("Off closes an open mic", !recomp_voice_capture_device_open() && !hostFrame());
         } else {
-            std::puts("voice capture: SDL's dummy driver has no microphone; open-while-muted not checked");
+            expect("no microphone stays closed", !recomp_voice_capture_device_open());
+            std::puts("voice capture: SDL's dummy driver has no microphone; unmuted capture not checked");
         }
+        recomp_voice_capture_host_close();
     }
     if (failures != 0) return 1;
     std::printf("PASS voice capture (%s)\n", mode[0] != '\0' ? mode : "default");
