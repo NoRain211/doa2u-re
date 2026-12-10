@@ -4,6 +4,7 @@
 #include "live_session.h"
 #include "live_xapi_internal.h"
 #include "live_transport.h"
+#include "live_tv.h"
 #include "kernel_abi.h"
 #include "platform_random.h"
 #include "rollback.h"
@@ -13,21 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-
-/* live_transport.c owns the peer table; a logoff forgets every route it holds.
-   The fallback at the bottom of this file covers the targets that link this
-   guest API without the transport, as recomp_live_transport_lookup's does. */
-void recomp_live_transport_forget(uint32_t virtual_ina);
-
 /* Set by the runner: the guest logged on, or closed the task that carried the
    logon. A failed logon the game then closes counts as leaving. */
 void (*recomp_live_online_hook)(bool online) = NULL;
-
-/* DOA TV lifecycle hooks (live_tv.c); weak fallbacks keep standalone tests linkable. */
-void recomp_live_tv_tick(uint64_t now_ms);
-void recomp_live_tv_reset(void);
-void recomp_live_tv_on_logoff(void);
-bool recomp_live_tv_spectating(void);
 
 static const void *live_logon_task; /* the task of the newest logon */
 

@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "program_manual.h"
+#include "live_session.h"
+#include "live_transport.h"
+#include "live_tv.h"
 #include "xbox_memory_layout.h"
 #include <setjmp.h>
 #include <stdarg.h>
@@ -128,6 +131,42 @@ RecompFunction recomp_live_tv_ui_lookup(uint32_t address)
     (void)address;
     return NULL;
 }
+
+/* live_xapi.c's transport, rollback and TV seams, with no transport, session or
+   TV module linked: nothing to route, measure or spectate. */
+RecompFunction recomp_live_transport_lookup(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+
+void recomp_live_transport_forget(uint32_t virtual_ina) { (void)virtual_ina; }
+
+bool recomp_live_transport_qos_start(unsigned slot, const uint32_t *virtual_inas, uint32_t count)
+{
+    (void)slot;
+    (void)virtual_inas;
+    (void)count;
+    return false;
+}
+
+uint32_t recomp_live_transport_qos_results(unsigned slot, RecompLiveQosEntry *out, uint32_t capacity, bool *done)
+{
+    (void)slot;
+    (void)out;
+    (void)capacity;
+    if (done != NULL) *done = true;
+    return 0u;
+}
+
+void recomp_live_transport_qos_stop(unsigned slot) { (void)slot; }
+bool recomp_live_rollback_active(void) { return false; }
+bool recomp_live_rollback_hidden(void) { return false; }
+uint32_t recomp_live_rollback_frame(void) { return 0u; }
+void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
+void recomp_live_tv_reset(void) {}
+void recomp_live_tv_on_logoff(void) {}
+bool recomp_live_tv_spectating(void) { return false; }
 
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 {
