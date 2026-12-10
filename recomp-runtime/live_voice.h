@@ -5,8 +5,10 @@
 /* Host voice chat: 48 kHz Opus between runners, beside the game's own XHV
    voice (8 kHz, carried as game datagram type 7). The game still decides who
    talks and who hears: this reads its voice state each shown frame and never
-   writes guest memory. Off with RECOMP_VOICE=0 or RECOMP_VOICE_CODEC=xhv,
-   which leave the game's own voice alone.
+   writes guest memory. Off with RECOMP_VOICE_CODEC=xhv, which leaves the
+   game's own voice alone. While voice is off (recomp_voice_output_off: Voice
+   Chat Off, which RECOMP_VOICE=0 forces, or VOICE OUTPUT OFF), it neither
+   captures, sends nor plays, and drops the frames that arrive.
 
    Sending: while the game's XHV engine runs (0xf24ae8) and the local talker on
    the active port (0xf24b60, talkers at 0xf24b78, 0x20 each) has voice on

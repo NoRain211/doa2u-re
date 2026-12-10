@@ -11,6 +11,7 @@
 #include "live_transport.h"
 #include "voice_capture.h"
 #include "voice_mask_dsp.h"
+#include "xvoice_adapter.h"
 
 #include <opus.h>
 
@@ -116,10 +117,12 @@ static uint64_t guest_u64(uint32_t address)
     return value;
 }
 
+/* Voice Chat is read each pump (recomp_voice_output_off), not here, so turning
+   it Off or back on works without a restart. */
 static bool codec_is_opus(void)
 {
     const char *codec = getenv("RECOMP_VOICE_CODEC");
-    return recomp_voice_capture_enabled() && (codec == NULL || strcmp(codec, "xhv") != 0);
+    return codec == NULL || strcmp(codec, "xhv") != 0;
 }
 
 static float volume_gain(void)
@@ -469,11 +472,16 @@ void recomp_live_voice_pump(uint64_t now_ms)
 {
     if (!voice_init() || recomp_live_rollback_hidden()) return;
     voice.now_ms = now_ms;
-    if (guest_u32(XHV_ENGINE) == 0u) {
+    const bool off = recomp_voice_output_off();
+    if (guest_u32(XHV_ENGINE) == 0u || off) {
         if (voice.capture_open) recomp_voice_capture_host_close();
         voice.capture_open = false;
         voice.capture_retry_ms = 0u;
         drop_playback();
+        /* Heard nothing while off: no backlog plays when voice comes back on. */
+        uint8_t packet[PACKET_BYTES];
+        uint32_t ina = 0u;
+        while (off && recomp_live_transport_voice_receive(&ina, packet, sizeof packet) >= 0) {}
         return;
     }
     voice.preview = guest_u32(LOOPBACK_MODE) == 1u && guest_u32(LOOPBACK_TALKER) != 0u;

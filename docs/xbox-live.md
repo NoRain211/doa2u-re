@@ -55,10 +55,16 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   closed while muted, so Bluetooth headsets such as AirPods keep their
   full-quality stereo output. On starts the microphone
   unmuted. Off turns voice chat off: no communicator and no microphone.
-  `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On. While the
-  microphone is muted, your lobby row shows the game's muted icon
-  (`lobby_voice_icon`, `0x2a8760`) instead of the headset. Other players
-  still see the headset.
+  `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On.
+  Online Settings' **VOICE OUTPUT** row adds **OFF** after **XBOX
+  COMMUNICATOR** and **SPEAKER**. The profile (`ups.dat`) keeps it. OFF
+  turns all voice off for that profile but keeps the communicator, so the
+  Online Settings page stays usable: the microphone closes, nothing is sent
+  and no other player is heard. Either OFF or Voice Chat Off silences all
+  voice, including voice mail, and both changes apply at once. While the
+  microphone is muted or VOICE OUTPUT is OFF, your lobby row shows the
+  game's muted icon (`lobby_voice_icon`, `0x2a8760`) instead of the
+  headset. Other players still see the headset.
   `input_adapter.c` reports a virtual Xbox Communicator
   on port 0 (`XPeekDevices` / `XGetDevices` / `XGetDeviceChanges`),
   `xvoice_adapter.c` and `voice_capture_sdl.cpp` capture 16 kHz mono PCM from
@@ -90,7 +96,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   microphone by name (exact, else a substring, ignoring case; the default
   device otherwise) and `RECOMP_VOICE_VOLUME` sets the voice playback
   volume in percent (0 to 200, default 100). Voice Chat Off (or
-  `RECOMP_VOICE=0`) turns all voice off.
+  `RECOMP_VOICE=0`) and VOICE OUTPUT OFF turn all voice off: the runner
+  still offers Opus, but it captures, sends and plays nothing and drops the
+  frames that arrive.
 - **Session text chat.** Press **T** in a Live session (lobby, fight or
   spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
   cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
