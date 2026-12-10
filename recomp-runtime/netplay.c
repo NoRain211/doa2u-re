@@ -92,8 +92,10 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         net->peer_left = true;
         return true;
     }
-    if (size == 4u && get32(packet) == ENDED_MAGIC) {
+    if ((size == 4u || size == 5u) && get32(packet) == ENDED_MAGIC) {
         net->peer_ended = true;
+        /* The 4-byte copy that follows the reason must not clear it. */
+        if (size == 5u) net->peer_end_reason = packet[4];
         return true;
     }
     if (size == RECOMP_NETPLAY_SPANS_BYTES && get32(packet) == SPANS_MAGIC) {
@@ -395,11 +397,15 @@ void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *s, int
     send_session(net, packet, size);
 }
 
-void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving)
+void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving, uint8_t reason)
 {
-    uint8_t packet[4];
+    uint8_t packet[5];
     put32(packet, leaving ? GOODBYE_MAGIC : ENDED_MAGIC);
-    for (int i = 0; i < 3; ++i) send_session(net, packet, sizeof packet);
+    packet[4] = reason;
+    for (int i = 0; i < 3; ++i) {
+        if (!leaving && reason != 0u) send_session(net, packet, 5u);
+        send_session(net, packet, 4u);
+    }
 }
 
 void recomp_netplay_send_spans(const RecompNetplay *net, uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS])

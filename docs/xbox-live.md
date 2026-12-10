@@ -232,15 +232,18 @@ open Friends or Players overlay never duplicates backend requests. A profile
 save cannot be taken back, so the fight
 runs in lockstep (window 0) while a Live page that writes the profile is open
 over it: ONLINE OPTIONS' voice settings and volume settings pages (the
-friends and recent players pages write nothing, and keep the rollback window).
-Backing out of voice settings saves on the frame the page starts leaving, while
+friends and recent players pages write nothing, and keep the rollback window),
+and while any profile or save file or folder (`UDATA`, `TDATA`) is open, as
+when a rematch saves at match start. Backing out of voice settings saves on
+the frame the page starts leaving, while
 it is still open, so the write lands on a frame whose pads are confirmed. A
 save the game writes mid-fight still waits for the other player's input; if
 that input proves a frame before the save mispredicted, the session ends as
 `rollback:save-mispredicted` and, like a failed rewind, hands the fight back
 to the game's own Live code without stopping the runner (the other player gets
-a non-leaving session-ended notice). Only a Loopback test run stops the runner
-on it. See [rollback netcode](rollback-netcode.md) for how the
+a non-leaving session-ended notice, whose 5th byte names the end so its log
+shows why, e.g. `rollback:unrestorable`). Only a Loopback test run stops the
+runner on it. See [rollback netcode](rollback-netcode.md) for how the
 game's own lockstep works.
 
 ## Limits

@@ -476,6 +476,15 @@ void recomp_kernel_release_profile_handles(void)
     }
 }
 
+bool recomp_kernel_profile_files_open(void)
+{
+    for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {
+        const FileHandleEntry *entry = &file_handles[i];
+        if (entry->active && entry->kind != FILE_HANDLE_PSEUDO && is_profile_path(entry->host_path)) return true;
+    }
+    return false;
+}
+
 bool recomp_kernel_save_handles_closed(uint32_t owner)
 {
     for (size_t i = 0; i < MAX_FILE_HANDLES; ++i) {

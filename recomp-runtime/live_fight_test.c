@@ -387,11 +387,11 @@ static void test_window(void)
 static unsigned told_opponent, told_leaving, stopped, handed_back;
 static char ended_stop[48];
 
-static void end_tell(void *context, bool leaving)
+static void end_tell(void *context, RecompLiveEnd end)
 {
     (void)context;
     ++told_opponent;
-    if (leaving) ++told_leaving;
+    if (recomp_live_end_leaves(end)) ++told_leaving;
 }
 
 static void end_stop(void *context, const char *stop_id)
@@ -424,6 +424,12 @@ static void test_session_ends(void)
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_PEER_LEFT), "rollback:peer-left") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
+    /* A failed session's goodbye names its end as 1 + the end; 0 is an older runner's. */
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_DESYNC), "rollback:desync") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(0u), "reason unknown") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(2u + RECOMP_LIVE_END_SAVE), "reason unknown") == 0);
 
     /* A Live timeout ends quietly with no runner stop: the opponent hears this side
        once, and the fight goes back to the game. */

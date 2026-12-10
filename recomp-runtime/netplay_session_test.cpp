@@ -124,6 +124,8 @@ const RecompFiberModel *recomp_fiber_adapter_model(void) { return &fiberModel; }
 void (*recomp_d3d_frame_boundary_hook)(std::uint32_t);
 void (*recomp_kernel_profile_mutation_hook)(void);
 bool recomp_kernel_file_state_lost(void) { return false; }
+static bool profileFilesOpen;
+bool recomp_kernel_profile_files_open(void) { return profileFilesOpen; }
 // The dump only runs for RECOMP_ROLLBACK_DUMP, which the tests leave unset.
 void recomp_synctest_mask_ignored(std::uint8_t *, std::size_t) {}
 std::uint32_t recomp_d3d8_swap_caller(void) { return 0x1000u; }
@@ -350,10 +352,12 @@ struct Peer {
         packet.resize(recomp_netplay_encode(&net, &session, 0, packet.data()));
         inbox.push_back(std::move(packet));
     }
-    void goodbye(std::uint32_t magic = GOODBYE_MAGIC)
+    // reason, when nonzero, rides as the 5th byte of a failed session's goodbye.
+    void goodbye(std::uint32_t magic = GOODBYE_MAGIC, std::uint8_t reason = 0u)
     {
-        Packet packet(4);
+        Packet packet(reason != 0u ? 5 : 4);
         put32(packet.data(), magic);
+        if (reason != 0u) packet[4] = reason;
         inbox.push_back(std::move(packet));
     }
 };
@@ -416,6 +420,14 @@ static unsigned endedSent()
     for (const Packet &packet : outbox)
         if (packet.size() == 4u && get32(packet.data()) == ENDED_MAGIC) ++count;
     return count;
+}
+
+// The reason byte of the newest 5-byte failed-session goodbye, or 0 when none was sent.
+static std::uint8_t endedReason()
+{
+    for (auto it = outbox.rbegin(); it != outbox.rend(); ++it)
+        if (it->size() == 5u && get32(it->data()) == ENDED_MAGIC) return (*it)[4];
+    return 0u;
 }
 
 /* --- driving the session -------------------------------------------------- */
@@ -494,6 +506,7 @@ static void resetWorld()
     ram[modeAddress] = 5u; // a fight
     roundLive = true;
     saveOverlay = false;
+    profileFilesOpen = false;
     activePad = 0u;
     leaveAction = {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u};
     leaveActionIna = 0u;
@@ -832,6 +845,27 @@ static void testSaveOverlayClosesWindow()
     ends();
 }
 
+// An open profile or save file (a rematch's ups.dat) closes the window; closing it reopens it.
+static void testProfileFileClosesWindow()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 14u) runFrame();
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+    profileFilesOpen = true;
+    runFrames(3u);
+    CHECK(stats().window == 0u && recomp_live_rollback_active());
+    profileFilesOpen = false;
+    runFrames(2u);
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+    CHECK(stops == 0u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
 // A profile write on a frame the other player's pads proved wrong hands the fight back to the game.
 static void testSaveOnMispredictedFrameHandsBack()
 {
@@ -853,6 +887,7 @@ static void testSaveOnMispredictedFrameHandsBack()
     CHECK(recomp_live_rollback_active()); // the session ends at the next frame boundary
     const unsigned endedNotices = endedSent();
     CHECK(endedNotices >= 1u && goodbyesSent() == 0u);
+    CHECK(endedReason() == 1u + RECOMP_LIVE_END_SAVE);
     // A second write in the same frame neither waits nor tells the other player again.
     recomp_kernel_profile_mutation_hook();
     CHECK(stops == 0u && endedSent() == endedNotices && goodbyesSent() == 0u);
@@ -1307,6 +1342,7 @@ static void testDesyncHandsBack()
     // This side's per-span hashes of frame 30 went out, so the other side's log names the spans.
     std::uint32_t spanFrame = 0u;
     CHECK(spansSent(&spanFrame) == 3u && spanFrame == 30u);
+    CHECK(endedReason() == 1u + RECOMP_LIVE_END_DESYNC);
     CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
@@ -1401,8 +1437,10 @@ static void testPeerEndedWritesDump()
     peer.send();
     CHECK(startSession());
     while (recomp_live_rollback_frame() < 32u) runFrame();
-    peer.goodbye(ENDED_MAGIC);
+    // A newer runner says why its session failed; an older one's 4-byte goodbye still ends it.
+    peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
     CHECK(!runFrame().ran && stops == 0u);
+    CHECK(boundNet != nullptr && boundNet->peer_end_reason == 1u + RECOMP_LIVE_END_REWIND);
     const DumpHeader dump = checkOneDump(2u);
     CHECK(dump.reason == RECOMP_LIVE_END_PEER_ENDED && dump.compared == 0u && dump.peerFrame == 0u);
     ends();
@@ -1709,6 +1747,7 @@ int main()
     run("confirmed check frame skips its save", testConfirmedCheckFrameSkipsSave);
     run("misprediction rewinds and reruns hidden", testMispredictionRewind);
     run("a save-writing Live page closes the window", testSaveOverlayClosesWindow);
+    run("an open profile file closes the window", testProfileFileClosesWindow);
     run("a save on a mispredicted frame hands back", testSaveOnMispredictedFrameHandsBack);
     run("a save on a confirmed frame goes ahead", testSaveOnConfirmedFrameGoesAhead);
     run("pad and rumble routing", testPadAndRumbleRouting);

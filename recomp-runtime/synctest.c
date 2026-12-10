@@ -385,7 +385,11 @@ bool recomp_rollback_ring_load(uint32_t frame)
 {
     size_t back = 0u;
     while (back < ring_count && ring[(ring_newest + ring_size - back) % ring_size].frame != frame) ++back;
-    if (back == ring_count) return false;
+    if (back == ring_count) {
+        fprintf(stderr, "recomp rollback: frame %u has no snapshot (%zu kept, newest frame %u)\n",
+            (unsigned)frame, ring_count, ring_count != 0u ? (unsigned)ring[ring_newest].frame : 0u);
+        return false;
+    }
     const size_t index = (ring_newest + ring_size - back) % ring_size;
     const Snapshot *saved = &ring[index];
     if (saved->swap_caller != recomp_d3d8_swap_caller()) {
