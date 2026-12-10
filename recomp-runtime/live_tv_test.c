@@ -73,6 +73,14 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t caller_esp, 
 }
 
 void sub_002AF610(void) {}
+void sub_002AFC30(void) {}
+
+static uint64_t roster_xuid(const uint8_t *slots, unsigned slot)
+{
+    uint64_t xuid = 0u;
+    memcpy(&xuid, slots + slot * 0x5eu + 0x24u, 8u);
+    return xuid;
+}
 
 /* The lobby list frame records the table it was shown. */
 static uint32_t list_seen_count;
@@ -82,11 +90,10 @@ void sub_0008DC80(void)
 {
     list_seen_count = *recomp_memory_u32(0x00f099ecu);
     for (uint32_t i = 0u; i < 8u; ++i) {
-        memcpy(&list_seen_xuids[i], recomp_memory(0x00f096f8u + i * 0x5eu + 0x24u, 8u), 8u);
+        list_seen_xuids[i] = roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), i);
         list_seen_records[i] = *recomp_memory_u32(0x00f192a8u + 4u * i);
     }
 }
-void sub_002AFC30(void) {}
 
 static bool rollback_active, rollback_hidden;
 bool recomp_live_rollback_active(void) { return rollback_active; }
@@ -336,13 +343,6 @@ static void test_shadow_datagrams_and_roster(void)
     CHECK((buf[3u + 0x13u] & 0x80u) != 0u); /* bit 31 forced on first frame */
 }
 
-static uint64_t roster_xuid(const uint8_t *slots, unsigned slot)
-{
-    uint64_t xuid = 0u;
-    memcpy(&xuid, slots + slot * 0x5eu + 0x24u, 8u);
-    return xuid;
-}
-
 static unsigned roster_local_count(const uint8_t *slots, unsigned count)
 {
     unsigned n = 0u;
@@ -452,6 +452,12 @@ static void test_lobby_list_hides_placeholder_and_viewer(void)
     CHECK(list_seen_records[0] == 0x00a00000u && list_seen_records[1] == 0x00a00040u &&
         list_seen_records[2] == 0x00a000c0u);
     CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* An emptied shadow table is shown empty and left unchanged. */
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 0u && memcmp(before, live_ram, sizeof before) == 0);
 
     /* A real lobby the viewer joined is shown unchanged, viewer included. */
     const uint32_t real_ina = 0x0100010au;

@@ -99,6 +99,25 @@ static void fill_player_slot(uint8_t slot[TV_SESSION_PLAYER_BYTES], uint64_t xui
     slot[0x5du] = 0u;
 }
 
+/* Seats the unused player named xuid, else the first unused player, else a placeholder. */
+static void seat_fighter(RecompLiveTvPlayer *out, const RecompLiveTvState *state, uint8_t src_count,
+    bool used[RECOMP_LIVE_TV_MAX_PLAYERS], uint64_t xuid, const char *placeholder_name)
+{
+    int idx = -1;
+    for (uint8_t i = 0u; i < src_count && idx < 0; ++i)
+        if (!used[i] && xuid != 0u && state->players[i].xuid == xuid) idx = (int)i;
+    for (uint8_t i = 0u; i < src_count && idx < 0; ++i)
+        if (!used[i]) idx = (int)i;
+    if (idx >= 0) {
+        *out = state->players[idx];
+        used[idx] = true;
+    } else {
+        out->xuid = TV_PLACEHOLDER_XUID;
+        out->virtual_ina = recomp_live_tv_placeholder_ina();
+        snprintf(out->gamertag, sizeof out->gamertag, "%s", placeholder_name);
+    }
+}
+
 /* Builds the ordered shadow roster: fighter0/host in slot 0, fighter1/player2
    (or non-local placeholder) in slot 1, local spectator in slot 2, and up to
    5 additional real players in slots 3..7. Guarantees online_get_local_player_slot() == -1.
@@ -112,51 +131,16 @@ static uint8_t build_shadow_roster(const RecompLiveTvState *state, const RecompL
     const uint8_t src_count = state != NULL && state->player_count <= RECOMP_LIVE_TV_MAX_PLAYERS
         ? state->player_count : 0u;
     const uint64_t local_xuid = local_user != NULL ? local_user->xuid : 0u;
-    bool used[RECOMP_LIVE_TV_MAX_PLAYERS] = {false};
     /* The host's state can still list the viewer just after they backed out
        of its lobby; the viewer must never take fighter slot 0 or 1. */
+    bool used[RECOMP_LIVE_TV_MAX_PLAYERS] = {false};
     for (uint8_t i = 0u; i < src_count; ++i)
-        if (local_xuid != 0u && state->players[i].xuid == local_xuid) used[i] = true;
+        used[i] = local_xuid != 0u && state->players[i].xuid == local_xuid;
 
-    int idx0 = -1;
-    if (state != NULL && state->fighter0_xuid != 0u) {
-        for (uint8_t i = 0u; i < src_count; ++i)
-            if (!used[i] && state->players[i].xuid == state->fighter0_xuid) { idx0 = (int)i; break; }
-    }
-    if (idx0 < 0) {
-        for (uint8_t i = 0u; i < src_count; ++i)
-            if (!used[i]) { idx0 = (int)i; break; }
-    }
-    if (idx0 >= 0) {
-        out[0] = state->players[idx0];
-        out[0].flags |= 0x80u;
-        used[idx0] = true;
-    } else {
-        out[0].xuid = TV_PLACEHOLDER_XUID;
-        out[0].virtual_ina = recomp_live_tv_placeholder_ina();
-        snprintf(out[0].gamertag, sizeof out[0].gamertag, "HOST");
-        out[0].flags = 0x80u;
-    }
-
-    int idx1 = -1;
-    if (state != NULL && state->fighter1_xuid != 0u) {
-        for (uint8_t i = 0u; i < src_count; ++i)
-            if (!used[i] && state->players[i].xuid == state->fighter1_xuid) { idx1 = (int)i; break; }
-    }
-    if (idx1 < 0) {
-        for (uint8_t i = 0u; i < src_count; ++i)
-            if (!used[i]) { idx1 = (int)i; break; }
-    }
-    if (idx1 >= 0) {
-        out[1] = state->players[idx1];
-        out[1].flags &= (uint8_t)~0x80u;
-        used[idx1] = true;
-    } else {
-        out[1].xuid = TV_PLACEHOLDER_XUID;
-        out[1].virtual_ina = recomp_live_tv_placeholder_ina();
-        snprintf(out[1].gamertag, sizeof out[1].gamertag, "Waiting");
-        out[1].flags = 0u;
-    }
+    seat_fighter(&out[0], state, src_count, used, state != NULL ? state->fighter0_xuid : 0u, "HOST");
+    out[0].flags |= 0x80u;
+    seat_fighter(&out[1], state, src_count, used, state != NULL ? state->fighter1_xuid : 0u, "Waiting");
+    out[1].flags &= (uint8_t)~0x80u;
 
     uint8_t count = 2u;
     if (local_xuid != 0u) {
@@ -200,7 +184,7 @@ void recomp_live_tv_with_visible_roster(void (*body)(void))
     uint32_t slot0_ina = 0u;
     memcpy(&slot0_ina, players, 4u);
     /* Only a shadow roster puts a 10.254.254.x address in slot 0. */
-    if (count == 0u || count > RECOMP_LIVE_TV_MAX_PLAYERS || !recomp_live_tv_is_shadow_ina(slot0_ina)) {
+    if (count > RECOMP_LIVE_TV_MAX_PLAYERS || !recomp_live_tv_is_shadow_ina(slot0_ina)) {
         body();
         return;
     }
