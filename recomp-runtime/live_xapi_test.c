@@ -3,6 +3,7 @@
 #include "live_backend.h"
 #include "live_session.h"
 #include "live_transport.h"
+#include "live_tv.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,8 +134,8 @@ static const uint32_t thunk_wsa_startup = 0x00381348u;
 static const uint32_t thunk_xonline_startup = 0x003941ceu;
 static const uint32_t thunk_xonline_cleanup = 0x003942cbu;
 
-/* Transport seam (live_transport.c in the transport work package): the guest
-   API must forward its addresses here and nothing else. */
+/* Transport seam (live_transport.c): the guest API must forward its addresses
+   here and nothing else. */
 static uint32_t transport_calls[8];
 static unsigned transport_count;
 static void transport_stub(void) {}
@@ -212,6 +213,12 @@ static uint32_t stub_rollback_frame;
 bool recomp_live_rollback_active(void) { return stub_rollback_active; }
 bool recomp_live_rollback_hidden(void) { return stub_rollback_hidden; }
 uint32_t recomp_live_rollback_frame(void) { return stub_rollback_frame; }
+
+/* DOA TV (live_tv.c) is not linked: nothing spectates and there is nothing to reset. */
+void recomp_live_tv_tick(uint64_t now_ms) { (void)now_ms; }
+void recomp_live_tv_reset(void) {}
+void recomp_live_tv_on_logoff(void) {}
+bool recomp_live_tv_spectating(void) { return false; }
 
 static unsigned session_update_calls;
 static const RecompLiveBackend *session_update_inner;
