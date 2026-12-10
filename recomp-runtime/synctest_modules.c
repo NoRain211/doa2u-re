@@ -11,14 +11,10 @@
 #include "hold_feedback.h"
 #include "input_adapter.h"
 #include "kernel_abi.h"
-#include "live_xapi.h"
-#include "mwply_adapter.h"
-#include "program_manual.h"
 #include "runtime.h"
 #include "save_transaction.h"
 #include "xapi_time_adapter.h"
 #include "xbox_memory_layout.h"
-#include "xvoice_adapter.h"
 
 #include <stdio.h>
 #include <stdlib.h>

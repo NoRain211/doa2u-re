@@ -39,8 +39,7 @@ RecompFunction recomp_live_transport_lookup(uint32_t guest_address);
    presence, and finish calls the game does not poll (friend operations). */
 void recomp_live_pump(uint64_t now_ms);
 
-/* Forget every guest pool address and task the glue holds. The runtime reset
-   frees those pools, so call it from the same reset. */
+/* Forget every guest pool address and task the glue holds. */
 void recomp_live_xapi_reset(void);
 
 /* Rollback rewound guest RAM to a snapshot before the frame whose guest code
