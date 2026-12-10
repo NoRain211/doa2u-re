@@ -39,6 +39,13 @@ extern "C" {
 #include "stop_report.h"
 }
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -210,6 +217,9 @@ const char *recomp_game_live_page_name(std::int32_t) { return "none"; }
 
 static unsigned lockstepStops;
 void recomp_live_stop_lockstep(void) { ++lockstepStops; }
+static unsigned batchResets;
+void recomp_live_reset_lockstep_batch(void) { ++batchResets; }
+RecompLiveSeedInputs recomp_live_seed_inputs(void) { return RecompLiveSeedInputs{}; }
 
 // The Live client and pump only run through start_live and on_swap, which these tests leave idle.
 const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { return nullptr; }
@@ -388,6 +398,18 @@ static unsigned goodbyesSent()
     return count;
 }
 
+// How many per-span hashes packets this side sent, and the newest one's frame.
+static unsigned spansSent(std::uint32_t *frame = nullptr)
+{
+    unsigned count = 0u;
+    for (const Packet &packet : outbox) {
+        if (packet.size() != RECOMP_NETPLAY_SPANS_BYTES || get32(packet.data()) != SPANS_MAGIC) continue;
+        ++count;
+        if (frame != nullptr) *frame = get32(packet.data() + 4);
+    }
+    return count;
+}
+
 static unsigned endedSent()
 {
     unsigned count = 0u;
@@ -492,6 +514,7 @@ static void resetWorld()
     peer.reset();
     stops = 0u;
     lockstepStops = 0u;
+    batchResets = 0u;
     binds = unbinds = sessionBegins = sessionEnds = 0u;
     pairCalls = 0u;
     arrival = nullptr;
@@ -657,6 +680,8 @@ static void testConfirmedCheckFrameSkipsSave()
     peer.send();
     CHECK(startSession());
     CHECK(sessionBegins == 1u && binds == 1u);
+    // Both sides start the RNG reseed's lockstep batch from 0.
+    CHECK(batchResets == 1u);
     CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 0u);
     CHECK(stats().active && stats().window == 0u);
 
@@ -672,7 +697,7 @@ static void testConfirmedCheckFrameSkipsSave()
     CHECK(boundNet->check_frames[0] == 1u && boundNet->check_hashes[0] == frames[1].hash);
     CHECK(boundNet->check_frames[1] == 30u && boundNet->check_hashes[1] == mine);
     CHECK(boundNet->peer_check_frame == 30u && boundNet->peer_check_hash == mine);
-    CHECK(stops == 0u);
+    CHECK(stops == 0u && spansSent() == 0u);
 
     // No frame started without the other player's pad, so the ring holds no save at all.
     for (std::uint32_t frame : {0u, 9u, 10u, 29u, 30u, 31u}) CHECK(!ringHolds(frame));
@@ -1171,6 +1196,58 @@ static void testStopBitHandshake()
     ends();
 }
 
+// Captures stderr emitted during fn via a temp file so tests can assert log lines without test-only hooks.
+template <typename Fn>
+static std::string captureStderr(Fn &&fn)
+{
+    static unsigned captureSeq = 0u;
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("doa2u-netplay-stderr-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+            "-" + std::to_string(++captureSeq) + ".log");
+    std::fflush(stderr);
+#ifdef _WIN32
+    const int saved = _dup(2);
+    const int fd = _open(path.string().c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, 0600);
+    if (saved >= 0 && fd >= 0) {
+        _dup2(fd, 2);
+        _close(fd);
+    } else {
+        if (fd >= 0) _close(fd);
+        if (saved >= 0) _close(saved);
+        std::fputs("captureStderr: could not redirect stderr\n", stderr);
+        fn(); // the code under test still runs; only the log checks fail
+        return {};
+    }
+    fn();
+    std::fflush(stderr);
+    _dup2(saved, 2);
+    _close(saved);
+#else
+    const int saved = dup(2);
+    FILE *file = std::fopen(path.c_str(), "wb");
+    if (saved >= 0 && file != nullptr) {
+        dup2(fileno(file), 2);
+        std::fclose(file);
+    } else {
+        if (file != nullptr) std::fclose(file);
+        if (saved >= 0) close(saved);
+        std::fputs("captureStderr: could not redirect stderr\n", stderr);
+        fn(); // the code under test still runs; only the log checks fail
+        return {};
+    }
+    fn();
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+#endif
+    std::ifstream in(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::error_code error;
+    std::filesystem::remove(path, error);
+    return text;
+}
+
 static void testDesyncHandsBack()
 {
     resetWorld();
@@ -1192,6 +1269,9 @@ static void testDesyncHandsBack()
     CHECK(stops == 0u);
     CHECK(!recomp_live_rollback_active());
     CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
+    // This side's per-span hashes of frame 30 went out, so the other side's log names the spans.
+    std::uint32_t spanFrame = 0u;
+    CHECK(spansSent(&spanFrame) == 3u && spanFrame == 30u);
     CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
@@ -1205,9 +1285,24 @@ static void testDesyncHandsBack()
         CHECK(recomp_netplay_session_stats(&s) && s.fallback == RECOMP_NETPLAY_STATS_DESYNC);
     }
     ends();
-    // The tail then keeps the route for the other player's last packets.
+    // The tail then keeps the route for the other player's last packets, including late D2SP spans.
     CHECK(unbinds == 0u);
-    recomp_netplay_session_on_swap();
+    {
+        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u};
+        Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
+        packet.resize(recomp_netplay_encode_spans(30u, peerSpans, packet.data()));
+        inbox.push_back(std::move(packet));
+    }
+    const std::string tailLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    CHECK(boundNet->peer_span_frame == 30u && boundNet->peer_spans[0] == 11u && boundNet->peer_spans[3] == 44u);
+    const std::string spansLine = "the other player's span hashes at frame 30:";
+    const std::size_t spansAt = tailLog.find(spansLine);
+    CHECK(spansAt != std::string::npos && tailLog.find(spansLine, spansAt + 1u) == std::string::npos);
+    // None of the made-up peer spans match this side's hashes.
+    CHECK(tailLog.find("; differing here: [0] [1] [2] [3]\n") != std::string::npos);
+    // A subsequent tail swap does not log the same frame's peer spans a second time.
+    const std::string repeatLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    CHECK(repeatLog.find("the other player's span hashes at frame 30:") == std::string::npos);
     // Leaving the fight clears the fallback indicator permanently, even if another fight starts offline.
     ram[modeAddress] = 0u;
     recomp_netplay_session_on_swap();
@@ -1229,6 +1324,17 @@ static void testSessionStartDesyncReportsOnly()
     peer.send(1u, frames[1].hash ^ 1u);
     runFrames(2u);
     CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
+    std::uint32_t spanFrame = 0u;
+    CHECK(spansSent(&spanFrame) == 3u && spanFrame == 1u);
+    // The other side's span hashes of frame 1 arrive; the session goes on.
+    {
+        const std::uint64_t spans[RECOMP_NETPLAY_SPANS] = {1u, 2u, 3u, 4u};
+        Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
+        packet.resize(recomp_netplay_encode_spans(1u, spans, packet.data()));
+        inbox.push_back(std::move(packet));
+    }
+    runFrame();
+    CHECK(recomp_live_rollback_active() && boundNet->peer_span_frame == 1u && boundNet->peer_spans[3] == 4u);
     while (recomp_live_rollback_frame() < 31u) runFrame();
     peer.send(30u, frames[30].hash);
     runFrames(2u);
@@ -1416,7 +1522,7 @@ static void testRematchResetsSession()
     CHECK(stats().session == firstSession + 2u);
     CHECK(stats().rewinds == 0u && stats().rewound == 0u && stats().window == 0u);
     CHECK(boundNet->check_count == 0u && boundNet->peer_check_frame == 0u && !boundNet->peer_left);
-    CHECK(sessionBegins == 1u && binds == 1u);
+    CHECK(sessionBegins == 1u && binds == 1u && batchResets == 1u);
 
     while (recomp_live_rollback_frame() < 31u) runFrame();
     // The last match's final comparison was of frame 30 too; this match's still compares and finds the desync.
