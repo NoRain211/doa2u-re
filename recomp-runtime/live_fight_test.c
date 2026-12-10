@@ -289,6 +289,7 @@ static void test_hash_ranges(void)
         {0x0087cfc0u, true}, {0x0087d0c7u, true}, {0x0087d0c8u, false}, /* dynamic allocator/model pointers */
         {0x0087d22cu, true}, {0x0087d22du, false}, /* g_hud_stage_flash */
         {0x0087d230u, true}, {0x0087d233u, true}, {0x0087d234u, false}, /* g_launch_data_type */
+        {0x0087ad75u, false}, {0x0087ad76u, true}, {0x0087ad77u, true}, {0x0087ad78u, false}, /* model slots 2-3 */
         {0x0087d3ecu, true}, {0x0087d3edu, false}, /* g_tag_stage_rotation_index */
         {0x0087d3f0u, true}, {0x0087d3ffu, true}, {0x0087d400u, false}, /* offline ladder/view-cone/scores */
         {0x0087d48cu, true}, {0x0087d48du, false}, /* g_team_stage_rotation_index */

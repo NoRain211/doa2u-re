@@ -104,6 +104,12 @@ static const RecompRamRange kept[] = {
    HUD-only stage-effect flash flag (0x87d22c, written using CRT _rand() in
    FUN_00188d90); and the full demo scene manager block (0x87f534-0x87f53c,
    whose 0x87f537 and 0x87f53b bytes demo_scene_state_reset leaves behind).
+   The model-slot loaded flags (0x87ad74, 4 bytes: 0xd36a0 loads a slot and
+   sets its flag, 0xd3ac0 unloads and clears it) for slots 2 and 3, which
+   only tag partners use: an earlier tag fight or demo scene leaves them set
+   on one side only. Fight code reads a flag only through a fighter's own
+   slot (0x87ae51, hashed), and in two-machine dumps the slot-2 flag was the
+   only difference from a match's frame 1 to its frame-30 desync.
    Sorted, inside kept. */
 static const RecompRamRange own[] = {
     {0x00877c24u, 0x00877c28u}, {0x00877c6cu, 0x00877c70u}, /* g_view_half_sin_x */
@@ -133,7 +139,9 @@ static const RecompRamRange own[] = {
     {0x00879c58u, 0x00879c59u}, /* g_continue_countdown */
     {0x00879cf0u, 0x0087a8f0u}, /* g_launch_data: XAPI LAUNCH_DATA (boot/relaunch/Live UI only) */
     {0x0087a900u, 0x0087a940u}, /* a view-projection matrix */
-    {0x0087ad6cu, 0x0087ad70u}, {0x0087ae02u, 0x0087ae03u}, /* g_pause_menu_open */
+    {0x0087ad6cu, 0x0087ad70u},
+    {0x0087ad76u, 0x0087ad78u}, /* model slots 2-3 loaded */
+    {0x0087ae02u, 0x0087ae03u}, /* g_pause_menu_open */
     {0x0087ae1cu, 0x0087ae2cu},
     {0x0087af5cu, 0x0087af78u}, {0x0087af88u, 0x0087af8cu}, /* demo: fighter 2's record */
     {0x0087bfa0u, 0x0087c7a0u}, /* demo */
