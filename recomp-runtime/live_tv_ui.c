@@ -336,6 +336,28 @@ static void draw_text_ex(const char *text, int x, int y, uint32_t argb, float sc
     recomp_hud_text_draw(text, x, y, RECOMP_HUD_TEXT_LABEL, &st);
 }
 
+/* The fighters' ids as hit_voice.c and story_roster.c name them. */
+static const char *character_name(uint8_t id)
+{
+    static const char *const names[25] = {
+        [0] = "Zack", [1] = "Tina", [2] = "Jann Lee", [3] = "Ein", [4] = "Ryu", [5] = "Kasumi",
+        [6] = "Gen Fu", [7] = "Helena", [8] = "Leon", [9] = "Bass", [12] = "Leifang", [13] = "Ayane",
+        [17] = "Tengu", [21] = "Hitomi", [24] = "Bayman",
+    };
+    return id < 25u && names[id] != NULL ? names[id] : "";
+}
+
+/* One side's life bar, filling from the box's outer edge as the fight HUD's do. */
+static void draw_life_bar(int x, int y, int w, const RecompLiveTvScore *s, unsigned side)
+{
+    draw_rect(x, y, w, 5, 0xc0202838u, 1u);
+    const int life = s->life[side] > 0 ? s->life[side] : 0;
+    if (s->max_life[side] == 0u || life == 0) return;
+    int fill = (int)((long)w * life / s->max_life[side]);
+    if (fill > w) fill = w;
+    draw_rect(side == 0u ? x : x + w - fill, y, fill, 5, 0xffffd040u, 1u);
+}
+
 static void format_match_title(const RecompLiveTvRow *r, char *out, size_t cap)
 {
     const bool fight = (r->flags & RECOMP_LIVE_TV_FLAG_IN_FIGHT) != 0u;
@@ -413,8 +435,21 @@ static void draw_browser_screen(const RecompLiveTvUiSnapshot *snap)
             /* Main line: Fighter0 vs Fighter1 (when fighting) or Host gamertag. */
             char title[40];
             format_match_title(r, title, sizeof title);
-            draw_text_ex(title, cx + 12, cy + 33, sel ? 0xffffffffu : 0xffdde8f8u, 0.88f,
-                RECOMP_HUD_TEXT_LEFT, 1u);
+            const bool score = fight && r->has_score;
+            draw_text_ex(title, cx + 12, score ? cy + 22 : cy + 33, sel ? 0xffffffffu : 0xffdde8f8u,
+                score ? 0.80f : 0.88f, RECOMP_HUD_TEXT_LEFT, 1u);
+            if (score) {
+                /* Scoreboard: characters and round timer, then both life bars. */
+                draw_text_ex(character_name(r->score.character[0]), cx + 12, cy + 38, 0xffbfe4ffu, 0.68f,
+                    RECOMP_HUD_TEXT_LEFT, 1u);
+                draw_text_ex(character_name(r->score.character[1]), cx + 244, cy + 38, 0xffbfe4ffu, 0.68f,
+                    RECOMP_HUD_TEXT_RIGHT, 1u);
+                char timer[8];
+                snprintf(timer, sizeof timer, "%u", (unsigned)r->score.timer);
+                draw_text_ex(timer, cx + 128, cy + 38, 0xffffffffu, 0.72f, RECOMP_HUD_TEXT_CENTRE, 1u);
+                draw_life_bar(cx + 12, cy + 54, 104, &r->score, 0u);
+                draw_life_bar(cx + 140, cy + 54, 104, &r->score, 1u);
+            }
 
             /* Bottom strip: slot count + action callout. */
             char slots[32];

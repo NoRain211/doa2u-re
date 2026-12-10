@@ -327,6 +327,18 @@ size_t recomp_live_tv_wrap_msg10(uint8_t *out, size_t capacity, const uint8_t *r
     return 3u + (size_t)record_size;
 }
 
+void recomp_live_tv_read_score(RecompLiveTvScore *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!recomp_live_tv_guest_ready()) return;
+    out->timer = *recomp_memory(TV_ROUND_TIMER, 1u);
+    for (unsigned side = 0u; side < 2u; ++side) {
+        out->character[side] = *recomp_memory(TV_SIDE_CHARACTER + side * TV_SIDE_STRIDE, 1u);
+        memcpy(&out->life[side], recomp_memory(TV_SIDE_LIFE + side * TV_SIDE_STRIDE, 2u), 2u);
+        out->max_life[side] = *recomp_memory_u16(TV_MAX_LIFE + 2u * side);
+    }
+}
+
 void recomp_live_tv_read_lobby_state(RecompLiveTvState *out)
 {
     memset(out, 0, sizeof *out);

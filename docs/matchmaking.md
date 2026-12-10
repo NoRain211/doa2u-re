@@ -214,6 +214,7 @@ controlled by `--log-level` identify players only by gamertag and virtual
 | 52 TV_LOBBY_STATE | session host | request, session id, flags, fighter XUIDs, settings length and bytes, player count and entries | 53 TV_STATE fanned out to that session's spectators |
 | 54 TV_PUBLISH | session host or member (active fighter) while spectators > 0 | session id, stream kind (0 header, 1 frame, 2 end), payload (no request id) | 55 TV_FRAME fanned out to that session's spectators (first frame marked for mid-round sync) |
 | 56 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra, XUID | — |
+| 57 TV_SCORE | session host, once a second while its game shows the fight | request, session id, round timer, then per side: character, life, max life | — (the 11 scoreboard bytes follow that session's TV_ROW attributes while it is fighting and the last one is at most 5 s old) |
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the

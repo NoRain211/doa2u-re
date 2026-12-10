@@ -40,6 +40,7 @@ enum {
     LIVE_CHAT = 46u, LIVE_CHAT_MSG, /* session text chat send and broadcast */
     LIVE_TV_LIST = 48u, LIVE_TV_ROW, LIVE_TV_WATCH, LIVE_TV_STATUS, LIVE_TV_LOBBY_STATE,
     LIVE_TV_STATE, LIVE_TV_PUBLISH, LIVE_TV_FRAME, LIVE_TV_NOTIFY,
+    LIVE_TV_SCORE = 57u, /* a host's scoreboard, added to its lobby's TV rows */
     MATCH_HEADER = 6u,
     MATCH_BODY = MATCH_HEADER + RECOMP_NETPLAY_TOKEN_BYTES, /* after the nonce */
     MATCH_ASKED = MATCH_BODY + RECOMP_NETPLAY_TOKEN_BYTES,  /* after the cookie */

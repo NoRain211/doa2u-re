@@ -169,6 +169,9 @@ static struct {
     uint8_t last_publish_kind;
     uint16_t last_publish_size;
     unsigned lobby_state_calls;
+    unsigned score_calls;
+    uint8_t last_score_kid[8];
+    RecompLiveTvScore last_score;
     RecompLiveTvStatus next_status;
     RecompLiveSession find_session;
     uint32_t next_req;
@@ -230,6 +233,13 @@ static bool mock_tv_status(void *s, RecompLiveRequest req, RecompLiveTvStatus *o
     return true;
 }
 static void mock_tv_lobby_state(void *s, const RecompLiveTvState *st) { (void)s; (void)st; ++mock.lobby_state_calls; }
+static void mock_tv_score(void *s, const uint8_t kid[8], const RecompLiveTvScore *score)
+{
+    (void)s;
+    ++mock.score_calls;
+    memcpy(mock.last_score_kid, kid, 8u);
+    mock.last_score = *score;
+}
 static void mock_tv_publish(void *s, const uint8_t kid[8], uint8_t kind, const uint8_t *p, uint16_t sz)
 {
     (void)s; (void)kid; (void)p;
@@ -276,6 +286,7 @@ static void reset_all(void)
     mock_backend.tv_lobby_state = mock_tv_lobby_state;
     mock_backend.tv_publish = mock_tv_publish;
     mock_backend.tv_set_callbacks = mock_tv_set_callbacks;
+    mock_backend.tv_score = mock_tv_score;
 
     recomp_live_tv_set_native_ui(false);
     recomp_live_backend_set(&mock_backend);
@@ -1167,6 +1178,50 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == leaves_before_fight + 1u);
 }
 
+/* 6. A public lobby's host sends its fight's scoreboard once a second while its game shows the fight. */
+static void test_host_sends_scoreboard(void)
+{
+    reset_all();
+    const uint8_t kid[8] = {11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u};
+    memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    *recomp_memory_u32(0x00f1c93cu) = 1u;  /* host */
+    *recomp_memory_u32(0x00f09a44u) = 4u;  /* match running */
+    *recomp_memory(0x008a56d0u, 1u) = 5u;  /* g_game_mode_state: in the match */
+    *recomp_memory(0x0087ae08u, 1u) = 45u;
+    *recomp_memory(0x0087ae31u, 1u) = 5u;
+    *recomp_memory(0x0087ae31u + 0x94u, 1u) = 13u;
+    const int16_t life[2] = {120, -10};
+    memcpy(recomp_memory(0x0087ae54u, 2u), &life[0], 2u);
+    memcpy(recomp_memory(0x0087ae54u + 0x94u, 2u), &life[1], 2u);
+    *recomp_memory_u16(0x0087d498u) = 240u;
+    *recomp_memory_u16(0x0087d49au) = 240u;
+
+    recomp_live_tv_tick(100u);
+    CHECK(mock.score_calls == 0u); /* the first waits a second */
+    recomp_live_tv_tick(1100u);
+    CHECK(mock.score_calls == 1u && memcmp(mock.last_score_kid, kid, 8u) == 0 &&
+        mock.last_score.timer == 45u && mock.last_score.character[0] == 5u &&
+        mock.last_score.character[1] == 13u && mock.last_score.life[0] == 120 &&
+        mock.last_score.life[1] == -10 && mock.last_score.max_life[0] == 240u &&
+        mock.last_score.max_life[1] == 240u);
+    recomp_live_tv_tick(1600u);
+    CHECK(mock.score_calls == 1u);
+    recomp_live_tv_tick(2100u);
+    CHECK(mock.score_calls == 2u);
+
+    /* Back in the lobby, and as a non-host, nothing is sent. */
+    *recomp_memory_u32(0x00f09a44u) = 1u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(3200u);
+    CHECK(mock.score_calls == 2u);
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f1c93cu) = 0u;
+    recomp_live_tv_tick(4300u);
+    CHECK(mock.score_calls == 2u);
+}
+
 int main(void)
 {
     test_shadow_datagrams_and_roster();
@@ -1177,6 +1232,7 @@ int main(void)
     test_teardown_guard_direct_full_watch_and_backend_sync();
     test_join_after_match_and_lobby_exit_freeze();
     test_fight_pad_guard_and_step_back_safety();
+    test_host_sends_scoreboard();
     if (failures != 0) fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }
