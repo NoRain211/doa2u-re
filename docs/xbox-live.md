@@ -51,7 +51,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   (the default), **On** or **Off**, and `voiceChat` in `launcher.json` keeps
   it. Muted turns native Xbox Live voice chat on with the microphone muted:
   you hear the other players and the voice settings pages work, but nothing
-  is captured or sent until you press **F7**. On starts the microphone
+  is captured or sent until you press **F7**. The recording device stays
+  closed while muted, so Bluetooth headsets such as AirPods keep their
+  full-quality stereo output. On starts the microphone
   unmuted. Off turns voice chat off: no communicator and no microphone.
   `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On. While the
   microphone is muted, your lobby row shows the game's muted icon

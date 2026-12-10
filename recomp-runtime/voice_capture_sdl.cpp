@@ -13,10 +13,14 @@ namespace {
 
 /* One SDL recording stream on the chosen device. The guest's XVoice mic and
    the host's Opus voice each open their own, in their own format; SDL shares
-   the physical device between them. */
+   the physical device between them. A stream holds the device only while
+   unmuted: an open Bluetooth microphone switches the headset to its
+   low-quality hands-free profile even when paused. */
 struct CaptureStream {
     SDL_AudioStream *stream;
     bool sdl_audio_inited;
+    bool wanted; /* opened by its caller; reopened in spec on unmute */
+    SDL_AudioSpec spec;
 };
 
 std::mutex capture_mutex;
@@ -65,8 +69,9 @@ SDL_AudioDeviceID recordingDevice()
     return found != 0 ? found : SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
 }
 
-bool openLocked(CaptureStream &capture, const SDL_AudioSpec &desired)
+bool openLocked(CaptureStream &capture)
 {
+    const SDL_AudioSpec &desired = capture.spec;
     closeLocked(capture);
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         if (!failure_logged) {
@@ -85,7 +90,7 @@ bool openLocked(CaptureStream &capture, const SDL_AudioSpec &desired)
         closeLocked(capture);
         return false;
     }
-    if (!capture_muted.load(std::memory_order_relaxed) && !SDL_ResumeAudioStreamDevice(capture.stream)) {
+    if (!SDL_ResumeAudioStreamDevice(capture.stream)) {
         std::fprintf(stderr, "recomp voice: failed to start microphone (%s)\n", SDL_GetError());
         closeLocked(capture);
         return false;
@@ -94,6 +99,21 @@ bool openLocked(CaptureStream &capture, const SDL_AudioSpec &desired)
     std::fprintf(stderr, "recomp voice: microphone opened (%d Hz, %d ch, %s)\n", desired.freq, desired.channels,
         desired.format == SDL_AUDIO_S16 ? "16-bit" : "8-bit");
     return true;
+}
+
+/* Remembers the caller's format; opens the device now unless muted. */
+bool requestLocked(CaptureStream &capture, const SDL_AudioSpec &desired)
+{
+    closeLocked(capture);
+    capture.spec = desired;
+    capture.wanted = true;
+    return capture_muted.load(std::memory_order_relaxed) || openLocked(capture);
+}
+
+void releaseLocked(CaptureStream &capture)
+{
+    capture.wanted = false;
+    closeLocked(capture);
 }
 
 /* Drops a stale backlog past max_backlog bytes down to keep bytes, so voice
@@ -145,19 +165,19 @@ bool recomp_voice_capture_open(uint32_t sample_rate, uint32_t channels, uint32_t
     std::lock_guard<std::mutex> lock(capture_mutex);
     if (!recomp_voice_capture_enabled()) return false;
     if (custom_source != nullptr) return true;
-    closeLocked(guest_capture);
+    releaseLocked(guest_capture);
     if (sample_rate == 0u || channels == 0u || (bits_per_sample != 16u && bits_per_sample != 8u)) return false;
     SDL_AudioSpec desired{};
     desired.format = bits_per_sample == 16u ? SDL_AUDIO_S16 : SDL_AUDIO_U8;
     desired.channels = static_cast<int>(channels);
     desired.freq = static_cast<int>(sample_rate);
-    return openLocked(guest_capture, desired);
+    return requestLocked(guest_capture, desired);
 }
 
 void recomp_voice_capture_close(void)
 {
     std::lock_guard<std::mutex> lock(capture_mutex);
-    closeLocked(guest_capture);
+    releaseLocked(guest_capture);
 }
 
 uint32_t recomp_voice_capture_read(uint8_t *out, uint32_t bytes)
@@ -199,13 +219,13 @@ bool recomp_voice_capture_host_open(void)
     desired.format = SDL_AUDIO_S16;
     desired.channels = 1;
     desired.freq = RECOMP_VOICE_CAPTURE_HOST_RATE;
-    return openLocked(host_capture, desired);
+    return requestLocked(host_capture, desired);
 }
 
 void recomp_voice_capture_host_close(void)
 {
     std::lock_guard<std::mutex> lock(capture_mutex);
-    closeLocked(host_capture);
+    releaseLocked(host_capture);
 }
 
 uint32_t recomp_voice_capture_host_read(int16_t *out, uint32_t samples)
@@ -228,28 +248,27 @@ uint32_t recomp_voice_capture_host_read(int16_t *out, uint32_t samples)
 void recomp_voice_capture_set_muted(bool muted)
 {
     std::lock_guard<std::mutex> lock(capture_mutex);
-    SDL_AudioStream *streams[2] = {guest_capture.stream, host_capture.stream};
+    CaptureStream *captures[2] = {&guest_capture, &host_capture};
     if (muted) {
         capture_muted.store(true, std::memory_order_relaxed);
-        for (SDL_AudioStream *stream : streams) {
-            if (stream == nullptr) continue;
-            SDL_PauseAudioStreamDevice(stream);
-            SDL_ClearAudioStream(stream);
-        }
+        for (CaptureStream *capture : captures) closeLocked(*capture);
         return;
     }
-    for (SDL_AudioStream *stream : streams) {
-        if (stream == nullptr) continue;
-        SDL_ClearAudioStream(stream);
-        if (!SDL_ResumeAudioStreamDevice(stream)) {
-            std::fprintf(stderr, "recomp voice: failed to resume microphone (%s); staying muted\n", SDL_GetError());
-            for (SDL_AudioStream *paused : streams)
-                if (paused != nullptr) SDL_PauseAudioStreamDevice(paused);
-            capture_muted.store(true, std::memory_order_relaxed);
+    for (CaptureStream *capture : captures) {
+        if (!capture->wanted || capture->stream != nullptr) continue;
+        if (!openLocked(*capture)) {
+            std::fprintf(stderr, "recomp voice: microphone unavailable; staying muted\n");
+            for (CaptureStream *opened : captures) closeLocked(*opened);
             return;
         }
     }
     capture_muted.store(false, std::memory_order_relaxed);
+}
+
+bool recomp_voice_capture_device_open(void)
+{
+    std::lock_guard<std::mutex> lock(capture_mutex);
+    return guest_capture.stream != nullptr || host_capture.stream != nullptr;
 }
 
 bool recomp_voice_capture_muted(void)
