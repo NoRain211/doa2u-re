@@ -214,7 +214,6 @@ int main(void)
         guest[0x3000u] == 9u);
     check("ring reinit dropped later saves", !recomp_rollback_ring_load(11u));
 
-
     if (failures != 0) return 1;
     puts("PASS SyncTest saves, replays and compares frame state");
     return 0;

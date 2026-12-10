@@ -443,6 +443,12 @@ static bool parse_guest(const uint8_t *packet, size_t size, uint32_t *virtual_in
 
 /* This socket's nonce, which a matchmaker request carries. */
 static const uint8_t SOCKET_NONCE[8] = {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u};
+
+/* A path to the peer exists: a token-checked punch marks it heard, a relayed route needs none. */
+static bool reachable(uint32_t virtual_ina)
+{
+    return recomp_live_transport_heard(virtual_ina) || recomp_live_transport_relay(virtual_ina);
+}
 /* The pair token the matchmaker hands both players of one pairing in LPEER,
    which their punches repeat. */
 static const uint8_t PAIR_TOKEN[8] = {8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u};
@@ -750,7 +756,7 @@ int main(void)
         (const uint8_t *)"D2R2old", 7u) == 7);
     recomp_live_transport_session_begin();
     check("the backend is asked to pair once", connects == 1u && connected_ina == ina_b);
-    check("not reachable while queued", !recomp_live_transport_heard(ina_b));
+    check("not reachable while queued", !reachable(ina_b));
     recomp_live_transport_pump(netplay_now_ms());
     struct sockaddr_in source;
     check("nothing reaches an unintroduced peer", read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
@@ -763,7 +769,7 @@ int main(void)
     intro.public_endpoint = recomp_net_addr_from_ipv4(peer_address.sin_addr.s_addr, peer_address.sin_port);
     memcpy(intro.token, PAIR_TOKEN, sizeof intro.token);
     recomp_live_transport_peer(&intro);
-    check("still punching after LPEER", !recomp_live_transport_heard(ina_b));
+    check("still punching after LPEER", !reachable(ina_b));
     recomp_live_transport_pump(netplay_now_ms() + 1000u);
     uint32_t from_ina = 0u;
     uint16_t from_port = 0u;
@@ -788,7 +794,7 @@ int main(void)
     size = (int)punch_wire(packet, ina_b, port_1000, SOCKET_NONCE);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms() + 1000u);
-    check("a punch with another pairing's token does not connect", !recomp_live_transport_heard(ina_b));
+    check("a punch with another pairing's token does not connect", !reachable(ina_b));
     /* 50 ms: on macOS the transport's punches land a moment after it sends them. */
     while (read_socket(peer_socket, packet, sizeof packet, &source, 50u) > 0) {
     }
@@ -797,7 +803,7 @@ int main(void)
     size = (int)punch_wire(packet, ina_b, port_1000, PAIR_TOKEN);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms() + 2000u);
-    check("the peer is reachable after its punch", recomp_live_transport_heard(ina_b));
+    check("the peer is reachable after its punch", reachable(ina_b));
     size = read_socket(peer_socket, packet, sizeof packet, &source, 1000u);
     check("its punch is answered with the pair token", size > 0 && parse_guest(packet, (size_t)size, &from_ina,
         &from_port, &payload, &payload_size) && payload_size == 9u && memcmp(payload, PAIR_TOKEN, 8u) == 0 &&
@@ -1150,7 +1156,7 @@ int main(void)
     intro.virtual_ina = ina_c;
     intro.relay = true;
     recomp_live_transport_peer(&intro);
-    check("a relayed introduction is reachable", recomp_live_transport_relay(ina_c));
+    check("a relayed introduction is reachable", reachable(ina_c));
     const size_t relayed = guest_wire(packet, ina_c, port_1000, (const uint8_t *)"relayed", 7u);
     size = (int)match_relay(packet + 512, nonce, packet, relayed);
     send_socket(server_socket, &client_endpoint, packet + 512, (size_t)size);
@@ -1215,7 +1221,7 @@ int main(void)
     recomp_live_transport_pump(netplay_now_ms() + 1000u);
     check("still punching at 1 s", !recomp_live_transport_relay(ina_d));
     recomp_live_transport_pump(netplay_now_ms() + 2000u);
-    check("the fallback relays after 1.5 s", recomp_live_transport_relay(ina_d));
+    check("the fallback relays after 1.5 s", reachable(ina_d));
     check("and says so", recomp_live_transport_relay(ina_d));
     size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
     check("and tells the other side with a relayed punch", size > (int)MATCH_ASKED &&
@@ -1254,7 +1260,7 @@ int main(void)
     packet[size++] = 1u; /* an answer carries a ninth byte of 1 */
     send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
-    check("a checked answer moves the peer back to direct", recomp_live_transport_heard(ina_h) &&
+    check("a checked answer moves the peer back to direct", reachable(ina_h) &&
         !recomp_live_transport_relay(ina_h));
     while (read_socket(server_socket, packet, sizeof packet, &client_endpoint, 50u) > 0) {
     }
@@ -1372,7 +1378,7 @@ int main(void)
     intro.virtual_ina = ina_e;
     recomp_live_transport_peer(&intro);
     recomp_live_transport_pump(netplay_now_ms());
-    check("no endpoints relays at once", recomp_live_transport_relay(ina_e));
+    check("no endpoints relays at once", reachable(ina_e));
     check("and sends there", recomp_live_transport_guest_send(ina_e, port_1000, (const uint8_t *)"none", 4u) == 4);
     size = read_relayed(server_socket, packet, sizeof packet, &client_endpoint);
     check("the pairing's packet is relayed", size > (int)MATCH_ASKED && parse_live_relay(packet, (size_t)size,
@@ -1587,11 +1593,11 @@ int main(void)
     intro.public_endpoint = recomp_net_addr_from_ipv4(htonl(INADDR_LOOPBACK), htons(9u));
     memcpy(intro.token, fresh_token, sizeof intro.token);
     recomp_live_transport_peer(&intro);
-    check("a moved introduction drops the old route", !recomp_live_transport_heard(ina_b));
+    check("a moved introduction drops the old route", !reachable(ina_b));
     size = (int)punch_wire(packet, ina_b, port_1000, fresh_token);
     send_socket(intruder_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms() + 100u);
-    check("the new token connects from any source", recomp_live_transport_heard(ina_b));
+    check("the new token connects from any source", reachable(ina_b));
 
     /* The peer's HELLO can come before this side's first HELLO is due: it is
        answered at once, and its stale frames never reach the voice engine. */
@@ -1663,11 +1669,11 @@ int main(void)
         newest_ina = intro.virtual_ina;
         memcpy(newest_token, intro.token, sizeof newest_token);
     }
-    check("the bound opponent survives the eviction", recomp_live_transport_heard(ina_b));
+    check("the bound opponent survives the eviction", reachable(ina_b));
     size = (int)punch_wire(packet, newest_ina, port_1000, newest_token);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms() + 200u);
-    check("the newest peer still connects", recomp_live_transport_heard(newest_ina));
+    check("the newest peer still connects", reachable(newest_ina));
     /* Strangers' introductions cannot push out a peer heard just now. */
     for (unsigned i = 0u; i < 8u; ++i) {
         memset(&intro, 0, sizeof intro);
@@ -1676,7 +1682,7 @@ int main(void)
         for (unsigned b = 0u; b < sizeof intro.token; ++b) intro.token[b] = (uint8_t)(0x90u + i + b);
         recomp_live_transport_peer(&intro);
     }
-    check("introductions do not evict a peer heard lately", recomp_live_transport_heard(newest_ina));
+    check("introductions do not evict a peer heard lately", reachable(newest_ina));
     recomp_live_transport_unbind_rollback();
 
     /* A frame that stalls past the probe window ends the lookup on the replies
@@ -1720,9 +1726,9 @@ int main(void)
     }
 
     recomp_live_transport_forget(ina_b);
-    check("a forgotten peer is not reachable", !recomp_live_transport_heard(ina_b));
+    check("a forgotten peer is not reachable", !reachable(ina_b));
     recomp_live_transport_forget(0u);
-    check("a logoff forgets the newest peer", !recomp_live_transport_heard(newest_ina));
+    check("a logoff forgets the newest peer", !reachable(newest_ina));
 
     /* A paired peer forgotten before its path opens has left: no reply, not
        the 50 ms a never-paired search result keeps. */
@@ -1812,8 +1818,8 @@ int main(void)
     size = (int)punch_wire(packet, net_ina(0x0a000030u), port_1000, older_token);
     send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
     recomp_live_transport_pump(netplay_now_ms());
-    check("a rejected datagram is not activity", recomp_live_transport_heard(net_ina(0x0a000031u)) &&
-        !recomp_live_transport_heard(net_ina(0x0a000030u)));
+    check("a rejected datagram is not activity", reachable(net_ina(0x0a000031u)) &&
+        !reachable(net_ina(0x0a000030u)));
 
     /* --- an LPEER6 peer on IPv6 punches and is reached as an IPv4 one is --- */
     SOCKET peer6_socket = INVALID_SOCKET;
@@ -1840,7 +1846,7 @@ int main(void)
         size = (int)punch_wire(packet, ina_v6, port_1000, PAIR_TOKEN);
         send_any(peer6_socket, (const struct sockaddr *)&transport6, sizeof transport6, packet, (size_t)size);
         recomp_live_transport_pump(netplay_now_ms() + 1000u);
-        check("its punch sets the IPv6 path", recomp_live_transport_heard(ina_v6) &&
+        check("its punch sets the IPv6 path", reachable(ina_v6) &&
             !recomp_live_transport_relay(ina_v6));
         while (read_any(peer6_socket, packet, sizeof packet, NULL, 0, 50u) > 0) { /* punches and the answer */
         }
@@ -1870,7 +1876,7 @@ int main(void)
         recomp_live_transport_peer(&intro);
         recomp_live_transport_pump(netplay_now_ms() + 2000u);
         check("an introduction while logged off is ignored",
-            !recomp_live_transport_heard(logged_off_ina) && !recomp_live_transport_relay(logged_off_ina));
+            !reachable(logged_off_ina) && !recomp_live_transport_relay(logged_off_ina));
         recomp_live_transport_set_local(ina_a);
     }
 
@@ -1932,7 +1938,7 @@ int main(void)
         send_socket(upgrade_socket, &client_endpoint, packet, (size_t)size);
         recomp_live_transport_pump(netplay_now_ms());
         check("slow probe answer upgrades back to direct P2P",
-            recomp_live_transport_heard(slow_ina) && !recomp_live_transport_relay(slow_ina));
+            reachable(slow_ina) && !recomp_live_transport_relay(slow_ina));
         /* A logoff forget(0) discards both already-queued guest datagrams and
            pending datagrams still sitting on the UDP socket without dispatching them. */
         size = (int)guest_wire(packet, slow_ina, port_1000, (const uint8_t *)"stale1", 6u);

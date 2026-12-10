@@ -326,6 +326,13 @@ int main(void)
             micro == UINT64_MAX - max_chunk);
     }
 
+    // The default 2-frame hidden budget with no jitter: the other side predicts at most two frames.
+    check("near peer no delay", recomp_netplay_input_delay_for(0u, 0u, 2u) == 0u &&
+        recomp_netplay_input_delay_for(33u, 0u, 2u) == 0u);
+    check("delay by round trip", recomp_netplay_input_delay_for(34u, 0u, 2u) == 1u &&
+        recomp_netplay_input_delay_for(100u, 0u, 2u) == 2u && recomp_netplay_input_delay_for(101u, 0u, 2u) == 3u);
+    check("delay capped", recomp_netplay_input_delay_for(500u, 0u, 2u) == 4u &&
+        recomp_netplay_input_delay_for(UINT32_MAX, 0u, 2u) == 4u);
     check("jitter raises the delay", recomp_netplay_input_delay_for(20u, 15u, 2u) == 1u &&
         recomp_netplay_input_delay_for(20u, 0u, 2u) == 0u);
     check("hidden budget scales the delay", recomp_netplay_input_delay_for(50u, 0u, 1u) == 2u &&

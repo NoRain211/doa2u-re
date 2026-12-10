@@ -1827,7 +1827,7 @@ class LiveTest(unittest.TestCase):
         for board in range(mm.MAX_RANKINGS + 20):
             self.server.stats[(board, A)] = {0: (1, 1)}
             self.server.stats_by_board[board] = {A}
-            self.server.board_tally(board)[0]
+            self.server.board_tally(board)
         self.assertEqual(len(self.server.rankings), mm.MAX_RANKINGS)
         self.assertNotIn(0, self.server.rankings)  # the oldest made room
 
@@ -2091,7 +2091,7 @@ class LiveTest(unittest.TestCase):
         self.server.stats[(1, victim)] = {1: (1, 50)}
         self.server.stats_by_board[1] = {victim, keeper}
         self.server.boards_of[victim] = {1}
-        self.server.board_tally(1)[0]  # its cached rank names it
+        self.server.board_tally(1)  # its cached rank names it
         self.server.live_pairs[mm.pair_key(victim, newest)] = mm.LivePair(0.0, bytes(8))
         self.server.met[frozenset((victim, newest))] = 0.0
         proof = proof_for(bytes((200,)) * 32)
