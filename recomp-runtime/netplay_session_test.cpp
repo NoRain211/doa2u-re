@@ -1214,6 +1214,8 @@ static std::string captureStderr(Fn &&fn)
     } else {
         if (fd >= 0) _close(fd);
         if (saved >= 0) _close(saved);
+        std::fputs("captureStderr: could not redirect stderr\n", stderr);
+        fn(); // the code under test still runs; only the log checks fail
         return {};
     }
     fn();
@@ -1229,6 +1231,8 @@ static std::string captureStderr(Fn &&fn)
     } else {
         if (file != nullptr) std::fclose(file);
         if (saved >= 0) close(saved);
+        std::fputs("captureStderr: could not redirect stderr\n", stderr);
+        fn(); // the code under test still runs; only the log checks fail
         return {};
     }
     fn();
