@@ -54,6 +54,7 @@ void recomp_live_tv_input_swallow_held(void)
 void recomp_live_tv_format_overlay(RecompOverlayText *text)
 {
     recomp_overlay_clear(text);
+    if (recomp_live_tv_enforce_fighter_isolation()) return;
     RecompLiveTvUiSnapshot snap;
     recomp_live_tv_ui_snapshot(&snap);
 
@@ -120,14 +121,16 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
     }
     RecompGameLiveScreen screen;
     recomp_game_live_screen(&screen);
-    if (screen.live_page == TV_PAGE_MAIN_MENU) {
+    const bool menu_shortcuts_ok = recomp_live_tv_menu_shortcuts_allowed();
+    if (menu_shortcuts_ok && screen.live_page == TV_PAGE_MAIN_MENU) {
         if (snap.show_notice) recomp_overlay_set_hint(text, snap.notice);
         else if (!recomp_live_tv_native_ui_enabled())
             recomp_overlay_set_hint(text, "RB / Black: DOA TV (Spectate Live Lobbies)");
-    } else if (screen.live_page == TV_PAGE_SEARCH_RESULTS && tv_in.search_substate == 3 && tv_in.search_count > 0) {
+    } else if (menu_shortcuts_ok && screen.live_page == TV_PAGE_SEARCH_RESULTS &&
+        tv_in.search_substate == 3 && tv_in.search_count > 0) {
         recomp_overlay_set_hint(text, snap.show_notice ? snap.notice
                                                        : "RB / Black: Spectate highlighted lobby (keeps slot empty)");
-    } else if (screen.live_page == TV_PAGE_FRIEND_LIST) {
+    } else if (menu_shortcuts_ok && screen.live_page == TV_PAGE_FRIEND_LIST) {
         RecompLiveFriend f;
         if (recomp_live_tv_highlighted_friend(tv_in.friend_cursor, &f)) {
             char hint[RECOMP_OVERLAY_HINT_SIZE];
@@ -136,17 +139,15 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
         }
     } else if (recomp_live_tv_real_kid_active()) {
         const bool is_host = recomp_game_live_is_host();
-        const bool in_fight = screen.match_role == TV_MATCH_ROLE_FIGHT || recomp_game_round_live();
+        const bool can_step_back = recomp_live_tv_can_step_back_now();
         const unsigned viewers = (unsigned)recomp_live_tv_viewer_count();
         char hint[RECOMP_OVERLAY_HINT_SIZE];
         hint[0] = '\0';
         if (snap.show_notice) {
             snprintf(hint, sizeof hint, "%s", snap.notice);
-        } else if (!is_host && in_fight && (viewers > 0u || recomp_live_tv_step_back_queued())) {
-            snprintf(hint, sizeof hint, "Viewers: %u   %s", viewers,
-                recomp_live_tv_step_back_queued() ? "Spectate after match: ON (RB to cancel)"
-                                                  : "RB / Black: Spectate after this match");
-        } else if (!is_host && screen.live_page == TV_PAGE_SESSION_LOBBY) {
+        } else if (!is_host && recomp_live_tv_step_back_queued()) {
+            snprintf(hint, sizeof hint, "Viewers: %u   Spectate after match: ON", viewers);
+        } else if (!is_host && can_step_back) {
             snprintf(hint, sizeof hint, "Viewers: %u   RB / Black: Step back to Spectate", viewers);
         } else if (viewers > 0u) {
             snprintf(hint, sizeof hint, "DOA TV Viewers: %u", viewers);
@@ -205,8 +206,13 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
     }
     if (!recomp_live_tv_has_backend()) return false;
     recomp_live_tv_set_now_ms(now_ms);
-
     const uint32_t cur = pad_mask(gamepad);
+    if (recomp_live_tv_enforce_fighter_isolation()) {
+        tv_in.prev_buttons = cur;
+        tv_in.swallow_buttons = 0u;
+        return false;
+    }
+
     const uint32_t pressed = cur & ~tv_in.prev_buttons;
     tv_in.prev_buttons = cur;
     tv_in.swallow_buttons &= cur;
@@ -321,11 +327,12 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
     if (snap.mode == RECOMP_LIVE_TV_IDLE && btn_rb && recomp_live_tv_guest_ready()) {
         RecompGameLiveScreen screen;
         recomp_game_live_screen(&screen);
+        const bool menu_ok = recomp_live_tv_menu_shortcuts_allowed();
         bool handled = false;
-        if (screen.live_page == TV_PAGE_MAIN_MENU) {
+        if (menu_ok && screen.live_page == TV_PAGE_MAIN_MENU) {
             recomp_live_tv_open_browser();
             handled = true;
-        } else if (screen.live_page == TV_PAGE_SEARCH_RESULTS && tv_in.search_substate == 3 &&
+        } else if (menu_ok && screen.live_page == TV_PAGE_SEARCH_RESULTS && tv_in.search_substate == 3 &&
             tv_in.search_cursor >= 0 && tv_in.search_cursor < tv_in.search_count) {
             const uint32_t rec_addr = TV_SEARCH_RECORDS + (uint32_t)tv_in.search_cursor * TV_SEARCH_RECORD_BYTES;
             uint8_t kid[8];
@@ -334,16 +341,19 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
                 recomp_live_tv_watch_kid(kid);
                 handled = true;
             }
-        } else if (screen.live_page == TV_PAGE_FRIEND_LIST) {
+        } else if (menu_ok && screen.live_page == TV_PAGE_FRIEND_LIST) {
             RecompLiveFriend f;
             if (recomp_live_tv_highlighted_friend(tv_in.friend_cursor, &f)) {
                 recomp_live_tv_watch_kid(f.session_kid);
                 handled = true;
             }
-        } else if (recomp_live_tv_real_kid_active() && !recomp_game_live_is_host()) {
+        } else if (recomp_live_tv_can_step_back_now()) {
             handled = recomp_live_tv_request_step_back();
         }
-        if (handled) clear_gamepad(gamepad);
+        if (handled) {
+            tv_in.swallow_buttons |= cur;
+            clear_gamepad(gamepad);
+        }
         return handled;
     }
     return false;

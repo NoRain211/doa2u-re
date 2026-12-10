@@ -298,17 +298,58 @@ int main(void)
     CHECK(vectors[0] == 1.0f && vectors[2] == 3.0f && vectors[3] == -1.0f && vectors[5] == 10.0f);
     CHECK(CALL(0x365c6eu, DEVICE) == RECOMP_DSOUND_OK && refreshes == 0u && refreshes_3d == 1u);
 
-    /* Rollback state stays restorable across untouched frames, but a heap
-       mutation via SetEffectData invalidates earlier snapshots. */
+    /* Rollback state stays restorable across SetEffectData (immediate and
+       deferred) and CommitDeferredSettings, rewinding both staged payload bytes
+       and dirty flags so replay produces byte-identical snapshots. */
     {
-        void *saved = malloc(recomp_dsound_effects_state_size());
-        CHECK(saved != NULL);
+        const size_t state_size = recomp_dsound_effects_state_size();
+        void *saved = malloc(state_size);
+        void *after_first = malloc(state_size);
+        void *after_replay = malloc(state_size);
+        CHECK(saved != NULL && after_first != NULL && after_replay != NULL);
+        /* Distinct sentinel fills ensure state_equal ignores unzeroed tail bytes. */
+        memset(after_first, 0xaa, state_size);
+        memset(after_replay, 0x55, state_size);
+
+        /* Stage one deferred write before the save so restore must preserve it. */
+        write32(UPDATE, 0x22446688u);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x14u, UPDATE, 4u, 1u) == RECOMP_DSOUND_OK);
         recomp_dsound_effects_state_save(saved);
         CHECK(CALL(0x365c6eu, DEVICE) == RECOMP_DSOUND_OK);
         CHECK(recomp_dsound_effects_state_restorable(saved));
+
+        /* Mutate both immediate (0x10) and deferred (0x18) slots after the save. */
+        const uint32_t before_18 = read32(second_state + 0x18u);
         write32(UPDATE, 0x13572468u);
         CHECK(CALL(0x364764u, DEVICE, 1u, 0x10u, UPDATE, 4u, 0u) == RECOMP_DSOUND_OK);
-        CHECK(!recomp_dsound_effects_state_restorable(saved));
+        write32(UPDATE, 0x99aabbccu);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x18u, UPDATE, 4u, 1u) == RECOMP_DSOUND_OK);
+        CHECK(recomp_dsound_effects_state_restorable(saved));
+        recomp_dsound_effects_state_save(after_first);
+
+        /* Rewind to saved: post-save deferred write at 0x18 must disappear, while
+           pre-save deferred write at 0x14 must still flush on listener commit. */
+        recomp_dsound_effects_state_restore(saved);
+        CHECK(CALL(0x36604au, DEVICE, LISTENER, 0u) == RECOMP_DSOUND_OK);
+        CHECK(read32(second_state + 0x14u) == 0x22446688u);
+        CHECK(read32(second_state + 0x18u) == before_18);
+
+        /* Rewind again and replay the exact same mutations -> identical state. */
+        CHECK(recomp_dsound_effects_state_restorable(saved));
+        recomp_dsound_effects_state_restore(saved);
+        write32(UPDATE, 0x13572468u);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x10u, UPDATE, 4u, 0u) == RECOMP_DSOUND_OK);
+        write32(UPDATE, 0x99aabbccu);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x18u, UPDATE, 4u, 1u) == RECOMP_DSOUND_OK);
+        recomp_dsound_effects_state_save(after_replay);
+        CHECK(recomp_dsound_effects_state_equal(after_first, after_replay, state_size));
+        CHECK(!recomp_dsound_effects_state_equal(saved, after_replay, state_size));
+
+        /* Rewind the post-save 0x18 write via saved and flush the pre-save 0x14 write. */
+        recomp_dsound_effects_state_restore(saved);
+        CHECK(CALL(0x36604au, DEVICE, LISTENER, 0u) == RECOMP_DSOUND_OK);
+        free(after_replay);
+        free(after_first);
         free(saved);
     }
     stop_armed = 1;
@@ -332,7 +373,14 @@ int main(void)
     CHECK(CALL(0x36473du, DEVICE, INPUT, TOTAL, LOCATION, OUTPUT) == RECOMP_DSOUND_INVALID_PARAM);
     CHECK(read32(OUTPUT) == 0xdeadbeefu && live(descriptor));
     write32(LOCATION, 0u);
-    CHECK(CALL(0x36473du, DEVICE, INPUT, TOTAL, LOCATION, OUTPUT) == RECOMP_DSOUND_OK);
+    {
+        void *before_replace = malloc(recomp_dsound_effects_state_size());
+        CHECK(before_replace != NULL);
+        recomp_dsound_effects_state_save(before_replace);
+        CHECK(CALL(0x36473du, DEVICE, INPUT, TOTAL, LOCATION, OUTPUT) == RECOMP_DSOUND_OK);
+        CHECK(!recomp_dsound_effects_state_restorable(before_replace));
+        free(before_replace);
+    }
     CHECK(read32(OUTPUT) != descriptor && !live(descriptor) && !live(owned_payload) && !live(owned_scratch));
     CHECK(read32(descriptor) == 0u && read32(state) == 0u && allocated - freed == 3u);
     const uint32_t retained = read32(OUTPUT);
@@ -349,6 +397,57 @@ int main(void)
     CHECK(CALL(0x36473du, DEVICE, INPUT, TOTAL, 0u, 0u) == RECOMP_DSOUND_FAIL);
     CHECK(allocated == freed);
     CHECK(CALL(0x36604au, DEVICE, LISTENER, 0u) == INVALID_EFFECT);
+
+    /* Oversized effects image (> 32 KiB mutable state) falls back to uncaptured
+       mutation tracking: SetEffectData and deferred flush refuse rollback. */
+    {
+        enum { BIG_STATE_BYTES = 32772u, BIG_DESC = STATE + BIG_STATE_BYTES, BIG_TOTAL = BIG_DESC + 48u };
+        uint8_t *big = recomp_memory(INPUT, BIG_TOTAL), key[8], plain[32];
+        memset(big, 0u, BIG_TOTAL);
+        write32(INPUT + 0x804u, 17u);
+        write32(INPUT + 0x808u, STATE);
+        write32(INPUT + 0x80cu, BIG_STATE_BYTES / 4u);
+        write32(INPUT + BIG_DESC, 1u);
+        write32(INPUT + BIG_DESC + 4u, 16u);
+        for (unsigned i = 0u; i < 8u; ++i) key[i] = (uint8_t)(0x31u + i * 5u);
+        const uint32_t map = INPUT + BIG_DESC + 8u;
+        write32(map, BASE); write32(map + 4u, 32u);
+        write32(map + 8u, STATE); write32(map + 12u, BIG_STATE_BYTES);
+        write32(map + 24u, 0xc000u); write32(map + 28u, 16u);
+        for (unsigned j = 0u; j < 32u; ++j) plain[j] = (uint8_t)j;
+        encode(plain, big + BASE, 32u, key);
+        encode(key, big + BIG_DESC + 40u, 8u, NULL);
+        write32(LOCATION, 0u); write32(LOCATION + 4u, UINT32_MAX);
+        CHECK(CALL(0x36473du, DEVICE, INPUT, BIG_TOTAL, LOCATION, OUTPUT) == RECOMP_DSOUND_OK);
+
+        const size_t state_size = recomp_dsound_effects_state_size();
+        void *snap_a = malloc(state_size);
+        void *snap_b = malloc(state_size);
+        CHECK(snap_a != NULL && snap_b != NULL);
+        memset(snap_a, 0xaa, state_size);
+        memset(snap_b, 0x55, state_size);
+        recomp_dsound_effects_state_save(snap_a);
+        recomp_dsound_effects_state_save(snap_b);
+        CHECK(recomp_dsound_effects_state_equal(snap_a, snap_b, state_size));
+        CHECK(recomp_dsound_effects_state_restorable(snap_a));
+
+        /* Immediate SetEffectData bumps heap_mutations -> uncaptured snapshot refused. */
+        write32(UPDATE, 0x11223344u);
+        CHECK(CALL(0x364764u, DEVICE, 0u, 0x20u, UPDATE, 4u, 0u) == RECOMP_DSOUND_OK);
+        CHECK(!recomp_dsound_effects_state_restorable(snap_a));
+
+        /* Deferred SetEffectData bumps heap_mutations, and listener flush bumps it again. */
+        recomp_dsound_effects_state_save(snap_a);
+        CHECK(CALL(0x364764u, DEVICE, 0u, 0x24u, UPDATE, 4u, 1u) == RECOMP_DSOUND_OK);
+        CHECK(!recomp_dsound_effects_state_restorable(snap_a));
+        recomp_dsound_effects_state_save(snap_b);
+        CHECK(CALL(0x36604au, DEVICE, LISTENER, 0u) == RECOMP_DSOUND_OK);
+        CHECK(!recomp_dsound_effects_state_restorable(snap_b));
+
+        free(snap_b);
+        free(snap_a);
+    }
+
     recomp_dsound_effects_reset();
     CHECK(allocated == freed);
     CHECK(!output_locked);

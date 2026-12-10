@@ -245,8 +245,8 @@ void recomp_synctest_install_default_modules(void)
         recomp_dsound_buffer_state_save, recomp_dsound_buffer_state_restore,
         recomp_dsound_buffer_state_equal};
     table[count++] = (RecompSyncTestModule){"dsound_effects", recomp_dsound_effects_state_size(),
-        recomp_dsound_effects_state_save, recomp_dsound_effects_state_restore, NULL,
-        effects_restorable};
+        recomp_dsound_effects_state_save, recomp_dsound_effects_state_restore,
+        recomp_dsound_effects_state_equal, effects_restorable};
     table[count++] = (RecompSyncTestModule){"save_storage", sizeof(SaveStorageState),
         save_storage_save, save_storage_restore, NULL, save_storage_restorable, true};
     table[count++] = (RecompSyncTestModule){"host_reads", sizeof(unsigned),
