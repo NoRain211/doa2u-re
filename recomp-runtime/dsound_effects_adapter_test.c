@@ -298,17 +298,54 @@ int main(void)
     CHECK(vectors[0] == 1.0f && vectors[2] == 3.0f && vectors[3] == -1.0f && vectors[5] == 10.0f);
     CHECK(CALL(0x365c6eu, DEVICE) == RECOMP_DSOUND_OK && refreshes == 0u && refreshes_3d == 1u);
 
-    /* Rollback state stays restorable across untouched frames, but a heap
-       mutation via SetEffectData invalidates earlier snapshots. */
+    /* Rollback state stays restorable across SetEffectData (immediate and
+       deferred) and CommitDeferredSettings, rewinding both staged payload bytes
+       and dirty flags so replay produces byte-identical snapshots. */
     {
-        void *saved = malloc(recomp_dsound_effects_state_size());
-        CHECK(saved != NULL);
+        const size_t state_size = recomp_dsound_effects_state_size();
+        void *saved = malloc(state_size);
+        void *after_first = malloc(state_size);
+        void *after_replay = malloc(state_size);
+        CHECK(saved != NULL && after_first != NULL && after_replay != NULL);
+
+        /* Stage one deferred write before the save so restore must preserve it. */
+        write32(UPDATE, 0x22446688u);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x14u, UPDATE, 4u, 1u) == RECOMP_DSOUND_OK);
         recomp_dsound_effects_state_save(saved);
         CHECK(CALL(0x365c6eu, DEVICE) == RECOMP_DSOUND_OK);
         CHECK(recomp_dsound_effects_state_restorable(saved));
+
+        /* Mutate both immediate (0x10) and deferred (0x18) slots after the save. */
+        const uint32_t before_18 = read32(second_state + 0x18u);
         write32(UPDATE, 0x13572468u);
         CHECK(CALL(0x364764u, DEVICE, 1u, 0x10u, UPDATE, 4u, 0u) == RECOMP_DSOUND_OK);
-        CHECK(!recomp_dsound_effects_state_restorable(saved));
+        write32(UPDATE, 0x99aabbccu);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x18u, UPDATE, 4u, 1u) == RECOMP_DSOUND_OK);
+        CHECK(recomp_dsound_effects_state_restorable(saved));
+        recomp_dsound_effects_state_save(after_first);
+
+        /* Rewind to saved: post-save deferred write at 0x18 must disappear, while
+           pre-save deferred write at 0x14 must still flush on listener commit. */
+        recomp_dsound_effects_state_restore(saved);
+        CHECK(CALL(0x36604au, DEVICE, LISTENER, 0u) == RECOMP_DSOUND_OK);
+        CHECK(read32(second_state + 0x14u) == 0x22446688u);
+        CHECK(read32(second_state + 0x18u) == before_18);
+
+        /* Rewind again and replay the exact same mutations -> identical state. */
+        CHECK(recomp_dsound_effects_state_restorable(saved));
+        recomp_dsound_effects_state_restore(saved);
+        write32(UPDATE, 0x13572468u);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x10u, UPDATE, 4u, 0u) == RECOMP_DSOUND_OK);
+        write32(UPDATE, 0x99aabbccu);
+        CHECK(CALL(0x364764u, DEVICE, 1u, 0x18u, UPDATE, 4u, 1u) == RECOMP_DSOUND_OK);
+        recomp_dsound_effects_state_save(after_replay);
+        CHECK(memcmp(after_first, after_replay, state_size) == 0);
+
+        /* Clear the deferred dirty byte at 0x18 by restoring saved and flushing. */
+        recomp_dsound_effects_state_restore(saved);
+        CHECK(CALL(0x36604au, DEVICE, LISTENER, 0u) == RECOMP_DSOUND_OK);
+        free(after_replay);
+        free(after_first);
         free(saved);
     }
     stop_armed = 1;
@@ -332,7 +369,14 @@ int main(void)
     CHECK(CALL(0x36473du, DEVICE, INPUT, TOTAL, LOCATION, OUTPUT) == RECOMP_DSOUND_INVALID_PARAM);
     CHECK(read32(OUTPUT) == 0xdeadbeefu && live(descriptor));
     write32(LOCATION, 0u);
-    CHECK(CALL(0x36473du, DEVICE, INPUT, TOTAL, LOCATION, OUTPUT) == RECOMP_DSOUND_OK);
+    {
+        void *before_replace = malloc(recomp_dsound_effects_state_size());
+        CHECK(before_replace != NULL);
+        recomp_dsound_effects_state_save(before_replace);
+        CHECK(CALL(0x36473du, DEVICE, INPUT, TOTAL, LOCATION, OUTPUT) == RECOMP_DSOUND_OK);
+        CHECK(!recomp_dsound_effects_state_restorable(before_replace));
+        free(before_replace);
+    }
     CHECK(read32(OUTPUT) != descriptor && !live(descriptor) && !live(owned_payload) && !live(owned_scratch));
     CHECK(read32(descriptor) == 0u && read32(state) == 0u && allocated - freed == 3u);
     const uint32_t retained = read32(OUTPUT);
