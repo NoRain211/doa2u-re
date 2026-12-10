@@ -638,7 +638,7 @@ static bool liveSessionEnded()
     return true;
 }
 
-/* Both sides, at a session's start: the pad records still hold this side's
+/* Both sides, at the round start and again at the session's start: the pad records still hold this side's
    last pad before the session (the A that picked the rematch) and its edges,
    and frame 0 would turn them into a press on one side only. Clear the ports'
    and the session slots' records in g_pad_state (0xa94a70, 0x30 each: buttons,
@@ -1295,6 +1295,11 @@ void recomp_live_round_started(std::uint32_t opponent_ina)
         std::fprintf(stderr, "recomp live: no route to the opponent; the game keeps its own lockstep\n");
         return;
     }
+    /* The handshake's last act (0xd1205) resumed the frozen fight tasks, which run one
+       step later in this scheduler pass, before the frame boundary that starts the
+       session; nothing writes the pads in between. Clear them now so that step reads
+       the same neutral pads on both sides, not each side's last lockstep pads. */
+    clearSessionPads();
     rollback.cur.phase = LivePhase::Pending;
 }
 

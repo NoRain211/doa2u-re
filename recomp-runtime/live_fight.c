@@ -21,7 +21,9 @@
      once per match before its first round and waits for the peer's ready
      handshake. Letting it run keeps the game's session messages; the session
      starts on the first frame boundary after it returns, so both sides begin
-     from the released state.
+     from the released state. Its last act (0xd1205) resumes the fight tasks,
+     which step once before that boundary, so recomp_live_round_started
+     clears the pads they read first.
      The title and menu demo scenes (their manager at 0x87f534) run real
      fights with up to four fighters and leave their poses in
      g_fighter_bone_matrices; a fight writes only the bones its own models
