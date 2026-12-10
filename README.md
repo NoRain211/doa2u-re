@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="https://github.com/NoRain211/doa2u-re/releases/download/readme-media/doa2u-logo.png" alt="Dead or Alive 2 Ultimate logo" width="420">
-
 # DOA2U Native PC Port
 
 **Dead or Alive 2 Ultimate, running natively on Windows, macOS and Linux. No emulator. Online play with rollback netcode.**
