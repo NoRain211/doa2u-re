@@ -40,11 +40,36 @@ static uint32_t keyboard_snapshot_port;
 static uint32_t keyboard_snapshot_generation;
 static uint8_t keyboard_snapshot_seen;
 static bool keyboard_last_focused;
+static uint32_t keyboard_text_exit_generation;
 
 #ifdef _WIN32
+static uint8_t async_swallowed[RECOMP_INPUT_KEY_COUNT];
+
+static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
+{
+    const uint32_t exit_gen = recomp_input_keyboard_text_exit_generation();
+    const bool exited = keyboard_text_exit_generation != exit_gen;
+    if (exited) {
+        keyboard_text_exit_generation = exit_gen;
+        if (clear_cached_keyboard) memset(keyboard, 0, sizeof keyboard);
+    }
+    if (text_wanted || exited) {
+        for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
+            if ((GetAsyncKeyState(k) & 0x8000) != 0) async_swallowed[k] = 1u;
+        }
+    }
+    if (!text_wanted) {
+        for (int k = 0; k < (int)RECOMP_INPUT_KEY_COUNT; ++k) {
+            if (async_swallowed[k] && (GetAsyncKeyState(k) & 0x8000) == 0) async_swallowed[k] = 0u;
+        }
+    }
+}
+
 static bool pressed(int key)
 {
-    return keyboard[key] || (GetAsyncKeyState(key) & 0x8000) != 0;
+    if (key < 0 || key >= (int)RECOMP_INPUT_KEY_COUNT) return false;
+    if (recomp_input_keyboard_text_wanted()) return false;
+    return keyboard[key] != 0u || (!async_swallowed[key] && (GetAsyncKeyState(key) & 0x8000) != 0);
 }
 
 static bool focused(void)
@@ -68,8 +93,20 @@ enum {
     VK_OEM_PLUS = 0xbb, VK_OEM_MINUS = 0xbd, VK_OEM_PERIOD = 0xbe, VK_OEM_3 = 0xc0, VK_OEM_4 = 0xdb, VK_OEM_5 = 0xdc, VK_OEM_6 = 0xdd, VK_ESCAPE = 0x1b,
 };
 
+static void sync_text_swallow(bool text_wanted, bool clear_cached_keyboard)
+{
+    (void)text_wanted;
+    const uint32_t exit_gen = recomp_input_keyboard_text_exit_generation();
+    if (keyboard_text_exit_generation != exit_gen) {
+        keyboard_text_exit_generation = exit_gen;
+        if (clear_cached_keyboard) memset(keyboard, 0, sizeof keyboard);
+    }
+}
+
 static bool pressed(int key)
 {
+    if (key < 0 || key >= (int)RECOMP_INPUT_KEY_COUNT) return false;
+    if (recomp_input_keyboard_text_wanted()) return false;
     return keyboard[key] != 0u;
 }
 
@@ -258,6 +295,10 @@ static RecompInputGamepad keyboard_buttons; /* what the keymap pressed in the la
 
 void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed_buttons)
 {
+    if (recomp_input_keyboard_text_wanted()) {
+        memset(pressed_buttons, 0, sizeof *pressed_buttons);
+        return;
+    }
     *pressed_buttons = keyboard_buttons;
 }
 
@@ -495,6 +536,10 @@ static bool sample_keyboard(void)
     memset(&keyboard_buttons, 0, sizeof keyboard_buttons);
     if (!focused() && !test_focused()) {
         recomp_input_keyboard_reset();
+        memset(keyboard, 0, sizeof keyboard);
+#ifdef _WIN32
+        memset(async_swallowed, 0, sizeof async_swallowed);
+#endif
         keyboard_last_focused = false;
         keyboard_snapshot_generation = recomp_input_keyboard_generation();
         return false;
@@ -502,7 +547,9 @@ static bool sample_keyboard(void)
     keyboard_last_focused = true;
     keyboard_snapshot_generation = recomp_input_keyboard_generation();
     recomp_input_keyboard_sample(keyboard);
-    if (recomp_input_keyboard_text_wanted()) return true;
+    const bool text_wanted = recomp_input_keyboard_text_wanted();
+    sync_text_swallow(text_wanted, false);
+    if (text_wanted) return true;
     recomp_input_bindings_apply_keyboard(pressed, &keyboard_buttons);
     if (pad_has_input(&keyboard_buttons)) last_input_keyboard = true;
     return true;
@@ -582,7 +629,9 @@ int recomp_input_host_take_press(bool pad)
     int found = -1;
     if (!pad_owner(false)) return -1; /* the edge state below is the owner's */
     const int count = pad ? RECOMP_INPUT_PAD_SOURCE_COUNT : RECOMP_INPUT_KEY_COUNT;
-    const bool keys = focused() || test_focused();
+    const bool text_wanted = !pad && recomp_input_keyboard_text_wanted();
+    if (!pad) sync_text_swallow(text_wanted, true);
+    const bool keys = !text_wanted && (focused() || test_focused());
     for (int source = 0; source < count; ++source) {
         bool down = false;
         if (!pad) down = keys && recomp_input_host_source_name(false, source) != NULL && pressed(source);
@@ -651,7 +700,10 @@ static int host_key_vk(RecompInputHostKey key)
 
 bool recomp_input_host_key(RecompInputHostKey key)
 {
-    if (!focused()) return false;
+    if (!focused() && !test_focused()) return false;
+    const bool text_wanted = recomp_input_keyboard_text_wanted();
+    sync_text_swallow(text_wanted, true);
+    if (text_wanted) return false;
     const int vk = host_key_vk(key);
     return vk >= 0 ? pressed(vk) : false;
 }

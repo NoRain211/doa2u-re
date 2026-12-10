@@ -88,6 +88,45 @@ int main(void)
     recomp_live_chat_set_session(true, kid_b);
     check("session change clears history", !recomp_live_chat_should_draw(20100u));
 
+    /* Posting with Enter or cancelling with Esc/F8 must swallow held keys from
+       gamepad sampling until released, while preserving F8 sampled state. */
+    uint8_t keys[RECOMP_INPUT_KEY_COUNT];
+    recomp_input_keyboard_reset();
+    recomp_live_chat_tick(20150u, false, false);
+    recomp_live_chat_tick(20200u, true, false);
+    check("reopened chat for swallow check", recomp_live_chat_typing() && recomp_input_keyboard_text_wanted());
+    recomp_input_keyboard_event('S', true);
+    recomp_input_keyboard_char('s');
+    recomp_input_keyboard_event(0x0du, true);
+    recomp_input_keyboard_char('\r');
+    recomp_live_chat_tick(20216u, false, false);
+    check("closed after post", !recomp_live_chat_typing() && !recomp_input_keyboard_text_wanted());
+    recomp_input_keyboard_sample(keys);
+    check("held Enter and S swallowed after post", !keys[0x0du] && !keys['S']);
+    recomp_input_keyboard_event(0x0du, false);
+    recomp_input_keyboard_event(0x0du, true);
+    recomp_input_keyboard_sample(keys);
+    check("fresh Enter works after release", keys[0x0du] == 1u && !keys['S']);
+    recomp_input_keyboard_reset();
+
+    recomp_live_chat_tick(20300u, true, false);
+    recomp_input_keyboard_event(0x1bu, true);
+    recomp_input_keyboard_char(0x1bu);
+    recomp_live_chat_tick(20316u, false, false);
+    recomp_input_keyboard_sample(keys);
+    check("held Esc swallowed after cancel", !recomp_live_chat_typing() && !keys[0x1bu]);
+    recomp_input_keyboard_reset();
+
+    recomp_live_chat_tick(20400u, true, false);
+    recomp_input_keyboard_event(0x77u, true);
+    recomp_input_keyboard_sample(keys);
+    check("F8 sampled while typing", !keys[0x77u] && recomp_input_keyboard_sampled(0x77u));
+    recomp_live_chat_tick(20416u, false, recomp_input_keyboard_sampled(0x77u));
+    recomp_input_keyboard_sample(keys);
+    check("held F8 swallowed for game but still sampled for chat",
+        !recomp_live_chat_typing() && !keys[0x77u] && recomp_input_keyboard_sampled(0x77u));
+    recomp_input_keyboard_reset();
+
     if (failures != 0) return 1;
     puts("PASS live chat handles typing, hotkeys, filtering, fading, and session transitions");
     return 0;
