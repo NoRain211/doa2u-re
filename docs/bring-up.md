@@ -1831,11 +1831,12 @@ bound call raises the top to 2. It then calls
 (vtable +0x64), so the bound call applies OFF as SPEAKER and the game only
 sees 0 or 1. `voice_reset_talkers` (`0x2a7120`) resets `g_voice_output` to
 0 at `0x2a7174`, so the host reads the profile byte instead:
-`recomp_voice_output_off()` is true for OFF or for Voice Chat Off. Then the XVoice headphone and every DirectSoundStream
-stay quiet (only XHV's `0x2c42d2` creates streams, so music and effects are
-not affected), the XVoice mic fills silence with the microphone closed, and
-`live_voice.c` neither captures, sends nor plays. None of these addresses is
-in the rollback hash.
+`recomp_voice_output_off()` is true for OFF or for Voice Chat Off. Then the
+XVoice headphone and every DirectSoundStream stay quiet (only XHV's
+`0x2c42d2` creates streams, so music and effects are not affected), the
+XVoice mic fills silence with the microphone closed, `live_voice.c` neither
+captures, sends nor plays, and the local lobby row shows the muted icon
+(`lobby_voice_icon`). None of these addresses is in the rollback hash.
 
 ## Determinism checks
 
