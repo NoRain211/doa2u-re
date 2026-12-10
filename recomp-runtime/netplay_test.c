@@ -246,6 +246,22 @@ int main(void)
         net_b.local_samples[2] == 0 && net_b.check_count == 0u && net_b.peer_check_frame == 0u &&
         !recomp_netplay_own_check(&net_b, &mine));
 
+    // A failed session's goodbye: 4 bytes from an older runner, 5 with its reason.
+    {
+        uint8_t ended[6] = {0};
+        put32(ended, ENDED_MAGIC);
+        ended[4] = 2u;
+        check("a 4-byte ended goodbye has no reason", recomp_netplay_decode(&net_b, &b, ended, 4u) &&
+            net_b.peer_ended && net_b.peer_end_reason == 0u);
+        check("a 5-byte ended goodbye carries its reason",
+            recomp_netplay_decode(&net_b, &b, ended, 5u) && net_b.peer_end_reason == 2u);
+        check("the 4-byte copy keeps the reason",
+            recomp_netplay_decode(&net_b, &b, ended, 4u) && net_b.peer_end_reason == 2u);
+        check("a 6-byte ended goodbye is malformed", !recomp_netplay_decode(&net_b, &b, ended, 6u));
+        recomp_netplay_reset_session(&net_b);
+        check("reset clears the reason", !net_b.peer_ended && net_b.peer_end_reason == 0u);
+    }
+
     // Frame wait: a side 4 frames ahead waits 2, then backs off.
     memset(&net_a, 0, sizeof net_a);
     for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_a.peer_samples[i] = -2;
@@ -522,13 +538,17 @@ int main(void)
     }
     check("round trip", net_a.rtt_known && net_b.rtt_known && net_a.rtt_ms < 1000u && net_b.rtt_ms < 1000u);
     check("no goodbye yet", !net_a.peer_left && !net_b.peer_left);
-    recomp_netplay_send_goodbye(&net_b, false);
+    recomp_netplay_send_goodbye(&net_b, false, 3u);
     for (int i = 0; i < 50 && !net_a.peer_ended; ++i) {
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);
     }
     check("a failed session's goodbye is not a leave", net_a.peer_ended && !net_a.peer_left);
-    recomp_netplay_send_goodbye(&net_b, true);
+    sleep_ms(20u);
+    recomp_netplay_receive(&net_a, &a);
+    /* The 4-byte copies older runners read follow the reason without clearing it. */
+    check("a failed session's goodbye says why", net_a.peer_end_reason == 3u);
+    recomp_netplay_send_goodbye(&net_b, true, 0u);
     for (int i = 0; i < 50 && !net_a.peer_left; ++i) {
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);

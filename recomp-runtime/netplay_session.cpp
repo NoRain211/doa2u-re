@@ -117,6 +117,7 @@ struct RollbackSession {
     std::chrono::steady_clock::time_point liveTailUntil{};
     // Live: the goodbye this side sent, which the tail sends again as it ends.
     bool liveTailTell = false, liveTailLeaving = false;
+    std::uint8_t liveTailReason = 0u; // 1 + the RecompLiveEnd it carries, 0 for none
     RecompRollbackSession session;
     RecompInputGamepad pads[2]{}; // the running frame's pads by guest port
     // The live-round second measureHitch is adding up, and when the last frontier wait ended.
@@ -559,7 +560,8 @@ static void pumpLiveTail()
     rollback.cur.phase = LivePhase::Idle;
     /* Again behind the tail's pads: one lost burst, or the tail's pads filling a
        hitched peer's queue, must not leave it waiting for its timeout. */
-    if (rollback.cur.liveTailTell) recomp_netplay_send_goodbye(&rollback.net, rollback.cur.liveTailLeaving);
+    if (rollback.cur.liveTailTell)
+        recomp_netplay_send_goodbye(&rollback.net, rollback.cur.liveTailLeaving, rollback.cur.liveTailReason);
     rollback.cur.liveTailTell = false;
     recomp_live_transport_unbind_rollback();
 }
@@ -572,7 +574,7 @@ static void pumpLiveTail()
 static void tellOpponent(void *, bool leaving)
 {
     // Over the bound rollback route, before finishLiveSession unbinds it.
-    recomp_netplay_send_goodbye(&rollback.net, leaving);
+    recomp_netplay_send_goodbye(&rollback.net, leaving, rollback.cur.liveTailReason);
     rollback.cur.liveTailTell = true;
     rollback.cur.liveTailLeaving = leaving;
 }
@@ -595,6 +597,7 @@ static void handBackToGame(void *, const char *stop_id)
 static bool failSession(RecompLiveEnd end)
 {
     static const RecompLiveEndOps ops = {nullptr, tellOpponent, stopRunner, handBackToGame};
+    rollback.cur.liveTailReason = static_cast<std::uint8_t>(end + 1u);
     if (rollback.mode == RollbackMode::Live) {
         if (recomp_live_end_leaves(end)) {
             requestEnd(true);
@@ -620,7 +623,8 @@ static bool liveOpponentEnded()
         return true;
     }
     if (rollback.net.peer_ended) {
-        std::fprintf(stderr, "recomp live: the other player's session ended at frame %u\n", rollback.cur.session.frame);
+        std::fprintf(stderr, "recomp live: the other player's session ended at frame %u (%s)\n",
+            rollback.cur.session.frame, recomp_live_end_reason_id(rollback.net.peer_end_reason));
         // Its desync check may have failed first; this side's checks overlap the ones it wrote.
         writeDesyncSpans(RECOMP_LIVE_END_PEER_ENDED);
         failSession(RECOMP_LIVE_END_PEER_ENDED);
@@ -880,7 +884,7 @@ static void sayGoodbye()
        there one to tell. The other runner ends its session at once instead of waiting
        for its timeout, and lets the game handle the empty seat itself. A Loopback run
        has no peer. */
-    if (rollback.mode == RollbackMode::Live && rollback.cur.active) recomp_netplay_send_goodbye(&rollback.net, true);
+    if (rollback.mode == RollbackMode::Live && rollback.cur.active) recomp_netplay_send_goodbye(&rollback.net, true, 0u);
 }
 
 /* Frame 1 and every 30th frame of a Live session, each side hashes guest RAM as the frame
@@ -1016,7 +1020,9 @@ static void onRollbackFrame(std::uint32_t swap)
             // rematch saves meanwhile. The match ends where the game stops its lockstep, on the
             // same frame on both sides; what follows (results, the return to the lobby) runs on
             // the game's own Live messages, unsynced.
-            setWindow(recomp_live_window(recomp_game_round_live(), recomp_game_live_overlay_saves(), s.frame));
+            // An open profile file is a save in progress: a rewind would close it.
+            setWindow(recomp_live_window(recomp_game_round_live(),
+                recomp_game_live_overlay_saves() || recomp_kernel_profile_files_open(), s.frame));
             if (s.window != 0u && !rollback.cur.delayChosen) chooseDelay();
             if (rollback.cur.lockstepStopped && rollback.cur.stop > s.frame) {
                 std::fprintf(stderr, "recomp live: lockstep stopped, session ends at frame %u\n", s.frame);
@@ -1070,7 +1076,11 @@ static void onRollbackFrame(std::uint32_t swap)
             // The output pump must not play the buffers mid-rewind; the frames run again are muted anyway.
             recomp_dsound_buffer_set_output_suppressed(true);
             // shortcut: a save that cannot be rewound ends the run; netplay must drop to lockstep before the game saves.
-            if (!recomp_rollback_ring_load(target) || recomp_kernel_file_state_lost()) {
+            const bool restored = recomp_rollback_ring_load(target);
+            if (!restored || recomp_kernel_file_state_lost()) {
+                std::fprintf(stderr, restored
+                    ? "recomp rollback: frame %u's snapshot holds a file handle closed since\n"
+                    : "recomp rollback: frame %u's snapshot cannot be loaded\n", target);
                 failSession(RECOMP_LIVE_END_REWIND);
                 if (liveSessionEnded()) return;
             }

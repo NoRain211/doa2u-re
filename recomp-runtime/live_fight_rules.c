@@ -200,6 +200,12 @@ const char *recomp_live_end_stop_id(RecompLiveEnd end)
     return "rollback:end";
 }
 
+const char *recomp_live_end_reason_id(uint8_t reason)
+{
+    return reason != 0u && reason - 1u <= RECOMP_LIVE_END_SAVE
+        ? recomp_live_end_stop_id((RecompLiveEnd)(reason - 1u)) : "reason unknown";
+}
+
 bool recomp_live_end_leaves(RecompLiveEnd end)
 {
     return end == RECOMP_LIVE_END_TIMEOUT || end == RECOMP_LIVE_END_PEER_LEFT;

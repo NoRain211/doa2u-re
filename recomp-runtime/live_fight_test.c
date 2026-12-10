@@ -424,6 +424,12 @@ static void test_session_ends(void)
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_PEER_LEFT), "rollback:peer-left") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
+    /* A failed session's goodbye names its end as 1 + the end; 0 is an older runner's. */
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_DESYNC), "rollback:desync") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(0u), "reason unknown") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(2u + RECOMP_LIVE_END_SAVE), "reason unknown") == 0);
 
     /* A Live timeout ends quietly with no runner stop: the opponent hears this side
        once, and the fight goes back to the game. */

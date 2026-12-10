@@ -67,6 +67,9 @@ typedef enum RecompLiveEnd {
 
 /* The stop id a non-Live session reports for an end. */
 const char *recomp_live_end_stop_id(RecompLiveEnd end);
+/* The stop id of a failed session's goodbye reason byte (1 + its end), or
+   "reason unknown" for 0 (an older runner) or a byte out of range. */
+const char *recomp_live_end_reason_id(uint8_t reason);
 
 /* True when an end loses the other player, so the game's own session must
    end too. After a desync or a failed rewind, on either side, both players
