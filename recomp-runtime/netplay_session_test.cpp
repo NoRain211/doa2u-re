@@ -39,6 +39,13 @@ extern "C" {
 #include "stop_report.h"
 }
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -1189,6 +1196,54 @@ static void testStopBitHandshake()
     ends();
 }
 
+// Captures stderr emitted during fn via a temp file so tests can assert log lines without test-only hooks.
+template <typename Fn>
+static std::string captureStderr(Fn &&fn)
+{
+    static unsigned captureSeq = 0u;
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("doa2u-netplay-stderr-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+            "-" + std::to_string(++captureSeq) + ".log");
+    std::fflush(stderr);
+#ifdef _WIN32
+    const int saved = _dup(2);
+    const int fd = _open(path.string().c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, 0600);
+    if (saved >= 0 && fd >= 0) {
+        _dup2(fd, 2);
+        _close(fd);
+    } else {
+        if (fd >= 0) _close(fd);
+        if (saved >= 0) _close(saved);
+        return {};
+    }
+    fn();
+    std::fflush(stderr);
+    _dup2(saved, 2);
+    _close(saved);
+#else
+    const int saved = dup(2);
+    FILE *file = std::fopen(path.c_str(), "wb");
+    if (saved >= 0 && file != nullptr) {
+        dup2(fileno(file), 2);
+        std::fclose(file);
+    } else {
+        if (file != nullptr) std::fclose(file);
+        if (saved >= 0) close(saved);
+        return {};
+    }
+    fn();
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+#endif
+    std::ifstream in(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::error_code error;
+    std::filesystem::remove(path, error);
+    return text;
+}
+
 static void testDesyncHandsBack()
 {
     resetWorld();
@@ -1234,8 +1289,13 @@ static void testDesyncHandsBack()
         packet.resize(recomp_netplay_encode_spans(30u, peerSpans, packet.data()));
         inbox.push_back(std::move(packet));
     }
-    recomp_netplay_session_on_swap();
+    const std::string tailLog = captureStderr([] { recomp_netplay_session_on_swap(); });
     CHECK(boundNet->peer_span_frame == 30u && boundNet->peer_spans[0] == 11u && boundNet->peer_spans[3] == 44u);
+    CHECK(tailLog.find("the other player's span hashes at frame 30:") != std::string::npos);
+    CHECK(tailLog.find("; differing here:") != std::string::npos);
+    // A subsequent tail swap does not log the same frame's peer spans a second time.
+    const std::string repeatLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    CHECK(repeatLog.find("the other player's span hashes at frame 30:") == std::string::npos);
     // Leaving the fight clears the fallback indicator permanently, even if another fight starts offline.
     ram[modeAddress] = 0u;
     recomp_netplay_session_on_swap();
