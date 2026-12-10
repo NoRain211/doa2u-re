@@ -807,6 +807,9 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     st.players[1].virtual_ina = 0x0700010au;
     snprintf(st.players[1].gamertag, sizeof st.players[1].gamertag, "CHALLENGER");
     mock.cbs.on_state(&st, mock.cbs.user);
+    /* The viewer is told role 4, as a native joiner watching a match is; role 5 would count it down into the next match. */
+    CHECK(injected_count > 0u && injected_packets[injected_count - 1u][2] == 8u &&
+        injected_packets[injected_count - 1u][12] == 4u);
 
     /* Press A during IN_FIGHT -> arms join_after_match, does NOT leave WATCHING yet! */
     press_pad(0u, 0u, 120u);
