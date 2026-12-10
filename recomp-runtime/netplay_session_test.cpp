@@ -587,7 +587,7 @@ static DumpHeader readDumpHeader(const std::filesystem::path &path)
     return out;
 }
 
-static DumpHeader checkOneDump(std::uint32_t expectedRecords)
+static DumpHeader checkOneDump(std::uint32_t expectedRecords, std::uint32_t expectedPlayer = 0u)
 {
     const std::vector<std::filesystem::path> files = dumpsWritten();
     CHECK(files.size() == 1u);
@@ -595,7 +595,7 @@ static DumpHeader checkOneDump(std::uint32_t expectedRecords)
     const std::string name = files[0].filename().string();
     CHECK(name.rfind("desync-", 0) == 0 && name.size() > 4u && name.substr(name.size() - 4u) == ".bin");
     const DumpHeader head = readDumpHeader(files[0]);
-    CHECK(head.ok && head.player == 0u && head.records == expectedRecords);
+    CHECK(head.ok && head.player == expectedPlayer && head.records == expectedRecords);
     std::error_code error;
     std::filesystem::remove_all(dumpFolder, error);
     return head;
@@ -1248,17 +1248,19 @@ static void testSessionStartDesyncReportsOnly()
 }
 
 // The other side's session failed, perhaps on a check this side never compared: this side's checks go too.
+// Runs as player 1 (10.0.0.3 vs 10.0.0.2) so dump headers verify both player 0 (testDesyncHandsBack) and player 1.
 static void testPeerEndedWritesDump()
 {
     resetWorld();
     collectDumps();
+    pairLocal = 0x0300000au; // 10.0.0.3 against 10.0.0.2: player 1
     peer.know(60u);
     peer.send();
     CHECK(startSession());
     while (recomp_live_rollback_frame() < 32u) runFrame();
     peer.goodbye(ENDED_MAGIC);
     CHECK(!runFrame().ran && stops == 0u);
-    const DumpHeader dump = checkOneDump(2u);
+    const DumpHeader dump = checkOneDump(2u, 1u);
     CHECK(dump.reason == RECOMP_LIVE_END_PEER_ENDED && dump.compared == 0u && dump.peerFrame == 0u);
     ends();
 }

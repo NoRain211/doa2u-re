@@ -44,7 +44,7 @@ int main(void)
     /* Open chat with T; opening 't' char must be flushed and not appear in draft. */
     recomp_input_keyboard_char('t');
     recomp_live_chat_tick(1000u, true, false);
-    check("typing opened", recomp_input_keyboard_text_wanted());
+    check("typing opened", recomp_input_keyboard_text_wanted() && recomp_live_chat_snapshot(&snap, 1000u) && snap.typing);
     check("opening t flushed", recomp_live_chat_snapshot(&snap, 1000u) && snap.draft[0] == '\0');
 
     /* Type message with backspace and submit with Enter. */
@@ -52,7 +52,8 @@ int main(void)
     const char *typed = "gg wpx\b!\r";
     for (const char *c = typed; *c != '\0'; ++c) recomp_input_keyboard_char((uint32_t)(unsigned char)*c);
     recomp_live_chat_tick(1032u, false, false);
-    check("typing closed after enter", !recomp_input_keyboard_text_wanted());
+    check("typing closed after enter",
+        !recomp_input_keyboard_text_wanted() && !recomp_live_chat_snapshot(&snap, 1032u) && !snap.typing);
     check("sent clean line", sent_count == 1u && memcmp(sent_kid, kid_a, 8u) == 0 && strcmp(sent_text, "gg wp!") == 0);
 
     /* Slur blocked client-side on submit with a local notice. */
@@ -76,10 +77,11 @@ int main(void)
     recomp_live_chat_receive(kid_a, 43u, "Kasumi", "rematch?", 20000u);
     check("visible before hide", recomp_live_chat_should_draw(20050u));
     recomp_live_chat_tick(20055u, true, false);
-    check("typing opened before F8", recomp_input_keyboard_text_wanted());
+    check("typing opened before F8", recomp_input_keyboard_text_wanted() && recomp_live_chat_snapshot(&snap, 20055u) && snap.typing);
     recomp_live_chat_tick(20060u, false, true);
     check("F8 while typing cancels input and hides chat",
-        !recomp_input_keyboard_text_wanted() && !recomp_live_chat_should_draw(20060u));
+        !recomp_input_keyboard_text_wanted() && !recomp_live_chat_snapshot(&snap, 20060u) &&
+        !snap.typing && snap.hidden && !recomp_live_chat_should_draw(20060u));
     recomp_live_chat_tick(20070u, false, false);
     recomp_live_chat_tick(20080u, false, true);
     check("shown after second F8", recomp_live_chat_should_draw(20080u));
