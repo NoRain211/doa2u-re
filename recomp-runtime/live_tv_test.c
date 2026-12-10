@@ -497,6 +497,20 @@ static void test_lobby_list_hides_placeholder_and_viewer(void)
     CHECK(roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), 2u) == mock.me.xuid);
     CHECK(memcmp(before, live_ram, sizeof before) == 0);
 
+    /* Only placeholders and the viewer: the list sees an empty table, and the roster comes back intact. */
+    static const uint64_t placeholder = 0x0009000000000001ull;
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), i) != mock.me.xuid)
+            memcpy(recomp_memory(0x00f096f8u + i * 0x5eu + 0x24u, 8u), &placeholder, 8u);
+    }
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 0u);
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
     /* A real lobby the viewer joined is shown unchanged, viewer included. */
     const uint32_t real_ina = 0x0100010au;
     memcpy(buf + 8u, &real_ina, 4u);
