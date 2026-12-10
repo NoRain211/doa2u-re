@@ -223,7 +223,7 @@ bool recomp_live_end_session(bool live, RecompLiveEnd end, const RecompLiveEndOp
        session's route is still bound, unless the end came from them. */
     const bool theirs = end == RECOMP_LIVE_END_PEER_LEFT || end == RECOMP_LIVE_END_PEER_ENDED;
     if (!theirs && ops != NULL && ops->tell_opponent != NULL)
-        ops->tell_opponent(ops->context, recomp_live_end_leaves(end));
+        ops->tell_opponent(ops->context, end);
     if (ops != NULL && ops->hand_back != NULL) ops->hand_back(ops->context, recomp_live_end_stop_id(end));
     return true;
 }

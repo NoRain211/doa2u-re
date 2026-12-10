@@ -82,8 +82,8 @@ bool recomp_live_end_leaves(RecompLiveEnd end);
    hand the fight back to the game's own Live code. */
 typedef struct RecompLiveEndOps {
     void *context;
-    /* leaving: recomp_live_end_leaves(end), so both sides end the game's session alike. */
-    void (*tell_opponent)(void *context, bool leaving);
+    /* Leaves when recomp_live_end_leaves(end), so both sides end the game's session alike. */
+    void (*tell_opponent)(void *context, RecompLiveEnd end);
     void (*stop_runner)(void *context, const char *stop_id);
     void (*hand_back)(void *context, const char *stop_id);
 } RecompLiveEndOps;

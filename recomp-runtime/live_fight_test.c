@@ -387,11 +387,11 @@ static void test_window(void)
 static unsigned told_opponent, told_leaving, stopped, handed_back;
 static char ended_stop[48];
 
-static void end_tell(void *context, bool leaving)
+static void end_tell(void *context, RecompLiveEnd end)
 {
     (void)context;
     ++told_opponent;
-    if (leaving) ++told_leaving;
+    if (recomp_live_end_leaves(end)) ++told_leaving;
 }
 
 static void end_stop(void *context, const char *stop_id)

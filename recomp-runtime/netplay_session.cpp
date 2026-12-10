@@ -571,12 +571,13 @@ static void pumpLiveTail()
    lockstep and Live messages carry it from there, so the runner keeps running; a Loopback
    test stops the runner as it always has. live_fight_rules.c owns that decision, so the
    fight test pins it without the game; these supply what each end does. */
-static void tellOpponent(void *, bool leaving)
+static void tellOpponent(void *, RecompLiveEnd end)
 {
-    // Over the bound rollback route, before finishLiveSession unbinds it.
-    recomp_netplay_send_goodbye(&rollback.net, leaving, rollback.cur.liveTailReason);
     rollback.cur.liveTailTell = true;
-    rollback.cur.liveTailLeaving = leaving;
+    rollback.cur.liveTailLeaving = recomp_live_end_leaves(end);
+    rollback.cur.liveTailReason = static_cast<std::uint8_t>(end + 1u);
+    // Over the bound rollback route, before finishLiveSession unbinds it.
+    recomp_netplay_send_goodbye(&rollback.net, rollback.cur.liveTailLeaving, rollback.cur.liveTailReason);
 }
 
 static void stopRunner(void *, const char *stop_id)
@@ -597,7 +598,6 @@ static void handBackToGame(void *, const char *stop_id)
 static bool failSession(RecompLiveEnd end)
 {
     static const RecompLiveEndOps ops = {nullptr, tellOpponent, stopRunner, handBackToGame};
-    rollback.cur.liveTailReason = static_cast<std::uint8_t>(end + 1u);
     if (rollback.mode == RollbackMode::Live) {
         if (recomp_live_end_leaves(end)) {
             requestEnd(true);
@@ -1076,11 +1076,9 @@ static void onRollbackFrame(std::uint32_t swap)
             // The output pump must not play the buffers mid-rewind; the frames run again are muted anyway.
             recomp_dsound_buffer_set_output_suppressed(true);
             // shortcut: a save that cannot be rewound ends the run; netplay must drop to lockstep before the game saves.
-            const bool restored = recomp_rollback_ring_load(target);
-            if (!restored || recomp_kernel_file_state_lost()) {
-                std::fprintf(stderr, restored
-                    ? "recomp rollback: frame %u's snapshot holds a file handle closed since\n"
-                    : "recomp rollback: frame %u's snapshot cannot be loaded\n", target);
+            if (!recomp_rollback_ring_load(target) || recomp_kernel_file_state_lost()) {
+                // The ring logs why it refused; this names the frame.
+                std::fprintf(stderr, "recomp rollback: cannot rewind to frame %u\n", target);
                 failSession(RECOMP_LIVE_END_REWIND);
                 if (liveSessionEnded()) return;
             }
