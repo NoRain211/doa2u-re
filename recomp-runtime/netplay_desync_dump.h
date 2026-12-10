@@ -34,7 +34,7 @@ struct RecompDesyncDumpMeta {
 
 class RecompDesyncLog {
 public:
-    static constexpr std::size_t maxSpans = 4u;
+    static constexpr std::size_t maxSpans = RECOMP_NETPLAY_SPANS; // a spans packet holds every span
     static constexpr unsigned maxDumpsPerBoot = 4u;
     static constexpr unsigned maxReportDumpsPerBoot = 1u;
 
@@ -46,10 +46,12 @@ public:
     bool capture(std::uint32_t frame, const std::uint8_t *guestRam, std::size_t ramSize,
         const RecompRamRange *kept, std::size_t keptCount,
         const RecompRamRange *own, std::size_t ownCount, double *elapsedMs = nullptr);
+    /* Hashes each kept span alone (0 when that fails) into out; returns how many, at most maxSpans. */
+    static std::size_t hashSpans(const std::uint8_t *guestRam, std::size_t ramSize,
+        const RecompRamRange *kept, std::size_t keptCount,
+        const RecompRamRange *own, std::size_t ownCount, std::uint64_t out[maxSpans]);
     /* Moves the staged check into the confirmed ring once remoteCount reaches its frame. */
     bool confirm(std::uint32_t remoteCount, std::uint32_t *frameOut, std::uint64_t *hashOut);
-    /* Prints per-span hashes for frame to stderr if the ring still holds it. */
-    void logSpanHashes(std::uint32_t frame) const;
     /* Copies frame's per-span hashes (zero past its span count); false when the ring no longer holds it. */
     bool spanHashes(std::uint32_t frame, std::uint64_t out[maxSpans]) const;
     /* Writes the confirmed ring as D2DS v1 to <logs>/desync-<unix>-s<session>-f<frame>-p<player>-d<dump>.bin.

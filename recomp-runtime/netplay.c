@@ -54,8 +54,7 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     const uint32_t newest = (net->check_count + RECOMP_NETPLAY_CHECKS - 1u) % RECOMP_NETPLAY_CHECKS;
     const bool checked = net->check_count != 0u;
     put32(packet + 21, checked ? net->check_frames[newest] : 0u);
-    put32(packet + 25, checked ? (uint32_t)net->check_hashes[newest] : 0u);
-    put32(packet + 29, checked ? (uint32_t)(net->check_hashes[newest] >> 32) : 0u);
+    put64(packet + 25, checked ? net->check_hashes[newest] : 0u);
     packet[33] = NETPLAY_VERSION;
     size_t size = RECOMP_NETPLAY_HEADER_BYTES;
     uint32_t written = 0u;
@@ -82,10 +81,7 @@ size_t recomp_netplay_encode_spans(uint32_t frame, const uint64_t spans[RECOMP_N
 {
     put32(packet, SPANS_MAGIC);
     put32(packet + 4, frame);
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) {
-        put32(packet + 8u + 8u * i, (uint32_t)spans[i]);
-        put32(packet + 12u + 8u * i, (uint32_t)(spans[i] >> 32));
-    }
+    for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) put64(packet + 8u + 8u * i, spans[i]);
     return RECOMP_NETPLAY_SPANS_BYTES;
 }
 
@@ -104,8 +100,7 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         const uint32_t frame = get32(packet + 4);
         if (frame == 0u) return false;
         net->peer_span_frame = frame;
-        for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i)
-            net->peer_spans[i] = get32(packet + 8u + 8u * i) | (uint64_t)get32(packet + 12u + 8u * i) << 32;
+        for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) net->peer_spans[i] = get64(packet + 8u + 8u * i);
         return true;
     }
     if (size < RECOMP_NETPLAY_HEADER_BYTES || size > RECOMP_NETPLAY_MAX_PACKET || get32(packet) != MAGIC)
@@ -151,7 +146,7 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     const uint32_t check_frame = get32(packet + 21);
     if (check_frame > net->peer_check_frame) {
         net->peer_check_frame = check_frame;
-        net->peer_check_hash = get32(packet + 25) | (uint64_t)get32(packet + 29) << 32;
+        net->peer_check_hash = get64(packet + 25);
     }
     uint32_t i = 0u;
     for (at = RECOMP_NETPLAY_HEADER_BYTES; i < count; at += RECOMP_NETPLAY_RUN_BYTES) {

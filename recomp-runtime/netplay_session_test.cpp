@@ -391,15 +391,14 @@ static unsigned goodbyesSent()
     return count;
 }
 
-// The newest per-span hashes packet this side sent, and how many it sent.
-static unsigned spansSent(std::uint32_t *frame = nullptr, std::uint64_t *span0 = nullptr)
+// How many per-span hashes packets this side sent, and the newest one's frame.
+static unsigned spansSent(std::uint32_t *frame = nullptr)
 {
     unsigned count = 0u;
     for (const Packet &packet : outbox) {
         if (packet.size() != RECOMP_NETPLAY_SPANS_BYTES || get32(packet.data()) != SPANS_MAGIC) continue;
         ++count;
         if (frame != nullptr) *frame = get32(packet.data() + 4);
-        if (span0 != nullptr) *span0 = get32(packet.data() + 8) | std::uint64_t{get32(packet.data() + 12)} << 32;
     }
     return count;
 }

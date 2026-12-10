@@ -681,6 +681,12 @@ static void logSeedInputs(const char *when, const RecompLiveSeedInputs &in)
         in.match_seq);
 }
 
+static void printSpans(const std::uint64_t (&spans)[RECOMP_NETPLAY_SPANS])
+{
+    for (std::size_t i = 0u; i < RECOMP_NETPLAY_SPANS; ++i)
+        std::fprintf(stderr, " [%zu]=%016llx", i, static_cast<unsigned long long>(spans[i]));
+}
+
 /* The fight spans' hashes as frame 0 starts. Frame 1's check hashes after frame 0
    ran, so two players' lines tell a difference from before the session apart from
    one frame 0 made. */
@@ -689,13 +695,10 @@ static void logSessionStartSpans()
     const RecompRamRange *kept, *own;
     std::size_t keptCount, ownCount;
     recomp_live_hash_spans(&kept, &keptCount, &own, &ownCount);
+    std::uint64_t spans[RECOMP_NETPLAY_SPANS]{};
+    RecompDesyncLog::hashSpans(host.guestRam, RECOMP_XBOX_RAM_SIZE, kept, keptCount, own, ownCount, spans);
     std::fputs("recomp live: fight span hashes before frame 0:", stderr);
-    for (std::size_t i = 0u; i < keptCount; ++i) {
-        std::uint64_t hash = 0u;
-        if (!recomp_snapshots_hash_ranges(host.guestRam, RECOMP_XBOX_RAM_SIZE, &kept[i], 1u, own, ownCount, &hash))
-            hash = 0u;
-        std::fprintf(stderr, " [%zu]=%016llx", i, static_cast<unsigned long long>(hash));
-    }
+    printSpans(spans);
     std::fputc('\n', stderr);
 }
 
@@ -961,8 +964,6 @@ static bool saveFrame()
     return saved;
 }
 
-static_assert(RecompDesyncLog::maxSpans == RECOMP_NETPLAY_SPANS, "a spans packet holds every span");
-
 /* The other side's per-span hashes of its failed check, once, beside this side's for
    the same frame: one log then names the spans that differ. */
 static void logPeerSpans()
@@ -970,12 +971,10 @@ static void logPeerSpans()
     const RecompNetplay &net = rollback.net;
     if (net.peer_span_frame == 0u || net.peer_span_frame == rollback.cur.peerSpansLogged) return;
     rollback.cur.peerSpansLogged = net.peer_span_frame;
-    std::uint64_t mine[RECOMP_NETPLAY_SPANS]{};
-    const bool held = rollback.desyncLog.spanHashes(net.peer_span_frame, mine);
     std::fprintf(stderr, "recomp netplay: the other player's span hashes at frame %u:", net.peer_span_frame);
-    for (std::size_t i = 0u; i < RECOMP_NETPLAY_SPANS; ++i)
-        std::fprintf(stderr, " [%zu]=%016llx", i, static_cast<unsigned long long>(net.peer_spans[i]));
-    if (!held) {
+    printSpans(net.peer_spans);
+    std::uint64_t mine[RECOMP_NETPLAY_SPANS];
+    if (!rollback.desyncLog.spanHashes(net.peer_span_frame, mine)) {
         std::fputs(" (this side no longer holds that frame)\n", stderr);
         return;
     }
@@ -1034,12 +1033,15 @@ static void compareChecks()
     std::fprintf(stderr, "recomp netplay: desync at frame %u%s: guest RAM hash %016llx here, %016llx there\n",
         rollback.cur.compared, sessionStart ? " (session start, report only)" : "",
         static_cast<unsigned long long>(mine), static_cast<unsigned long long>(net.peer_check_hash));
-    rollback.desyncLog.logSpanHashes(rollback.cur.compared);
-    logSeedInputs("at desync", recomp_live_seed_inputs());
-    // Before any goodbye, so the other side logs which spans differ even if this side ends first.
     std::uint64_t spans[RECOMP_NETPLAY_SPANS];
-    if (rollback.desyncLog.spanHashes(rollback.cur.compared, spans))
+    if (rollback.desyncLog.spanHashes(rollback.cur.compared, spans)) {
+        std::fprintf(stderr, "recomp netplay: desync span hashes at frame %u:", rollback.cur.compared);
+        printSpans(spans);
+        std::fputc('\n', stderr);
+        // Before any goodbye, so the other side logs which spans differ even if this side ends first.
         recomp_netplay_send_spans(&net, rollback.cur.compared, spans);
+    }
+    logSeedInputs("at desync", recomp_live_seed_inputs());
     writeDesyncSpans(RECOMP_LIVE_END_DESYNC, sessionStart);
     // Guest RAM differed before the session; frame 30's check decides whether the fight did.
     if (sessionStart) return;

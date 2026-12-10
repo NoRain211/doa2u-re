@@ -41,6 +41,17 @@ static inline uint32_t get32(const uint8_t *in)
     return (uint32_t)in[0] | (uint32_t)in[1] << 8 | (uint32_t)in[2] << 16 | (uint32_t)in[3] << 24;
 }
 
+static inline void put64(uint8_t *out, uint64_t value)
+{
+    put32(out, (uint32_t)value);
+    put32(out + 4, (uint32_t)(value >> 32));
+}
+
+static inline uint64_t get64(const uint8_t *in)
+{
+    return get32(in) | (uint64_t)get32(in + 4) << 32;
+}
+
 static inline void put16(uint8_t *out, uint16_t value)
 {
     out[0] = (uint8_t)value;
