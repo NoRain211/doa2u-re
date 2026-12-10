@@ -374,9 +374,11 @@ static void menu_wrap_index(void)
 
 /* The game applies OFF as SPEAKER, so its XHV calls (voicemail_start_play
    0x2a6c90 also hands g_voice_output to XHV) only ever see 0 or 1; the host
-   then silences every voice output (recomp_voice_output_off). */
+   then silences every voice output (recomp_voice_output_off). Also patches
+   0x679860 here so readers running before voice_settings_build see OFF. */
 static void voicemail_set_speaker(void)
 {
+    voice_output_add_off();
     uint32_t *value = recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     if (*value == VOICE_OUTPUT_OFF) *value = VOICE_OUTPUT_SPEAKER;
     sub_002A6A50();

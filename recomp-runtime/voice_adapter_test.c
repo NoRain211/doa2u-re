@@ -546,13 +546,18 @@ int main(void)
         check("another 0..1 row still wraps at 1", step_voice_choice(0x40000u, 1, 1u) == 0u &&
             step_voice_choice(0x40000u, 1, 1u) == 1u);
 
-        /* The game hears OFF as SPEAKER. */
+        /* Applying the profile value on main-menu enter also patches the list before voice_settings_build. */
+        memcpy(ram + LIST, retail, sizeof retail);
+        const uint32_t before_apply = pool_cursor;
         const uint32_t values[3][2] = {{0u, 0u}, {1u, 1u}, {2u, 1u}};
         for (unsigned i = 0u; i < 3u; ++i) {
             call_cdecl(recomp_xvoice_lookup_manual(0x002a6a50u), values[i], 1u);
             check("voicemail_set_speaker passes 0 and 1 and turns OFF into SPEAKER",
                 apply_calls == i + 1u && applied_value == values[i][1]);
         }
+        check("voicemail_set_speaker patches VOICE OUTPUT choices once before page build",
+            ram[LIST] == 3u && *recomp_memory_u32(LIST + 0x3cu) != 0x00414064u &&
+            pool_cursor == before_apply + 12u);
 
         /* OFF silences the headphone, the microphone and DirectSoundStream, and comes back live. */
         ram[PROFILE] = 0u;
