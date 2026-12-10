@@ -7,6 +7,7 @@
 #include "audio_output.h"
 #include "kernel_abi.h"
 #include "stop_report.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +44,9 @@ size_t recomp_dsound_effects_state_size(void) { return sizeof(DsoundEffectsState
 void recomp_dsound_effects_state_save(void *state)
 {
     DsoundEffectsState *out = state;
-    memset(out, 0, sizeof *out);
+    /* Zero only the fixed header (including padding); tail bytes beyond
+       effects.state_bytes are ignored by restore and state_equal. */
+    memset(out, 0, offsetof(DsoundEffectsState, state_data));
     out->effects = effects;
     out->payload = payload;
     out->descriptor = descriptor;
@@ -82,6 +85,18 @@ void recomp_dsound_effects_state_restore(const void *state)
     }
     if (memcmp(&applied_listener, &in->applied_listener, sizeof applied_listener) != 0)
         (void)set_reverb(&in->applied_listener);
+}
+bool recomp_dsound_effects_state_equal(const void *left, const void *right, size_t size)
+{
+    if (size < sizeof(DsoundEffectsState)) return false;
+    const DsoundEffectsState *a = left, *b = right;
+    if (memcmp(a, b, offsetof(DsoundEffectsState, state_data)) != 0) return false;
+    if (!a->state_captured) return true;
+    const uint32_t bytes = a->effects.state_bytes;
+    if (bytes > STATE_SNAPSHOT_CAP) return false;
+    if (bytes == 0u) return true;
+    return memcmp(a->state_data, b->state_data, bytes) == 0 &&
+        memcmp(a->dirty_data, b->dirty_data, bytes) == 0;
 }
 bool recomp_dsound_effects_state_restorable(const void *state)
 {

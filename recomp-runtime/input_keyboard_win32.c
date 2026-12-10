@@ -14,7 +14,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 #define AcquireSRWLockExclusive pthread_mutex_lock
 #define ReleaseSRWLockExclusive pthread_mutex_unlock
 #endif
-static uint8_t held[RECOMP_INPUT_KEY_COUNT], pending[RECOMP_INPUT_KEY_COUNT], sampled[RECOMP_INPUT_KEY_COUNT];
+static uint8_t held[RECOMP_INPUT_KEY_COUNT], pending[RECOMP_INPUT_KEY_COUNT];
 static uint8_t hotkey_pending[RECOMP_INPUT_KEY_COUNT];
 static uint8_t swallow[RECOMP_INPUT_KEY_COUNT];
 static uint32_t generation;
@@ -43,7 +43,6 @@ void recomp_input_keyboard_reset(void)
     memset(held, 0, sizeof held);
     memset(pending, 0, sizeof pending);
     memset(hotkey_pending, 0, sizeof hotkey_pending);
-    memset(sampled, 0, sizeof sampled);
     memset(swallow, 0, sizeof swallow);
     text_size = 0u;
     ++generation;
@@ -55,7 +54,6 @@ void recomp_input_keyboard_sample(uint8_t keys[RECOMP_INPUT_KEY_COUNT])
     AcquireSRWLockExclusive(&lock);
     for (uint32_t i = 0; i < RECOMP_INPUT_KEY_COUNT; ++i) {
         const uint8_t raw = held[i] | pending[i];
-        sampled[i] = raw;
         keys[i] = (text_wanted || swallow[i]) ? 0u : raw;
         pending[i] = 0u;
     }
@@ -76,15 +74,6 @@ uint32_t recomp_input_keyboard_text_exit_generation(void)
     const uint32_t current = text_exit_generation;
     ReleaseSRWLockExclusive(&lock);
     return current;
-}
-
-bool recomp_input_keyboard_sampled(uint32_t key)
-{
-    if (key >= RECOMP_INPUT_KEY_COUNT) return false;
-    AcquireSRWLockExclusive(&lock);
-    const bool down = sampled[key] != 0u;
-    ReleaseSRWLockExclusive(&lock);
-    return down;
 }
 
 bool recomp_input_keyboard_poll_key(uint32_t key)

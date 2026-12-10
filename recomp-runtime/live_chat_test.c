@@ -89,7 +89,7 @@ int main(void)
     check("session change clears history", !recomp_live_chat_should_draw(20100u));
 
     /* Posting with Enter or cancelling with Esc/F8 must swallow held keys from
-       gamepad sampling until released, while preserving F8 sampled state. */
+       gamepad sampling until released, while preserving F8 hotkey polling. */
     uint8_t keys[RECOMP_INPUT_KEY_COUNT];
     recomp_input_keyboard_reset();
     recomp_live_chat_tick(20150u, false, false);
@@ -120,11 +120,11 @@ int main(void)
     recomp_live_chat_tick(20400u, true, false);
     recomp_input_keyboard_event(0x77u, true);
     recomp_input_keyboard_sample(keys);
-    check("F8 sampled while typing", !keys[0x77u] && recomp_input_keyboard_sampled(0x77u));
-    recomp_live_chat_tick(20416u, false, recomp_input_keyboard_sampled(0x77u));
+    check("F8 polled while typing", !keys[0x77u] && recomp_input_keyboard_poll_key(0x77u));
+    recomp_live_chat_tick(20416u, false, recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_sample(keys);
-    check("held F8 swallowed for game but still sampled for chat",
-        !recomp_live_chat_typing() && !keys[0x77u] && recomp_input_keyboard_sampled(0x77u));
+    check("held F8 swallowed for game but still polled for chat",
+        !recomp_live_chat_typing() && !keys[0x77u] && recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_reset();
 
     if (failures != 0) return 1;

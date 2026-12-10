@@ -377,7 +377,7 @@ int main(int argc, char **argv)
     recomp_input_keyboard_sample(keys);
     for (uint32_t i = 0; i < RECOMP_INPUT_KEY_COUNT; ++i) CHECK(!keys[i]);
 
-    /* Text capture hides keys from gamepad sampling while preserving sampled()
+    /* Text capture hides keys from gamepad sampling while preserving poll_key()
        for chat/voice hotkeys, and swallows held keys on exit until release. */
     const uint32_t gen_before = recomp_input_keyboard_generation();
     recomp_input_keyboard_want_text(true);
@@ -386,7 +386,7 @@ int main(int argc, char **argv)
     recomp_input_keyboard_event(0x77u, true);
     recomp_input_keyboard_sample(keys);
     CHECK(!keys[0x0du] && !keys[0x77u]);
-    CHECK(recomp_input_keyboard_sampled(0x0du) && recomp_input_keyboard_sampled(0x77u));
+    CHECK(recomp_input_keyboard_poll_key(0x0du) && recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_event('Z', true);
     recomp_input_keyboard_event('Z', false);
     const uint32_t gen_during = recomp_input_keyboard_generation();
@@ -394,7 +394,7 @@ int main(int argc, char **argv)
     CHECK(recomp_input_keyboard_generation() != gen_during);
     recomp_input_keyboard_sample(keys);
     CHECK(!keys[0x0du] && !keys[0x77u] && !keys['Z']);
-    CHECK(recomp_input_keyboard_sampled(0x0du) && recomp_input_keyboard_sampled(0x77u));
+    CHECK(recomp_input_keyboard_poll_key(0x0du) && recomp_input_keyboard_poll_key(0x77u));
     recomp_input_keyboard_event(0x0du, false);
     recomp_input_keyboard_event(0x0du, true);
     recomp_input_keyboard_sample(keys);
@@ -419,7 +419,7 @@ int main(int argc, char **argv)
     recomp_input_keyboard_event('T', true);
     recomp_input_keyboard_sample(keys);
     recomp_input_keyboard_reset();
-    CHECK(!recomp_input_keyboard_sampled('T') && !recomp_input_keyboard_poll_key('T'));
+    CHECK(!recomp_input_keyboard_poll_key('T'));
 
     CHECK(SDL_Init(SDL_INIT_GAMEPAD));
 

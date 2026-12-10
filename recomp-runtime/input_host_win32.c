@@ -537,9 +537,6 @@ static bool sample_keyboard(void)
     if (!focused() && !test_focused()) {
         recomp_input_keyboard_reset();
         memset(keyboard, 0, sizeof keyboard);
-#ifdef _WIN32
-        memset(async_swallowed, 0, sizeof async_swallowed);
-#endif
         keyboard_last_focused = false;
         keyboard_snapshot_generation = recomp_input_keyboard_generation();
         return false;

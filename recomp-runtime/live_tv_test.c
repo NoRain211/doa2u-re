@@ -668,6 +668,50 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     held_b.analog_buttons[1] = 255u;
     recomp_live_tv_filter_pad(0u, &held_b, 400u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    memset(&held_b, 0, sizeof held_b);
+    recomp_live_tv_filter_pad(0u, &held_b, 401u);
+
+    /* Host closing a watched lobby during a live fight (mode 5, match_setup page 24)
+       must leave WATCHING immediately and reopen the browser once DOA2U returns to
+       DOA ONLINE main menu, instead of getting stuck in WATCHING. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(402u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x00878392u, 1u) = 5u; /* g_game_mode = 5 (match) */
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* g_game_mode_state = 5 (in fight) */
+    *recomp_memory_u32(0x00f25208u) = 24u; /* match_setup */
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    RecompLiveTvNotify closed_fight;
+    memset(&closed_fight, 0, sizeof closed_fight);
+    memcpy(closed_fight.kid, mock.rows[0].session.id.kid, 8u);
+    closed_fight.event = RECOMP_LIVE_TV_EVENT_CLOSED;
+    mock.cbs.on_notify(&closed_fight, mock.cbs.user);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    recomp_live_tv_tick(406u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+
+    /* Pressing B to leave while watching a live fight (mode 5, match_setup page 24)
+       must likewise arm browser reopen for when DOA2U returns to main menu. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(408u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x00878392u, 1u) = 5u;
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    press_pad(0u, 1u, 410u); /* B while watching a fight */
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    recomp_live_tv_tick(414u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+    recomp_live_tv_close_browser();
 
     /* Malformed relayed msg10 frame (wrong subtype/size) MUST be rejected before injection. */
     CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
@@ -864,9 +908,57 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     mock.cbs.on_notify(&vn, mock.cbs.user);
     recomp_live_tv_format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
+    /* Holding RB through the end of a fight into the first post-fight session_lobby
+       frame must NOT trigger a spurious step-back edge until RB is released and pressed
+       freshly. */
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u; /* still held across rollback_active -> false */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 127u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
     rollback_active = false;
     memset(&pad, 0, sizeof pad);
-    recomp_live_tv_filter_pad(0u, &pad, 128u);
+    pad.analog_buttons[4] = 255u; /* first post-fight frame with RB still held */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 128u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 129u);
+
+    /* Non-rollback fighter isolation: rollback_active == false, g_game_mode_state == 5,
+       and a real lockstep fight pair including local XUID must still cancel WATCHING and
+       pass fighting buttons untouched without leaving the real session. */
+    CHECK(recomp_live_tv_watch_kid(kid));
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+    const uint64_t opp_xuid = 0x00090000000000aaull;
+    const uint32_t rec0 = 0x00f0a5a0u;
+    const uint32_t rec1 = rec0 + 0x30u;
+    *recomp_memory_u32(0x00f099ecu) = 2u;
+    *recomp_memory_u32(0x00f192a8u) = rec0;
+    *recomp_memory_u32(0x00f192a8u + 4u) = rec1;
+    memcpy(recomp_memory(rec0, 8u), &mock.me.xuid, 8u);
+    *recomp_memory_u32(rec0 + 0x18u) = 0x0500010au;
+    *recomp_memory(rec0 + 0x2cu, 1u) = 1u;
+    memcpy(recomp_memory(rec1, 8u), &opp_xuid, 8u);
+    *recomp_memory_u32(rec1 + 0x18u) = 0x0600010au;
+    *recomp_memory(rec1 + 0x2cu, 1u) = 0u;
+    memcpy(recomp_memory(0x00f191f4u, 8u), &mock.me.xuid, 8u);
+    *recomp_memory(0x00f0a548u, 1u) = 1u; /* lockstep flags bit 0 */
+    memcpy(recomp_memory(0x00f1a190u, 8u), &mock.me.xuid, 8u);
+    memcpy(recomp_memory(0x00f1a198u, 8u), &opp_xuid, 8u);
+    *recomp_memory(0x008a56d0u, 1u) = 5u; /* g_game_mode_state = 5 */
+    memset(&pad, 0, sizeof pad);
+    pad.analog_buttons[4] = 255u; /* RB */
+    CHECK(!recomp_live_tv_filter_pad(0u, &pad, 130u));
+    CHECK(pad.analog_buttons[4] == 255u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before_fight);
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    *recomp_memory(0x00f0a548u, 1u) = 0u;
+    memset(&pad, 0, sizeof pad);
+    recomp_live_tv_filter_pad(0u, &pad, 131u);
 
     /* Safely idle on session_lobby in DOA ONLINE (mode 21): RB still steps back. */
     *recomp_memory(0x00878392u, 1u) = 21u;
@@ -874,7 +966,7 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     *recomp_memory_u32(0x00f09a44u) = 0u;
     memset(&pad, 0, sizeof pad);
     pad.analog_buttons[4] = 255u;
-    CHECK(recomp_live_tv_filter_pad(0u, &pad, 130u));
+    CHECK(recomp_live_tv_filter_pad(0u, &pad, 132u));
     CHECK(pad.analog_buttons[4] == 0u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_STEPPING && guest_leave_calls == leaves_before_fight + 1u);
 }

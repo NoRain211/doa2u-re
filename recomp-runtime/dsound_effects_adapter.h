@@ -6,6 +6,7 @@ RecompFunction recomp_dsound_effects_lookup_manual(uint32_t address);
 size_t recomp_dsound_effects_state_size(void);
 void recomp_dsound_effects_state_save(void *state);
 void recomp_dsound_effects_state_restore(const void *state);
+bool recomp_dsound_effects_state_equal(const void *left, const void *right, size_t size);
 /* False when the effects image was replaced/released, or an uncaptured image
    was mutated since the save. */
 bool recomp_dsound_effects_state_restorable(const void *state);

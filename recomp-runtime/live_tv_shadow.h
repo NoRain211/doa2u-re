@@ -54,6 +54,7 @@ enum {
     TV_PAGE_SESSION_LOBBY = 21,
 
     TV_MATCH_ROLE_LOBBY = 1u,
+    TV_MATCH_ROLE_ACTIVE = 4u,
     TV_MATCH_ROLE_FIGHT = 5u,
 };
 

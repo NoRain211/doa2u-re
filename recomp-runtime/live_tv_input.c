@@ -206,9 +206,13 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
     }
     if (!recomp_live_tv_has_backend()) return false;
     recomp_live_tv_set_now_ms(now_ms);
-    if (recomp_live_tv_enforce_fighter_isolation()) return false;
-
     const uint32_t cur = pad_mask(gamepad);
+    if (recomp_live_tv_enforce_fighter_isolation()) {
+        tv_in.prev_buttons = cur;
+        tv_in.swallow_buttons = 0u;
+        return false;
+    }
+
     const uint32_t pressed = cur & ~tv_in.prev_buttons;
     tv_in.prev_buttons = cur;
     tv_in.swallow_buttons &= cur;

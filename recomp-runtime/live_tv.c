@@ -381,6 +381,18 @@ static void on_tv_frame(const RecompLiveTvFrame *frame, void *user)
     }
 }
 
+static bool active_real_fighter(void);
+
+static void return_to_browser_after_watch(bool on_lobby)
+{
+    tv.mode = RECOMP_LIVE_TV_IDLE;
+    if (!on_lobby) {
+        recomp_live_tv_open_browser();
+        if (tv.mode == RECOMP_LIVE_TV_BROWSER) return;
+    }
+    if (!active_real_fighter()) tv.reopen_browser_on_main_menu = true;
+}
+
 static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
 {
     (void)user;
@@ -401,15 +413,12 @@ static void on_tv_notify(const RecompLiveTvNotify *notify, void *user)
         if (watching_this) {
             const bool on_lobby = guest_on_lobby_page();
             close_shadow_session();
+            release_req(&tv.watch_find_req);
+            tv.shadow_join_pending = false;
             clear_waitlist_offer();
             tv.join_after_match = false;
             tv_set_notice("Host closed lobby");
-            if (on_lobby) {
-                tv.mode = RECOMP_LIVE_TV_IDLE;
-                tv.reopen_browser_on_main_menu = true;
-            } else {
-                recomp_live_tv_open_browser();
-            }
+            return_to_browser_after_watch(on_lobby);
         }
         break;
     case RECOMP_LIVE_TV_EVENT_SLOT_OFFER:
@@ -1048,8 +1057,5 @@ void recomp_live_tv_leave_from_pad(void)
 {
     const bool on_lobby = guest_on_lobby_page();
     recomp_live_tv_leave();
-    if (tv.native_ui) {
-        if (on_lobby) tv.reopen_browser_on_main_menu = true;
-        else recomp_live_tv_open_browser();
-    }
+    if (tv.native_ui) return_to_browser_after_watch(on_lobby);
 }
