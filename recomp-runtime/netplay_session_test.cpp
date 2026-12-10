@@ -39,6 +39,13 @@ extern "C" {
 #include "stop_report.h"
 }
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdarg>
@@ -117,6 +124,8 @@ const RecompFiberModel *recomp_fiber_adapter_model(void) { return &fiberModel; }
 void (*recomp_d3d_frame_boundary_hook)(std::uint32_t);
 void (*recomp_kernel_profile_mutation_hook)(void);
 bool recomp_kernel_file_state_lost(void) { return false; }
+static bool profileFilesOpen;
+bool recomp_kernel_profile_files_open(void) { return profileFilesOpen; }
 // The dump only runs for RECOMP_ROLLBACK_DUMP, which the tests leave unset.
 void recomp_synctest_mask_ignored(std::uint8_t *, std::size_t) {}
 std::uint32_t recomp_d3d8_swap_caller(void) { return 0x1000u; }
@@ -210,6 +219,9 @@ const char *recomp_game_live_page_name(std::int32_t) { return "none"; }
 
 static unsigned lockstepStops;
 void recomp_live_stop_lockstep(void) { ++lockstepStops; }
+static unsigned batchResets;
+void recomp_live_reset_lockstep_batch(void) { ++batchResets; }
+RecompLiveSeedInputs recomp_live_seed_inputs(void) { return RecompLiveSeedInputs{}; }
 
 // The Live client and pump only run through start_live and on_swap, which these tests leave idle.
 const RecompLiveBackend *recomp_live_client_start(const char *, const char *) { return nullptr; }
@@ -340,10 +352,12 @@ struct Peer {
         packet.resize(recomp_netplay_encode(&net, &session, 0, packet.data()));
         inbox.push_back(std::move(packet));
     }
-    void goodbye(std::uint32_t magic = GOODBYE_MAGIC)
+    // reason, when nonzero, rides as the 5th byte of a failed session's goodbye.
+    void goodbye(std::uint32_t magic = GOODBYE_MAGIC, std::uint8_t reason = 0u)
     {
-        Packet packet(4);
+        Packet packet(reason != 0u ? 5 : 4);
         put32(packet.data(), magic);
+        if (reason != 0u) packet[4] = reason;
         inbox.push_back(std::move(packet));
     }
 };
@@ -388,12 +402,32 @@ static unsigned goodbyesSent()
     return count;
 }
 
+// How many per-span hashes packets this side sent, and the newest one's frame.
+static unsigned spansSent(std::uint32_t *frame = nullptr)
+{
+    unsigned count = 0u;
+    for (const Packet &packet : outbox) {
+        if (packet.size() != RECOMP_NETPLAY_SPANS_BYTES || get32(packet.data()) != SPANS_MAGIC) continue;
+        ++count;
+        if (frame != nullptr) *frame = get32(packet.data() + 4);
+    }
+    return count;
+}
+
 static unsigned endedSent()
 {
     unsigned count = 0u;
     for (const Packet &packet : outbox)
         if (packet.size() == 4u && get32(packet.data()) == ENDED_MAGIC) ++count;
     return count;
+}
+
+// The reason byte of the newest 5-byte failed-session goodbye, or 0 when none was sent.
+static std::uint8_t endedReason()
+{
+    for (auto it = outbox.rbegin(); it != outbox.rend(); ++it)
+        if (it->size() == 5u && get32(it->data()) == ENDED_MAGIC) return (*it)[4];
+    return 0u;
 }
 
 /* --- driving the session -------------------------------------------------- */
@@ -472,6 +506,7 @@ static void resetWorld()
     ram[modeAddress] = 5u; // a fight
     roundLive = true;
     saveOverlay = false;
+    profileFilesOpen = false;
     activePad = 0u;
     leaveAction = {RECOMP_GAME_LIVE_LEAVE_NONE, 0u, 0u};
     leaveActionIna = 0u;
@@ -492,6 +527,7 @@ static void resetWorld()
     peer.reset();
     stops = 0u;
     lockstepStops = 0u;
+    batchResets = 0u;
     binds = unbinds = sessionBegins = sessionEnds = 0u;
     pairCalls = 0u;
     arrival = nullptr;
@@ -587,7 +623,7 @@ static DumpHeader readDumpHeader(const std::filesystem::path &path)
     return out;
 }
 
-static DumpHeader checkOneDump(std::uint32_t expectedRecords)
+static DumpHeader checkOneDump(std::uint32_t expectedRecords, std::uint32_t expectedPlayer = 0u)
 {
     const std::vector<std::filesystem::path> files = dumpsWritten();
     CHECK(files.size() == 1u);
@@ -595,7 +631,7 @@ static DumpHeader checkOneDump(std::uint32_t expectedRecords)
     const std::string name = files[0].filename().string();
     CHECK(name.rfind("desync-", 0) == 0 && name.size() > 4u && name.substr(name.size() - 4u) == ".bin");
     const DumpHeader head = readDumpHeader(files[0]);
-    CHECK(head.ok && head.player == 0u && head.records == expectedRecords);
+    CHECK(head.ok && head.player == expectedPlayer && head.records == expectedRecords);
     std::error_code error;
     std::filesystem::remove_all(dumpFolder, error);
     return head;
@@ -618,13 +654,11 @@ static void testStartFailures()
     CHECK(pairCalls == 0u && binds == 0u);
     CHECK(!runFrame().ran && !recomp_live_rollback_active());
 
-    // The game cannot name the local fighter: no route, no session, and the player index is not recomputed.
-    const unsigned player = recomp_live_rollback_player();
+    // The game cannot name the local fighter: no route, no session.
     pairOk = false;
     pairLocal = 0x0900000au; // would be player 1 against opponentIna, if read from a stale call
     recomp_live_round_started(opponentIna);
     CHECK(pairCalls == 1u && binds == 0u);
-    CHECK(recomp_live_rollback_player() == player);
     CHECK(!runFrame().ran);
     CHECK(sessionBegins == 0u);
 
@@ -649,6 +683,41 @@ static void testStartFailures()
     ends();
 }
 
+/* The round start resumes the fight tasks, which step once before the frame boundary
+   that starts the session: the pads, hurtbox slots and spectator view are clear by then. */
+static void testRoundStartClearsPadsBeforeSession()
+{
+    resetWorld();
+    constexpr std::uint32_t marks[] = {
+        0x00a94a70u,                      // port 0's buttons
+        0x00a94a70u + 3u * 0x30u + 0x2cu, // port 3's hold count
+        0x00a94a70u + 5u * 0x30u,         // session slot 5
+        0x00a94a70u + 6u * 0x30u + 0x28u, // session slot 6's key-repeat latch
+        0x0087d260u,                      // player 0's pad copy
+        0x0087d260u + 3u * 0x30u + 0x2fu, // player 3's pad copy
+        0x0087a948u, 0x00878310u, 0x00877f00u, 0x0087ad80u, // hurtbox slots
+        0x00875c10u,                      // g_spectator_view_mode
+    };
+    for (const std::uint32_t at : marks) ram[at] = 0xa5u;
+
+    // No route: the game keeps its lockstep and its pads.
+    bindOk = false;
+    recomp_live_round_started(opponentIna);
+    for (const std::uint32_t at : marks) CHECK(ram[at] == 0xa5u);
+
+    bindOk = true;
+    recomp_live_round_started(opponentIna);
+    CHECK(!recomp_live_rollback_active());
+    for (const std::uint32_t at : marks) CHECK(ram[at] == 0u);
+
+    peer.know(30u);
+    peer.send();
+    CHECK(runFrame().ran);
+    peer.goodbye();
+    CHECK(!runFrame().ran);
+    ends();
+}
+
 static void testConfirmedCheckFrameSkipsSave()
 {
     resetWorld();
@@ -657,7 +726,9 @@ static void testConfirmedCheckFrameSkipsSave()
     peer.send();
     CHECK(startSession());
     CHECK(sessionBegins == 1u && binds == 1u);
-    CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 0u);
+    // Both sides start the RNG reseed's lockstep batch from 0.
+    CHECK(batchResets == 1u);
+    CHECK(recomp_live_rollback_active());
     CHECK(stats().active && stats().window == 0u);
 
     while (recomp_live_rollback_frame() < 31u) runFrame();
@@ -672,7 +743,7 @@ static void testConfirmedCheckFrameSkipsSave()
     CHECK(boundNet->check_frames[0] == 1u && boundNet->check_hashes[0] == frames[1].hash);
     CHECK(boundNet->check_frames[1] == 30u && boundNet->check_hashes[1] == mine);
     CHECK(boundNet->peer_check_frame == 30u && boundNet->peer_check_hash == mine);
-    CHECK(stops == 0u);
+    CHECK(stops == 0u && spansSent() == 0u);
 
     // No frame started without the other player's pad, so the ring holds no save at all.
     for (std::uint32_t frame : {0u, 9u, 10u, 29u, 30u, 31u}) CHECK(!ringHolds(frame));
@@ -772,6 +843,27 @@ static void testSaveOverlayClosesWindow()
     ends();
 }
 
+// An open profile or save file (a rematch's ups.dat) closes the window; closing it reopens it.
+static void testProfileFileClosesWindow()
+{
+    resetWorld();
+    peer.know(60u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 14u) runFrame();
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+    profileFilesOpen = true;
+    runFrames(3u);
+    CHECK(stats().window == 0u && recomp_live_rollback_active());
+    profileFilesOpen = false;
+    runFrames(2u);
+    CHECK(stats().window == RECOMP_ROLLBACK_WINDOW);
+    CHECK(stops == 0u);
+    peer.goodbye();
+    runFrame();
+    ends();
+}
+
 // A profile write on a frame the other player's pads proved wrong hands the fight back to the game.
 static void testSaveOnMispredictedFrameHandsBack()
 {
@@ -793,6 +885,7 @@ static void testSaveOnMispredictedFrameHandsBack()
     CHECK(recomp_live_rollback_active()); // the session ends at the next frame boundary
     const unsigned endedNotices = endedSent();
     CHECK(endedNotices >= 1u && goodbyesSent() == 0u);
+    CHECK(endedReason() == 1u + RECOMP_LIVE_END_SAVE);
     // A second write in the same frame neither waits nor tells the other player again.
     recomp_kernel_profile_mutation_hook();
     CHECK(stops == 0u && endedSent() == endedNotices && goodbyesSent() == 0u);
@@ -838,7 +931,7 @@ constexpr std::uint16_t remoteMarker = 0x0200u;
 /* A Live fight as the player the opponent's address makes this side. As on the Xbox, guest
    port 0 is this side's own controller and port 1 the opponent's, whichever player it is: the
    game's pause menu and rumble read port 0 alone, so neither reaches the other console. */
-static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer)
+static void checkLivePortRouting(std::uint32_t localIna)
 {
     resetWorld();
     pairLocal = localIna;
@@ -846,7 +939,6 @@ static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer
     peer.know(60u);
     peer.send();
     CHECK(startSession());
-    CHECK(recomp_live_rollback_player() == expectedPlayer);
 
     RecompInputGamepad pad{};
     bool present = false;
@@ -892,8 +984,8 @@ static void checkLivePortRouting(std::uint32_t localIna, unsigned expectedPlayer
 
 static void testPadAndRumbleRouting()
 {
-    checkLivePortRouting(0x0100000au, 0u); // 10.0.0.1 against 10.0.0.2: player 0
-    checkLivePortRouting(0x0300000au, 1u); // 10.0.0.3 against 10.0.0.2: player 1
+    checkLivePortRouting(0x0100000au); // 10.0.0.1 against 10.0.0.2
+    checkLivePortRouting(0x0300000au); // 10.0.0.3 against 10.0.0.2
 }
 
 /* A player who entered Live on controller port 2 keeps port 2 as their local pad and
@@ -975,7 +1067,6 @@ static void testPlayerOneHiddenRumble()
     peer.know(12u);
     peer.send();
     CHECK(startSession());
-    CHECK(recomp_live_rollback_player() == 1u);
     while (recomp_live_rollback_frame() < 16u) runFrame();
     xapiRewinds.clear();
     peer.know(60u);
@@ -1026,7 +1117,7 @@ static void testLoopbackPortsUnchanged()
     recomp_netplay_session_install();
     CHECK(!recomp_netplay_session_live() && recomp_netplay_session_enabled());
     runFrame();
-    CHECK(recomp_live_rollback_active() && recomp_live_rollback_player() == 1u);
+    CHECK(recomp_live_rollback_active());
     for (unsigned i = 0u; i < 6u; ++i) {
         const Frame frame = runFrame();
         CHECK(frame.ran);
@@ -1171,6 +1262,58 @@ static void testStopBitHandshake()
     ends();
 }
 
+// Captures stderr emitted during fn via a temp file so tests can assert log lines without test-only hooks.
+template <typename Fn>
+static std::string captureStderr(Fn &&fn)
+{
+    static unsigned captureSeq = 0u;
+    const std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("doa2u-netplay-stderr-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+            "-" + std::to_string(++captureSeq) + ".log");
+    std::fflush(stderr);
+#ifdef _WIN32
+    const int saved = _dup(2);
+    const int fd = _open(path.string().c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY, 0600);
+    if (saved >= 0 && fd >= 0) {
+        _dup2(fd, 2);
+        _close(fd);
+    } else {
+        if (fd >= 0) _close(fd);
+        if (saved >= 0) _close(saved);
+        std::fputs("captureStderr: could not redirect stderr\n", stderr);
+        fn(); // the code under test still runs; only the log checks fail
+        return {};
+    }
+    fn();
+    std::fflush(stderr);
+    _dup2(saved, 2);
+    _close(saved);
+#else
+    const int saved = dup(2);
+    FILE *file = std::fopen(path.c_str(), "wb");
+    if (saved >= 0 && file != nullptr) {
+        dup2(fileno(file), 2);
+        std::fclose(file);
+    } else {
+        if (file != nullptr) std::fclose(file);
+        if (saved >= 0) close(saved);
+        std::fputs("captureStderr: could not redirect stderr\n", stderr);
+        fn(); // the code under test still runs; only the log checks fail
+        return {};
+    }
+    fn();
+    std::fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+#endif
+    std::ifstream in(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    std::error_code error;
+    std::filesystem::remove(path, error);
+    return text;
+}
+
 static void testDesyncHandsBack()
 {
     resetWorld();
@@ -1192,6 +1335,10 @@ static void testDesyncHandsBack()
     CHECK(stops == 0u);
     CHECK(!recomp_live_rollback_active());
     CHECK(endedSent() >= 3u && goodbyesSent() == 0u);
+    // This side's per-span hashes of frame 30 went out, so the other side's log names the spans.
+    std::uint32_t spanFrame = 0u;
+    CHECK(spansSent(&spanFrame) == 3u && spanFrame == 30u);
+    CHECK(endedReason() == 1u + RECOMP_LIVE_END_DESYNC);
     CHECK(playerLeaves.empty()); // the other player is still connected
     CHECK(sessionEnds == before + 1u);
     CHECK(!stats().active);
@@ -1205,9 +1352,24 @@ static void testDesyncHandsBack()
         CHECK(recomp_netplay_session_stats(&s) && s.fallback == RECOMP_NETPLAY_STATS_DESYNC);
     }
     ends();
-    // The tail then keeps the route for the other player's last packets.
+    // The tail then keeps the route for the other player's last packets, including late D2SP spans.
     CHECK(unbinds == 0u);
-    recomp_netplay_session_on_swap();
+    {
+        const std::uint64_t peerSpans[RECOMP_NETPLAY_SPANS] = {11u, 22u, 33u, 44u};
+        Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
+        packet.resize(recomp_netplay_encode_spans(30u, peerSpans, packet.data()));
+        inbox.push_back(std::move(packet));
+    }
+    const std::string tailLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    CHECK(boundNet->peer_span_frame == 30u && boundNet->peer_spans[0] == 11u && boundNet->peer_spans[3] == 44u);
+    const std::string spansLine = "the other player's span hashes at frame 30:";
+    const std::size_t spansAt = tailLog.find(spansLine);
+    CHECK(spansAt != std::string::npos && tailLog.find(spansLine, spansAt + 1u) == std::string::npos);
+    // None of the made-up peer spans match this side's hashes.
+    CHECK(tailLog.find("; differing here: [0] [1] [2] [3]\n") != std::string::npos);
+    // A subsequent tail swap does not log the same frame's peer spans a second time.
+    const std::string repeatLog = captureStderr([] { recomp_netplay_session_on_swap(); });
+    CHECK(repeatLog.find("the other player's span hashes at frame 30:") == std::string::npos);
     // Leaving the fight clears the fallback indicator permanently, even if another fight starts offline.
     ram[modeAddress] = 0u;
     recomp_netplay_session_on_swap();
@@ -1229,6 +1391,17 @@ static void testSessionStartDesyncReportsOnly()
     peer.send(1u, frames[1].hash ^ 1u);
     runFrames(2u);
     CHECK(recomp_live_rollback_active() && stops == 0u && endedSent() == 0u);
+    std::uint32_t spanFrame = 0u;
+    CHECK(spansSent(&spanFrame) == 3u && spanFrame == 1u);
+    // The other side's span hashes of frame 1 arrive; the session goes on.
+    {
+        const std::uint64_t spans[RECOMP_NETPLAY_SPANS] = {1u, 2u, 3u, 4u};
+        Packet packet(RECOMP_NETPLAY_SPANS_BYTES);
+        packet.resize(recomp_netplay_encode_spans(1u, spans, packet.data()));
+        inbox.push_back(std::move(packet));
+    }
+    runFrame();
+    CHECK(recomp_live_rollback_active() && boundNet->peer_span_frame == 1u && boundNet->peer_spans[3] == 4u);
     while (recomp_live_rollback_frame() < 31u) runFrame();
     peer.send(30u, frames[30].hash);
     runFrames(2u);
@@ -1252,17 +1425,21 @@ static void testSessionStartDesyncReportsOnly()
 }
 
 // The other side's session failed, perhaps on a check this side never compared: this side's checks go too.
+// Runs as player 1 (10.0.0.3 vs 10.0.0.2) so dump headers verify both player 0 (testDesyncHandsBack) and player 1.
 static void testPeerEndedWritesDump()
 {
     resetWorld();
     collectDumps();
+    pairLocal = 0x0300000au; // 10.0.0.3 against 10.0.0.2: player 1
     peer.know(60u);
     peer.send();
     CHECK(startSession());
     while (recomp_live_rollback_frame() < 32u) runFrame();
-    peer.goodbye(ENDED_MAGIC);
+    // A newer runner says why its session failed; an older one's 4-byte goodbye still ends it.
+    peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
     CHECK(!runFrame().ran && stops == 0u);
-    const DumpHeader dump = checkOneDump(2u);
+    CHECK(boundNet != nullptr && boundNet->peer_end_reason == 1u + RECOMP_LIVE_END_REWIND);
+    const DumpHeader dump = checkOneDump(2u, 1u);
     CHECK(dump.reason == RECOMP_LIVE_END_PEER_ENDED && dump.compared == 0u && dump.peerFrame == 0u);
     ends();
 }
@@ -1416,7 +1593,7 @@ static void testRematchResetsSession()
     CHECK(stats().session == firstSession + 2u);
     CHECK(stats().rewinds == 0u && stats().rewound == 0u && stats().window == 0u);
     CHECK(boundNet->check_count == 0u && boundNet->peer_check_frame == 0u && !boundNet->peer_left);
-    CHECK(sessionBegins == 1u && binds == 1u);
+    CHECK(sessionBegins == 1u && binds == 1u && batchResets == 1u);
 
     while (recomp_live_rollback_frame() < 31u) runFrame();
     // The last match's final comparison was of frame 30 too; this match's still compares and finds the desync.
@@ -1564,9 +1741,11 @@ int main()
     CHECK(!saveWaits); // a session's checks skip the flare counts Loopback compares
 
     run("start failures", testStartFailures);
+    run("the round start clears pads before the session", testRoundStartClearsPadsBeforeSession);
     run("confirmed check frame skips its save", testConfirmedCheckFrameSkipsSave);
     run("misprediction rewinds and reruns hidden", testMispredictionRewind);
     run("a save-writing Live page closes the window", testSaveOverlayClosesWindow);
+    run("an open profile file closes the window", testProfileFileClosesWindow);
     run("a save on a mispredicted frame hands back", testSaveOnMispredictedFrameHandsBack);
     run("a save on a confirmed frame goes ahead", testSaveOnConfirmedFrameGoesAhead);
     run("pad and rumble routing", testPadAndRumbleRouting);

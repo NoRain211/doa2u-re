@@ -151,19 +151,16 @@ void recomp_kernel_file_state_restore(const void *state);
 bool recomp_kernel_file_state_equal(const void *left, const void *right, size_t size);
 /* True once after a restore found a saved handle the host had closed since. */
 bool recomp_kernel_file_state_lost(void);
+/* True while a UDATA or TDATA handle is open: a rewind that closes it, or a
+   write on a frame the other player's pads prove wrong, cannot be undone. */
+bool recomp_kernel_profile_files_open(void);
 /* False when a saved handle has been closed since, so a restore would lose it. */
 bool recomp_kernel_file_state_restorable(const void *state);
 /* Reads finish inside the guest call instead of on a host worker, so no read
    is in flight at a frame boundary that a rewind may return to. */
 void recomp_kernel_file_set_synchronous_reads(bool enabled);
-/* Power-on state for an in-process reboot, run on a host fiber no guest
-   thread owns. The file reset goes first: it waits out host reads, which
-   write guest RAM and parked stacks. */
+/* Waits out host reads, closes every handle and returns file state to power-on. */
 void recomp_kernel_file_reset(void);
-void recomp_kernel_thread_reset(void);
-void recomp_kernel_memory_reset(void);
-void recomp_kernel_interrupt_reset(void);
-void recomp_kernel_video_reset(void);
 size_t recomp_kernel_memory_state_size(void);
 void recomp_kernel_memory_state_save(void *state);
 void recomp_kernel_memory_state_restore(const void *state);

@@ -631,8 +631,7 @@ static void live_xonline_cleanup(void)
     recomp_live_transport_forget(0u);
     kernel_return(0u, 0u);
 }
-/* The runtime reset frees the guest pool allocations these point into, so a
-   reboot in the same process must not reuse them. */
+/* Drops the guest pool addresses and tasks the glue holds. */
 void recomp_live_xapi_reset(void)
 {
     const RecompLiveBackend *backend = live_xapi_backend();

@@ -111,7 +111,6 @@ SEARCH_SLOT = (0x00, 0x08, 0x10, 0x152, 0x15a, 0x162, 0x16a)
 SEARCH_RANK_MAX, SEARCH_RANK_MIN = 3, 4  # slots: the searcher's own rank range
 SEARCH_ANY_VALUE = (5, 6)  # slots: a session's own 0 here means any voice or language
 MAX_FRIENDS = 100  # RECOMP_LIVE_MAX_FRIENDS
-MAX_MUTES = 250  # RECOMP_LIVE_MAX_MUTES
 MAX_STAT_WRITE = 64  # RECOMP_LIVE_MAX_STAT_ATTRS; group 7 writes 61
 MAX_STATS = 64  # kept per account and board; group 7 reads back 62
 MAX_BOARDS = 48  # distinct boards an account's stats may name; DOA2U uses 0..47
@@ -2205,10 +2204,6 @@ class Matchmaker:
         self.dirty = True
         self.emit(LOG_DEBUG, f"stat write {self.label(me)} board={board} target={self.label(target)} count={len(incoming)}")
         return self.done(req, HRESULT_OK, sender, nonce)
-
-    def board_ranking(self, board):
-        """(rank, XUID) from the highest score down, cached."""
-        return self.board_tally(board)[0]
 
     def board_tally(self, board):
         """The board's ranking and XUID to rank, cached until that board is written.

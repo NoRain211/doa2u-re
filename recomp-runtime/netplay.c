@@ -54,8 +54,7 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     const uint32_t newest = (net->check_count + RECOMP_NETPLAY_CHECKS - 1u) % RECOMP_NETPLAY_CHECKS;
     const bool checked = net->check_count != 0u;
     put32(packet + 21, checked ? net->check_frames[newest] : 0u);
-    put32(packet + 25, checked ? (uint32_t)net->check_hashes[newest] : 0u);
-    put32(packet + 29, checked ? (uint32_t)(net->check_hashes[newest] >> 32) : 0u);
+    put64(packet + 25, checked ? net->check_hashes[newest] : 0u);
     packet[33] = NETPLAY_VERSION;
     size_t size = RECOMP_NETPLAY_HEADER_BYTES;
     uint32_t written = 0u;
@@ -78,6 +77,14 @@ size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSessi
     return size;
 }
 
+size_t recomp_netplay_encode_spans(uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS], uint8_t *packet)
+{
+    put32(packet, SPANS_MAGIC);
+    put32(packet + 4, frame);
+    for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) put64(packet + 8u + 8u * i, spans[i]);
+    return RECOMP_NETPLAY_SPANS_BYTES;
+}
+
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     const uint8_t *packet, size_t size)
 {
@@ -85,8 +92,17 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
         net->peer_left = true;
         return true;
     }
-    if (size == 4u && get32(packet) == ENDED_MAGIC) {
+    if ((size == 4u || size == 5u) && get32(packet) == ENDED_MAGIC) {
         net->peer_ended = true;
+        /* The 4-byte copy that follows the reason must not clear it. */
+        if (size == 5u) net->peer_end_reason = packet[4];
+        return true;
+    }
+    if (size == RECOMP_NETPLAY_SPANS_BYTES && get32(packet) == SPANS_MAGIC) {
+        const uint32_t frame = get32(packet + 4);
+        if (frame == 0u) return false;
+        net->peer_span_frame = frame;
+        for (unsigned i = 0u; i < RECOMP_NETPLAY_SPANS; ++i) net->peer_spans[i] = get64(packet + 8u + 8u * i);
         return true;
     }
     if (size < RECOMP_NETPLAY_HEADER_BYTES || size > RECOMP_NETPLAY_MAX_PACKET || get32(packet) != MAGIC)
@@ -132,7 +148,7 @@ bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *s,
     const uint32_t check_frame = get32(packet + 21);
     if (check_frame > net->peer_check_frame) {
         net->peer_check_frame = check_frame;
-        net->peer_check_hash = get32(packet + 25) | (uint64_t)get32(packet + 29) << 32;
+        net->peer_check_hash = get64(packet + 25);
     }
     uint32_t i = 0u;
     for (at = RECOMP_NETPLAY_HEADER_BYTES; i < count; at += RECOMP_NETPLAY_RUN_BYTES) {
@@ -381,11 +397,22 @@ void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *s, int
     send_session(net, packet, size);
 }
 
-void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving)
+void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving, uint8_t reason)
 {
-    uint8_t packet[4];
+    uint8_t packet[5];
     put32(packet, leaving ? GOODBYE_MAGIC : ENDED_MAGIC);
-    for (int i = 0; i < 3; ++i) send_session(net, packet, sizeof packet);
+    packet[4] = reason;
+    for (int i = 0; i < 3; ++i) {
+        if (!leaving && reason != 0u) send_session(net, packet, 5u);
+        send_session(net, packet, 4u);
+    }
+}
+
+void recomp_netplay_send_spans(const RecompNetplay *net, uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS])
+{
+    uint8_t packet[RECOMP_NETPLAY_SPANS_BYTES];
+    const size_t size = recomp_netplay_encode_spans(frame, spans, packet);
+    for (int i = 0; i < 3; ++i) send_session(net, packet, size);
 }
 
 /* The next queued packet's size, or -1 when none is left. A routed session
@@ -448,40 +475,6 @@ void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *s)
         if (netplay_from_peer(net, &from)) (void)recomp_netplay_decode(net, s, packet, (size_t)size);
 }
 
-uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage)
-{
-    enum { N = RECOMP_NETPLAY_SYNC_FRAMES };
-    net->local_samples[net->local_count++ % N] = advantage;
-    if (net->cooldown != 0u) {
-        --net->cooldown;
-        return 0u;
-    }
-    if (net->local_count < N || net->peer_count < N) return 0u;
-    int32_t difference = 0;
-    for (uint32_t i = 0u; i < N; ++i) difference += net->local_samples[i] - net->peer_samples[i];
-    if (difference <= 0) return 0u;
-    /* Half the averaged difference, rounded to the nearest frame. */
-    const int32_t wait = (difference + (int32_t)N) / (int32_t)(2u * N);
-    if (wait <= 0) return 0u;
-    const uint32_t frames = wait > (int32_t)RECOMP_ROLLBACK_WINDOW ? RECOMP_ROLLBACK_WINDOW : (uint32_t)wait;
-    /* The wait is spread over the frames that follow, and the peer then needs
-       a round trip to report the new advantage. */
-    net->cooldown = RECOMP_NETPLAY_SYNC_FRAMES + frames * RECOMP_NETPLAY_SLEW_FRAMES;
-    return frames;
-}
-
-uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interval)
-{
-    /* A quarter frame rounded up, so the step never rounds to zero and
-       frames * SLEW steps always clear frames * interval ticks. */
-    const uint64_t chunk =
-        (interval + RECOMP_NETPLAY_SLEW_FRAMES - 1u) / RECOMP_NETPLAY_SLEW_FRAMES;
-    *slew += (uint64_t)wait * interval;
-    const uint64_t step = *slew < chunk ? *slew : chunk;
-    *slew -= step;
-    return step;
-}
-
 uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_t interval)
 {
     enum { N = RECOMP_NETPLAY_SYNC_FRAMES, M = RECOMP_NETPLAY_MICRO_SYNC_FRAMES };
@@ -540,16 +533,6 @@ uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uin
     const uint32_t predicted = (effective * 60u + 1999u) / 2000u + 1u;
     if (predicted <= hidden_frames) return 0u;
     return predicted - hidden_frames > MOST ? MOST : predicted - hidden_frames;
-}
-
-uint32_t recomp_netplay_input_delay(uint32_t rtt_ms)
-{
-    /* Keeps the default 2-frame hidden budget with zero jitter. At input delay 2
-       on a 100 ms round trip both sides kept 60 Hz, and at 0 they fell behind
-       (docs/rollback-netcode.md).
-       shortcut: the default budget is the development machine's; derive it from
-       measured rerun cost if slower PCs still drop below 60 Hz. */
-    return recomp_netplay_input_delay_for(rtt_ms, 0u, 2u);
 }
 
 uint32_t recomp_netplay_lockstep_delay(uint32_t rtt_ms)

@@ -18,16 +18,10 @@ void recomp_program_missing(uint32_t guest_address)
 }
 
 /* Every indirect guest call resolves here, so cache hits; the chain was about
-   5% of the game thread in fights. A reset clears the cache and moves the
-   generation that direct call sites (RECOMP_ABI_CALL) check. */
+   5% of the game thread in fights. Direct call sites (RECOMP_ABI_CALL) check
+   the generation. */
 static struct { uint32_t address; RecompFunction function; } cache[4096];
 uint32_t recomp_program_lookup_generation = 1u;
-
-void recomp_program_lookup_reset(void)
-{
-    memset(cache, 0, sizeof cache);
-    ++recomp_program_lookup_generation;
-}
 
 RecompFunction recomp_program_lookup(uint32_t guest_address)
 {

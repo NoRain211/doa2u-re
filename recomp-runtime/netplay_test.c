@@ -226,6 +226,26 @@ int main(void)
     for (uint32_t frame = 330u; frame <= 540u; frame += 30u) recomp_netplay_add_check(&net_b, frame, 0u);
     check("forgotten check", !recomp_netplay_own_check(&net_b, &mine));
 
+    // A desync's per-span hashes travel in a packet of their own and change nothing else.
+    {
+        const uint64_t spans[RECOMP_NETPLAY_SPANS] = {
+            0x0123456789abcdefull, 0xfedcba9876543210ull, 1u, 0x8000000000000000ull,
+        };
+        uint8_t spans_packet[RECOMP_NETPLAY_SPANS_BYTES + 1u];
+        const size_t spans_size = recomp_netplay_encode_spans(30u, spans, spans_packet);
+        check("spans packet size", spans_size == RECOMP_NETPLAY_SPANS_BYTES && spans_size < RECOMP_NETPLAY_MAX_PACKET);
+        const uint32_t peer_frame = net_b.peer_check_frame;
+        const uint32_t remote_count = b.remote_count;
+        check("truncated spans rejected", !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size - 1u) &&
+            net_b.peer_span_frame == 0u);
+        check("spans decode", recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
+            net_b.peer_span_frame == 30u && memcmp(net_b.peer_spans, spans, sizeof spans) == 0 &&
+            net_b.peer_check_frame == peer_frame && b.remote_count == remote_count);
+        put32(spans_packet + 4, 0u);
+        check("spans of frame 0 rejected", !recomp_netplay_decode(&net_b, &b, spans_packet, spans_size) &&
+            net_b.peer_span_frame == 30u);
+    }
+
     // A session reset clears the counters and keeps the socket, peer and matchmaker's tokens.
     net_b.socket = 7u;
     net_b.socket_ipv6 = true;
@@ -244,81 +264,25 @@ int main(void)
         net_b.match.cookie[3] == 0xa5u);
     check("reset clears the session", !net_b.rtt_known && net_b.rtt_ms == 0u && !net_b.peer_left &&
         net_b.local_samples[2] == 0 && net_b.check_count == 0u && net_b.peer_check_frame == 0u &&
-        !recomp_netplay_own_check(&net_b, &mine));
+        net_b.peer_span_frame == 0u && !recomp_netplay_own_check(&net_b, &mine));
 
-    // Frame wait: a side 4 frames ahead waits 2, then backs off.
-    memset(&net_a, 0, sizeof net_a);
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_a.peer_samples[i] = -2;
-    net_a.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
-    uint32_t waited = 0u;
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_a, 2);
-    check("ahead side waits", waited == 2u);
-    // The wait is spread over SLEW frames each, then the peer needs a round trip.
-    waited = 0u;
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES + 2u * RECOMP_NETPLAY_SLEW_FRAMES; ++i)
-        waited += recomp_netplay_wait_frames(&net_a, 2);
-    check("cooldown", waited == 0u && recomp_netplay_wait_frames(&net_a, 2) == 2u);
-    memset(&net_b, 0, sizeof net_b);
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) net_b.peer_samples[i] = 2;
-    net_b.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
-    waited = 0u;
-    for (unsigned i = 0u; i < 2u * RECOMP_NETPLAY_SYNC_FRAMES; ++i) waited += recomp_netplay_wait_frames(&net_b, -2);
-    check("behind side never waits", waited == 0u);
+    // A failed session's goodbye: 4 bytes from an older runner, 5 with its reason.
+    {
+        uint8_t ended[6] = {0};
+        put32(ended, ENDED_MAGIC);
+        ended[4] = 2u;
+        check("a 4-byte ended goodbye has no reason", recomp_netplay_decode(&net_b, &b, ended, 4u) &&
+            net_b.peer_ended && net_b.peer_end_reason == 0u);
+        check("a 5-byte ended goodbye carries its reason",
+            recomp_netplay_decode(&net_b, &b, ended, 5u) && net_b.peer_end_reason == 2u);
+        check("the 4-byte copy keeps the reason",
+            recomp_netplay_decode(&net_b, &b, ended, 4u) && net_b.peer_end_reason == 2u);
+        check("a 6-byte ended goodbye is malformed", !recomp_netplay_decode(&net_b, &b, ended, 6u));
+        recomp_netplay_reset_session(&net_b);
+        check("reset clears the reason", !net_b.peer_ended && net_b.peer_end_reason == 0u);
+    }
 
-    // Frame sync spreads a wait over the frames that follow: one frame's wait
-    // drains in SLEW frames, never as one held frame.
     const uint64_t interval_ns = 1000000000u / 60u;
-    uint64_t slew = 0u, slew_total = 0u, slew_step = 0u;
-    for (unsigned i = 0u; i < RECOMP_NETPLAY_SLEW_FRAMES - 1u; ++i) {
-        slew_step = recomp_netplay_slew_step(&slew, i == 0u ? 1u : 0u, interval_ns);
-        slew_total += slew_step;
-    }
-    check("wait spans four frames", slew != 0u);
-    slew_total += recomp_netplay_slew_step(&slew, 0u, interval_ns);
-    check("wait drains in four frames", slew == 0u && slew_total == interval_ns);
-    // A frame's grid advance is interval plus its step, which stays within
-    // interval + interval / SLEW.
-    const uint64_t frame_ticks = 4u * 250u;
-    const uint32_t slew_frames = 2u * RECOMP_NETPLAY_SLEW_FRAMES; // a two-frame wait's drain
-    uint64_t grid = 0u;
-    bool bounded = true;
-    slew = 0u;
-    for (unsigned i = 0u; i < slew_frames; ++i) {
-        const uint64_t advance =
-            frame_ticks + recomp_netplay_slew_step(&slew, i == 0u ? 2u : 0u, frame_ticks);
-        grid += advance;
-        if (advance > frame_ticks + frame_ticks / RECOMP_NETPLAY_SLEW_FRAMES) bounded = false;
-    }
-    check("grid advance bounded", bounded && slew == 0u && grid == (slew_frames + 2u) * frame_ticks);
-    // Two frames of wait add exactly two frames of time, and every wait drains
-    // inside the cooldown it sets, so a side cannot stay permanently slow.
-    bool drains_in_cooldown = true;
-    for (uint32_t frames = 1u; frames <= RECOMP_ROLLBACK_WINDOW; ++frames) {
-        memset(&net_a, 0, sizeof net_a);
-        for (unsigned i = 0u; i < RECOMP_NETPLAY_SYNC_FRAMES; ++i) {
-            net_a.peer_samples[i] = -(int32_t)frames;
-            net_a.local_samples[i] = (int32_t)frames;
-        }
-        net_a.local_count = net_a.peer_count = RECOMP_NETPLAY_SYNC_FRAMES;
-        const uint32_t frames_wait = recomp_netplay_wait_frames(&net_a, (int32_t)frames);
-        uint32_t used = 0u;
-        uint64_t drained = 0u;
-        slew = 0u;
-        do {
-            drained += recomp_netplay_slew_step(&slew, used == 0u ? frames_wait : 0u, interval_ns);
-            ++used;
-        } while (slew != 0u);
-        if (frames_wait != frames || drained != (uint64_t)frames * interval_ns ||
-            used > frames * RECOMP_NETPLAY_SLEW_FRAMES ||
-            used > net_a.cooldown || net_a.cooldown < frames * RECOMP_NETPLAY_SLEW_FRAMES)
-            drains_in_cooldown = false;
-    }
-    check("slew drains within the cooldown", drains_in_cooldown);
-    // The quarter-frame step cannot round to zero, not even for a one-tick frame.
-    slew = 0u;
-    check("slew step never zero", recomp_netplay_slew_step(&slew, 1u, 1u) == 1u && slew == 0u &&
-        recomp_netplay_slew_step(&slew, 1u, interval_ns) > 0u);
-
     // Sub-frame sync: nothing before 16 samples on both sides, then a lead past a quarter frame.
     {
         enum { M = RECOMP_NETPLAY_MICRO_SYNC_FRAMES };
@@ -398,16 +362,13 @@ int main(void)
             micro == UINT64_MAX - max_chunk);
     }
 
-    // Input delay: the other side predicts at most two frames.
-    check("near peer no delay", recomp_netplay_input_delay(0u) == 0u && recomp_netplay_input_delay(33u) == 0u);
-    check("delay by round trip", recomp_netplay_input_delay(34u) == 1u && recomp_netplay_input_delay(100u) == 2u &&
-        recomp_netplay_input_delay(101u) == 3u);
-    check("delay capped", recomp_netplay_input_delay(500u) == 4u && recomp_netplay_input_delay(UINT32_MAX) == 4u);
-    // The jitter- and budget-aware delay: zero jitter and the default budget give the same delay.
-    bool same_default = true;
-    for (uint32_t rtt = 0u; rtt < 1200u; ++rtt)
-        same_default = same_default && recomp_netplay_input_delay_for(rtt, 0u, 2u) == recomp_netplay_input_delay(rtt);
-    check("delay for matches the default", same_default);
+    // The default 2-frame hidden budget with no jitter: the other side predicts at most two frames.
+    check("near peer no delay", recomp_netplay_input_delay_for(0u, 0u, 2u) == 0u &&
+        recomp_netplay_input_delay_for(33u, 0u, 2u) == 0u);
+    check("delay by round trip", recomp_netplay_input_delay_for(34u, 0u, 2u) == 1u &&
+        recomp_netplay_input_delay_for(100u, 0u, 2u) == 2u && recomp_netplay_input_delay_for(101u, 0u, 2u) == 3u);
+    check("delay capped", recomp_netplay_input_delay_for(500u, 0u, 2u) == 4u &&
+        recomp_netplay_input_delay_for(UINT32_MAX, 0u, 2u) == 4u);
     check("jitter raises the delay", recomp_netplay_input_delay_for(20u, 15u, 2u) == 1u &&
         recomp_netplay_input_delay_for(20u, 0u, 2u) == 0u);
     check("hidden budget scales the delay", recomp_netplay_input_delay_for(50u, 0u, 1u) == 2u &&
@@ -522,13 +483,17 @@ int main(void)
     }
     check("round trip", net_a.rtt_known && net_b.rtt_known && net_a.rtt_ms < 1000u && net_b.rtt_ms < 1000u);
     check("no goodbye yet", !net_a.peer_left && !net_b.peer_left);
-    recomp_netplay_send_goodbye(&net_b, false);
+    recomp_netplay_send_goodbye(&net_b, false, 3u);
     for (int i = 0; i < 50 && !net_a.peer_ended; ++i) {
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);
     }
     check("a failed session's goodbye is not a leave", net_a.peer_ended && !net_a.peer_left);
-    recomp_netplay_send_goodbye(&net_b, true);
+    sleep_ms(20u);
+    recomp_netplay_receive(&net_a, &a);
+    /* The 4-byte copies older runners read follow the reason without clearing it. */
+    check("a failed session's goodbye says why", net_a.peer_end_reason == 3u);
+    recomp_netplay_send_goodbye(&net_b, true, 0u);
     for (int i = 0; i < 50 && !net_a.peer_left; ++i) {
         sleep_ms(5u);
         recomp_netplay_receive(&net_a, &a);

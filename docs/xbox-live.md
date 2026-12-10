@@ -51,12 +51,20 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   (the default), **On** or **Off**, and `voiceChat` in `launcher.json` keeps
   it. Muted turns native Xbox Live voice chat on with the microphone muted:
   you hear the other players and the voice settings pages work, but nothing
-  is captured or sent until you press **F7**. On starts the microphone
+  is captured or sent until you press **F7**. The recording device stays
+  closed while muted, so Bluetooth headsets such as AirPods keep their
+  full-quality stereo output. On starts the microphone
   unmuted. Off turns voice chat off: no communicator and no microphone.
-  `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On. While the
-  microphone is muted, your lobby row shows the game's muted icon
-  (`lobby_voice_icon`, `0x2a8760`) instead of the headset. Other players
-  still see the headset.
+  `RECOMP_VOICE=0` forces Off and `RECOMP_VOICE=1` forces On.
+  Online Settings' **VOICE OUTPUT** row adds **OFF** after **XBOX
+  COMMUNICATOR** and **SPEAKER**. The profile (`ups.dat`) keeps it. OFF
+  turns all voice off for that profile but keeps the communicator, so the
+  Online Settings page stays usable: the microphone closes, nothing is sent
+  and no other player is heard. Either OFF or Voice Chat Off silences all
+  voice, including voice mail, and both changes apply at once. While the
+  microphone is muted or VOICE OUTPUT is OFF, your lobby row shows the
+  game's muted icon (`lobby_voice_icon`, `0x2a8760`) instead of the
+  headset. Other players still see the headset.
   `input_adapter.c` reports a virtual Xbox Communicator
   on port 0 (`XPeekDevices` / `XGetDevices` / `XGetDeviceChanges`),
   `xvoice_adapter.c` and `voice_capture_sdl.cpp` capture 16 kHz mono PCM from
@@ -88,7 +96,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   microphone by name (exact, else a substring, ignoring case; the default
   device otherwise) and `RECOMP_VOICE_VOLUME` sets the voice playback
   volume in percent (0 to 200, default 100). Voice Chat Off (or
-  `RECOMP_VOICE=0`) turns all voice off.
+  `RECOMP_VOICE=0`) and VOICE OUTPUT OFF turn all voice off: the runner
+  still offers Opus, but it captures, sends and plays nothing and drops the
+  frames that arrive.
 - **Session text chat.** Press **T** in a Live session (lobby, fight or
   spectating) to type a Twitch-style chat message (`Enter` sends, `Esc`
   cancels), and **F8** to hide or show the chat overlay (`live_chat.c` /
@@ -230,15 +240,18 @@ open Friends or Players overlay never duplicates backend requests. A profile
 save cannot be taken back, so the fight
 runs in lockstep (window 0) while a Live page that writes the profile is open
 over it: ONLINE OPTIONS' voice settings and volume settings pages (the
-friends and recent players pages write nothing, and keep the rollback window).
-Backing out of voice settings saves on the frame the page starts leaving, while
+friends and recent players pages write nothing, and keep the rollback window),
+and while any profile or save file or folder (`UDATA`, `TDATA`) is open, as
+when a rematch saves at match start. Backing out of voice settings saves on
+the frame the page starts leaving, while
 it is still open, so the write lands on a frame whose pads are confirmed. A
 save the game writes mid-fight still waits for the other player's input; if
 that input proves a frame before the save mispredicted, the session ends as
 `rollback:save-mispredicted` and, like a failed rewind, hands the fight back
 to the game's own Live code without stopping the runner (the other player gets
-a non-leaving session-ended notice). Only a Loopback test run stops the runner
-on it. See [rollback netcode](rollback-netcode.md) for how the
+a non-leaving session-ended notice, whose 5th byte names the end so its log
+shows why, e.g. `rollback:unrestorable`). Only a Loopback test run stops the
+runner on it. See [rollback netcode](rollback-netcode.md) for how the
 game's own lockstep works.
 
 ## Limits
@@ -332,14 +345,20 @@ slots until the viewer decides to join:
   DOA2U's native lobby (`type 2`/`10`/`14`), match-role (`type 8`) and `msg10`
   (`type 16`) datagrams locally (placing the spectator in slot >= 2 so
   `online_get_local_player_slot` returns `-1` even in 1-player or 8/8 lobbies).
+  The spectator stays in `g_session_players`, as a retail joiner does; a
+  viewer the host's last state still lists after backing out of the lobby
+  is never seated as a fighter. The native lobby list (`0x8dc80`) shows only
+  the real players: the slot-1 `Waiting` placeholder and the spectator
+  itself are hidden while a shadow roster fills the table.
 - **Controls & transitions:** A hideable native watching HUD bar (`Back`
   toggles UI) provides `A` Join Lobby (arming "Join after this match" mid-fight,
   or join/leave a first-come-first-served waitlist on full lobbies with a 10 s
   reserved slot hold and confirm prompt), `LB/RB` Prev/Next channel-surfing,
   and `B` back to the DOA TV match boxes. Non-host players in a real lobby
-  can press `RB / Black` to step back to spectating immediately between fights
-  or toggle "Spectate after this match" mid-fight; the lobby host stays in
-  slot 0.
+  can press `RB / Black` on the session lobby screen (between fights, with no
+  overlay open) to step back to spectating; during fights and match setup
+  `RB / Black` stays untouched for gameplay controls, and the lobby host stays
+  in slot 0.
 
 Two runners on one machine need a local matchmaker and two play folders,
 each with its own saves:

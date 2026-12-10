@@ -51,8 +51,6 @@ typedef struct RecompNetplayStatsSample {
    frame waits for the other's pad by design, so it never counts. */
 #define RECOMP_NETPLAY_STATS_STALL_MS 17.0
 
-enum { RECOMP_NETPLAY_STATS_LINES = 4, RECOMP_NETPLAY_STATS_LINE_SIZE = 40 };
-
 typedef struct RecompNetplayStatsMeter {
     uint32_t last;       /* the last rollback's frames */
     uint32_t most;       /* the deepest rollback this second */
@@ -66,18 +64,15 @@ typedef struct RecompNetplayStatsMeter {
     uint8_t history_count;   /* samples stored in history[] (0..48) */
     uint8_t history_head;    /* next write slot in history[] */
     RecompOverlayNetplayPoint history[RECOMP_OVERLAY_NETPLAY_HISTORY];
-    char line[RECOMP_NETPLAY_STATS_LINES][RECOMP_NETPLAY_STATS_LINE_SIZE];
-    uint32_t status_colour; /* ARGB for the final status line */
-    unsigned count;         /* lines to draw; 0 hides the readout */
 } RecompNetplayStatsMeter;
 
-/* Fills the meter's lines for one shown frame at now_ms, a monotonic clock
-   above 0, and returns how many there are; 0 when no session runs, which also
-   clears the meter, as does a sample from a different session than the last.
-   "Last" is the newest rewind's frames, kept while it stands; "most" is the
-   deepest this second, 0 after a second with none. Call it every shown frame
-   whether the readout is on or not, so turning it on shows current numbers. */
-unsigned recomp_netplay_stats_frame(RecompNetplayStatsMeter *meter,
+/* Follows the session for one shown frame at now_ms, a monotonic clock above 0,
+   and returns false when no session runs, which also clears the meter, as does
+   a sample from a different session than the last. "Last" is the newest
+   rewind's frames, kept while it stands; "most" is the deepest this second, 0
+   after a second with none. Call it every shown frame whether the readout is
+   on or not, so turning it on shows current numbers. */
+bool recomp_netplay_stats_track(RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms);
 /* Fills a presenter HUD snapshot from the tracked meter and latest sample
    (for rendering and unit tests). */

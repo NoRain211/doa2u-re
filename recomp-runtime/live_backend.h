@@ -142,7 +142,6 @@ typedef struct RecompLiveTvRow {
     uint8_t flags;
     uint8_t spectator_count;
     uint8_t spectator_max;
-    uint8_t waitlist_count;
     char fighter0[RECOMP_LIVE_GAMERTAG_BYTES];
     char fighter1[RECOMP_LIVE_GAMERTAG_BYTES];
 } RecompLiveTvRow;

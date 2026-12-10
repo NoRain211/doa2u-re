@@ -29,9 +29,9 @@ static int failures;
 
 /* 0xa94a70, g_pad_state: six 0x30-byte pads. */
 static uint8_t pad_ram[0x10000];
-/* 0xf0a540..0xf1cd00: the lockstep flags, the session player records and the
-   logged-on users. */
-static uint8_t session_ram[0x20000];
+/* 0xf0a540..0xf21ce4: the lockstep flags, the session player records, the
+   logged-on users and the session key. */
+static uint8_t session_ram[0x22000];
 /* The guest stack kernel_call_guest pushes a return address onto. */
 static uint8_t stack_ram[0x1000];
 /* 0x875c00..0x87e000: the fight block the round start clears parts of. */
@@ -50,7 +50,7 @@ uint8_t *recomp_fast_ram;
 uint8_t *recomp_memory(uint32_t address, size_t width)
 {
     if (address >= 0x00a90000u && address + width <= 0x00aa0000u) return pad_ram + (address - 0x00a90000u);
-    if (address >= 0x00f00000u && address + width <= 0x00f20000u) return session_ram + (address - 0x00f00000u);
+    if (address >= 0x00f00000u && address + width <= 0x00f22000u) return session_ram + (address - 0x00f00000u);
     if (address >= 0x00001000u && address + width <= 0x00002000u) return stack_ram + (address - 0x1000u);
     if (address == 0x0087ae30u && width == 1u) return &side_setup[0];
     if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
@@ -71,7 +71,6 @@ uint32_t *recomp_memory_u32_checked(uint32_t address)
 static bool live_on;
 static bool session_enabled;
 static bool session_active, session_hidden, skip_hidden_draw;
-static unsigned session_player;
 static uint32_t session_frame;
 static unsigned round_starts, stop_requests;
 static uint32_t started_opponent;
@@ -97,7 +96,6 @@ bool recomp_live_rollback_active(void) { return session_active; }
 bool recomp_live_rollback_hidden(void) { return session_hidden; }
 bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 uint32_t recomp_live_rollback_frame(void) { return session_frame; }
-unsigned recomp_live_rollback_player(void) { return session_player; }
 void recomp_live_round_started(uint32_t opponent_ina)
 {
     ++round_starts;
@@ -387,11 +385,11 @@ static void test_window(void)
 static unsigned told_opponent, told_leaving, stopped, handed_back;
 static char ended_stop[48];
 
-static void end_tell(void *context, bool leaving)
+static void end_tell(void *context, RecompLiveEnd end)
 {
     (void)context;
     ++told_opponent;
-    if (leaving) ++told_leaving;
+    if (recomp_live_end_leaves(end)) ++told_leaving;
 }
 
 static void end_stop(void *context, const char *stop_id)
@@ -424,6 +422,12 @@ static void test_session_ends(void)
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_PEER_LEFT), "rollback:peer-left") == 0);
     CHECK(strcmp(recomp_live_end_stop_id(RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
+    /* A failed session's goodbye names its end as 1 + the end; 0 is an older runner's. */
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_REWIND), "rollback:unrestorable") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_SAVE), "rollback:save-mispredicted") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(1u + RECOMP_LIVE_END_DESYNC), "rollback:desync") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(0u), "reason unknown") == 0);
+    CHECK(strcmp(recomp_live_end_reason_id(2u + RECOMP_LIVE_END_SAVE), "reason unknown") == 0);
 
     /* A Live timeout ends quietly with no runner stop: the opponent hears this side
        once, and the fight goes back to the game. */
@@ -767,6 +771,26 @@ static void test_seed_random(void)
     CHECK(*recomp_memory_u32(0x00f0a560u) == 7u);
 }
 
+/* game_mode_match_update reseeds from these each frame from batch 10 on; a
+   session starts both sides' batches at 0. */
+static void test_seed_inputs_and_batch_reset(void)
+{
+    reset_guest();
+    *recomp_memory_u32(0x00f21cdcu) = 0x11111111u; /* session key */
+    *recomp_memory_u32(0x00f21ce0u) = 0x22222222u;
+    *recomp_memory_u32(0x00f09b88u) = 0x33333333u; /* lockstep token */
+    *recomp_memory_u32(0x00f0a560u) = 29u;         /* g_lockstep_batch */
+    const uint32_t match_seq = 0x77665544u;
+    memcpy(recomp_memory(0x00f19a57u, 4u), &match_seq, 4u); /* g_online_match_seq, unaligned */
+    RecompLiveSeedInputs in = recomp_live_seed_inputs();
+    CHECK(in.key0 == 0x11111111u && in.key1 == 0x22222222u && in.token == 0x33333333u);
+    CHECK(in.batch == 29u && in.match_seq == 0x77665544u);
+    recomp_live_reset_lockstep_batch();
+    CHECK(*recomp_memory_u32(0x00f0a560u) == 0u);
+    in = recomp_live_seed_inputs();
+    CHECK(in.batch == 0u && in.key0 == 0x11111111u && in.match_seq == 0x77665544u);
+}
+
 static void test_lockstep_frame(void)
 {
     reset_guest();
@@ -783,7 +807,6 @@ static void test_lockstep_frame(void)
 
     /* In one, both session pads become the virtual pad slots. */
     session_active = true;
-    session_player = 0u;
     for (unsigned i = 0u; i < 0x30u; ++i) {
         pad(0u)[i] = (uint8_t)(0x10u + i);
         pad(1u)[i] = (uint8_t)(0x80u + i);
@@ -800,15 +823,7 @@ static void test_lockstep_frame(void)
     CHECK(recomp_runtime.registers.esp == 0x1008u); /* cdecl: the caller's arguments stay */
 
     /* Guest port 0 is this console's own controller and port 1 the opponent's on both
-       sides (netplay_session.cpp), so the higher-addressed fighter, player 1, copies the
-       same ports: nothing swaps. */
-    session_player = 1u;
-    memset(pad(5u), 0, 0x30u);
-    memset(pad(6u), 0, 0x30u);
-    recomp_runtime.registers.esp = 0x1004u;
-    frame();
-    CHECK(memcmp(pad(5u), pad(0u), 0x30u) == 0);
-    CHECK(memcmp(pad(6u), pad(1u), 0x30u) == 0);
+       sides (netplay_session.cpp): whichever fighter this is, nothing swaps. */
     CHECK(memcmp(pad(5u), pad(6u), 0x30u) != 0);
     /* The pause menu's port stays this console's own: the copy never writes ports 0 and 1. */
     for (unsigned i = 0u; i < 0x30u; ++i) {
@@ -1145,6 +1160,7 @@ int main(void)
     test_hidden_draw_skips();
     test_should_crouch_after_move();
     test_seed_random();
+    test_seed_inputs_and_batch_reset();
     test_lockstep_frame();
     test_request_stop();
     test_stop_lockstep();

@@ -1444,7 +1444,7 @@ class LiveTest(unittest.TestCase):
         req, hresult, count = mm.MUTELIST_BODY.unpack_from(packet)
         self.assertEqual((req, hresult, count), (7, 0, 9))
         self.assertEqual(struct.unpack_from(">Q", packet, mm.MUTELIST_BODY.size)[0], 1)
-        self.server.mutes[A] = set(range(1, mm.MAX_MUTES + 20))
+        self.server.mutes[A] = set(range(1, mm.MAX_MUTELIST + 20))
         self.assertEqual(mm.MUTELIST_BODY.unpack_from(self.one(live(mm.MUTES, mutes_body(8)), A_AT, 0.0,
                                                               mm.MUTELIST))[2], mm.MAX_MUTELIST)
         self.assertEqual(mm.MUTELIST_BODY.unpack_from(self.one(live(mm.MUTES, mutes_body(9)), B_AT, 0.0,
@@ -1555,12 +1555,12 @@ class LiveTest(unittest.TestCase):
         for xuid in (A, B):
             self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 3, xuid, ((0xFFFE, 2, 50),))),
                       A_AT if xuid == A else B_AT, 1.0)
-        self.assertEqual(self.server.board_ranking(3), [(1, min(A, B)), (2, max(A, B))])
+        self.assertEqual(self.server.board_tally(3)[0], [(1, min(A, B)), (2, max(A, B))])
         # A write without the score still appears, after every row that has one.
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 2, B, ((0, 1, 1), (0xFFFE, 2, -2)))),
                   B_AT, 1.0)
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 2, A, ((0, 1, 9000),))), A_AT, 1.0)
-        self.assertEqual(self.server.board_ranking(2), [(1, B), (2, A)])
+        self.assertEqual(self.server.board_tally(2)[0], [(1, B), (2, A)])
 
     def test_the_usage_boards_read_back_every_players_row_summed(self):
         self.online()
@@ -1827,16 +1827,16 @@ class LiveTest(unittest.TestCase):
         for board in range(mm.MAX_RANKINGS + 20):
             self.server.stats[(board, A)] = {0: (1, 1)}
             self.server.stats_by_board[board] = {A}
-            self.server.board_ranking(board)
+            self.server.board_tally(board)
         self.assertEqual(len(self.server.rankings), mm.MAX_RANKINGS)
         self.assertNotIn(0, self.server.rankings)  # the oldest made room
 
     def test_empty_boards_and_refused_reads_keep_the_ranking_cache(self):
         self.online()
         self.send(live(mm.STAT_WRITE, write_body(self.next_request(), 1, A, ((0xFFFE, 2, 5),))), A_AT, 0.0)
-        self.assertEqual(self.server.board_ranking(1), [(1, A)])
+        self.assertEqual(self.server.board_tally(1)[0], [(1, A)])
         for board in range(2, mm.MAX_RANKINGS + 20):
-            self.assertEqual(self.server.board_ranking(board), [])
+            self.assertEqual(self.server.board_tally(board)[0], [])
         for board in range(2, 20):
             self.assertEqual(self.leaders(board=board, now=0.5)[0][3:5], (0, 0))
         self.assertEqual(list(self.server.rankings), [1])
@@ -2091,7 +2091,7 @@ class LiveTest(unittest.TestCase):
         self.server.stats[(1, victim)] = {1: (1, 50)}
         self.server.stats_by_board[1] = {victim, keeper}
         self.server.boards_of[victim] = {1}
-        self.server.board_ranking(1)  # its cached rank names it
+        self.server.board_tally(1)  # its cached rank names it
         self.server.live_pairs[mm.pair_key(victim, newest)] = mm.LivePair(0.0, bytes(8))
         self.server.met[frozenset((victim, newest))] = 0.0
         proof = proof_for(bytes((200,)) * 32)
@@ -2117,7 +2117,7 @@ class LiveTest(unittest.TestCase):
         self.assertNotIn(victim, self.server.stats_by_board[1])
         self.assertNotIn(victim, self.server.boards_of)
         self.assertNotIn(1, self.server.rankings)  # rebuilt without the victim
-        self.assertEqual(self.server.board_ranking(1), [])
+        self.assertEqual(self.server.board_tally(1)[0], [])
         self.assertNotIn(mm.pair_key(victim, newest), self.server.live_pairs)
         self.assertNotIn(frozenset((victim, newest)), self.server.met)
 
@@ -2298,7 +2298,7 @@ class LiveTest(unittest.TestCase):
             reloaded = mm.Matchmaker(store=path, random_bytes=self.random)
             self.assertEqual(reloaded.stats_by_board, {1: {A, B}})
             self.assertEqual(reloaded.boards_of, {A: {1}, B: {1}})
-            self.assertEqual(reloaded.board_ranking(1), [(1, B), (2, A)])  # only the board's rows were read
+            self.assertEqual(reloaded.board_tally(1)[0], [(1, B), (2, A)])  # only the board's rows were read
 
     def test_a_store_keeps_pending_requests_and_invites_with_their_ages(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -3086,6 +3086,31 @@ class LiveTest(unittest.TestCase):
         headers = [p for p, to in out_d if to == d_at and p[5] == mm.TV_FRAME]
         self.assertEqual(len(headers), 1)
         self.assertTrue(headers[0].endswith(b"HDR"))
+
+    def test_tv_state_never_lists_the_viewer_as_a_player(self):
+        self.online()
+        kid = self.put(A_AT, req=10, slots=(1, 7, 0, 0), now=1.0)[2]
+        # A's last state still lists C, who just backed out of the lobby, as fighter 1.
+        players = ((A, 0x0a000101, b"KASUMI".ljust(16, b"\0"), 0x80),
+                   (C, 0x0a000103, b"HAYATE".ljust(16, b"\0"), 0x00),
+                   (B, 0x0a000102, b"AYANE".ljust(16, b"\0"), 0x00))
+        self._tv_lobby_state(A_AT, kid, 0, A, C, players=players, req=11, now=1.1)
+        out = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=12, now=1.2)
+        states = [p for p, to in out if to == C_AT and p[5] == mm.TV_STATE]
+        self.assertEqual(len(states), 1)
+        offset = mm.ASKED - mm.TOKEN
+        head = mm.TV_STATE_HEAD.unpack_from(states[0], offset)
+        self.assertEqual((head[6], head[7]), (A, 0))
+        settings_len, count = head[8], head[9]
+        entries = offset + mm.TV_STATE_HEAD.size + settings_len
+        xuids = [mm.TV_PLAYER_ENTRY.unpack_from(states[0], entries + i * mm.TV_PLAYER_ENTRY.size)[0]
+                 for i in range(count)]
+        self.assertEqual(xuids, [A, B])
+        # Another viewer still sees the host's state unchanged.
+        out_b = self._tv_watch(B_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
+        head_b = mm.TV_STATE_HEAD.unpack_from(
+            [p for p, to in out_b if to == B_AT and p[5] == mm.TV_STATE][0], offset)
+        self.assertEqual((head_b[6], head_b[7], head_b[9]), (A, C, 2))
 
     def test_tv_publisher_failover_and_single_publisher_arbitration(self):
         self.online()

@@ -25,13 +25,14 @@ enum {
        that are all different fit 60 runs; identical ones, all 64. */
     RECOMP_NETPLAY_MAX_PACKET = 1185u,
     RECOMP_NETPLAY_SYNC_FRAMES = 32u,
-    /* Frame sync spreads each frame it waits over this many frames. */
-    RECOMP_NETPLAY_SLEW_FRAMES = 4u,
     /* Sub-frame sync: shorter rolling window and finer per-frame micro-slew. */
     RECOMP_NETPLAY_MICRO_SYNC_FRAMES = 16u,
     RECOMP_NETPLAY_MICRO_SLEW_DIV = 16u,
     /* Desync checks a side keeps to compare with the other's newest. */
     RECOMP_NETPLAY_CHECKS = 8u,
+    /* Per-span hashes of a desync check frame, sent once a side finds a desync. */
+    RECOMP_NETPLAY_SPANS = 4u,
+    RECOMP_NETPLAY_SPANS_BYTES = 8u + 8u * RECOMP_NETPLAY_SPANS,
     RECOMP_NETPLAY_TOKEN_BYTES = 8u, /* a socket's nonce and the matchmaker's cookie */
 };
 
@@ -106,6 +107,7 @@ typedef struct RecompNetplay {
     bool rtt_known;
     bool peer_left; /* the other runner said goodbye */
     bool peer_ended; /* the other runner's session failed, but it stays in the match */
+    uint8_t peer_end_reason; /* the reason byte its goodbye carried; 0 when none came */
     /* Desync checks: hashes of guest RAM at frames both sides' pads are
        known for. Each packet carries this side's newest; frame 0 is none. */
     uint32_t check_frames[RECOMP_NETPLAY_CHECKS];
@@ -113,6 +115,9 @@ typedef struct RecompNetplay {
     uint32_t check_count;
     uint32_t peer_check_frame;
     uint64_t peer_check_hash;
+    /* The other side's per-span hashes of the frame its desync check failed on; frame 0 is none. */
+    uint32_t peer_span_frame;
+    uint64_t peer_spans[RECOMP_NETPLAY_SPANS];
     RecompNetplayMatch match;
 } RecompNetplay;
 
@@ -140,28 +145,22 @@ bool recomp_netplay_chat_banned(const char *message);
 void recomp_netplay_send(RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage);
 /* Tells the peer this runner is quitting or timed out on it (leaving), or
-   that only its session failed, a few times since UDP may drop one. */
-void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving);
+   that only its session failed, a few times since UDP may drop one. A failed
+   session's nonzero reason byte rides a 5-byte copy ahead of the 4-byte one,
+   which older runners still read. */
+void recomp_netplay_send_goodbye(const RecompNetplay *net, bool leaving, uint8_t reason);
+/* Sends this side's per-span hashes of a desync check frame, a few times since UDP may
+   drop one, so the other side's log names the spans that differ. */
+void recomp_netplay_send_spans(const RecompNetplay *net, uint32_t frame,
+    const uint64_t spans[RECOMP_NETPLAY_SPANS]);
 /* Drains the socket into the session. */
 void recomp_netplay_receive(RecompNetplay *net, RecompRollbackSession *session);
-/* Frames to wait now so neither side runs ahead: half the difference of the
-   two averaged advantages, which cancels the latency both of them include.
-   Call once per new frame with the advantage that frame sent. */
-uint32_t recomp_netplay_wait_frames(RecompNetplay *net, int32_t advantage);
-/* One frame of that wait, in `interval` ticks: banks a waiting frame's worth
-   and returns what this frame may add to the grid, a quarter frame at most
-   and never zero, so every wait drains. *slew keeps what is left. interval
-   must not be zero. */
-uint64_t recomp_netplay_slew_step(uint64_t *slew, uint32_t wait, uint64_t interval);
 /* Sub-frame lead to wait in `interval` ticks using the latest MICRO_SYNC_FRAMES
    advantages: triggers past a quarter frame and spreads over 1/16-frame steps. */
 uint64_t recomp_netplay_sync_slew(RecompNetplay *net, int32_t advantage, uint64_t interval);
 /* One frame of micro-slew in `interval` ticks: banks add_ticks and drains at most
    1/MICRO_SLEW_DIV of a frame per call (at least 1 tick while non-zero). */
 uint64_t recomp_netplay_micro_slew_step(uint64_t *slew, uint64_t add_ticks, uint64_t interval);
-/* The input delay for a round trip: enough that the other side predicts at
-   most the frames a rerun can hide within a 60 Hz frame. */
-uint32_t recomp_netplay_input_delay(uint32_t rtt_ms);
 /* Input delay for a measured round trip, jitter and hidden-frame budget. */
 uint32_t recomp_netplay_input_delay_for(uint32_t rtt_ms, uint32_t jitter_ms, uint32_t hidden_frames);
 /* The input delay lockstep frames need so the other side's pad arrives
@@ -179,8 +178,12 @@ bool recomp_netplay_own_check(const RecompNetplay *net, uint64_t *mine);
 
 size_t recomp_netplay_encode(const RecompNetplay *net, const RecompRollbackSession *session,
     int32_t advantage, uint8_t *packet);
+/* RECOMP_NETPLAY_SPANS_BYTES: magic, frame, then each span's hash. */
+size_t recomp_netplay_encode_spans(uint32_t frame, const uint64_t spans[RECOMP_NETPLAY_SPANS],
+    uint8_t *packet);
 /* False for a malformed packet, which changes nothing. A goodbye sets peer_left, a failed
-   session's goodbye peer_ended. */
+   session's goodbye peer_ended (its 5-byte form sets peer_end_reason), and a
+   spans packet peer_span_frame and peer_spans. */
 bool recomp_netplay_decode(RecompNetplay *net, RecompRollbackSession *session,
     const uint8_t *packet, size_t size);
 
