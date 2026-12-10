@@ -75,6 +75,37 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t caller_esp, 
 void sub_002AF610(void) {}
 void sub_002AFC30(void) {}
 
+static uint64_t roster_xuid(const uint8_t *slots, unsigned slot)
+{
+    uint64_t xuid = 0u;
+    memcpy(&xuid, slots + slot * 0x5eu + 0x24u, 8u);
+    return xuid;
+}
+
+/* The lobby list frame records the table it was shown. */
+static uint32_t list_seen_count;
+static uint64_t list_seen_xuids[8];
+static uint32_t list_seen_records[8];
+static unsigned list_mutate_mode;
+
+void sub_0008DC80(void)
+{
+    list_seen_count = *recomp_memory_u32(0x00f099ecu);
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        list_seen_xuids[i] = roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), i);
+        list_seen_records[i] = *recomp_memory_u32(0x00f192a8u + 4u * i);
+    }
+    if (list_mutate_mode == 1u && list_seen_count >= 3u) {
+        /* Mutate the third visible player's flags byte and record pointer. */
+        *recomp_memory(0x00f096f8u + 2u * 0x5eu + 0x5cu, 1u) = 0x42u;
+        *recomp_memory_u32(0x00f192a8u + 2u * 4u) = 0x00b00000u;
+    } else if (list_mutate_mode == 2u) {
+        *recomp_memory_u32(0x00f099ecu) = 0u;
+    } else if (list_mutate_mode == 3u && list_seen_count > 1u) {
+        *recomp_memory_u32(0x00f099ecu) = list_seen_count - 1u;
+    }
+}
+
 static bool rollback_active, rollback_hidden;
 bool recomp_live_rollback_active(void) { return rollback_active; }
 bool recomp_live_rollback_hidden(void) { return rollback_hidden; }
@@ -322,6 +353,171 @@ static void test_shadow_datagrams_and_roster(void)
     const size_t n16 = recomp_live_tv_wrap_msg10(buf, sizeof buf, msg10_rec, sizeof msg10_rec, s0, true);
     CHECK(n16 == 3u + 0x170u && recomp_live_game_datagram_ok(buf, n16));
     CHECK((buf[3u + 0x13u] & 0x80u) != 0u); /* bit 31 forced on first frame */
+}
+
+static unsigned roster_local_count(const uint8_t *slots, unsigned count)
+{
+    unsigned n = 0u;
+    for (unsigned i = 0u; i < count; ++i) n += roster_xuid(slots, i) == mock.me.xuid;
+    return n;
+}
+
+/* 1b. A host state that still lists the viewer (who just backed out of the
+       lobby) never seats them in slot 0 or 1, nor twice. */
+static void test_shadow_roster_skips_stale_local_xuid(void)
+{
+    reset_all();
+    static const uint64_t placeholder = 0x0009000000000001ull;
+    RecompLiveTvState st;
+    memset(&st, 0, sizeof st);
+    st.player_count = 2u;
+    st.players[0].xuid = 0x0009000000000010ull;
+    st.players[0].flags = 0x80u;
+    snprintf(st.players[0].gamertag, sizeof st.players[0].gamertag, "HOSTONE");
+    st.players[1].xuid = mock.me.xuid;
+    snprintf(st.players[1].gamertag, sizeof st.players[1].gamertag, "SPECTATOR");
+    st.fighter0_xuid = st.players[0].xuid;
+    st.fighter1_xuid = mock.me.xuid;
+
+    uint8_t buf[1024];
+    size_t n = recomp_live_tv_build_type2(buf, sizeof buf, &st, &mock.me);
+    CHECK(n > 0u && recomp_live_game_datagram_ok(buf, n));
+    CHECK(buf[0x34u] == 3u);
+    CHECK(roster_xuid(buf + 0x39u, 0u) == st.players[0].xuid);
+    CHECK(roster_xuid(buf + 0x39u, 1u) == placeholder);
+    CHECK(roster_xuid(buf + 0x39u, 2u) == mock.me.xuid);
+    CHECK(roster_local_count(buf + 0x39u, buf[0x34u]) == 1u);
+
+    /* Viewer listed first and named fighter 0: the host still takes slot 0. */
+    st.players[0].xuid = mock.me.xuid;
+    st.players[1].xuid = 0x0009000000000010ull;
+    st.fighter0_xuid = mock.me.xuid;
+    st.fighter1_xuid = 0u;
+    CHECK(recomp_live_tv_shadow_slot0_xuid(&st, &mock.me) == 0x0009000000000010ull);
+    n = recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me);
+    CHECK(n > 0u && recomp_live_game_datagram_ok(buf, n));
+    CHECK(buf[3] == 3u);
+    CHECK(roster_xuid(buf + 8u, 0u) == 0x0009000000000010ull);
+    CHECK(roster_xuid(buf + 8u, 1u) == placeholder);
+    CHECK(roster_local_count(buf + 8u, buf[3]) == 1u && roster_xuid(buf + 8u, 2u) == mock.me.xuid);
+
+    /* A full lobby still listing the viewer: 7 real players plus the viewer. */
+    st.player_count = 8u;
+    for (uint8_t i = 0u; i < 8u; ++i) {
+        st.players[i].xuid = i == 3u ? mock.me.xuid : 0x0009000000000010ull + i;
+        st.players[i].flags = i == 0u ? 0x80u : 0u;
+    }
+    st.fighter0_xuid = mock.me.xuid;
+    st.fighter1_xuid = mock.me.xuid;
+    n = recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me);
+    CHECK(n > 0u && buf[3] == 8u);
+    CHECK(roster_xuid(buf + 8u, 0u) == st.players[0].xuid && roster_xuid(buf + 8u, 1u) == st.players[1].xuid);
+    CHECK(roster_xuid(buf + 8u, 2u) == mock.me.xuid && roster_local_count(buf + 8u, buf[3]) == 1u);
+    for (unsigned i = 0u; i < 8u; ++i) CHECK(roster_xuid(buf + 8u, i) != placeholder);
+}
+
+static void load_guest_roster(const uint8_t *slots, uint8_t count)
+{
+    memcpy(recomp_memory(0x00f096f8u, (size_t)count * 0x5eu), slots, (size_t)count * 0x5eu);
+    *recomp_memory_u32(0x00f099ecu) = count;
+    for (uint32_t i = 0u; i < 8u; ++i) *recomp_memory_u32(0x00f192a8u + 4u * i) = 0x00a00000u + i * 0x40u;
+    memcpy(recomp_memory(0x00f191f4u, 8u), &mock.me.xuid, 8u);
+}
+
+/* 1c. While spectating, the lobby list sees only the real players: no
+       Waiting placeholder and no viewer. The table is restored afterwards. */
+static void test_lobby_list_hides_placeholder_and_viewer(void)
+{
+    reset_all();
+    RecompFunction list_frame = recomp_live_tv_lookup(0x0008dc80u);
+    CHECK(list_frame != NULL);
+    if (list_frame == NULL) return;
+
+    RecompLiveTvState st;
+    memset(&st, 0, sizeof st);
+    st.player_count = 1u;
+    st.players[0].xuid = 0x0009000000000010ull;
+    st.players[0].flags = 0x80u;
+    uint8_t buf[1024];
+    CHECK(recomp_live_tv_build_type2(buf, sizeof buf, &st, &mock.me) > 0u && buf[0x34u] == 3u);
+    load_guest_roster(buf + 0x39u, buf[0x34u]);
+    static uint8_t before[sizeof live_ram];
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 1u);
+    CHECK(list_seen_xuids[0] == st.players[0].xuid && list_seen_records[0] == 0x00a00000u);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* Three real players: the list shows them in order with their own records. */
+    st.player_count = 3u;
+    st.players[1].xuid = 0x0009000000000011ull;
+    st.players[2].xuid = 0x0009000000000012ull;
+    st.fighter0_xuid = st.players[0].xuid;
+    st.fighter1_xuid = st.players[1].xuid;
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 3u);
+    CHECK(list_seen_xuids[0] == st.players[0].xuid && list_seen_xuids[1] == st.players[1].xuid &&
+        list_seen_xuids[2] == st.players[2].xuid);
+    CHECK(list_seen_records[0] == 0x00a00000u && list_seen_records[1] == 0x00a00040u &&
+        list_seen_records[2] == 0x00a000c0u);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* An emptied shadow table is shown empty and left unchanged. */
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 0u && memcmp(before, live_ram, sizeof before) == 0);
+
+    /* Mutations to a visible entry map back to its original slot; a leave clear survives. */
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    list_mutate_mode = 1u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(*recomp_memory(0x00f096f8u + 3u * 0x5eu + 0x5cu, 1u) == 0x42u &&
+        *recomp_memory_u32(0x00f192a8u + 3u * 4u) == 0x00b00000u);
+    CHECK(roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), 2u) == mock.me.xuid);
+
+    list_mutate_mode = 2u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 0u);
+
+    /* Non-zero count change inside body() restores the full shadow snapshot instead of leaving a compacted table. */
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    memcpy(before, live_ram, sizeof before);
+    list_mutate_mode = 3u;
+    list_frame();
+    list_mutate_mode = 0u;
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), 2u) == mock.me.xuid);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* Only placeholders and the viewer: the list sees an empty table, and the roster comes back intact. */
+    static const uint64_t placeholder = 0x0009000000000001ull;
+    CHECK(recomp_live_tv_build_type10(buf, sizeof buf, &st, &mock.me) > 0u && buf[3] == 4u);
+    load_guest_roster(buf + 8u, buf[3]);
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (roster_xuid(recomp_memory(0x00f096f8u, 8u * 0x5eu), i) != mock.me.xuid)
+            memcpy(recomp_memory(0x00f096f8u + i * 0x5eu + 0x24u, 8u), &placeholder, 8u);
+    }
+    memcpy(before, live_ram, sizeof before);
+    list_frame();
+    CHECK(list_seen_count == 0u);
+    CHECK(*recomp_memory_u32(0x00f099ecu) == 4u);
+    CHECK(memcmp(before, live_ram, sizeof before) == 0);
+
+    /* A real lobby the viewer joined is shown unchanged, viewer included. */
+    const uint32_t real_ina = 0x0100010au;
+    memcpy(buf + 8u, &real_ina, 4u);
+    load_guest_roster(buf + 8u, 4u);
+    list_frame();
+    CHECK(list_seen_count == 4u && list_seen_xuids[2] == mock.me.xuid);
 }
 
 /* 2. Browser, channel surfing, shadow interceptor, waitlist 10 s offer, and lobby-closed notice. */
@@ -974,6 +1170,8 @@ static void test_fight_pad_guard_and_step_back_safety(void)
 int main(void)
 {
     test_shadow_datagrams_and_roster();
+    test_shadow_roster_skips_stale_local_xuid();
+    test_lobby_list_hides_placeholder_and_viewer();
     test_browser_watch_waitlist_and_close();
     test_on_demand_publish_and_step_back();
     test_teardown_guard_direct_full_watch_and_backend_sync();

@@ -359,10 +359,11 @@ bool recomp_live_tv_filter_pad(uint32_t port, RecompInputGamepad *gamepad, uint6
     return false;
 }
 
-/* ---- Guest hooks (search & friend-list cursor capture) ----------------- */
+/* ---- Guest hooks (search & friend-list cursors, lobby list) ------------- */
 
 extern void sub_002AF610(void); /* live_search_results_update */
 extern void sub_002AFC30(void); /* live_friend_list_update */
+extern void sub_0008DC80(void); /* lobby list frame: session_lobby_rows_update + its draw */
 
 static void tv_search_results_update(void)
 {
@@ -385,10 +386,19 @@ static void tv_friend_list_update(void)
     }
 }
 
+/* The lobby list (0x8dc80, cdecl, ret 0) reads g_session_players directly
+   through 0x717e0 and 0x89a50. While spectating, it lists the real players
+   only, not the shadow roster's Waiting placeholder or the viewer. */
+static void tv_lobby_list_frame(void)
+{
+    recomp_live_tv_with_visible_roster(sub_0008DC80);
+}
+
 RecompFunction recomp_live_tv_lookup(uint32_t guest_address)
 {
     if (recomp_live_backend() == NULL) return NULL;
     switch (guest_address) {
+    case 0x0008dc80u: return tv_lobby_list_frame;
     case 0x002af610u: return tv_search_results_update;
     case 0x002afc30u: return tv_friend_list_update;
     default: return NULL;
