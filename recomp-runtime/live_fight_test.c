@@ -197,7 +197,11 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
     (void)saved_esp;
     (void)member;
     (void)line;
-    if (address == 0x002936a0u) ++lockstep_resets; /* online_lockstep_reset */
+    if (address == 0x002936a0u) { /* online_lockstep_reset, which restores the next start's shape */
+        ++lockstep_resets;
+        *recomp_memory_u32(0x00f0a734u) = 3u;
+        *recomp_memory_u32(0x00f09a54u) = 1u;
+    }
 }
 
 /* --- the rules --------------------------------------------------------- */
@@ -535,6 +539,8 @@ static void test_lookup(void)
     CHECK(recomp_live_fight_lookup(0x00298930u) == NULL);
     CHECK(recomp_live_fight_lookup(0x000d1000u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00293980u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00293a60u) == NULL);
+    CHECK(recomp_live_fight_lookup(0x00293a90u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00127a00u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00011810u) == NULL);
     CHECK(recomp_live_fight_lookup(0x00288c00u) != NULL);
@@ -847,6 +853,58 @@ static void test_lockstep_frame(void)
     frontend_active_pad = 0u;
 }
 
+/* Up to 7 frames the game's own shape stays; past that the frames per batch
+   grow so the batches stay within what an older peer and the ring accept,
+   and the first pad of a batch still has the frames asked for to arrive. */
+static void test_lockstep_shape(void)
+{
+    static const struct { int32_t asked; uint32_t frames, delay; } cases[] = {
+        {-1, 1u, 2u}, {1, 1u, 2u}, {2, 1u, 2u}, {3, 1u, 3u}, {7, 1u, 7u},
+        {8, 2u, 5u}, {11, 2u, 6u}, {13, 2u, 7u}, {14, 3u, 6u}, {19, 3u, 7u},
+        {20, 4u, 6u}, {25, 4u, 7u}, {40, 4u, 7u},
+    };
+    for (size_t i = 0u; i < sizeof cases / sizeof *cases; ++i) {
+        uint32_t frames = 0u, delay = 0u;
+        recomp_live_lockstep_shape(cases[i].asked, &frames, &delay);
+        CHECK(frames == cases[i].frames);
+        CHECK(delay == cases[i].delay);
+    }
+    for (int32_t asked = 2; asked <= 25; ++asked) {
+        uint32_t frames = 0u, delay = 0u;
+        recomp_live_lockstep_shape(asked, &frames, &delay);
+        CHECK(frames >= 1u && frames <= 4u && delay >= 2u && delay <= 7u);
+        CHECK((int32_t)(delay * frames - (frames - 1u)) >= asked);
+    }
+
+    /* The hooks store the shape for the next lockstep start, in the game's
+       call order: the delay, then 1 frame a batch. 305 ms asks for 11. */
+    reset_guest();
+    live_on = true;
+    const RecompFunction set_delay = recomp_live_fight_lookup(0x00293a60u);
+    const RecompFunction set_frames = recomp_live_fight_lookup(0x00293a90u);
+    CHECK(set_delay != NULL && set_frames != NULL);
+    if (set_delay == NULL || set_frames == NULL) return;
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 11u;
+    set_delay();
+    CHECK(recomp_runtime.registers.esp == 0x1008u);
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 1u;
+    set_frames();
+    CHECK(recomp_runtime.registers.esp == 0x1008u);
+    CHECK(*recomp_memory_u32(0x00f0a734u) == 6u);
+    CHECK(*recomp_memory_u32(0x00f09a54u) == 2u);
+    /* 50 ms asks for 3: the game's own shape. */
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 3u;
+    set_delay();
+    recomp_runtime.registers.esp = 0x1004u;
+    *recomp_memory_u32(0x1008u) = 1u;
+    set_frames();
+    CHECK(*recomp_memory_u32(0x00f0a734u) == 3u);
+    CHECK(*recomp_memory_u32(0x00f09a54u) == 1u);
+}
+
 static void test_request_stop(void)
 {
     reset_guest();
@@ -879,8 +937,13 @@ static void test_stop_lockstep(void)
 {
     reset_guest();
     lockstep_resets = 0u;
+    *recomp_memory_u32(0x00f0a734u) = 6u;
+    *recomp_memory_u32(0x00f09a54u) = 2u;
     recomp_live_stop_lockstep();
     CHECK(lockstep_resets == 1u);
+    /* The next start keeps the shape the last setter chose, as after the game's own stop. */
+    CHECK(*recomp_memory_u32(0x00f0a734u) == 6u);
+    CHECK(*recomp_memory_u32(0x00f09a54u) == 2u);
     CHECK(recomp_runtime.registers.esp == 0x1004u); /* kernel_call_guest restores ESP */
 }
 
@@ -1162,6 +1225,7 @@ int main(void)
     test_seed_random();
     test_seed_inputs_and_batch_reset();
     test_lockstep_frame();
+    test_lockstep_shape();
     test_request_stop();
     test_stop_lockstep();
     test_fight_pair();

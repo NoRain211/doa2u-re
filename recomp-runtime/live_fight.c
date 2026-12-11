@@ -72,6 +72,17 @@
      before their victory pose on one peer only. In an active Live session,
      return 0 instead of running the CPU _rand() fallback.
 
+   - lockstep_set_requested_delay_batches 0x293a60 and
+     lockstep_set_requested_batch_frames 0x293a90 (cdecl, 1 argument each)
+     store the shape the host's next lockstep start (0x29c7b0) sends; the
+     guest copies it. Every caller (0xd17fc, 0xd2145, 0xd25a8, and 0x2ab62a
+     for character select) passes the delay the QoS round trip asks for, then
+     1 frame a batch. The game clamps the delay to 7 frames, enough for a
+     round trip up to about 167 ms. Past that, frames stall on the other
+     side's pad, and a stalled frame returns before it reads this side's pad,
+     so presses are lost. The hooks store recomp_live_lockstep_shape's frames
+     and batches instead, which differ from the game's only above 7 frames.
+
    The pads' guest state: g_pad_state 0xa94a70 holds
    0x30-byte pads, slot 5 the local and slot 6 the remote fighter. */
 
@@ -93,6 +104,8 @@ enum {
     TEAM_BATTLE_ROSTERS = 0x0087ad3cu, /* g_team_battle_rosters: 2 teams x 22 bytes */
     TEAM_BATTLE_ROSTERS_BYTES = 0x2cu,
     ROUND_END_BANNER = 0x0087d492u, /* g_round_end_banner_id: 0xff when no banner pending */
+    LOCKSTEP_NEXT_DELAY = 0x00f0a734u,  /* the next start's delay in batches */
+    LOCKSTEP_NEXT_FRAMES = 0x00f09a54u, /* the next start's frames per batch */
 };
 
 /* Zeroed at each match's round start, before the session's first save. */
@@ -268,7 +281,15 @@ static void live_fighter_stencil_shadow_draw(void)
 /* Both sides, at the start of the session frame whose pads carry the stop. */
 void recomp_live_stop_lockstep(void)
 {
+    /* The reset also puts the next start's shape back to 3 batches of 1
+       frame, which the game's own stop (0x298b9d) leaves alone. Only the
+       menu transition (0x2ab5b0) and Tag and Team Battle swaps set it again,
+       so a rematch's character select would start from 3 at any round trip. */
+    const uint32_t delay = *recomp_memory_u32(LOCKSTEP_NEXT_DELAY);
+    const uint32_t frames = *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES);
     kernel_call_guest(LOCKSTEP_RESET, NULL, 0u);
+    *recomp_memory_u32(LOCKSTEP_NEXT_DELAY) = delay;
+    *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES) = frames;
 }
 
 void recomp_live_reset_lockstep_batch(void)
@@ -306,6 +327,23 @@ static void live_lockstep_frame(void)
     *recomp_memory_u32(LOCKSTEP_STALLED) = 0u;
     ++*recomp_memory_u32(LOCKSTEP_BATCH);
     kernel_return_caller_cleanup(0u);
+}
+
+static uint32_t lockstep_frames = 1u;
+
+static void live_lockstep_set_delay(void)
+{
+    uint32_t delay;
+    recomp_live_lockstep_shape((int32_t)kernel_arg(1u), &lockstep_frames, &delay);
+    *recomp_memory_u32(LOCKSTEP_NEXT_DELAY) = delay;
+    kernel_return_caller_cleanup(delay);
+}
+
+/* Every caller passes 1 right after the delay, which chose the frames. */
+static void live_lockstep_set_batch_frames(void)
+{
+    *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES) = lockstep_frames;
+    kernel_return_caller_cleanup(lockstep_frames);
 }
 
 static void live_round_start(void)
@@ -395,6 +433,8 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
         case 0x00298930u: return live_lockstep_frame;
         case 0x000d1000u: return live_round_start;
         case 0x00293980u: return live_request_stop;
+        case 0x00293a60u: return live_lockstep_set_delay;
+        case 0x00293a90u: return live_lockstep_set_batch_frames;
         case 0x00127a00u: return live_seed_random;
         case 0x00011810u: return live_should_crouch_after_move;
         case 0x00294c90u: return live_msg10_load_ring_record;
