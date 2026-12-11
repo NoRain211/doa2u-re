@@ -76,12 +76,13 @@
      lockstep_set_requested_batch_frames 0x293a90 (cdecl, 1 argument each)
      store the shape the host's next lockstep start (0x29c7b0) sends; the
      guest copies it. Every caller (0xd17fc, 0xd2145, 0xd25a8, and 0x2ab62a
-     for character select) passes the delay the QoS round trip asks for, then
-     1 frame a batch. The game clamps the delay to 7 frames, enough for a
-     round trip up to about 167 ms. Past that, frames stall on the other
-     side's pad, and a stalled frame returns before it reads this side's pad,
-     so presses are lost. The hooks store recomp_live_lockstep_shape's frames
-     and batches instead, which differ from the game's only above 7 frames.
+     where the Live menu moves into a match) passes the delay the QoS round
+     trip asks for, then 1 frame a batch. The game clamps the delay to 7
+     frames, which it asks for from 167 ms and which carry a round trip to
+     about 220 ms. Past that, frames stall on the other side's pad, and a
+     stalled frame returns before it reads this side's pad, so presses are
+     lost. The hooks store recomp_live_lockstep_shape's frames and batches
+     instead, which differ from the game's only above 7 frames (201 ms).
 
    The pads' guest state: g_pad_state 0xa94a70 holds
    0x30-byte pads, slot 5 the local and slot 6 the remote fighter. */
@@ -284,7 +285,7 @@ void recomp_live_stop_lockstep(void)
     /* The reset also puts the next start's shape back to 3 batches of 1
        frame, which the game's own stop (0x298b9d) leaves alone. Only the
        menu transition (0x2ab5b0) and Tag and Team Battle swaps set it again,
-       so a rematch's character select would start from 3 at any round trip. */
+       so a lockstep started before either would run at 3 at any round trip. */
     const uint32_t delay = *recomp_memory_u32(LOCKSTEP_NEXT_DELAY);
     const uint32_t frames = *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES);
     kernel_call_guest(LOCKSTEP_RESET, NULL, 0u);
