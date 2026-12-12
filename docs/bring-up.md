@@ -1598,7 +1598,16 @@ pad type other than 4), which is as tall as it gets: its items are the
 keyboard, All Controllers (the shared set) and each connected controller by
 name, and with four controllers the six items scroll through the five rows as
 the cursor leaves them (`move_list`). The names are in a draw buffer that holds
-them only while the list draws. The controller file keeps the shared set at the
+them only while the list draws. Beside the list, the bindings are one
+scrolling list of fourteen buttons and Default, nine rows at a time
+(`draw_rows`). The rows replace the game's plates, icons and lines to the pad:
+each is cut from the game's plate texture (0x19a0000) to any width and drawn
+through `ui_draw_sprite` (0xb1060) for flips and tints. The F, P and K
+bubbles, arrows, keycaps, scroll bar and PlayStation symbols are greyscale
+pieces drawn at start into one runner sprite atlas (`rebind_art.c`) and
+tinted as they are drawn. The Sparring art (group 0x1a2) is not loaded on
+this screen. The pad picture moves under the list at 0.55 of its size.
+The controller file keeps the shared set at the
 top and the models' under `"controllers"`; an older runner skips that key with
 a log line. A model's set starts as a copy of the shared set and is saved
 whole, so later shared changes do not reach it.

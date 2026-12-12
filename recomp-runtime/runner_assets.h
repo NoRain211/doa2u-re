@@ -25,7 +25,7 @@ uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment);
    12-byte rectangle {left, top, right, bottom, u16 index, u16 group} and
    0xaa9b0 its texture entry {texture, palette}. The game has 0x1a5 groups,
    which it loads and unloads by number, so the runner's are a group past them. */
-enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 24 };
+enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 64 };
 enum {
     RECOMP_RUNNER_SPRITE_PC_LABEL = 0,  /* the main menu's PC Settings label and pictures, with PC_WIDE */
     RECOMP_RUNNER_SPRITE_PC_PICTURE = 1,
@@ -51,6 +51,8 @@ enum {
     RECOMP_RUNNER_SPRITE_TV_CARD = 21,     /* DOA TV match box (unselected) */
     RECOMP_RUNNER_SPRITE_TV_CARD_SEL = 22, /* DOA TV match box (selected) */
     RECOMP_RUNNER_SPRITE_TV_PANEL = 23,    /* DOA TV translucent backdrop / HUD bar */
+    RECOMP_RUNNER_SPRITE_REBIND = 24,      /* Button Config's rebind art: an atlas, then its cells (button_config.c) */
+    RECOMP_RUNNER_SPRITE_REBIND_END = RECOMP_RUNNER_SPRITE_SLOTS,
 };
 static inline uint32_t recomp_runner_sprite_id(unsigned slot)
 {
@@ -62,6 +64,10 @@ uint32_t recomp_runner_palette(uint32_t *colours);
    with a palette header. Its rectangle starts empty. */
 void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette);
 void recomp_runner_sprite_size(unsigned slot, int width, int height);
+/* A slot whose rectangle cuts left, top, right, bottom out of another
+   sprite's texture: a runner slot's (recomp_runner_sprite_id) or a game
+   group's texture entry (group << 16 | index). It has no texels of its own. */
+void recomp_runner_sprite_cell(unsigned slot, uint32_t texture, int left, int top, int right, int bottom);
 void recomp_runner_sprite_palette(unsigned slot, uint32_t palette);
 /* Writes row-major palette indices over a sprite's texels and tells the presenter. */
 void recomp_runner_sprite_pixels(unsigned slot, const uint8_t *pixels);

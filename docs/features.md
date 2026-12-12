@@ -487,11 +487,14 @@ keyboard input on any chosen player port (**P1** by default).
 
 - **In-game:** Open **Options > Controller > Rebind** or **PC Settings >
   Controllers > Rebind**. The left list holds **Keyboard**, **All
-  Controllers**, and each connected controller by name. Pick a plate, press
-  **A**, then press the new key or button (pressing the other device type
-  cancels). Face/shoulder plates show both the move action and the bound key or
-  button (e.g. `F+P = Z`); **Left / Right** switches to D-pad, Start and Back.
-  **Default** resets the selected device.
+  Controllers**, and each connected controller by name, with the pad picture
+  below. The rows on the right scroll through every binding: the eight face
+  and shoulder buttons, then the D-pad, Start and Back, then **Default**. Each
+  row shows the move as F, P and K bubbles (or a D-pad arrow), its name, and
+  what presses it: the A/B/X/Y icon or a PlayStation symbol on a controller,
+  or a keycap with the key or button name. Pick a row, press **A**, then press
+  the new key or button (pressing the other device type cancels). **Default**
+  resets the selected device.
 - **Launcher (Windows):** **Gameplay > Key Bindings** lets you view and edit
   keyboard bindings before launching.
 - **Fight-only controller scope:** Controller rebinds apply during active
@@ -546,7 +549,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | CAS sharpening, Ambient Occlusion, Per-pixel lighting | Presenter tests pass across D3D11/Vulkan (and D3D12 for CAS/AO); CAS and AO spotted in runs, not yet played through or tried on Metal |
 | High-FPS interpolation (120 / 180 / 240 fps) | Verified in unit and GPU presenter tests on D3D11 and Vulkan; not yet verified in live playthroughs |
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |
-| Controllers, keyboard & rebinding | Working; PlayStation prompts and per-plate action labels verified in tests/disassembly (not yet tried on a real PlayStation pad) |
+| Controllers, keyboard & rebinding | Working; PlayStation prompts and the Rebind rows' PlayStation symbols verified in tests/disassembly (not yet tried on a real PlayStation pad) |
 | Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate, tightened near clip and occlusion suppression verified in tests/disassembly |
 | Frame Data, Frame Meter, Hold Feedback, Remember Picks, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
 | Online play (DOA ONLINE & rollback) | Local multi-runner Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating verified; friends, invites, rankings and cross-internet play tested in unit tests only ([Xbox Live](xbox-live.md)) |

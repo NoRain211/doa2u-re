@@ -64,13 +64,19 @@ uint32_t recomp_runner_palette(uint32_t *colours)
     return header;
 }
 
-void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette)
+/* A slot's 40 bytes: its rectangle, then its texture entry and texture header. */
+static uint32_t slot_rectangle(unsigned slot)
 {
-    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
     enum { DESCRIPTOR_BYTES = 12u + 8u + 20u };
     if (sprite_headers == 0u)
         sprite_headers = recomp_runner_alloc(RECOMP_RUNNER_SPRITE_SLOTS * DESCRIPTOR_BYTES, 4u);
-    const uint32_t rectangle = sprite_headers + slot * DESCRIPTOR_BYTES, entry = rectangle + 12u,
+    return sprite_headers + slot * DESCRIPTOR_BYTES;
+}
+
+void recomp_runner_sprite(unsigned slot, unsigned log_width, unsigned log_height, uint32_t palette)
+{
+    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
+    const uint32_t rectangle = slot_rectangle(slot), entry = rectangle + 12u,
                    texture = entry + 8u;
     const uint32_t width = 1u << log_width, height = 1u << log_height;
     const uint32_t pixels = recomp_runner_alloc(width * height, 0x1000u);
@@ -92,6 +98,18 @@ void recomp_runner_sprite_size(unsigned slot, int width, int height)
     if (slot >= RECOMP_RUNNER_SPRITE_SLOTS || sprites[slot].rectangle == 0u) return;
     *recomp_memory_u16(sprites[slot].rectangle + 4u) = (uint16_t)width;
     *recomp_memory_u16(sprites[slot].rectangle + 6u) = (uint16_t)height;
+}
+
+void recomp_runner_sprite_cell(unsigned slot, uint32_t texture, int left, int top, int right, int bottom)
+{
+    if (slot >= RECOMP_RUNNER_SPRITE_SLOTS) return;
+    const uint32_t rectangle = slot_rectangle(slot);
+    const int16_t rect[4] = {(int16_t)left, (int16_t)top, (int16_t)right, (int16_t)bottom};
+    memcpy(recomp_memory(rectangle, 8u), rect, 8u);
+    *recomp_memory_u16(rectangle + 8u) = (uint16_t)(texture & 0xffffu);
+    *recomp_memory_u16(rectangle + 10u) = (uint16_t)(texture >> 16);
+    sprites[slot].rectangle = rectangle;
+    sprites[slot].pixels = sprites[slot].width = sprites[slot].height = 0u;
 }
 
 void recomp_runner_sprite_palette(unsigned slot, uint32_t palette)
