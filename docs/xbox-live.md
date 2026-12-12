@@ -75,7 +75,10 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   and voice mask DSP run natively in guest code. Press **F7** to mute or
   unmute the microphone. During rollback fights, voice datagrams (msg type 7)
   arrive on live frames and stay off the rewind log, and voice completion
-  pumps skip hidden rollback reruns.
+  pumps skip hidden rollback reruns. A voice stream never reports PLAYING on
+  a hidden rerun: a player who joins mid-fight makes XHV wait for each
+  stream to drain (`0x2c40f8`), and with the pump stopped that wait never
+  ended, which froze the fight.
 - **Opus voice.** Between two runners of this build, voice is 48 kHz Opus
   instead of the game's 8 kHz XHV codec (`live_voice.c`). The game still
   decides who talks and who hears: the runner reads its talker tables, mute

@@ -254,7 +254,10 @@ static void stream_getstatus(void)
     }
     uint32_t flags = 0u;
     if (s->queue.count < s->queue.max_packets) flags |= DSSTREAM_STATUS_READY;
-    if (s->queue.count > 0u) flags |= DSSTREAM_STATUS_PLAYING;
+    /* A frame run again after a rewind never reports PLAYING: the pump stands
+       still then, so XHV's wait for a stream to drain (0x2c40f8, reached when a
+       player joins mid-fight) would spin forever. The live run already waited. */
+    if (s->queue.count > 0u && !recomp_live_rollback_hidden()) flags |= DSSTREAM_STATUS_PLAYING;
     *recomp_memory_u32(status_addr) = flags;
     kernel_return(2u, RECOMP_XMO_S_OK);
 }
