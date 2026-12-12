@@ -948,8 +948,10 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     mock.cbs.on_frame(&end_frame, mock.cbs.user);
     CHECK(injected_count == 1u && injected_packets[0][2] == 8u && injected_packets[0][12] == 1u);
     CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    *recomp_memory_u32(0x00f192d4u) = 9u; /* this player's grade; the lobby page last showed none */
     *recomp_memory_u32(0x00f1ac04u) = 2u; /* still waiting for the header */
     recomp_live_tv_tick(417u);
+    CHECK(*recomp_memory_u32(0x00f25a7cu) == 9u); /* no grade change to announce back in the lobby */
     CHECK(*recomp_memory_u32(0x00f1ac04u) == 0u);
     *recomp_memory_u32(0x008a3ca4u) = 0u; /* the battle task aborted */
     *recomp_memory(0x008a56d0u, 1u) = 0u;

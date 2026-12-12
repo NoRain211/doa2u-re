@@ -43,6 +43,8 @@ enum {
     TV_SEARCH_COUNT = 0x00f24910u,
     TV_ONLINE_STATE = 0x00f24904u,        /* g_online_state (6 idle, 0xa in session, 0xe joining) */
     TV_LIVE_PAGES = 0x00f25208u,          /* g_live_pages (+0x84 next, +0x88 mode, +0x870 lobby substate) */
+    TV_LOBBY_GRADE_SEEN = TV_LIVE_PAGES + 0x874u, /* u32: the grade the lobby last showed; a return from a match announces a change */
+    TV_GRADE = 0x00f192d4u,               /* u32: this player's grade, kept beside its points (0xf192d0) */
     TV_LIVE_PAGE_TABLE = 0x007c0040u,     /* stride 20; +0x0c begin_leave */
     TV_ONLINE_SESSION_JOIN = 0x002a4300u, /* online_session_join(index, flag) */
     TV_ONLINE_SESSION_LEAVE = 0x002a4560u,/* online_session_leave() */

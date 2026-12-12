@@ -1021,6 +1021,10 @@ void recomp_live_tv_tick(uint64_t now_ms)
     const bool session_empty = guest_ready && *recomp_memory_u32(TV_SESSION_PLAYER_COUNT) == 0u;
     const bool on_lobby_page = guest_ready && screen.live_page == TV_PAGE_SESSION_LOBBY;
     tick_shadow_end(now_ms, guest_ready, session_empty, on_lobby_page);
+    /* A viewer comes back to a lobby page that never opened: the grade it last showed is stale,
+       and the game would announce the difference as a grade the viewer just won or lost. */
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING && guest_ready && !on_lobby_page)
+        *recomp_memory_u32(TV_LOBBY_GRADE_SEEN) = *recomp_memory_u32(TV_GRADE);
     const bool on_nav_page = guest_ready &&
         (screen.live_page == TV_PAGE_MAIN_MENU || screen.live_page == TV_PAGE_SEARCH_RESULTS ||
          screen.live_page == TV_PAGE_FRIEND_LIST);
