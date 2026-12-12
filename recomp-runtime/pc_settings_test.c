@@ -950,11 +950,13 @@ int main(void)
     hook(0x00096720u, &config, 1u);
     expect("invalid code is not used", strcmp(row_text(0u, true), "NOT USED") == 0);
     wr16(PROFILE + 0x1eu + 2u * 7u, 3u);
-    /* Keyboard reads its configured player port's slot (here slot 1 = Type B) even while active menu slot is 0. */
+    /* Keyboard reads its configured player port's slot (here slot 1 = Type B) even while active menu slot is 0,
+       below its menu keys. */
     kb_port = 1u; wr16(CURSORS + 6u, 0u); text_count = 0u;
     hook(0x00096720u, &config, 1u);
-    expect("keyboard uses keyboard port", strcmp(row_text(0u, true), "FREE") == 0 &&
-        strcmp(row_text(0u, false), "Space") == 0);
+    expect("keyboard menu keys", strcmp(row_text(0u, true), "Confirm") == 0 && strcmp(row_text(1u, true), "Cancel") == 0);
+    expect("keyboard uses keyboard port", strcmp(row_text(2u, true), "FREE") == 0 &&
+        strcmp(row_text(2u, false), "Space") == 0);
     kb_port = 0u; wr16(CURSORS + 6u, 1u);
     /* All Controllers opens the shared set's plates; its buttons listen and reset as a device of their own. */
     confirm_pressed = 1u;
@@ -1082,6 +1084,12 @@ int main(void)
     confirm_pressed = 0u;
     hook(0x00091560u, plate_help, 3u);
     expect("plate help falls back to A when confirm_label is NULL", ascii(help_text) == 'A' && rd16(help_text + 2u) == ':');
+    /* The keyboard's first row is its Confirm key: A there listens for it. */
+    wr16(DEPTH, 3u); wr16(PAGE, 0x10u); wr16(CURSORS + 6u, 0u); confirm_pressed = 1u;
+    hook(0x0011d480u, &config, 1u);
+    hook(0x0011d480u, &config, 1u);
+    confirm_pressed = 0u;
+    expect("listen on confirm", listened == RECOMP_REBIND_MENU + RECOMP_INPUT_MENU_CONFIRM && listened_device == 0u);
     recomp_button_config_install(&rebind);
 
     expect("unhooked", recomp_pc_settings_lookup_manual(0x0011c590u) == NULL);

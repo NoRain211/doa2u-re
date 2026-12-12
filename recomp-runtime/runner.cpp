@@ -137,6 +137,8 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
     recomp_rebind_filter(port, gamepad);
 }
 
+static bool padRebindActive();
+
 static void updateButtonPrompts()
 {
     const RecompInputPromptMode mode = recomp_input_host_prompt_mode();
@@ -150,6 +152,11 @@ static void updateButtonPrompts()
         const char *labels[RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT];
         for (unsigned i = 0u; i < RECOMP_BUTTON_PROMPT_KEYBOARD_COUNT; ++i)
             labels[i] = recomp_input_host_source_name(false, recomp_input_host_bound(kPromptBindings[i], false));
+        // Outside fights the menu keys press A and B (input_host_win32.h).
+        if (!padRebindActive()) {
+            labels[0] = recomp_input_host_source_name(false, recomp_input_host_menu_key(RECOMP_INPUT_MENU_CONFIRM));
+            labels[1] = recomp_input_host_source_name(false, recomp_input_host_menu_key(RECOMP_INPUT_MENU_CANCEL));
+        }
         recomp_playstation_buttons_set_keyboard_labels(labels);
     }
 }

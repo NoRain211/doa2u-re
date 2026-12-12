@@ -116,6 +116,7 @@ typedef struct RebindText {
     /* The devices, the rows past the eight buttons, the help lines (devices,
        rows, listening) and the listening row. */
     const recomp_utf16 *devices[3], *labels[LABELS], *helps[3], *press[2];
+    const recomp_utf16 *menu[RECOMP_INPUT_MENU_COUNT]; /* the keyboard's menu keys' rows */
 } RebindText;
 
 /* English, French, German, Italian and Spanish; Japanese shows English. */
@@ -124,36 +125,38 @@ static const RebindText REBIND_LANGUAGES[5] = {
      {u"Keyboard", u"Controller", u"All Controllers"}, {u"Up", u"Down", u"Left", u"Right", u"Start", u"Back"},
      {u"Choose the keyboard or the controllers.", u"A: change.",
       u"Press the new key or button. The other device cancels."},
-     {u"Press a key", u"Press a button"}},
+     {u"Press a key", u"Press a button"}, {u"Confirm", u"Cancel"}},
     {u"R\u00e9assigner", u"Modifier les touches du clavier et les boutons de manette en combat.",
      {u"Clavier", u"Manette", u"Toutes les manettes"}, {u"Haut", u"Bas", u"Gauche", u"Droite", u"Start", u"Back"},
      {u"Choisissez le clavier ou les manettes.", u"A : modifier.",
       u"Appuyez sur la nouvelle touche ou le nouveau bouton. L'autre appareil annule."},
-     {u"Une touche...", u"Un bouton..."}},
+     {u"Une touche...", u"Un bouton..."}, {u"Valider", u"Annuler"}},
     {u"Tastenbelegung", u"Tastaturtasten und Controller-Tasten im Kampf \u00e4ndern.",
      {u"Tastatur", u"Controller", u"Alle Controller"}, {u"Hoch", u"Runter", u"Links", u"Rechts", u"Start", u"Back"},
      {u"W\u00e4hle die Tastatur oder die Controller.", u"A: \u00e4ndern.",
       u"Dr\u00fccke die neue Taste. Das andere Ger\u00e4t bricht ab."},
-     {u"Taste...", u"Knopf..."}},
+     {u"Taste...", u"Knopf..."}, {u"Best\u00e4tigen", u"Abbrechen"}},
     {u"Riassegna", u"Cambia i tasti della tastiera e i pulsanti del controller in lotta.",
      {u"Tastiera", u"Controller", u"Tutti i controller"}, {u"Su", u"Gi\u00f9", u"Sinistra", u"Destra", u"Start", u"Back"},
      {u"Scegli la tastiera o i controller.", u"A: cambia.",
       u"Premi il nuovo tasto o pulsante. L'altro dispositivo annulla."},
-     {u"Un tasto...", u"Un pulsante..."}},
+     {u"Un tasto...", u"Un pulsante..."}, {u"Conferma", u"Annulla"}},
     {u"Reasignar", u"Cambia las teclas y los botones del mando en combate.",
      {u"Teclado", u"Mando", u"Todos los mandos"}, {u"Arriba", u"Abajo", u"Izquierda", u"Derecha", u"Start", u"Back"},
      {u"Elige el teclado o los mandos.", u"A: cambiar.",
       u"Pulsa la nueva tecla o bot\u00f3n. El otro dispositivo cancela."},
-     {u"Una tecla...", u"Un bot\u00f3n..."}},
+     {u"Una tecla...", u"Un bot\u00f3n..."}, {u"Confirmar", u"Cancelar"}},
 };
 
 /* The messages this screen adds after PC SETTINGS': the Controller page's
    row, then its devices, the rows' labels, the help lines, the listening
-   row, and the bubbles' letters and plus, the same in every language. */
+   row, the bubbles' letters and plus, the same in every language, and the
+   keyboard's menu keys' rows. */
 enum {
     MSG_REBIND = 0, MSG_REBIND_HELP, MSG_DEVICES,
     MSG_LABELS = MSG_DEVICES + 3, MSG_HELPS = MSG_LABELS + LABELS,
-    MSG_PRESS = MSG_HELPS + 3, MSG_LETTERS = MSG_PRESS + 2, MSG_PLUS = MSG_LETTERS + 3, MSG_COUNT = MSG_PLUS + 1
+    MSG_PRESS = MSG_HELPS + 3, MSG_LETTERS = MSG_PRESS + 2, MSG_PLUS = MSG_LETTERS + 3, MSG_MENU = MSG_PLUS + 1,
+    MSG_COUNT = MSG_MENU + RECOMP_INPUT_MENU_COUNT
 };
 enum { HELP_DEVICES, HELP_PLATES, HELP_LISTEN };
 _Static_assert(RECOMP_RUNNER_TEXT_BUTTON_CONFIG + MSG_COUNT <= RECOMP_RUNNER_TEXT_QUIT,
@@ -235,6 +238,7 @@ void recomp_button_config_install(const RecompButtonConfigHost *with)
         texts[l][m++] = u"P";
         texts[l][m++] = u"K";
         texts[l][m++] = u"+";
+        for (unsigned i = 0u; i < RECOMP_INPUT_MENU_COUNT; ++i) texts[l][m++] = t->menu[i];
     }
     for (unsigned m = 0u; m < MSG_COUNT; ++m) {
         const recomp_utf16 *text[6];
@@ -336,6 +340,10 @@ static const uint8_t ITEM_BINDINGS[BINDINGS] = {
     RECOMP_INPUT_BIND_UP, RECOMP_INPUT_BIND_DOWN, RECOMP_INPUT_BIND_LEFT, RECOMP_INPUT_BIND_RIGHT,
     RECOMP_INPUT_BIND_START, RECOMP_INPUT_BIND_BACK,
 };
+
+/* The keyboard's list starts with its menu keys' rows, Confirm and Cancel;
+   a pad's menu buttons stay A and B. */
+static unsigned menu_items(unsigned device) { return device == 0u ? RECOMP_INPUT_MENU_COUNT : 0u; }
 
 /* A pad is on this port. */
 static bool pad_on(unsigned port) { return host.pad_name != NULL && host.pad_name(port) != NULL; }
@@ -485,8 +493,9 @@ static void config_update(void)
         }
     } else if (u16(DEPTH) == PLATE_DEPTH && !host.listening()) {
         const uint32_t cursor = CURSORS + 2u * PLATE_DEPTH;
-        if (u16(cursor) >= ITEMS) set_u16(cursor, 0u);
-        const uint32_t navigate[2] = {cursor, ITEMS};
+        const unsigned first = menu_items(live_chosen()), total = first + ITEMS;
+        if (u16(cursor) >= total) set_u16(cursor, 0u);
+        const uint32_t navigate[2] = {cursor, total};
         kernel_call_lifted(sub_0011B8D0, navigate, 2u);
         /* The rows follow the cursor, wrapping with it. */
         const unsigned item = u16(cursor);
@@ -496,8 +505,9 @@ static void config_update(void)
             set_u16(DEPTH, DEVICE_DEPTH);
             set_u16(PAGE, DEVICE_PAGE);
         } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) {
-            if (item == DEFAULT_ITEM) host.reset(live_chosen());
-            else host.listen(ITEM_BINDINGS[item], live_chosen());
+            if (item < first) host.listen(RECOMP_REBIND_MENU + item, live_chosen());
+            else if (item - first == DEFAULT_ITEM) host.reset(live_chosen());
+            else host.listen(ITEM_BINDINGS[item - first], live_chosen());
         }
     }
     kernel_return_caller_cleanup(1u);
@@ -645,17 +655,21 @@ static void draw_rows(float alpha)
     const unsigned device = shown_device();
     if (device == NO_DEVICE) return;
     const bool plates = u16(PAGE) == PLATE_PAGE;
-    const unsigned top = plates ? scroll : 0u, cursor = plates ? u16(CURSORS + 2u * PLATE_DEPTH) : ITEMS;
+    const unsigned first = menu_items(device), total = first + ITEMS;
+    const unsigned top = plates ? scroll : 0u, cursor = plates ? u16(CURSORS + 2u * PLATE_DEPTH) : total;
     const uint32_t dim = *recomp_memory_u32(DIM);
     const float centre = (ICONS_END + BAR_END) / 2.0f;
     for (unsigned row = 0u; row < VISIBLE; ++row) {
-        const unsigned item = top + row;
+        const unsigned shown = top + row, item = shown - first; /* item: past the menu keys */
         const float y = ROW_TOP + ROW_STEP * row;
-        const bool here = item == cursor;
+        const bool here = shown == cursor;
         draw_plate(y, alpha);
         if (plates) draw_sprite(here ? SPRITE_DOT : SPRITE_DOT_OFF, ROW_LEFT - 11, y + 11, 1u, alpha, WHITE, 1.0f, 1.0f, 0u);
         uint32_t text = 0u;
-        if (item == DEFAULT_ITEM) {
+        const unsigned binding = shown < first ? RECOMP_REBIND_MENU + shown : item < BINDINGS ? ITEM_BINDINGS[item] : 0u;
+        if (shown < first) {
+            text = text_for(MSG_MENU + shown);
+        } else if (item == DEFAULT_ITEM) {
             text = game_text(DEFAULT_TEXT);
         } else if (item < PLATES) {
             const unsigned action = plate_action(item, device);
@@ -668,12 +682,12 @@ static void draw_rows(float alpha)
             text = text_for(MSG_LABELS + item - PLATES);
         }
         if (here && host.listening()) text = text_for(MSG_PRESS + (device > 0u));
-        else if (item != DEFAULT_ITEM) draw_glyph(row, ITEM_BINDINGS[item], device, y, alpha);
+        else if (shown < first || item != DEFAULT_ITEM) draw_glyph(row, binding, device, y, alpha);
         if (text != 0u) draw_text(text, centre, y + 11, 2u, bits(alpha), here ? SCALE_ONE : dim, 1u, TEXT_SCALE);
     }
     draw_bar(ROW_TOP, SCROLL_H, alpha * 0.8f, 0x404040u, 3u);
-    const float thumb = SCROLL_H * (float)VISIBLE / ITEMS;
-    draw_bar(ROW_TOP + (SCROLL_H - thumb) * top / (ITEMS - VISIBLE), thumb, alpha, WHITE, 2u);
+    const float thumb = SCROLL_H * (float)VISIBLE / total;
+    draw_bar(ROW_TOP + (SCROLL_H - thumb) * top / (total - VISIBLE), thumb, alpha, WHITE, 2u);
 }
 
 static void config_leave(void)
