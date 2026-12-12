@@ -313,10 +313,12 @@ static void test_shadow_datagrams_and_roster(void)
     st.players[0].virtual_ina = 0x0100010au;
     snprintf(st.players[0].gamertag, sizeof st.players[0].gamertag, "HOSTONE");
     st.players[0].flags = 0x80u;
+    st.players[0].grade = 9u;
 
     uint8_t buf[1024];
     const size_t n2 = recomp_live_tv_build_type2(buf, sizeof buf, &st, &mock.me);
     CHECK(n2 > 0u && recomp_live_game_datagram_ok(buf, n2));
+    CHECK(buf[0x39u + 0x5du] == 9u); /* the lobby list reads a player's grade from its slot */
     CHECK(buf[0x34u] == 3u); /* Host in slot 0, placeholder in slot 1, spectator in slot 2! */
     uint64_t slot2_xuid = 0u;
     memcpy(&slot2_xuid, buf + 0x39u + 2u * 0x5eu + 0x24u, 8u);
