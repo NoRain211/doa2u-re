@@ -333,7 +333,9 @@ DOA2U's fighters are silent when struck. With your own copy of *Dead or Alive
   light (`_HIT_LV1_`), medium (`_HIT_LV2_`) and heavy (`_HIT_LV3_`) grunts
   (spaced at least 0.7 s apart), plus KO cries (`_KO_`, also played in KO
   replays). Online, each player's own **Hit Voices** setting applies and
-  rollback re-run frames stay silent so hits voice once.
+  rollback re-run frames stay silent so hits voice once. Spectators hear them
+  too, graded by the life each hit takes, since the stream carries no base
+  damage.
 - **Customization:** Use **VoiceEditor.exe** (**Audio > Voice Editor** on
   Windows, built from `tools/voice_editor.cs`) to audition and assign up to 16
   WAVs per category and tune trigger frequency (live-reloaded within a second

@@ -92,6 +92,10 @@ void recomp_audio_output_reset_voice(uint32_t slot) { ++resets[slot - RECOMP_AUD
 static void put16(uint8_t *at, unsigned value) { at[0] = (uint8_t)value; at[1] = (uint8_t)(value >> 8); }
 static void put32(uint8_t *at, uint32_t value) { put16(at, value & 0xffffu); put16(at + 2, value >> 16); }
 
+/* As 0xffd90(frame, side): a spectator's stream frame sets the side's life. */
+static unsigned stream_life;
+void sub_000FFD90(void) { put16(ram + 0x24u + ram_u32_at_esp(8u) * 0x94u, stream_life); }
+
 /* A mono 48 kHz 16-bit WAV of `frames` silent frames. */
 static void write_wav_sample(const char *path, uint32_t frames, int16_t sample)
 {
@@ -147,6 +151,15 @@ static void hit(unsigned side, unsigned life, unsigned base, unsigned damage)
     stack[0x15] = stack[0x16] = stack[0x17] = 0u;
     recomp_hit_voice_lookup_manual(0x0010ce60u)();
     land(side, life, damage);
+}
+
+static void spectate(unsigned side, unsigned life)
+{
+    stream_life = life;
+    recomp_runtime.registers.esp = STACK + 0x10u;
+    memset(stack + 0x14, 0, 8u);
+    stack[0x18] = (uint8_t)side;
+    recomp_hit_voice_lookup_manual(0x000ffd90u)();
 }
 
 int main(void)
@@ -346,6 +359,25 @@ int main(void)
     const unsigned before_preload = submits[1];
     hit(1u, 200u, 40u, 40u);
     expect("bank preloaded when enabled", submits[1] > before_preload);
+
+    /* A spectator's life comes from the stream: a fall grunts, and a swap to
+       another fighter with less life does not. */
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    unsigned before_spectate = submits[1];
+    spectate(1u, 200u);
+    spectate(1u, 200u);
+    expect("spectator steady life silent", submits[1] == before_spectate);
+    spectate(1u, 160u);
+    expect("spectator life fall grunts", submits[1] > before_spectate);
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    before_spectate = submits[1];
+    ram[0x01u + 0x94u] = 9u;
+    spectate(1u, 100u);
+    ram[0x01u + 0x94u] = 6u;
+    spectate(1u, 60u);
+    expect("spectator swap silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
 
     if (failures == 0) puts("hit voice tests passed");
