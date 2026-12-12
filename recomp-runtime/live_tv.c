@@ -964,6 +964,8 @@ void recomp_live_tv_tick(uint64_t now_ms)
 
     if (tv.shadow_closing_ina != 0u && (!guest_ready || (session_empty && !on_lobby_page)))
         tv.shadow_closing_ina = 0u;
+    if (tv.mode == RECOMP_LIVE_TV_WATCHING && tv.shadow_joined && tv.has_watch_state)
+        recomp_live_tv_write_roster_grades(&tv.watch_state);
 
     /* Wait until both the session roster is cleared AND session_lobby has exited
        case 4 so online_session_join never overwrites g_online_state == 6. */

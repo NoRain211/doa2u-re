@@ -241,6 +241,24 @@ void recomp_live_tv_with_visible_roster(void (*body)(void))
     *count_slot = count;
 }
 
+void recomp_live_tv_write_roster_grades(const RecompLiveTvState *state)
+{
+    if (state == NULL || !recomp_live_tv_guest_ready()) return;
+    uint32_t recent = *recomp_memory_u32(TV_RECENT_PLAYER_COUNT);
+    if (recent > TV_RECENT_PLAYER_MAX) recent = TV_RECENT_PLAYER_MAX;
+    for (uint32_t i = 0u; i < recent; ++i) {
+        const uint8_t *entry = recomp_memory(TV_RECENT_PLAYERS + i * TV_RECENT_PLAYER_BYTES, TV_RECENT_PLAYER_BYTES);
+        uint64_t xuid = 0u;
+        uint32_t record = 0u;
+        memcpy(&xuid, entry, 8u);
+        memcpy(&record, entry + 0x38u, 4u);
+        if (record == 0u) continue;
+        for (uint8_t p = 0u; p < state->player_count && p < RECOMP_LIVE_TV_MAX_PLAYERS; ++p)
+            if (state->players[p].xuid == xuid)
+                *recomp_memory(record + TV_PROFILE_RECORD_GRADE, 1u) = state->players[p].grade;
+    }
+}
+
 static void fill_settings_bytes(uint8_t dest[TV_SETTINGS_BYTES], const RecompLiveTvState *state)
 {
     memset(dest, 0, TV_SETTINGS_BYTES);
