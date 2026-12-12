@@ -83,6 +83,7 @@ enum {
     LOCKSTEP_STALLED = 0x00f0a540u, /* g_lockstep_stalled */
     LOCKSTEP_BATCH = 0x00f0a560u,   /* g_lockstep_batch */
     LOCKSTEP_TOKEN = 0x00f09b88u,   /* the lockstep token */
+    MSG10_STATE = 0x00f1ac04u,      /* g_msg10_state: 1 while this side sends a fight's records */
     SESSION_KEY = 0x00f21cdcu,      /* two words */
     ONLINE_MATCH_SEQ = 0x00f19a57u, /* g_online_match_seq */
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
@@ -376,16 +377,20 @@ static void live_msg10_load_ring_record(void)
     }
 }
 
+/* The game sends its END only for a stream it was sending (g_msg10_state 1);
+   it also calls these with no stream, as at a fight's start. */
 static void live_msg10_end_a(void)
 {
+    const bool sending = *recomp_memory_u32(MSG10_STATE) == 1u;
     sub_00295250();
-    recomp_live_tv_on_msg10_end();
+    if (sending) recomp_live_tv_on_msg10_end();
 }
 
 static void live_msg10_end_b(void)
 {
+    const bool sending = *recomp_memory_u32(MSG10_STATE) == 1u;
     sub_00295720();
-    recomp_live_tv_on_msg10_end();
+    if (sending) recomp_live_tv_on_msg10_end();
 }
 
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
