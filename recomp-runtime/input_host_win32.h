@@ -106,7 +106,8 @@ RecompInputPromptMode recomp_input_host_prompt_mode(void);
 int recomp_input_host_source(bool pad, const char *name);
 /* A bindings file's entries: each given binding takes its source (-1 for
    nothing), and a source given to one leaves the binding that had it by
-   default. Call before pads are sampled. */
+   default. A keyboard file's A and B keys also become the menu keys, which
+   its own "confirm" and "cancel" then override. Call before pads are sampled. */
 void recomp_input_host_load_bindings(bool pad, const int sources[RECOMP_INPUT_BIND_COUNT],
     const bool given[RECOMP_INPUT_BIND_COUNT]);
 /* The first bindable key, or host pad button on any pad, pressed since the

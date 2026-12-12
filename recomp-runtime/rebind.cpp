@@ -150,27 +150,17 @@ void loadControllers(const char *path, const std::string &value)
     }
 }
 
-// The keyboard's menu keys; one the file leaves out takes the key it gives A or B.
+// The keyboard's menu keys, over the A and B keys load gave them.
 void loadMenuKeys(const char *path, const RecompSettingsEntries &entries)
 {
-    static const unsigned STANDS_FOR[RECOMP_INPUT_MENU_COUNT] = {RECOMP_INPUT_BIND_A, RECOMP_INPUT_BIND_B};
-    const auto find = [&entries](const char *name) {
-        auto entry = entries.begin();
-        while (entry != entries.end() && entry->first != name) ++entry;
-        return entry;
-    };
-    for (unsigned menu = 0u; menu < RECOMP_INPUT_MENU_COUNT; ++menu) {
-        const auto own = find(recomp_input_host_menu_name(menu));
-        if (own == entries.end()) {
-            if (find(recomp_input_host_binding_name(STANDS_FOR[menu])) != entries.end())
-                recomp_input_host_bind_menu_key(menu, recomp_input_host_bound(STANDS_FOR[menu], false));
-            continue;
+    for (const auto &[key, value] : entries)
+        for (unsigned menu = 0u; menu < RECOMP_INPUT_MENU_COUNT; ++menu) {
+            if (key != recomp_input_host_menu_name(menu)) continue;
+            std::string name;
+            const int source = recomp_settings_string(value, &name) ? recomp_input_host_source(false, name.c_str()) : -1;
+            if (source >= 0) recomp_input_host_bind_menu_key(menu, source);
+            else std::fprintf(stderr, "recomp rebind: %s: cannot bind %s to %s\n", path, key.c_str(), value.c_str());
         }
-        std::string name;
-        const int key = recomp_settings_string(own->second, &name) ? recomp_input_host_source(false, name.c_str()) : -1;
-        if (key >= 0) recomp_input_host_bind_menu_key(menu, key);
-        else std::fprintf(stderr, "recomp rebind: %s: cannot bind %s to %s\n", path, own->first.c_str(), own->second.c_str());
-    }
 }
 
 void load(const char *variable, bool pad)
