@@ -42,6 +42,16 @@ uint32_t recomp_live_window(bool round_live, bool save_overlay, uint32_t frame)
     return round_live && !save_overlay && frame >= 10u ? RECOMP_ROLLBACK_WINDOW : 0u;
 }
 
+void recomp_live_lockstep_shape(int32_t asked, uint32_t *frames, uint32_t *delay)
+{
+    const uint32_t want = asked < 2 ? 2u : (uint32_t)asked;
+    uint32_t f = 1u;
+    while (f < 4u && 7u * f - (f - 1u) < want) ++f;
+    const uint32_t d = (want + 2u * f - 2u) / f; /* ceil((want + f - 1) / f) */
+    *frames = f;
+    *delay = d > 7u ? 7u : d;
+}
+
 /* Each side's Live layer, profile, HUD and draw state differ by design, as
    do the cloth and stage effects keyed to frames since boot, so hash only
    the fight: the match and fighter block, the battle state and the game's

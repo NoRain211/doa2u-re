@@ -40,6 +40,17 @@ bool recomp_live_pads_carry_stop(uint16_t local, uint16_t remote);
    run on a frame whose pads are confirmed. */
 uint32_t recomp_live_window(bool round_live, bool save_overlay, uint32_t frame);
 
+/* The game's own lockstep shape for a delay it asks for in frames
+   ((3 * round trip ms + 199) / 100, 0x2946e0): one frame a batch and that many
+   batches, unchanged up to 7. Its ring holds 16 batches of 4 frames each, and
+   older runners accept 1-4 frames and 2-7 batches, so a longer round trip
+   gets more frames per batch instead of more batches. A batch leaves when its
+   last frame is read, so its first pad has delay * frames - (frames - 1)
+   frames to arrive; this is the fewest frames per batch, then the fewest
+   batches, that cover the frames asked for, as far as 4 frames and 7 batches
+   go. */
+void recomp_live_lockstep_shape(int32_t asked, uint32_t *frames, uint32_t *delay);
+
 /* The ranges of guest RAM a Live fight's desync check ignores: everything
    outside the fight. Fills ignored with at most capacity ranges and returns
    how many, or 0 when they do not fit. */

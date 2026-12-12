@@ -1689,7 +1689,9 @@ static void live_qos_listen(void) { kernel_return(5u, 0u); }
      compute (rtt*3+199)/100 (qos_rtt_to_delay_batches 0x2946e0) and set the lockstep
      delay batches (lockstep_set_requested_delay_batches 0x293a60 clamps to 2..7). The transport's measured
      median puts the shipped 50 ms at 3; 20 ms gives 2, and 167 ms or more
-     gives the game's own maximum of 7. No game code reads the probe counters
+     gives the game's own maximum of 7. Above that, live_fight.c's hooks on
+     0x293a60 and 0x293a90 send more frames per batch instead
+     (recomp_live_lockstep_shape). No game code reads the probe counters
      or a bandwidth field, so the counters carry the loss and the bandwidth
      stays 0.
 

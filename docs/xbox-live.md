@@ -280,11 +280,40 @@ game's own lockstep works.
   50 ms. A search result has no direct route yet, so `SEARCH_QOS` probes the
   listed host through the matchmaker without revealing endpoints (a relay-path
   measurement that may differ from direct latency; an unresponsive host keeps the shipped 50 ms). The
-  game turns the median into its own delay batches and clamps them to 2..7:
-  50 ms gives the shipped 3, 20 ms gives 2, and 167 ms or more gives 7, so a
-  measurement never needs another clamp here. Rollback replaces the fight's
-  lockstep, and no probe is sent while it runs, so the measured delay only
-  paces the menus around a fight.
+  game turns the median into a delay in frames, `(3 * ms + 199) / 100`, and
+  runs it as that many one-frame batches, clamped to 2..7: 50 ms gives the
+  shipped 3, 20 ms gives 2, and 167 ms or more gives 7, which carries a
+  round trip to about 220 ms. Past that, frames stall
+  on the other side's pad, and a stalled frame returns before it reads this
+  side's pad, so presses are lost. In an Italy to Philippines set at 305 ms,
+  character select lagged by about a second and dropped inputs. The game's
+  ring holds 16 batches of 4 frames, and older runners accept 1..4 frames
+  and 2..7 batches, so a host runner asked for more than 7 (from 201 ms)
+  sends 2 to 4 frames a batch instead (`recomp_live_lockstep_shape` in
+  `live_fight_rules.c`): 305 ms asks for 11 and gets 6 batches of 2 frames,
+  12 frames of input delay.
+  The game sets the shape when the Live menu moves into a match
+  (`0x2ab5b0`, on the session host, from the peer's QoS) and on Tag and Team
+  Battle swaps. It skips the first in a tournament (game type 2) whose
+  bracket is seeded while the settings' match counter (`+0x2a`, which the
+  host's next-match step `0x29e6e0` raises) is still 0, and keeps the last
+  shape. The session's own lockstep stop at a fight's end
+  (`recomp_live_stop_lockstep`) resets the game's lockstep, which also put the
+  shape back to 3 one-frame batches, so a lockstep the game started before
+  it set the shape again ran at 3 frames at any round trip. Whether the menu
+  sets it again before a rematch's character select is not confirmed. It now
+  keeps the last shape, as the game's own stop does. The game never sent
+  more than one frame a batch. Its own lockstep code, run for two emulated
+  peers over a delayed link, stalls 26% of the frames at 7 one-frame batches
+  and 68% at 3 with a 305 ms round trip, and none at 6 batches of 2; every
+  shape the rule gives ran in sync and without stalls on a steady link. The
+  shape keeps the game's two frames of slack, so jitter of more than about a
+  frame each way still stalls single frames, and a batch that does not
+  arrive stalls both sides for 5 frames and a round trip at any shape. Two
+  runners have not played it yet.
+  Rollback replaces the fight's lockstep, and no probe is
+  sent while it runs, so the measured delay only paces the menus around a
+  fight.
 - Stat writes for an opponent are not tied to a played match: the client
   CONNECTs back to anyone the matchmaker introduces, so whoever CONNECTs to a
   host may write that host's stats for six hours. Each player writes their own
