@@ -89,7 +89,12 @@ enum {
     MATCH_SIDE_SETUP = 0x0087ae30u, /* g_match_side_setup: 1 while human-controlled */
     FIGHTER_STRIDE = 0x94u,
     BATTLE_GAME_MODE = 0x0087cfa0u, /* g_battle_game_mode */
+    BATTLE_MODE_6 = 6u, /* brings fighters in through slots 2 and 3 (battle_team_member_enter_mode6) */
     BATTLE_MODE_TEAM = 8u,
+    GAME_TAG_MATCH = 0x0087d49du,      /* g_game_tag_match */
+    FIGHTER_BANK_LOADED = 0x0087ad74u, /* g_fighter_bank_loaded: one byte per fighter slot */
+    FIGHTER_BANK_UNLOAD = 0x000d3ac0u, /* fighter_bank_unload (cdecl, 1 argument: the slot) */
+    STACK_KEPT = 0x400u,               /* stack below ESP the unload call may write (it used 0x60) */
     TEAM_BATTLE_ROSTERS = 0x0087ad3cu, /* g_team_battle_rosters: 2 teams x 22 bytes */
     TEAM_BATTLE_ROSTERS_BYTES = 0x2cu,
     ROUND_END_BANNER = 0x0087d492u, /* g_round_end_banner_id: 0xff when no banner pending */
@@ -308,6 +313,33 @@ static void live_lockstep_frame(void)
     kernel_return_caller_cleanup(0u);
 }
 
+/* A plain fight uses fighter slots 0 and 1 alone. A bank still loaded in slot
+   2 or 3 (the two fighters a spectator watched, or the partners of an earlier
+   Tag match) is on that side only: the game unloads those slots just where it
+   wants their memory (0xaadd0 in the lobby, 0xc5d40 for the stage). The loaded
+   flag is fight state the desync check hashes, so the session ended at its
+   first check, and the round reset (0xc5080) works on every flagged slot.
+   Unload the bank as 0xc5d40 does, and not the slot's model (0xd3fa0), which
+   this fight may use (live_fight_rules.c). A slot whose flag is clear may hold
+   the stage, and is left alone. Only one side makes the call, so it leaves no
+   trace: the fight reads leftover stack words into state the peers compare. */
+static void unload_idle_partner_banks(void)
+{
+    const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
+    if (*recomp_memory(GAME_TAG_MATCH, 1u) != 0u || mode == BATTLE_MODE_6 || mode == BATTLE_MODE_TEAM) return;
+    for (uint32_t slot = 2u; slot < 4u; ++slot) {
+        if (*recomp_memory(FIGHTER_BANK_LOADED + slot, 1u) == 0u) continue;
+        const RecompRegisters registers = recomp_runtime.registers;
+        uint8_t below[STACK_KEPT];
+        uint8_t *stack = recomp_memory(registers.esp - STACK_KEPT, STACK_KEPT);
+        memcpy(below, stack, STACK_KEPT);
+        kernel_call_guest(FIGHTER_BANK_UNLOAD, &slot, 1u);
+        memcpy(stack, below, STACK_KEPT);
+        recomp_runtime.registers = registers;
+        fprintf(stderr, "recomp live: unloaded the fighter bank left in slot %u\n", slot);
+    }
+}
+
 static void live_round_start(void)
 {
     uint32_t local = 0u, opponent = 0u;
@@ -320,6 +352,7 @@ static void live_round_start(void)
     if (*recomp_memory(BATTLE_GAME_MODE, 1u) != BATTLE_MODE_TEAM)
         memset(recomp_memory(TEAM_BATTLE_ROSTERS, TEAM_BATTLE_ROSTERS_BYTES), 0, TEAM_BATTLE_ROSTERS_BYTES);
     *recomp_memory(ROUND_END_BANNER, 1u) = 0xffu;
+    unload_idle_partner_banks();
     if (recomp_game_live_fight_pair(&local, &opponent)) recomp_live_round_started(opponent);
     else
         fprintf(stderr, "recomp live: the session names no lockstep fighter pair; "

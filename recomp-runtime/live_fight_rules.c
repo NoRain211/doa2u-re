@@ -89,6 +89,12 @@ static const RecompRamRange kept[] = {
    (g_stage_slot, 0x8783a9) and what the other holds (g_stage_ids,
    0x87cfa4) follow each side's earlier fights; the fight reads the stage
    through the slot, so both sides play the same one.
+   A fighter's model has two slots per side in the same way (its cache at
+   0x8a3fac): 0xd54d0 takes the side's other slot when that one already holds
+   the character and costume, so the slot each side's model is in (the side
+   record's +0x22, 0x87ae52 and 0x87aee6) follows each runner's earlier
+   matches. The fight reads the model's sections through the slot
+   (char_data_section 0xd3360), and their pointers already stay out.
    Offline 2P Versus's stage rotation (0x8783b5) and its Tag (0x87d3ec) and
    Team (0x87d48c) siblings in FUN_000c7c80 are never read in Live (DAT_00877c9b
    is 1 online), and the attack hitbox radii 0x87d408-0x87d480 are read only for
@@ -135,6 +141,7 @@ static const RecompRamRange own[] = {
     {0x0087a900u, 0x0087a940u}, /* a view-projection matrix */
     {0x0087ad6cu, 0x0087ad70u}, {0x0087ae02u, 0x0087ae03u}, /* g_pause_menu_open */
     {0x0087ae1cu, 0x0087ae2cu},
+    {0x0087ae52u, 0x0087ae53u}, {0x0087aee6u, 0x0087aee7u}, /* each side's model slot */
     {0x0087af5cu, 0x0087af78u}, {0x0087af88u, 0x0087af8cu}, /* demo: fighter 2's record */
     {0x0087bfa0u, 0x0087c7a0u}, /* demo */
     {0x0087cfa4u, 0x0087cfa6u}, /* g_stage_ids */
