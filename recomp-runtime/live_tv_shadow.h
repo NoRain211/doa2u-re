@@ -42,6 +42,11 @@ enum {
     TV_ONLINE_STATE = 0x00f24904u,        /* g_online_state (6 idle, 0xa in session, 0xe joining) */
     TV_LIVE_PAGES = 0x00f25208u,          /* g_live_pages (+0x84 next, +0x88 mode, +0x870 lobby substate) */
     TV_LIVE_PAGE_TABLE = 0x007c0040u,     /* stride 20; +0x0c begin_leave */
+    TV_RECENT_PLAYERS = 0x00f1b080u,      /* g_recent_players: 30 x 0x40, +0 XUID, +0x38 profile record pointer */
+    TV_RECENT_PLAYER_BYTES = 0x40u,
+    TV_RECENT_PLAYER_MAX = 30u,
+    TV_RECENT_PLAYER_COUNT = 0x00f1caa8u,
+    TV_PROFILE_RECORD_GRADE = 0x25u,      /* u8 in a profile record: the grade a lobby row shows */
     TV_ONLINE_SESSION_JOIN = 0x002a4300u, /* online_session_join(index, flag) */
     TV_ONLINE_SESSION_LEAVE = 0x002a4560u,/* online_session_leave() */
     TV_ONLINE_SESSION_TEARDOWN = 0x002a3ea0u, /* online_session_teardown() */
@@ -70,6 +75,11 @@ uint64_t recomp_live_tv_shadow_slot0_xuid(const RecompLiveTvState *state,
    spectator compacted out of g_session_players, then restores the table. Any
    other table runs body unchanged. */
 void recomp_live_tv_with_visible_roster(void (*body)(void));
+
+/* Gives each listed player the grade its host published. A lobby row shows another
+   player's grade from the profile record that player sends every member (packet
+   type 0x15, kept by XUID in g_recent_players); a viewer is sent none. */
+void recomp_live_tv_write_roster_grades(const RecompLiveTvState *state);
 
 size_t recomp_live_tv_build_type2(uint8_t *out, size_t capacity, const RecompLiveTvState *state,
     const RecompLiveUser *local_user);

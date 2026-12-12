@@ -3036,7 +3036,7 @@ class LiveTest(unittest.TestCase):
         # B also hosts an invite-only private lobby (0 public slots) which must stay hidden.
         self.put(B_AT, req=12, slots=(0, 0, 1, 3), now=1.2)
         self._tv_lobby_state(B_AT, kid_full, mm.TV_FLAG_IN_FIGHT, B, A,
-                             players=((B, 0x0a000102, b"AYANE".ljust(16, b"\0"), 0x80),), req=13, now=1.3)
+                             players=((B, 0x0a000102, b"AYANE".ljust(15, b"\0"), 0, 0x80),), req=13, now=1.3)
         answers = self.send(live(mm.TV_LIST, mm.TV_LIST_BODY.pack(14)), C_AT, 1.4)
         rows = [p[mm.ASKED - mm.TOKEN:] for p, to in answers if to == C_AT and p[5] == mm.TV_ROW]
         self.assertEqual(len(rows), 2)
@@ -3091,9 +3091,9 @@ class LiveTest(unittest.TestCase):
         self.online()
         kid = self.put(A_AT, req=10, slots=(1, 7, 0, 0), now=1.0)[2]
         # A's last state still lists C, who just backed out of the lobby, as fighter 1.
-        players = ((A, 0x0a000101, b"KASUMI".ljust(16, b"\0"), 0x80),
-                   (C, 0x0a000103, b"HAYATE".ljust(16, b"\0"), 0x00),
-                   (B, 0x0a000102, b"AYANE".ljust(16, b"\0"), 0x00))
+        players = ((A, 0x0a000101, b"KASUMI".ljust(15, b"\0"), 9, 0x80),
+                   (C, 0x0a000103, b"HAYATE".ljust(15, b"\0"), 0, 0x00),
+                   (B, 0x0a000102, b"AYANE".ljust(15, b"\0"), 12, 0x00))
         self._tv_lobby_state(A_AT, kid, 0, A, C, players=players, req=11, now=1.1)
         out = self._tv_watch(C_AT, kid, mm.TV_ACTION_WATCH, req=12, now=1.2)
         states = [p for p, to in out if to == C_AT and p[5] == mm.TV_STATE]
@@ -3103,9 +3103,9 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((head[6], head[7]), (A, 0))
         settings_len, count = head[8], head[9]
         entries = offset + mm.TV_STATE_HEAD.size + settings_len
-        xuids = [mm.TV_PLAYER_ENTRY.unpack_from(states[0], entries + i * mm.TV_PLAYER_ENTRY.size)[0]
-                 for i in range(count)]
-        self.assertEqual(xuids, [A, B])
+        seen = [mm.TV_PLAYER_ENTRY.unpack_from(states[0], entries + i * mm.TV_PLAYER_ENTRY.size)
+                for i in range(count)]
+        self.assertEqual([(p[0], p[3]) for p in seen], [(A, 9), (B, 12)])  # each player and their grade
         # Another viewer still sees the host's state unchanged.
         out_b = self._tv_watch(B_AT, kid, mm.TV_ACTION_WATCH, req=13, now=1.3)
         head_b = mm.TV_STATE_HEAD.unpack_from(

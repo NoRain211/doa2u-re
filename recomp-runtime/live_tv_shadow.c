@@ -82,7 +82,7 @@ static void fill_real_xnaddr(uint8_t xnaddr[0x24], const RecompLiveAddress *addr
 }
 
 static void fill_player_slot(uint8_t slot[TV_SESSION_PLAYER_BYTES], uint64_t xuid, uint32_t virtual_ina,
-    const char *gamertag, uint8_t flags)
+    const char *gamertag, uint8_t flags, uint8_t grade)
 {
     memset(slot, 0, TV_SESSION_PLAYER_BYTES);
     fill_xnaddr(slot, virtual_ina, xuid);
@@ -96,7 +96,7 @@ static void fill_player_slot(uint8_t slot[TV_SESSION_PLAYER_BYTES], uint64_t xui
         ++len;
     }
     slot[0x5cu] = flags;
-    slot[0x5du] = 0u;
+    slot[0x5du] = grade;
 }
 
 /* Seats the unused player named xuid, else the first unused player, else a placeholder. */
@@ -241,6 +241,24 @@ void recomp_live_tv_with_visible_roster(void (*body)(void))
     *count_slot = count;
 }
 
+void recomp_live_tv_write_roster_grades(const RecompLiveTvState *state)
+{
+    if (state == NULL || !recomp_live_tv_guest_ready()) return;
+    uint32_t recent = *recomp_memory_u32(TV_RECENT_PLAYER_COUNT);
+    if (recent > TV_RECENT_PLAYER_MAX) recent = TV_RECENT_PLAYER_MAX;
+    for (uint32_t i = 0u; i < recent; ++i) {
+        const uint8_t *entry = recomp_memory(TV_RECENT_PLAYERS + i * TV_RECENT_PLAYER_BYTES, TV_RECENT_PLAYER_BYTES);
+        uint64_t xuid = 0u;
+        uint32_t record = 0u;
+        memcpy(&xuid, entry, 8u);
+        memcpy(&record, entry + 0x38u, 4u);
+        if (record == 0u) continue;
+        for (uint8_t p = 0u; p < state->player_count && p < RECOMP_LIVE_TV_MAX_PLAYERS; ++p)
+            if (state->players[p].xuid == xuid)
+                *recomp_memory(record + TV_PROFILE_RECORD_GRADE, 1u) = state->players[p].grade;
+    }
+}
+
 static void fill_settings_bytes(uint8_t dest[TV_SETTINGS_BYTES], const RecompLiveTvState *state)
 {
     memset(dest, 0, TV_SETTINGS_BYTES);
@@ -269,7 +287,7 @@ size_t recomp_live_tv_build_type2(uint8_t *out, size_t capacity, const RecompLiv
     out[0x34u] = count;
     for (uint8_t i = 0u; i < count; ++i)
         fill_player_slot(out + 0x39u + (size_t)i * TV_SESSION_PLAYER_BYTES,
-            roster[i].xuid, roster[i].virtual_ina, roster[i].gamertag, roster[i].flags);
+            roster[i].xuid, roster[i].virtual_ina, roster[i].gamertag, roster[i].flags, roster[i].grade);
     return total;
 }
 
@@ -286,7 +304,7 @@ size_t recomp_live_tv_build_type10(uint8_t *out, size_t capacity, const RecompLi
     out[3] = count;
     for (uint8_t i = 0u; i < count; ++i)
         fill_player_slot(out + 8u + (size_t)i * TV_SESSION_PLAYER_BYTES,
-            roster[i].xuid, roster[i].virtual_ina, roster[i].gamertag, roster[i].flags);
+            roster[i].xuid, roster[i].virtual_ina, roster[i].gamertag, roster[i].flags, roster[i].grade);
     return total;
 }
 
@@ -351,6 +369,7 @@ void recomp_live_tv_read_lobby_state(RecompLiveTvState *out)
         }
         dst->gamertag[len] = '\0';
         dst->flags = slot[0x5cu];
+        dst->grade = slot[0x5du];
     }
     if ((*recomp_memory(TV_LOCKSTEP_FLAGS, 1u) & 1u) != 0u) {
         memcpy(&out->fighter0_xuid, recomp_memory(TV_LOCKSTEP_P0, 8u), 8u);

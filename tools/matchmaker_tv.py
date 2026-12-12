@@ -50,7 +50,7 @@ TV_STATUS_BODY = struct.Struct(">II8sBBBBB")  # req, hresult, kid, spectators, m
 TV_LOBBY_STATE_HEAD = struct.Struct(">I8sBQQHB")  # req, kid, flags, fighter0, fighter1, settings_len, player_count
 # kid, flags, spectators, waitlist_pos, offer_s, public_open, fighter0, fighter1, settings_len, player_count
 TV_STATE_HEAD = struct.Struct(">8sBBBBBQQHB")
-TV_PLAYER_ENTRY = struct.Struct(">QI16sB")  # xuid, virtual_ina, gamertag, player_flags
+TV_PLAYER_ENTRY = struct.Struct(">QI15sBB")  # xuid, virtual_ina, gamertag, grade, player_flags
 TV_PUBLISH_HEAD = struct.Struct(">8sBH")  # kid, stream_kind, payload_len
 TV_FRAME_HEAD = struct.Struct(">8sBBH")  # kid, stream_kind, frame_flags, payload_len
 TV_NOTIFY_BODY = struct.Struct(">8sBBBQ")  # kid, event, value, extra, xuid
@@ -93,7 +93,7 @@ class TvSession:
         self.fighter0_xuid = 0
         self.fighter1_xuid = 0
         self.settings = b""
-        self.players = ()  # tuple of (xuid, ina_int, gamertag_bytes16, flags)
+        self.players = ()  # tuple of (xuid, ina_int, gamertag_bytes15, grade, flags)
         self.header = None  # cached msg10 header bytes (subtype 2/3) while in_fight
         self.publisher_xuid = None
         self.publisher_seen = 0.0
@@ -230,7 +230,7 @@ class MatchmakerTv:
         fighter1 = 0 if tv.fighter1_xuid == viewer.xuid else tv.fighter1_xuid
         if not players:
             players = ((session.host.xuid, self.ina_bytes(session.host.ina),
-                        self.padded(session.host.gamertag, 16), 0x80),)
+                        self.padded(session.host.gamertag, 15), 0, 0x80),)
         settings = tv.settings[:TV_MAX_SETTINGS]
         flags = tv.flags & TV_FLAG_IN_FIGHT
         if tv.has_reservation(now):
@@ -329,7 +329,7 @@ class MatchmakerTv:
     def _fighter_tag(self, session, xuid):
         if not xuid:
             return b""
-        for pxuid, _ina, tag, _pflags in session.tv.players:
+        for pxuid, _ina, tag, _grade, _pflags in session.tv.players:
             if pxuid == xuid:
                 return tag.rstrip(b"\0")
         account = self.mm.accounts.get(xuid)

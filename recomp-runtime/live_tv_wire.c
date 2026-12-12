@@ -7,7 +7,7 @@
 
 enum {
     TV_WIRE_PORT = 1000u,
-    TV_WIRE_PLAYER_BYTES = 8u + 4u + 16u + 1u,
+    TV_WIRE_PLAYER_BYTES = 8u + 4u + 15u + 1u + 1u, /* xuid, address, gamertag, grade, flags */
     TV_WIRE_LOBBY_STATE_HEAD = MATCH_ASKED + 4u + 8u + 1u + 8u + 8u + 2u + 1u,
     TV_WIRE_PUBLISH_HEAD = MATCH_ASKED + 8u + 1u + 2u,
     TV_WIRE_ROW_HEAD = 4u + 4u + 1u + 1u,
@@ -54,6 +54,7 @@ size_t recomp_live_tv_encode_lobby_state(uint8_t *packet, size_t capacity, uint3
         size_t len = 0u;
         while (len < 15u && state->players[i].gamertag[len] != '\0') ++len;
         memcpy(cursor + 12u, state->players[i].gamertag, len);
+        cursor[27] = state->players[i].grade;
         cursor[28] = state->players[i].flags;
     }
     return size;
@@ -160,6 +161,7 @@ bool recomp_live_tv_decode_state(const uint8_t *body, size_t size, RecompLiveTvS
         out->players[i].xuid = get64be(at);
         memcpy(&out->players[i].virtual_ina, at + 8u, 4u);
         copy_tag(out->players[i].gamertag, at + 12u);
+        out->players[i].grade = at[27];
         out->players[i].flags = at[28];
     }
     return true;
