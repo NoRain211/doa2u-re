@@ -910,7 +910,82 @@ static void test_join_after_match_and_lobby_exit_freeze(void)
     *recomp_memory_u32(0x00f099ecu) = 0u;
     recomp_live_tv_tick(414u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 0u); /* the session went first: no abort flag stays for a later fight */
     recomp_live_tv_close_browser();
+
+    /* A watched match's end: role 1 and the battle task's abort flag, since the
+       game drops a msg10 END unless its role is 5. A game still waiting for the
+       header or first frame is let on to that task. An END before any header
+       ends nothing. The viewer keeps watching the lobby. */
+    CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));
+    recomp_live_tv_tick(415u);
+    CHECK(installed_interceptor(0x01fefe0au, join_pkt, sizeof join_pkt));
+    *recomp_memory(0x00878392u, 1u) = 5u;
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory(0x00df5dd8u, 1u) = 7u; /* the Live scene */
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    *recomp_memory_u32(0x00f099ecu) = 3u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    RecompLiveTvFrame end_frame;
+    memset(&end_frame, 0, sizeof end_frame);
+    memcpy(end_frame.kid, mock.rows[0].session.id.kid, 8u);
+    end_frame.stream_kind = RECOMP_LIVE_TV_STREAM_END;
+    end_frame.size = 0x19u;
+    end_frame.data[0x10] = 10u;
+    end_frame.data[0x14] = 0x19u;
+    injected_count = 0u; /* the capture holds 16 packets */
+    mock.cbs.on_frame(&end_frame, mock.cbs.user);
+    CHECK(injected_count == 0u && *recomp_memory_u32(0x008a3ca4u) == 0u);
+    RecompLiveTvFrame header_frame;
+    memset(&header_frame, 0, sizeof header_frame);
+    memcpy(header_frame.kid, mock.rows[0].session.id.kid, 8u);
+    header_frame.stream_kind = RECOMP_LIVE_TV_STREAM_HEADER;
+    header_frame.size = 0x1du;
+    header_frame.data[0x10] = 2u;
+    header_frame.data[0x14] = 0x1du;
+    mock.cbs.on_frame(&header_frame, mock.cbs.user);
+    injected_count = 0u;
+    mock.cbs.on_frame(&end_frame, mock.cbs.user);
+    CHECK(injected_count == 1u && injected_packets[0][2] == 8u && injected_packets[0][12] == 1u);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    *recomp_memory_u32(0x00f1ac04u) = 2u; /* still waiting for the header */
+    recomp_live_tv_tick(417u);
+    CHECK(*recomp_memory_u32(0x00f1ac04u) == 0u);
+    *recomp_memory_u32(0x008a3ca4u) = 0u; /* the battle task aborted */
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(418u);
+    CHECK(injected_count == 1u && recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING);
+
+    /* Leaving mid-round goes the same way, and the session goes only once the
+       fight is gone and the lobby page is back. g_game_mode stays 5 after a
+       fight, so the Live scene lets the match list open again. */
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *recomp_memory_u32(0x00f09a44u) = 4u;
+    *recomp_memory_u32(0x00f25208u) = 24u;
+    injected_count = 0u;
+    const unsigned leaves_before = guest_leave_calls;
+    press_pad(0u, 1u, 430u); /* B while watching a fight */
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == leaves_before);
+    CHECK(injected_packets[injected_count - 1u][2] == 8u && injected_packets[injected_count - 1u][12] == 1u);
+    CHECK(*recomp_memory_u32(0x008a3ca4u) == 1u);
+    const unsigned inj_abort = injected_count;
+    recomp_live_tv_tick(431u);
+    CHECK(guest_leave_calls == leaves_before);
+    *recomp_memory_u32(0x008a3ca4u) = 0u; /* the battle task aborted */
+    *recomp_memory(0x008a56d0u, 1u) = 0u;
+    recomp_live_tv_tick(432u);
+    CHECK(guest_leave_calls == leaves_before); /* not yet on the lobby page */
+    *recomp_memory_u32(0x00f25208u) = 21u;
+    recomp_live_tv_tick(433u);
+    CHECK(guest_leave_calls == leaves_before + 1u && injected_count == inj_abort);
+    *recomp_memory_u32(0x00f09a44u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 2u;
+    *recomp_memory_u32(0x00f099ecu) = 0u;
+    recomp_live_tv_tick(434u);
+    CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER); /* in g_game_mode 5 */
+    recomp_live_tv_close_browser();
+    *recomp_memory(0x00878392u, 1u) = 21u;
+    *recomp_memory(0x00df5dd8u, 1u) = 0u;
 
     /* Malformed relayed msg10 frame (wrong subtype/size) MUST be rejected before injection. */
     CHECK(recomp_live_tv_watch_kid(mock.rows[0].session.id.kid));

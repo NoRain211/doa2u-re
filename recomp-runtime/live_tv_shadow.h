@@ -22,6 +22,8 @@ enum {
     TV_SESSION_PLAYER_BYTES = 0x5eu,
     TV_SESSION_PLAYER_COUNT = 0x00f099ecu,
     TV_SESSION_RECORDS = 0x00f192a8u,     /* g_session_player_record_ptrs: 8 x u32, parallel to the slots */
+    TV_BATTLE_ABORT = 0x008a3ca4u,        /* u32: the online battle task ends the fight when set, and clears it */
+    TV_MSG10_STATE = 0x00f1ac04u,         /* u32: 2 waits for a fight's header, 4 for its first frame, 5 takes records */
     TV_MATCH_ROLE = 0x00f09a44u,
     TV_LOCKSTEP_FLAGS = 0x00f0a548u,
     TV_LOCKSTEP_P0 = 0x00f1a190u,
@@ -49,6 +51,7 @@ enum {
 
     /* Live page ids (g_live_page_table 0x7c0040) and DOA ONLINE frontend mode. */
     TV_GAME_MODE_LIVE = 21u,
+    TV_SCENE_LIVE = 7u,
     TV_PAGE_MAIN_MENU = 2,
     TV_PAGE_SEARCH_RESULTS = 5,
     TV_PAGE_FRIEND_LIST = 7,
