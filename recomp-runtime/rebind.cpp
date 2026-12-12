@@ -48,7 +48,10 @@ void listen(int request)
     const int source = device == 0u ? key : button, other = device == 0u ? button : key;
     if (source >= 0) {
         char id[RECOMP_INPUT_PAD_ID_MAX];
-        if (device == 0u || device == RECOMP_REBIND_ALL) {
+        if (requestBinding(request) >= RECOMP_REBIND_MENU) {
+            recomp_input_host_bind_menu_key(requestBinding(request) - RECOMP_REBIND_MENU, source);
+            changed = true;
+        } else if (device == 0u || device == RECOMP_REBIND_ALL) {
             recomp_input_host_bind(requestBinding(request), device == RECOMP_REBIND_ALL, source);
             changed = true;
         } else if (recomp_input_host_pad_id(device - 1u, id) &&
@@ -82,6 +85,10 @@ bool save(const char *variable, bool pad)
         return true;
     }
     std::string out = "{" + setEntries("  ", pad, [pad](unsigned binding) { return recomp_input_host_bound(binding, pad); });
+    for (unsigned menu = 0u; !pad && menu < RECOMP_INPUT_MENU_COUNT; ++menu) {
+        const char *name = recomp_input_host_source_name(false, recomp_input_host_menu_key(menu));
+        out += std::string(",\n  \"") + recomp_input_host_menu_name(menu) + "\": \"" + (name != nullptr ? name : "") + "\"";
+    }
     char id[RECOMP_INPUT_PAD_ID_MAX];
     for (unsigned set = 0u; pad && recomp_input_host_pad_set_id(set, id); ++set) {
         out += std::string(set == 0u ? ",\n  \"controllers\": {\n" : ",\n") + "    \"" + id + "\": {" +
@@ -103,6 +110,9 @@ void parseSet(const char *path, const RecompSettingsEntries &entries, bool pad, 
 {
     for (const auto &[key, value] : entries) {
         if (pad && key == CONTROLLERS) continue;
+        if (!pad && (key == recomp_input_host_menu_name(RECOMP_INPUT_MENU_CONFIRM) ||
+                     key == recomp_input_host_menu_name(RECOMP_INPUT_MENU_CANCEL)))
+            continue;
         unsigned binding = 0u;
         while (binding < RECOMP_INPUT_BIND_COUNT && key != recomp_input_host_binding_name(binding)) ++binding;
         const bool unbound = value == "\"\"";
@@ -140,6 +150,29 @@ void loadControllers(const char *path, const std::string &value)
     }
 }
 
+// The keyboard's menu keys; one the file leaves out takes the key it gives A or B.
+void loadMenuKeys(const char *path, const RecompSettingsEntries &entries)
+{
+    static const unsigned STANDS_FOR[RECOMP_INPUT_MENU_COUNT] = {RECOMP_INPUT_BIND_A, RECOMP_INPUT_BIND_B};
+    const auto find = [&entries](const char *name) {
+        auto entry = entries.begin();
+        while (entry != entries.end() && entry->first != name) ++entry;
+        return entry;
+    };
+    for (unsigned menu = 0u; menu < RECOMP_INPUT_MENU_COUNT; ++menu) {
+        const auto own = find(recomp_input_host_menu_name(menu));
+        if (own == entries.end()) {
+            if (find(recomp_input_host_binding_name(STANDS_FOR[menu])) != entries.end())
+                recomp_input_host_bind_menu_key(menu, recomp_input_host_bound(STANDS_FOR[menu], false));
+            continue;
+        }
+        std::string name;
+        const int key = recomp_settings_string(own->second, &name) ? recomp_input_host_source(false, name.c_str()) : -1;
+        if (key >= 0) recomp_input_host_bind_menu_key(menu, key);
+        else std::fprintf(stderr, "recomp rebind: %s: cannot bind %s to %s\n", path, own->first.c_str(), own->second.c_str());
+    }
+}
+
 void load(const char *variable, bool pad)
 {
     const char *path = std::getenv(variable);
@@ -156,6 +189,7 @@ void load(const char *variable, bool pad)
     recomp_input_host_load_bindings(pad, sources, given);
     for (const auto &[key, value] : entries)
         if (pad && key == CONTROLLERS) loadControllers(path, value);
+    if (!pad) loadMenuKeys(path, entries);
 }
 
 } // namespace
@@ -168,7 +202,7 @@ void recomp_rebind_load(void)
 
 void recomp_rebind_listen(unsigned binding, unsigned device)
 {
-    if (binding >= RECOMP_INPUT_BIND_COUNT || device > RECOMP_REBIND_ALL) return;
+    if (binding >= RECOMP_REBIND_MENU + (device == 0u ? RECOMP_INPUT_MENU_COUNT : 0u) || device > RECOMP_REBIND_ALL) return;
     armed = false;
     listening = makeRequest(binding, device);
 }
@@ -180,6 +214,8 @@ void recomp_rebind_reset(unsigned device) { if (device <= RECOMP_REBIND_ALL) res
 const char *recomp_rebind_name(unsigned binding, unsigned device)
 {
     char id[RECOMP_INPUT_PAD_ID_MAX];
+    if (binding >= RECOMP_REBIND_MENU)
+        return device == 0u ? recomp_input_host_source_name(false, recomp_input_host_menu_key(binding - RECOMP_REBIND_MENU)) : nullptr;
     if (device == 0u || device == RECOMP_REBIND_ALL)
         return recomp_input_host_source_name(device == RECOMP_REBIND_ALL, recomp_input_host_bound(binding, device == RECOMP_REBIND_ALL));
     if (device > RECOMP_INPUT_PORT_COUNT || !recomp_input_host_pad_id(device - 1u, id)) return nullptr;
@@ -189,6 +225,7 @@ const char *recomp_rebind_name(unsigned binding, unsigned device)
 const char *recomp_rebind_label(unsigned binding, unsigned device)
 {
     char id[RECOMP_INPUT_PAD_ID_MAX];
+    if (binding >= RECOMP_REBIND_MENU) return recomp_rebind_name(binding, device);
     if (device == 0u || device == RECOMP_REBIND_ALL)
         return recomp_input_host_source_label(device == RECOMP_REBIND_ALL,
             recomp_input_host_bound(binding, device == RECOMP_REBIND_ALL));
@@ -213,6 +250,8 @@ void recomp_rebind_filter(uint32_t port, RecompInputGamepad *pad)
         if (device == 0u || device == RECOMP_REBIND_ALL) {
             for (unsigned binding = 0u; binding < RECOMP_INPUT_BIND_COUNT; ++binding)
                 recomp_input_host_bind(binding, device == RECOMP_REBIND_ALL, -1);
+            for (unsigned menu = 0u; device == 0u && menu < RECOMP_INPUT_MENU_COUNT; ++menu)
+                recomp_input_host_bind_menu_key(menu, -1);
             changed = true;
         } else if (recomp_input_host_pad_id(device - 1u, id)) {
             recomp_input_host_pad_reset(id);

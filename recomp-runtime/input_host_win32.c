@@ -547,7 +547,7 @@ static bool sample_keyboard(void)
     const bool text_wanted = recomp_input_keyboard_text_wanted();
     sync_text_swallow(text_wanted, false);
     if (text_wanted) return true;
-    recomp_input_bindings_apply_keyboard(pressed, &keyboard_buttons);
+    recomp_input_bindings_apply_keyboard(pressed, pad_rebind_active(), &keyboard_buttons);
     if (pad_has_input(&keyboard_buttons)) last_input_keyboard = true;
     return true;
 }

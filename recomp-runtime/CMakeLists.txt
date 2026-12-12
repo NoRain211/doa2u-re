@@ -663,6 +663,9 @@ if(TEST recomp-runtime-input-host-sdl)
     set_tests_properties(recomp-runtime-input-host-keymap PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
     add_test(NAME recomp-runtime-input-host-pad-sets COMMAND recomp_input_host_test sets)
+    add_test(NAME recomp-runtime-input-host-menu-keys COMMAND recomp_input_host_test menus)
+    set_tests_properties(recomp-runtime-input-host-menu-keys PROPERTIES
+        ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
 endif()
 if(WIN32)
     add_library(recomp_audio STATIC audio_output_xaudio2.cpp audio_xtalk_xapo.cpp

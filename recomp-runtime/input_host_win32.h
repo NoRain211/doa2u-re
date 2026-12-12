@@ -65,12 +65,27 @@ const char *recomp_input_host_source_name(bool pad, int source);
 const char *recomp_input_host_source_label(bool pad, int source);
 /* The same for the pad on one port, named by that pad's own type. */
 const char *recomp_input_host_port_source_label(uint32_t port, int source);
+/* The keyboard's menu keys: what confirms (presses A) and cancels (presses B)
+   while the pad rebind predicate below says no fight is on. Then the keys
+   bound to A and B press nothing, so a fight's F+P and Kick can sit on other
+   keys than the menus' Confirm and Cancel; in fights the bindings apply. They
+   default to Z and X, A's and B's keys. private/keyboard.json names them
+   "confirm" and "cancel" (rebind.h). */
+enum { RECOMP_INPUT_MENU_CONFIRM, RECOMP_INPUT_MENU_CANCEL, RECOMP_INPUT_MENU_COUNT };
+/* Its name in the JSON file: "confirm" or "cancel"; NULL past the last. */
+const char *recomp_input_host_menu_name(unsigned menu);
+/* Its virtual-key code; -1 past the last. */
+int recomp_input_host_menu_key(unsigned menu);
+/* Gives key (-1: its default) to a menu key; the other menu key, if it had
+   key, takes the old one. A key the bindings cannot take changes nothing. */
+void recomp_input_host_bind_menu_key(unsigned menu, int key);
 /* What presses a binding in menus on the active pad (always the default pad
    button, since controller rebinds apply only during fights); NULL if invalid. */
 const char *recomp_input_host_binding_label(unsigned binding);
-/* Predicate checked when sampling a controller: while it returns false, host
-   pad bindings fall back to the default 1:1 Xbox pad layout so menus stay
-   navigable; keyboard bindings always apply. NULL enables pad rebinds always. */
+/* Predicate checked when sampling: while it returns false, host pad bindings
+   fall back to the default 1:1 Xbox pad layout so menus stay navigable, and
+   the keyboard's A and B come from its menu keys; its other bindings always
+   apply. NULL enables pad rebinds and the keyboard's A and B keys always. */
 typedef bool (*RecompInputPadRebindPredicate)(void);
 void recomp_input_host_set_pad_rebind_predicate(RecompInputPadRebindPredicate predicate);
 /* True when the pad the menus speak for (port 0's, else the first connected)

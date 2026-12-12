@@ -2142,7 +2142,14 @@ class KeyBindingsDialog : Form
         new BindingSpec("right", "D-Pad Right", "Right"),
         new BindingSpec("start", "Start", "Enter"),
         new BindingSpec("back", "Back", "Backspace"),
+        // The menus' Confirm and Cancel: A and B outside fights, so they may share keys with the buttons.
+        new BindingSpec("confirm", "Confirm", "Z"),
+        new BindingSpec("cancel", "Cancel", "X"),
     };
+    const int FirstMenuKey = 14;
+
+    // Buttons and menu keys are bound apart: a key is taken from another binding of its own kind.
+    static bool SameKind(int i, int j) { return (i >= FirstMenuKey) == (j >= FirstMenuKey); }
 
     readonly string[] bound = new string[Specs.Length];
     readonly Button[] buttons = new Button[Specs.Length];
@@ -2159,7 +2166,7 @@ class KeyBindingsDialog : Form
         KeyPreview = true;
         BackColor = Color.FromArgb(24, 20, 18);
         ForeColor = Color.FromArgb(240, 232, 224);
-        ClientSize = new Size(460, 344);
+        ClientSize = new Size(460, 380);
 
         LoadBindings();
 
@@ -2167,7 +2174,7 @@ class KeyBindingsDialog : Form
         var keyFont = new Font("Arial", 9.5f, FontStyle.Bold);
         for (int i = 0; i < Specs.Length; i++)
         {
-            int col = i / 7, r = i % 7;
+            int col = i / 8, r = i % 8;
             int x = 18 + col * 220, y = 18 + r * 36;
             Controls.Add(new Label {
                 Text = Specs[i].Label, Font = labelFont, ForeColor = Color.FromArgb(228, 218, 208),
@@ -2188,15 +2195,15 @@ class KeyBindingsDialog : Form
         hint = new Label {
             Text = "Click a key to rebind it. Click it again to cancel.",
             Font = new Font("Arial", 9, FontStyle.Italic), ForeColor = Color.FromArgb(196, 180, 166),
-            Location = new Point(18, 276), Size = new Size(424, 20)
+            Location = new Point(18, 312), Size = new Size(424, 20)
         };
         Controls.Add(hint);
 
-        var resetBtn = MakeActionButton("Defaults", 18, 304, 100);
+        var resetBtn = MakeActionButton("Defaults", 18, 340, 100);
         resetBtn.Click += delegate { ResetDefaults(); };
-        var cancelBtn = MakeActionButton("Cancel", 246, 304, 92);
+        var cancelBtn = MakeActionButton("Cancel", 246, 340, 92);
         cancelBtn.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-        var saveBtn = MakeActionButton("Save", 346, 304, 96);
+        var saveBtn = MakeActionButton("Save", 346, 340, 96);
         saveBtn.BackColor = Color.FromArgb(164, 58, 36);
         saveBtn.Click += delegate { SaveBindings(); DialogResult = DialogResult.OK; Close(); };
         Controls.Add(resetBtn);
@@ -2240,9 +2247,16 @@ class KeyBindingsDialog : Form
                     }
                 }
             }
+            // A file from before the menu keys: Confirm and Cancel keep A's and B's keys, as the game reads it.
+            for (int i = FirstMenuKey; i < Specs.Length; i++)
+                if (!given[i] && given[i - FirstMenuKey] && bound[i - FirstMenuKey].Length > 0)
+                {
+                    bound[i] = bound[i - FirstMenuKey];
+                    given[i] = true;
+                }
             for (int i = 0; i < Specs.Length; i++)
                 for (int j = 0; j < Specs.Length; j++)
-                    if (!given[i] && given[j] && bound[i].Length > 0 &&
+                    if (!given[i] && given[j] && SameKind(i, j) && bound[i].Length > 0 &&
                         string.Equals(bound[i], bound[j], StringComparison.OrdinalIgnoreCase))
                         bound[i] = "";
         }
@@ -2339,7 +2353,8 @@ class KeyBindingsDialog : Form
             if (name != null)
             {
                 for (int i = 0; i < Specs.Length; i++)
-                    if (i != listening && string.Equals(bound[i], name, StringComparison.OrdinalIgnoreCase))
+                    if (i != listening && SameKind(i, listening) &&
+                        string.Equals(bound[i], name, StringComparison.OrdinalIgnoreCase))
                         bound[i] = bound[listening];
                 bound[listening] = name;
                 listening = -1;

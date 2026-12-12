@@ -81,6 +81,13 @@ static const struct {
     {"rtrig", 0, RECOMP_INPUT_ANALOG_RTRIG, {'R', RECOMP_INPUT_PAD_SOURCE_RT}},
 };
 
+/* The keyboard's menu keys, Z and X as A's and B's, and the bindings they
+   stand in for outside fights. */
+static const char *const menu_names[RECOMP_INPUT_MENU_COUNT] = {"confirm", "cancel"};
+static const int menu_defaults[RECOMP_INPUT_MENU_COUNT] = {'Z', 'X'};
+static const unsigned menu_bindings[RECOMP_INPUT_MENU_COUNT] = {RECOMP_INPUT_BIND_A, RECOMP_INPUT_BIND_B};
+static int menu_keys[RECOMP_INPUT_MENU_COUNT] = {'Z', 'X'};
+
 /* Shared keyboard (0) and controller (1) sets, plus per-model controller sets
    in the same flat int[RECOMP_INPUT_BIND_COUNT] layout. */
 static int shared_sources[2][RECOMP_INPUT_BIND_COUNT];
@@ -301,6 +308,32 @@ void recomp_input_host_bind(unsigned binding, bool pad, int source)
     unlock_bindings();
 }
 
+const char *recomp_input_host_menu_name(unsigned menu)
+{
+    return menu < RECOMP_INPUT_MENU_COUNT ? menu_names[menu] : NULL;
+}
+
+int recomp_input_host_menu_key(unsigned menu)
+{
+    if (menu >= RECOMP_INPUT_MENU_COUNT) return -1;
+    lock_bindings();
+    const int key = menu_keys[menu];
+    unlock_bindings();
+    return key;
+}
+
+void recomp_input_host_bind_menu_key(unsigned menu, int key)
+{
+    if (menu >= RECOMP_INPUT_MENU_COUNT) return;
+    if (key < 0) key = menu_defaults[menu];
+    if (recomp_input_host_source_name(false, key) == NULL) return;
+    lock_bindings();
+    for (unsigned m = 0u; m < RECOMP_INPUT_MENU_COUNT; ++m)
+        if (menu_keys[m] == key) menu_keys[m] = menu_keys[menu];
+    menu_keys[menu] = key;
+    unlock_bindings();
+}
+
 static void write_binding(RecompInputGamepad *gamepad, size_t binding, uint8_t value)
 {
     if (binding_specs[binding].button != 0u) {
@@ -355,17 +388,45 @@ void recomp_input_bindings_apply_pad(
     }
 }
 
+/* Only where the keyboard is sampled: the fight state of the last sample, and
+   the keys held as it changed, which press nothing until released. */
+static bool keyboard_known, keyboard_in_fight;
+static int keyboard_masked[2u * RECOMP_INPUT_MENU_COUNT];
+
 void recomp_input_bindings_apply_keyboard(
     bool (*is_pressed)(int key),
+    bool in_fight,
     RecompInputGamepad *gamepad)
 {
-    int sources[RECOMP_INPUT_BIND_COUNT];
+    int sources[RECOMP_INPUT_BIND_COUNT], menus[RECOMP_INPUT_MENU_COUNT];
     ensure_loaded();
     lock_bindings();
     memcpy(sources, shared_sources[0], sizeof sources);
+    memcpy(menus, menu_keys, sizeof menus);
     unlock_bindings();
-    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i)
-        if (sources[i] >= 0 && is_pressed(sources[i])) write_binding(gamepad, i, 0xffu);
+    if (keyboard_known && in_fight != keyboard_in_fight)
+        for (unsigned m = 0u; m < RECOMP_INPUT_MENU_COUNT; ++m) {
+            const int keys[2] = {menus[m], sources[menu_bindings[m]]};
+            for (unsigned k = 0u; k < 2u; ++k)
+                keyboard_masked[2u * m + k] = keys[0] != keys[1] && keys[k] >= 0 && is_pressed(keys[k]) ? keys[k] : -1;
+        }
+    keyboard_known = true;
+    keyboard_in_fight = in_fight;
+    bool masked[RECOMP_INPUT_KEY_COUNT] = {false};
+    for (unsigned i = 0u; i < 2u * RECOMP_INPUT_MENU_COUNT; ++i) {
+        const int key = keyboard_masked[i];
+        if (key < 0 || key >= RECOMP_INPUT_KEY_COUNT) continue;
+        if (is_pressed(key)) masked[key] = true;
+        else keyboard_masked[i] = -1;
+    }
+    for (size_t i = 0; i < RECOMP_INPUT_BIND_COUNT; ++i) {
+        if (!in_fight && (i == RECOMP_INPUT_BIND_A || i == RECOMP_INPUT_BIND_B)) continue;
+        if (sources[i] >= 0 && sources[i] < RECOMP_INPUT_KEY_COUNT && !masked[sources[i]] && is_pressed(sources[i]))
+            write_binding(gamepad, i, 0xffu);
+    }
+    for (unsigned m = 0u; !in_fight && m < RECOMP_INPUT_MENU_COUNT; ++m)
+        if (menus[m] >= 0 && menus[m] < RECOMP_INPUT_KEY_COUNT && !masked[menus[m]] && is_pressed(menus[m]))
+            write_binding(gamepad, menu_bindings[m], 0xffu);
 }
 
 bool recomp_input_bindings_key_bound(int vk)
@@ -380,6 +441,7 @@ bool recomp_input_bindings_key_bound(int vk)
             break;
         }
     }
+    for (unsigned m = 0u; m < RECOMP_INPUT_MENU_COUNT; ++m) bound = bound || menu_keys[m] == vk;
     unlock_bindings();
     return bound;
 }

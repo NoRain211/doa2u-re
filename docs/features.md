@@ -467,6 +467,10 @@ keyboard input on any chosen player port (**P1** by default).
 | White / Black | **Q** / **W** |
 | Left / Right Trigger | **E** / **R** |
 | Start / Back | **Enter** / **Backspace** |
+| Menu Confirm / Cancel | **Z** / **X** |
+
+Outside fights the keyboard's A and B come from the **Confirm** and
+**Cancel** keys, so rebinding A or B for a fight leaves menus on Z and X.
 
 ### Global and feature hotkeys
 
@@ -492,14 +496,16 @@ keyboard input on any chosen player port (**P1** by default).
   and shoulder buttons, then the D-pad, Start and Back, then **Default**. Each
   row shows the move as F, P and K bubbles (or a D-pad arrow), its name, and
   what presses it: the A/B/X/Y icon or a PlayStation symbol on a controller,
-  or a keycap with the key or button name. Pick a row, press **A**, then press
+  or a keycap with the key or button name. The keyboard's list starts with
+  its menu **Confirm** and **Cancel** keys. Pick a row, press **A**, then press
   the new key or button (pressing the other device type cancels). **Default**
   resets the selected device.
 - **Launcher (Windows):** **Gameplay > Key Bindings** lets you view and edit
   keyboard bindings before launching.
 - **Fight-only controller scope:** Controller rebinds apply during active
   fights; menus, pause screens, photo mode and the quit prompt keep standard
-  button navigation. Keyboard bindings apply everywhere.
+  button navigation. Keyboard bindings apply everywhere, except that menus
+  take A and B from the Confirm and Cancel keys.
 - **Per-model vs. shared controller layouts:** Each controller model keeps its
   own bindings (shared by identical pads and remembered on reconnect). **All
   Controllers** edits the fallback shared layout used by any model without its
@@ -507,13 +513,16 @@ keyboard input on any chosen player port (**P1** by default).
   returns to the shared layout.
 - **Config files (`private/keyboard.json`, `private/controller.json`):**
   Editable by hand (read at startup; invalid entries are logged and skipped).
-  Example `keyboard.json`: `{"a": "Space", "b": "Ctrl", "start": "Tab"}`.
+  Example `keyboard.json`: `{"a": "Space", "b": "Ctrl", "start": "Tab",
+  "confirm": "Z", "cancel": "X"}`. A file without `confirm` or `cancel` gives
+  them its `a` and `b` keys.
   Example `controller.json` with a DualSense model override (vendor:product ID
   logged on connect, or `guid:<SDL GUID>`):
   `{"a": "LB", "controllers": {"054c:0ce6": {"a": "B", "b": "A"}}}`.
 - **Bindable names:**
   - *Xbox buttons:* `up`, `down`, `left`, `right`, `start`, `back`, `a`, `b`,
-    `x`, `y`, `white`, `black`, `ltrig`, `rtrig`.
+    `x`, `y`, `white`, `black`, `ltrig`, `rtrig`; keyboard only: `confirm`,
+    `cancel`.
   - *Keys:* `A`–`Z`, `0`–`9`, `F1`–`F9`, `F12`, `Up`, `Down`, `Left`, `Right`,
     `Enter`, `Backspace`, `Space`, `Tab`, `Shift`, `Ctrl`, `Esc`. (`F10`, `F11`
     and `Alt+Enter` are reserved and cannot be bound; `F3` and free-camera
