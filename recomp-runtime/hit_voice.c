@@ -638,7 +638,7 @@ static void spectator_side(void)
     const uint8_t character = *recomp_memory(SIDE_CHARACTER + side * SIDE_STRIDE, 1u);
     const bool same = character == last_character[side];
     last_character[side] = character;
-    if (choice == 0u || !same || after >= life || life == 0xffffu || after == 0xffffu) return;
+    if (choice == 0u || !same || after >= life || life == 0xffffu) return;
     voice_hit(side, (uint32_t)(life - after), life, after);
     recomp_hit_voice_pump();
 }

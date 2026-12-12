@@ -73,15 +73,6 @@ void sub_0010CE60(void)
     recomp_runtime.registers.eax = (recomp_runtime.registers.eax & ~0xffu) | (side < 2u ? test_base[side] : 0u);
 }
 
-/* As 0xffd90(frame, side): a spectator's stream frame sets the side's life. */
-static uint16_t stream_life;
-void sub_000FFD90(void)
-{
-    const uint32_t side = ram_u32_at_esp(8u);
-    ram[0x24u + side * 0x94u] = (uint8_t)stream_life;
-    ram[0x25u + side * 0x94u] = (uint8_t)(stream_life >> 8);
-}
-
 static unsigned submits[2], resets[2], first_bytes;
 static int16_t submitted_sample[2];
 static const uint8_t *last_pcm;
@@ -100,6 +91,10 @@ void recomp_audio_output_reset_voice(uint32_t slot) { ++resets[slot - RECOMP_AUD
 
 static void put16(uint8_t *at, unsigned value) { at[0] = (uint8_t)value; at[1] = (uint8_t)(value >> 8); }
 static void put32(uint8_t *at, uint32_t value) { put16(at, value & 0xffffu); put16(at + 2, value >> 16); }
+
+/* As 0xffd90(frame, side): a spectator's stream frame sets the side's life. */
+static unsigned stream_life;
+void sub_000FFD90(void) { put16(ram + 0x24u + ram_u32_at_esp(8u) * 0x94u, stream_life); }
 
 /* A mono 48 kHz 16-bit WAV of `frames` silent frames. */
 static void write_wav_sample(const char *path, uint32_t frames, int16_t sample)
@@ -160,7 +155,7 @@ static void hit(unsigned side, unsigned life, unsigned base, unsigned damage)
 
 static void spectate(unsigned side, unsigned life)
 {
-    stream_life = (uint16_t)life;
+    stream_life = life;
     recomp_runtime.registers.esp = STACK + 0x10u;
     memset(stack + 0x14, 0, 8u);
     stack[0x18] = (uint8_t)side;
