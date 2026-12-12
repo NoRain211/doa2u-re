@@ -430,6 +430,11 @@ int main(void)
     check("GetStatus reports READY | PLAYING",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364104u), gst_args, 2u) == 0u &&
         *recomp_memory_u32(st_out) == (0x1u | 0x10000u));
+    rollback_hidden = true;
+    check("GetStatus on a hidden rollback frame reports READY without PLAYING",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364104u), gst_args, 2u) == 0u &&
+        *recomp_memory_u32(st_out) == 0x1u);
+    rollback_hidden = false;
 
     /* SetHeadroom takes hundredths of a dB (600 = -6 dB), matching dsound_buffer_adapter.c. */
     const uint32_t hr_args[2] = {stream, 600u};
