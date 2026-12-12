@@ -330,21 +330,19 @@ static void live_lockstep_frame(void)
     kernel_return_caller_cleanup(0u);
 }
 
-static uint32_t lockstep_frames = 1u;
-
 static void live_lockstep_set_delay(void)
 {
-    uint32_t delay;
-    recomp_live_lockstep_shape((int32_t)kernel_arg(1u), &lockstep_frames, &delay);
+    uint32_t frames, delay;
+    recomp_live_lockstep_shape((int32_t)kernel_arg(1u), &frames, &delay);
     *recomp_memory_u32(LOCKSTEP_NEXT_DELAY) = delay;
+    *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES) = frames;
     kernel_return_caller_cleanup(delay);
 }
 
-/* Every caller passes 1 right after the delay, which chose the frames. */
+/* Every caller passes 1 right after the delay, which set the frames. */
 static void live_lockstep_set_batch_frames(void)
 {
-    *recomp_memory_u32(LOCKSTEP_NEXT_FRAMES) = lockstep_frames;
-    kernel_return_caller_cleanup(lockstep_frames);
+    kernel_return_caller_cleanup(*recomp_memory_u32(LOCKSTEP_NEXT_FRAMES));
 }
 
 static void live_round_start(void)
