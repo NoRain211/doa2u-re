@@ -75,7 +75,6 @@ enum {
        or at the first pump this long after it, which is the next frame's. The
        game drops a batch it has (online_lockstep_receive 0x29c1b0), as does
        an older runner's. */
-    LIVE_LOCKSTEP_BYTES = 0xf + 4 * 20, /* the id and batch, then at most 4 frames of pads */
     LIVE_LOCKSTEP_AGAIN_MS = 8u,
     /* Punching: repeat to both endpoints this often, and relay after this long. */
     LIVE_PUNCH_MS = 100u,
@@ -257,11 +256,9 @@ typedef struct LivePeer {
     uint16_t queue_head;
     uint16_t queue_count;
     LiveQueued queue[LIVE_PEER_QUEUE];
-    /* The last lockstep batch, until it has gone out again. */
+    /* The last lockstep batch, until it has gone out again (size 0). */
     uint64_t again_ms;
-    uint16_t again_port;
-    uint16_t again_size; /* 0 when none waits */
-    uint8_t again[LIVE_LOCKSTEP_BYTES];
+    LiveQueued again;
 } LivePeer;
 
 /* The matchmaker's name lookup. getaddrinfo blocks, for seconds on a slow
@@ -570,19 +567,18 @@ static void peer_send(LivePeer *peer, uint16_t port, const uint8_t *data, size_t
    ended. */
 static bool lockstep_batch(const uint8_t *data, size_t size)
 {
-    return size >= 0xfu + 20u && size <= LIVE_LOCKSTEP_BYTES && data[2] == 9u &&
-        (get32(data + 3u + 8u) & 0x80000000u) == 0u;
+    return size >= 0xfu + 20u && data[2] == 9u && (get32(data + 3u + 8u) & 0x80000000u) == 0u;
 }
 
 /* Sends the batch that waits again. A peer without a path by now loses it. */
 static void peer_send_again(LivePeer *peer)
 {
-    if (peer->again_size == 0u) return;
+    if (peer->again.size == 0u) return;
     if (peer->state == PEER_INTRODUCED && (peer->relay || peer->connected)) {
-        ++peer->sent_types[log_type(peer->again, peer->again_size)];
-        peer_send(peer, peer->again_port, peer->again, peer->again_size);
+        ++peer->sent_types[log_type(peer->again.data, peer->again.size)];
+        peer_send(peer, peer->again.port, peer->again.data, peer->again.size);
     }
-    peer->again_size = 0u;
+    peer->again.size = 0u;
 }
 
 static void peer_queue(LivePeer *peer, uint16_t port, const uint8_t *data, size_t size)
@@ -1736,9 +1732,9 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
     if (size > 2u && data[2] == 9u) peer_send_again(peer);
     peer_send(peer, port, data, size);
     if (lockstep_batch(data, size)) {
-        memcpy(peer->again, data, size);
-        peer->again_port = port;
-        peer->again_size = (uint16_t)size;
+        memcpy(peer->again.data, data, size);
+        peer->again.port = port;
+        peer->again.size = (uint16_t)size;
         peer->again_ms = peer->sent_ms + LIVE_LOCKSTEP_AGAIN_MS;
     }
     return (int)size;
