@@ -47,10 +47,17 @@
    KO always cries, cutting any grunt, and nothing cuts the cry.
 
    DOA2U's KO replay plays back recorded snapshots and lands no damage, so
-   recomp_hit_voice_frame cries as it shows the KO (see there). */
+   recomp_hit_voice_frame cries as it shows the KO (see there).
+
+   An online spectator runs neither: while a type-16 stream frame arrives,
+   battle_collision_task skips its hit work, and spectator_apply_host_state
+   (0x100970) decodes each side with 0xffd90(frame, side), which writes the
+   side's life from the frame (0x1ff there means 0xffff). A fall in that
+   life is voiced as a hit, its landed damage standing in for the base. */
 enum {
     APPLY_LIFE = 0x00119420u,
     BASE_DAMAGE = 0x0010ce60u,
+    SPECTATOR_SIDE = 0x000ffd90u,
     SIDE_LIFE = 0x0087ae54u,
     SIDE_CHARACTER = 0x0087ae31u,
     SIDE_STRIDE = 0x94u,
@@ -71,6 +78,7 @@ static const int32_t VOLUMES[4] = {0, -1800, -1200, -600};
 
 extern void sub_00119420(void);
 extern void sub_0010CE60(void);
+extern void sub_000FFD90(void);
 
 static const char *const PREFIX[CHARACTERS] = {
     [0] = "zac", [1] = "tin", [2] = "jan", [3] = "ein", [4] = "ryu", [5] = "kas", [6] = "gen",
@@ -614,6 +622,27 @@ static void apply_life(void)
     recomp_hit_voice_pump();
 }
 
+/* 0xffd90(frame, side): cdecl. A tag or Team Battle swap changes the side's
+   character and life together; that fall is no hit. */
+static void spectator_side(void)
+{
+    static uint8_t last_character[2] = {0xffu, 0xffu};
+    const uint32_t side = *recomp_memory(recomp_runtime.registers.esp + 8u, 1u);
+    if (side >= 2u) {
+        sub_000FFD90();
+        return;
+    }
+    const uint16_t life = *recomp_memory_u16(SIDE_LIFE + side * SIDE_STRIDE);
+    sub_000FFD90();
+    const uint16_t after = *recomp_memory_u16(SIDE_LIFE + side * SIDE_STRIDE);
+    const uint8_t character = *recomp_memory(SIDE_CHARACTER + side * SIDE_STRIDE, 1u);
+    const bool same = character == last_character[side];
+    last_character[side] = character;
+    if (choice == 0u || !same || after >= life || life == 0xffffu || after == 0xffffu) return;
+    voice_hit(side, (uint32_t)(life - after), life, after);
+    recomp_hit_voice_pump();
+}
+
 static void preload_banks(void)
 {
     if (choice == 0u || root[0] == '\0') return;
@@ -660,5 +689,8 @@ void recomp_hit_voice_install(const char *directory)
 
 RecompFunction recomp_hit_voice_lookup_manual(uint32_t guest_address)
 {
-    return guest_address == APPLY_LIFE ? apply_life : guest_address == BASE_DAMAGE ? note_base_damage : NULL;
+    return guest_address == APPLY_LIFE ? apply_life
+        : guest_address == BASE_DAMAGE ? note_base_damage
+        : guest_address == SPECTATOR_SIDE ? spectator_side
+        : NULL;
 }

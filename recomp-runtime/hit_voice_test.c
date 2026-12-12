@@ -73,6 +73,15 @@ void sub_0010CE60(void)
     recomp_runtime.registers.eax = (recomp_runtime.registers.eax & ~0xffu) | (side < 2u ? test_base[side] : 0u);
 }
 
+/* As 0xffd90(frame, side): a spectator's stream frame sets the side's life. */
+static uint16_t stream_life;
+void sub_000FFD90(void)
+{
+    const uint32_t side = ram_u32_at_esp(8u);
+    ram[0x24u + side * 0x94u] = (uint8_t)stream_life;
+    ram[0x25u + side * 0x94u] = (uint8_t)(stream_life >> 8);
+}
+
 static unsigned submits[2], resets[2], first_bytes;
 static int16_t submitted_sample[2];
 static const uint8_t *last_pcm;
@@ -147,6 +156,15 @@ static void hit(unsigned side, unsigned life, unsigned base, unsigned damage)
     stack[0x15] = stack[0x16] = stack[0x17] = 0u;
     recomp_hit_voice_lookup_manual(0x0010ce60u)();
     land(side, life, damage);
+}
+
+static void spectate(unsigned side, unsigned life)
+{
+    stream_life = (uint16_t)life;
+    recomp_runtime.registers.esp = STACK + 0x10u;
+    memset(stack + 0x14, 0, 8u);
+    stack[0x18] = (uint8_t)side;
+    recomp_hit_voice_lookup_manual(0x000ffd90u)();
 }
 
 int main(void)
@@ -346,6 +364,25 @@ int main(void)
     const unsigned before_preload = submits[1];
     hit(1u, 200u, 40u, 40u);
     expect("bank preloaded when enabled", submits[1] > before_preload);
+
+    /* A spectator's life comes from the stream: a fall grunts, and a swap to
+       another fighter with less life does not. */
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    unsigned before_spectate = submits[1];
+    spectate(1u, 200u);
+    spectate(1u, 200u);
+    expect("spectator steady life silent", submits[1] == before_spectate);
+    spectate(1u, 160u);
+    expect("spectator life fall grunts", submits[1] > before_spectate);
+    recomp_hit_voice_advance_clock(5000.0);
+    recomp_hit_voice_pump();
+    before_spectate = submits[1];
+    ram[0x01u + 0x94u] = 9u;
+    spectate(1u, 100u);
+    ram[0x01u + 0x94u] = 6u;
+    spectate(1u, 60u);
+    expect("spectator swap silent", submits[1] == before_spectate);
     recomp_hit_voice_set_choice(0u);
 
     if (failures == 0) puts("hit voice tests passed");
