@@ -623,6 +623,15 @@ static void check_game_datagrams(void)
     check("more than the game's buffer is dropped", !recomp_live_game_datagram_ok(d, 0x32au));
 }
 
+/* The next packet at this socket is this game datagram. */
+static bool reads_datagram(SOCKET handle, const uint8_t *data, size_t size)
+{
+    uint8_t packet[256];
+    struct sockaddr_in source;
+    return read_socket(handle, packet, sizeof packet, &source, 1000u) == (int)(GUEST_HEADER + size) &&
+        packet[4] == 1u && memcmp(packet + GUEST_HEADER, data, size) == 0;
+}
+
 /* The Live log's per-type counts. */
 static void check_type_counts(void)
 {
@@ -952,6 +961,54 @@ int main(void)
         send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
         check("voice off: the game's voice is heard again", guest_read(data, sizeof data, &from_ina, &from_port) ==
             (int)sizeof game_voice && data[2] == 7u);
+    }
+
+    /* A lockstep batch (type 9) goes out a second time: before the next
+       lockstep datagram, or at the first pump 8 ms after it. The lockstep's
+       start and every other type go out once. */
+    {
+        uint8_t batch[0xfu + 20u] = {0x20u, 0x00u, 9u};
+        uint8_t longer[0xfu + 40u] = {0x34u, 0x00u, 9u};
+        uint8_t start[0xfu + 20u] = {0x20u, 0x00u, 9u};
+        const uint8_t other[4] = {0x01u, 0x00u, 3u, 0x00u};
+        batch[3u + 8u] = 7u;
+        longer[3u + 8u] = 8u;
+        memset(start + 3u + 8u, 0xff, 4u);
+        while (read_socket(peer_socket, packet, sizeof packet, &source, 50u) > 0) {
+        }
+        uint64_t before = netplay_now_ms();
+        check("a lockstep batch goes out", recomp_live_transport_guest_send(ina_b, port_1000, batch, sizeof batch) ==
+            (int)sizeof batch && reads_datagram(peer_socket, batch, sizeof batch));
+        recomp_live_transport_pump(before);
+        check("and not again in the frame that sent it",
+            read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+        recomp_live_transport_pump(netplay_now_ms() + 100u);
+        check("the next frame's pump sends it again", reads_datagram(peer_socket, batch, sizeof batch));
+        recomp_live_transport_pump(netplay_now_ms() + 200u);
+        check("and only once", read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+
+        before = netplay_now_ms();
+        recomp_live_transport_guest_send(ina_b, port_1000, batch, sizeof batch);
+        recomp_live_transport_pump(before);
+        recomp_live_transport_guest_send(ina_b, port_1000, longer, sizeof longer);
+        check("a batch no pump repeated goes out again before the next", reads_datagram(peer_socket, batch,
+            sizeof batch) && reads_datagram(peer_socket, batch, sizeof batch) &&
+            reads_datagram(peer_socket, longer, sizeof longer));
+        recomp_live_transport_pump(netplay_now_ms() + 100u);
+        check("and the next is repeated in turn", reads_datagram(peer_socket, longer, sizeof longer) &&
+            read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+
+        before = netplay_now_ms();
+        recomp_live_transport_guest_send(ina_b, port_1000, batch, sizeof batch);
+        recomp_live_transport_pump(before);
+        recomp_live_transport_guest_send(ina_b, port_1000, start, sizeof start);
+        check("a batch goes out again before the lockstep's start, which goes out once", reads_datagram(peer_socket,
+            batch, sizeof batch) && reads_datagram(peer_socket, batch, sizeof batch) &&
+            reads_datagram(peer_socket, start, sizeof start));
+        check("as does another type", recomp_live_transport_guest_send(ina_b, port_1000, other, sizeof other) ==
+            (int)sizeof other && reads_datagram(peer_socket, other, sizeof other));
+        recomp_live_transport_pump(netplay_now_ms() + 100u);
+        check("and neither is repeated", read_socket(peer_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
     }
 
     /* An address never paired (a search result) is probed through the

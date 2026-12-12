@@ -195,6 +195,20 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   game's own empty type-15 replies (not chosen yet, handlers 0-3; not ready,
   handler 5), which it resends every second, are dropped without one
   (`recomp_live_game_datagram_expected_drop`).
+- The game's lockstep batches (type 9) go out twice. The lockstep runs the
+  Live menus, character select included, and a batch that does not arrive
+  stalls both sides for 5 frames and a round trip, until the game asks for
+  it again; a stalled frame reads no pad. The transport sends each batch
+  that has a path a second time: before the next lockstep datagram, or at
+  the first pump at least 8 ms after it, which is normally the next
+  frame's. The game drops a batch it already has, so an older runner
+  on the other side is helped too. The lockstep's start, stop and requests
+  go out once: the game repeats those itself, and a late second start could
+  restart a lockstep that has ended. The game's own lockstep code, run for
+  two emulated peers at a 60 ms round trip, stalls 22% of the frames at 1%
+  random loss with each batch sent once, and 0.6% sent twice. Loss in bursts
+  takes both copies when a burst lasts a frame: 1% lost in 10 ms bursts
+  stalls 5%, and in 40 ms bursts 14%. Two runners have not played it yet.
 
 ## Fights
 
@@ -306,7 +320,8 @@ stuck online page:
   it starts, finishes or fails, and when the game closes one unfinished; each
   friend or invite operation's result (`live_xapi.c`).
 - Each peer the matchmaker introduces or moves, and each one forgotten. Every
-  10 s, each peer's game datagrams by type, both ways, with its path and when
+  10 s, each peer's game datagrams by type, both ways (a lockstep batch
+  counts each time it is sent), with its path and when
   it was last heard; once when a peer has gone quiet, except the opponent of a
   rollback fight, whose silence the session reports itself (`live_transport.c`).
 

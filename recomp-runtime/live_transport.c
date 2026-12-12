@@ -55,8 +55,9 @@ enum {
        matters (lockstep resends, results) and a punch normally answers in
        well under a frame, so this only has to cover a connect in progress. */
     LIVE_PEER_QUEUE = 16,
-    /* Datagrams waiting for the guest's next recvfrom. */
-    LIVE_GUEST_QUEUE = 32,
+    /* Datagrams waiting for the guest's next recvfrom. A lockstep batch
+       arrives twice, so this holds as many frames of them as 32 did of one. */
+    LIVE_GUEST_QUEUE = 64,
     /* The game's datagram, and the largest one it sends. */
     LIVE_GUEST_BYTES = 1200,
     /* What each session frame received the first time it ran, so a frame run
@@ -66,6 +67,15 @@ enum {
     LIVE_ROLLBACK_QUEUE = 32,
     /* The game's socket port, in the guest's XNADDR and its sockaddr_in. */
     LIVE_GUEST_PORT = 1000,
+    /* The game's lockstep (type 9) runs the Live menus, character select
+       included. A batch that does not arrive stalls both sides for 5 frames
+       and a round trip, until the game asks for it again
+       (online_lockstep_frame 0x298930), and a stalled frame reads no pad. So
+       each batch goes out a second time: before the next lockstep datagram,
+       or at the first pump this long after it, which is the next frame's. The
+       game drops a batch it has (online_lockstep_receive 0x29c1b0), as does
+       an older runner's. */
+    LIVE_LOCKSTEP_AGAIN_MS = 8u,
     /* Punching: repeat to both endpoints this often, and relay after this long. */
     LIVE_PUNCH_MS = 100u,
     LIVE_PUNCH_GIVE_UP_MS = 1500u,
@@ -246,6 +256,9 @@ typedef struct LivePeer {
     uint16_t queue_head;
     uint16_t queue_count;
     LiveQueued queue[LIVE_PEER_QUEUE];
+    /* The last lockstep batch, until it has gone out again (size 0). */
+    uint64_t again_ms;
+    LiveQueued again;
 } LivePeer;
 
 /* The matchmaker's name lookup. getaddrinfo blocks, for seconds on a slow
@@ -545,6 +558,27 @@ static void peer_send_kind(LivePeer *peer, uint16_t port, uint8_t kind, const ui
 static void peer_send(LivePeer *peer, uint16_t port, const uint8_t *data, size_t size)
 {
     peer_send_kind(peer, port, GUEST_VERSION, data, size);
+}
+
+/* A lockstep batch, as recomp_live_game_datagram_ok shapes type 9: the id (8
+   bytes), the batch, then 1-4 frames of 20-byte pads. A batch with its top bit
+   set is the lockstep's start, stop or request for a batch, which the game
+   repeats itself; a late second start could restart a lockstep that has
+   ended. */
+static bool lockstep_batch(const uint8_t *data, size_t size)
+{
+    return size >= 0xfu + 20u && data[2] == 9u && (get32(data + 3u + 8u) & 0x80000000u) == 0u;
+}
+
+/* Sends the batch that waits again. A peer without a path by now loses it. */
+static void peer_send_again(LivePeer *peer)
+{
+    if (peer->again.size == 0u) return;
+    if (peer->state == PEER_INTRODUCED && (peer->relay || peer->connected)) {
+        ++peer->sent_types[log_type(peer->again.data, peer->again.size)];
+        peer_send(peer, peer->again.port, peer->again.data, peer->again.size);
+    }
+    peer->again.size = 0u;
 }
 
 static void peer_queue(LivePeer *peer, uint16_t port, const uint8_t *data, size_t size)
@@ -1023,6 +1057,7 @@ static bool peer_relay_active(const LivePeer *peer, uint64_t now)
    path. */
 static void peer_tick(LivePeer *peer, uint64_t now)
 {
+    if (now >= peer->again_ms) peer_send_again(peer);
     /* The game sent and nothing checked has come back for LIVE_SILENT_MS: the
        other player may have restarted elsewhere, or an introduction was lost.
        Ask again, at most that often and only while the game still sends; a
@@ -1692,7 +1727,16 @@ int recomp_live_transport_guest_send(uint32_t virtual_ina, uint16_t port, const 
         peer_queue(peer, port, data, size);
         return (int)size;
     }
+    /* The batch before this one, which no pump has sent again, keeps its
+       place ahead of the lockstep's next batch, stop or start. */
+    if (size > 2u && data[2] == 9u) peer_send_again(peer);
     peer_send(peer, port, data, size);
+    if (lockstep_batch(data, size)) {
+        memcpy(peer->again.data, data, size);
+        peer->again.port = port;
+        peer->again.size = (uint16_t)size;
+        peer->again_ms = peer->sent_ms + LIVE_LOCKSTEP_AGAIN_MS;
+    }
     return (int)size;
 }
 
