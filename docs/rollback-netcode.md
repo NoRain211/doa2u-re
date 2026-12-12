@@ -621,6 +621,29 @@ they failed the frame-30 check on `g_stage_slot` (`0x8783a9`) and
 `g_stage_ids` (`0x87cfa4`) alone. The fight reads the stage through the slot,
 so both played the same stage; those three bytes stay out of the hash.
 
+A spectator who joins mid-fight loads the two fighters it watches into fighter
+slots 2 and 3. The game unloads those slots only where it wants their memory
+(`0xaadd0` on the way to the lobby, `0xc5d40` in `battle_start_fight` for the
+stage), so one bank could stay loaded into that player's own next fight. Its
+flag in `g_fighter_bank_loaded` (`0x87ad74`, one byte per slot) then failed
+the first check against an opponent who had not watched, as an earlier Tag
+match's partners could, and the round reset (`0xc5080`) works on every
+flagged slot. At the round start of a plain fight (not Tag, mode 6 or Team
+Battle, which use those slots) the runner unloads a bank still flagged in
+slot 2 or 3 with the game's `fighter_bank_unload` (`0xd3ac0`), as `0xc5d40`
+does. A slot whose flag is clear may hold the stage and is left alone. Only
+one side makes the call, so the runner puts the registers and the stack
+below ESP back afterwards.
+
+A fighter's model has two slots per side, like the stage:
+`fighter_model_slot_select` (`0xd54d0`) takes the side's other slot when
+that one already holds the character and costume. A player who had just
+fought kept side 1's model in slot 3 while the former spectator loaded it
+into slot 1, and they failed the first check on the side record's `+0x22`
+(`0x87ae52`, `0x87aee6`) alone. The fight reads the model's sections through
+the slot, so both played the same model; those two bytes stay out of the
+hash, as the section pointers already did.
+
 Two scripted runners on one machine at input delay 0 played six live rounds
 in 15,600 frames, about 10,400 of them with the rollback window open, and
 every check matched. After the first, a check took 0.01 to 0.06 ms, and

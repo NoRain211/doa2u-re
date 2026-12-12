@@ -85,6 +85,7 @@ static bool fight_zero(uint32_t start, uint32_t stop)
 static unsigned original_lockstep_frames, original_round_starts, original_stop_calls;
 static uint32_t round_start_eax;
 static unsigned lockstep_resets;
+static unsigned unloaded_slots; /* one bit per slot fighter_bank_unload was called for */
 static unsigned original_seed_calls;
 static uint32_t seed_batch_seen;
 static unsigned original_crouch_calls;
@@ -198,6 +199,14 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
     (void)member;
     (void)line;
     if (address == 0x002936a0u) ++lockstep_resets; /* online_lockstep_reset */
+    if (address == 0x000d3ac0u) { /* fighter_bank_unload: clears the flag and uses stack and registers */
+        const uint32_t esp = recomp_runtime.registers.esp;
+        const uint32_t slot = *recomp_memory_u32(esp + 4u);
+        unloaded_slots |= 1u << slot;
+        fight_ram[0x0087ad74u + slot - FIGHT_BASE] = 0u;
+        memset(recomp_memory(esp - 0x100u, 0x100u), 0x5a, 0x100u);
+        recomp_runtime.registers.eax = recomp_runtime.registers.ecx = 0xdeadu;
+    }
 }
 
 /* --- the rules --------------------------------------------------------- */
@@ -303,6 +312,8 @@ static void test_hash_ranges(void)
         {0x0087d40cu, true}, {0x0087d44cu, true}, {0x0087d480u, false},
         {0x008783a9u, true}, {0x008783a8u, false}, {0x0087cfa4u, true}, {0x0087cfa5u, true}, {0x0087cfa6u, false},
         {0x00878392u, false}, {0x00878393u, true}, {0x00878394u, false}, /* g_language bounds */
+        {0x0087ae51u, false}, {0x0087ae52u, true}, {0x0087ae53u, false}, /* side 0's model slot */
+        {0x0087aee5u, false}, {0x0087aee6u, true}, {0x0087aee7u, false}, /* side 1's model slot */
         {0x00879cefu, false}, {0x00879cf0u, true}, {0x0087a8efu, true}, {0x0087a8f0u, false}, /* g_launch_data bounds */
     };
     for (size_t p = 0u; p < sizeof probes / sizeof *probes; ++p) {
@@ -1146,6 +1157,37 @@ static void test_round_start(void)
     size_t untouched = 0u;
     for (size_t i = 0u; i < sizeof fight_ram; ++i) untouched += fight_ram[i] == 0xa5u;
     CHECK(untouched == sizeof fight_ram);
+
+    /* A plain fight unloads a fighter bank left in slot 2 or 3 (here 3, as a
+       former spectator has it) through the game's own unload, and the call
+       leaves the registers and the stack as they were. A Tag match (0x87d49d),
+       mode 6 and Team Battle use those slots and keep them. */
+    static const struct { uint8_t tag, mode; unsigned unloaded; } banks[] = {
+        {0u, 5u, 1u << 3}, {1u, 5u, 0u}, {0u, 6u, 0u}, {0u, 8u, 0u},
+    };
+    for (size_t i = 0u; i < sizeof banks / sizeof *banks; ++i) {
+        memset(fight_ram, 0, sizeof fight_ram);
+        memset(stack_ram, 0x11, sizeof stack_ram);
+        fight_ram[0x0087d49du - FIGHT_BASE] = banks[i].tag;
+        fight_ram[0x0087cfa0u - FIGHT_BASE] = banks[i].mode;
+        fight_ram[0x0087ad74u - FIGHT_BASE] = fight_ram[0x0087ad75u - FIGHT_BASE] = 1u;
+        fight_ram[0x0087ad77u - FIGHT_BASE] = 1u;
+        recomp_runtime.registers.esp = 0x1c00u;
+        recomp_runtime.registers.ecx = 7u;
+        unloaded_slots = 0u;
+        round_start_eax = 0u;
+        round_start();
+        CHECK(unloaded_slots == banks[i].unloaded);
+        CHECK(fight_ram[0x0087ad74u - FIGHT_BASE] == 1u && fight_ram[0x0087ad75u - FIGHT_BASE] == 1u);
+        CHECK(fight_ram[0x0087ad76u - FIGHT_BASE] == 0u);
+        CHECK(fight_ram[0x0087ad77u - FIGHT_BASE] == (banks[i].unloaded != 0u ? 0u : 1u));
+        CHECK(recomp_runtime.registers.esp == 0x1c00u && recomp_runtime.registers.eax == 0u &&
+            recomp_runtime.registers.ecx == 7u);
+        size_t kept = 0u;
+        for (size_t at = 0u; at < sizeof stack_ram; ++at) kept += stack_ram[at] == 0x11u;
+        CHECK(kept == sizeof stack_ram);
+    }
+    recomp_runtime.registers.esp = 0x1004u;
 }
 
 int main(void)
